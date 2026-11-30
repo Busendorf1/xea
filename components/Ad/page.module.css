@@ -2040,3 +2040,326 @@
   color: var(--foreground);
   font-variant-numeric: tabular-nums;
 }
+
+/* ── Ad Manager Fraud Shield Banner (Light & Dark Compliant) ── */
+.fraudShieldBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+}
+
+.fraudShieldLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.fraudShieldIconOk {
+  color: #10b981;
+  flex-shrink: 0;
+}
+
+.fraudShieldIconWarn {
+  color: #f59e0b;
+  flex-shrink: 0;
+}
+
+.fraudShieldTextGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fraudShieldTitle {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.fraudShieldSub {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.fraudShieldLink {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--primary);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.fraudShieldLink:hover {
+  text-decoration: underline;
+}
+
+:global([data-theme='white']) .fraudShieldBanner,
+:global([data-theme='light']) .fraudShieldBanner {
+  background: #ffffff;
+  border-color: #e6e5e1;
+}
+
+:global([data-theme='white']) .fraudShieldIconOk,
+:global([data-theme='light']) .fraudShieldIconOk {
+  color: #047857;
+}
+
+:global([data-theme='white']) .fraudShieldIconWarn,
+:global([data-theme='light']) .fraudShieldIconWarn {
+  color: #b45309;
+}
+
+:global([data-theme='dark']) .fraudShieldBanner {
+  background: #111215;
+  border-color: #23252a;
+}
+
+:global([data-theme='dark']) .fraudShieldIconWarn {
+  color: #fbbf24;
+}
+
+/* ───── Poll CTA Creator & Preview (Light & Dark Themes) ───── */
+.pollBuilderCard {
+  margin-top: 1rem;
+  border-radius: 12px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  padding: 0.9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+:global([data-theme='white']) .pollBuilderCard,
+:global([data-theme='light']) .pollBuilderCard {
+  background: #fafafa;
+  border-color: #e4e4e7;
+}
+
+.pollOptionEditRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.pollOptionRemoveBtn {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.pollOptionRemoveBtn:hover {
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.45);
+  background-color: rgba(239, 68, 68, 0.08);
+}
+
+.pollAddOptionBtn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--primary);
+  background: rgba(29, 155, 240, 0.06);
+  color: var(--primary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.pollAddOptionBtn:hover:not(:disabled) {
+  background: rgba(29, 155, 240, 0.14);
+}
+
+.pollAddOptionBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  border-color: var(--card-border);
+  color: var(--text-muted);
+  background: transparent;
+}
+
+.pollLaunchPreviewCard {
+  width: 100%;
+  max-width: 520px;
+  min-width: 0;
+  overflow: hidden;
+  margin: 0.75rem auto 0.25rem;
+  padding: 0.85rem 1rem;
+  border-radius: 14px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+:global([data-theme='white']) .pollLaunchPreviewCard,
+:global([data-theme='light']) .pollLaunchPreviewCard {
+  background: #ffffff;
+  border-color: #e4e4e7;
+}
+
+.pollPreviewQuestion {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--foreground);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pollPreviewOptionPill {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0.5rem 0.8rem;
+  border-radius: 10px;
+  border: 1px solid var(--primary);
+  color: var(--foreground);
+  font-size: 0.84rem;
+  font-weight: 600;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.pollPreviewOptionText {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pollPreviewOptionPct {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ───── Privacy-Safe Audience Availability Indicator ───── */
+.capacityStatusBox {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: 0.8rem;
+}
+
+.capacityStatusAvailable {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.capacityStatusTight {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.capacityStatusUnavailable {
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.capacityStatusHeaderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.capacityBadgePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.capacityBadgeAvailable {
+  background: rgba(16, 185, 129, 0.16);
+  color: #10b981;
+}
+
+:global([data-theme='white']) .capacityBadgeAvailable,
+:global([data-theme='light']) .capacityBadgeAvailable {
+  color: #047857;
+}
+
+.capacityBadgeTight {
+  background: rgba(245, 158, 11, 0.18);
+  color: #f59e0b;
+}
+
+:global([data-theme='white']) .capacityBadgeTight,
+:global([data-theme='light']) .capacityBadgeTight {
+  color: #b45309;
+}
+
+.capacityBadgeUnavailable {
+  background: rgba(239, 68, 68, 0.18);
+  color: #ef4444;
+}
+
+:global([data-theme='white']) .capacityBadgeUnavailable,
+:global([data-theme='light']) .capacityBadgeUnavailable {
+  color: #dc2626;
+}
+
+.capacityGuidanceText {
+  margin: 0;
+  font-size: 0.77rem;
+  font-weight: 600;
+  color: var(--foreground);
+  line-height: 1.35;
+}
+

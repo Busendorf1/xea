@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import supabaseAdmin from "@/lib/utils/dbAdmin";
+import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { verifyAdminUser } from "@/lib/authHelper";
 import { isAdminEmail } from "@/lib/adminHelper";
 import redisConnection, { scanDeletePattern } from "@/lib/redis";
 import { evictAdFromL1FeedCaches, invalidateCachedProfile } from "@/lib/utils/cache";
+import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -32,14 +33,13 @@ export async function GET(req: NextRequest) {
 
     const cacheKey = `admin:reports:page:${page}:${search.toLowerCase()}`;
 
-    // 1. Try Redis cache (30s TTL)
     if (!fresh) {
       try {
         const cached = await redisConnection.get(cacheKey);
         if (cached) {
           return NextResponse.json({ ...JSON.parse(cached), cached: true }, {
             headers: {
-              "Cache-Control": "private, max-age=15, stale-while-revalidate=30",
+              "Cache-Control": "no-store, no-cache, must-revalidate",
               "X-Cache": "HIT",
             },
           });
@@ -49,12 +49,15 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    let query = supabaseAdmin
+    const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
+    let query = dbClient
       .from("ad_reports")
       .select("*", { count: "exact" });
 
     if (search) {
-      query = query.or(`ad_id.ilike.%${search}%,reporter_email.ilike.%${search}%,advertiser_email.ilike.%${search}%,reason.ilike.%${search}%`);
+      query = query.or(
+        `ad_id.ilike.%${search}%,reporter_email.ilike.%${search}%,advertiser_email.ilike.%${search}%,reason.ilike.%${search}%`
+      );
     }
 
     const { data, count, error } = await query
@@ -63,7 +66,7 @@ export async function GET(req: NextRequest) {
 
     if (error) {
       console.error("❌ Error fetching ad_reports:", error);
-      return NextResponse.json({ reports: [], count: 0, error: error.message });
+      return NextResponse.json({ error: "Failed to fetch ad reports" }, { status: 500 });
     }
 
     const payload = { reports: data || [], count: count || 0 };
@@ -72,10 +75,14 @@ export async function GET(req: NextRequest) {
       await redisConnection.set(cacheKey, JSON.stringify(payload), "EX", 30);
     } catch {}
 
-    return NextResponse.json(payload);
-  } catch (e: any) {
+    return NextResponse.json(payload, {
+      headers: {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+      },
+    });
+  } catch (e) {
     console.error("❌ Exception in GET /api/admin/reports:", e);
-    return NextResponse.json({ reports: [], count: 0, error: e.message });
+    return NextResponse.json({ error: "Failed to fetch ad reports" }, { status: 500 });
   }
 }
 
@@ -100,36 +107,41 @@ export async function POST(req: NextRequest) {
       const updateData = {
         completed_at: now,
         is_paused: true,
-        admin_statement: adminStatement
+        admin_statement: adminStatement,
       };
 
       await Promise.all([
         supabaseAdmin.from("addsactive").update(updateData).eq("id", adId),
         supabaseAdmin.from("adds").update(updateData).eq("id", adId),
+        supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId),
       ]);
 
       if (reportId) {
         await supabaseAdmin.from("ad_reports").update({ status: "action_taken" }).eq("id", reportId);
       }
 
-      // Evict L1/L2 feed caches & record audit log
       evictAdFromL1FeedCaches(adId);
       try {
-        await redisConnection.del(`ad:detail:${adId}`).catch(() => {});
-        await scanDeletePattern("feed:ads:*");
-        await scanDeletePattern("admin:campaigns:*");
-        await scanDeletePattern("admin:reports:*");
-        await scanDeletePattern("admin:users:list:*");
-        await redisConnection.del("admin:overview:stats").catch(() => {});
-        await redisConnection.del("admin:overview_stats").catch(() => {});
-        await supabaseAdmin.from("admin_audit_logs").insert([{
-          admin_email: adminEmail,
-          action: "deactivate_reported_ad",
-          target_id: adId,
-          target_type: "ad_campaign",
-          reason: adminStatement,
-        }]);
+        await Promise.allSettled([
+          redisConnection.del(`ad:detail:${adId}`),
+          redisConnection.del("attention:market_rates"),
+          redisConnection.del("admin:overview:stats"),
+          redisConnection.del("admin:overview:stats:v2"),
+          scanDeletePattern("feed:ads:*"),
+          scanDeletePattern("admin:campaigns:*"),
+          scanDeletePattern("admin:reports:*"),
+          scanDeletePattern("admin:users:list:*"),
+        ]);
       } catch {}
+
+      await recordAdminAuditTrail({
+        adminEmail,
+        action: "deactivate_reported_ad",
+        targetId: String(adId),
+        targetType: "ad_campaign",
+        reason: adminStatement,
+        req,
+      });
 
       return NextResponse.json({ success: true, message: "Ad campaign deactivated successfully for all users." });
     }
@@ -137,7 +149,7 @@ export async function POST(req: NextRequest) {
     if (action === "block_advertiser") {
       if (!advertiserEmail) return NextResponse.json({ error: "Missing advertiserEmail" }, { status: 400 });
 
-      const targetEmail = advertiserEmail.toLowerCase().trim();
+      const targetEmail = String(advertiserEmail).toLowerCase().trim();
       if (isAdminEmail(targetEmail)) {
         return NextResponse.json(
           { error: "Cannot ban or block an administrator account." },
@@ -148,27 +160,25 @@ export async function POST(req: NextRequest) {
       const updateData = {
         completed_at: now,
         is_paused: true,
-        admin_statement: adminStatement
+        admin_statement: adminStatement,
       };
 
-      // 1. Fetch all ads by this advertiser to evict their Redis detail caches
       const { data: userAds } = await supabaseAdmin
         .from("addsactive")
         .select("id")
-        .ilike("user_email", targetEmail);
+        .eq("user_email", targetEmail);
 
-      const emailLower = String(targetEmail).toLowerCase().trim();
       await Promise.all([
-        supabaseAdmin.from("addsactive").update(updateData).ilike("user_email", targetEmail),
-        supabaseAdmin.from("adds").update(updateData).ilike("user_email", targetEmail),
-        // Update public.users account status to perm_banned
+        supabaseAdmin.from("addsactive").update(updateData).eq("user_email", targetEmail),
+        supabaseAdmin.from("adds").update(updateData).eq("user_email", targetEmail),
+        supabaseAdmin.from("bidded_ads").delete().eq("user_email", targetEmail),
         supabaseAdmin.from("users").update({
           ad_account_status: "perm_banned",
           ad_ban_until: "2099-12-31T23:59:59Z",
-          ad_ban_reason: adminStatement
-        }).ilike("email", targetEmail),
+          ad_ban_reason: adminStatement,
+        }).eq("email", targetEmail),
         supabaseAdmin.from("deactivated_users").upsert({
-          email: emailLower,
+          email: targetEmail,
           deactivated_at: new Date().toISOString(),
           reason: "admin_perm_banned",
         }, { onConflict: "email" }),
@@ -178,34 +188,41 @@ export async function POST(req: NextRequest) {
         await supabaseAdmin.from("ad_reports").update({ status: "action_taken" }).eq("id", reportId);
       }
 
-      // Evict L1/L2 feed and profile caches
       evictAdFromL1FeedCaches();
-      await invalidateCachedProfile(emailLower).catch(() => {});
+      await invalidateCachedProfile(targetEmail).catch(() => {});
 
       try {
         if (userAds && userAds.length > 0) {
           const detailKeys = userAds.map((a: any) => `ad:detail:${a.id}`);
-          await redisConnection.del(detailKeys);
+          await redisConnection.del(...detailKeys);
         }
-        await redisConnection.set(`perm_banned:${emailLower}`, "1", "EX", 315360000);
-        await redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 315360000);
-        await redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 315360000);
-        await scanDeletePattern("feed:ads:*");
-        await scanDeletePattern("admin:campaigns:*");
-        await scanDeletePattern("admin:reports:*");
-        await scanDeletePattern("admin:users:list:*");
-        await redisConnection.del("admin:overview:stats").catch(() => {});
-        await redisConnection.del("admin:overview_stats").catch(() => {});
-        await supabaseAdmin.from("admin_audit_logs").insert([{
-          admin_email: adminEmail,
-          action: "block_reported_advertiser",
-          target_id: targetEmail,
-          target_type: "advertiser_account",
-          reason: adminStatement,
-        }]);
+        await Promise.allSettled([
+          redisConnection.set(`perm_banned:${targetEmail}`, "1", "EX", 315360000),
+          redisConnection.set(`deactivated:${targetEmail}`, "1", "EX", 315360000),
+          redisConnection.set(`revoked_before:${targetEmail}`, String(Date.now()), "EX", 315360000),
+          redisConnection.del("attention:market_rates"),
+          redisConnection.del("admin:overview:stats"),
+          redisConnection.del("admin:overview:stats:v2"),
+          scanDeletePattern("feed:ads:*"),
+          scanDeletePattern("admin:campaigns:*"),
+          scanDeletePattern("admin:reports:*"),
+          scanDeletePattern("admin:users:list:*"),
+        ]);
       } catch {}
 
-      return NextResponse.json({ success: true, message: `Advertiser ${targetEmail} banned and all active campaigns deactivated.` });
+      await recordAdminAuditTrail({
+        adminEmail,
+        action: "block_reported_advertiser",
+        targetId: targetEmail,
+        targetType: "advertiser_account",
+        reason: adminStatement,
+        req,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: `Advertiser ${targetEmail} banned and all active campaigns deactivated.`,
+      });
     }
 
     if (action === "dismiss_report") {
@@ -214,21 +231,28 @@ export async function POST(req: NextRequest) {
       await supabaseAdmin.from("ad_reports").update({ status: "dismissed" }).eq("id", reportId);
 
       try {
-        await scanDeletePattern("admin:reports:*");
-        await supabaseAdmin.from("admin_audit_logs").insert([{
-          admin_email: adminEmail,
-          action: "dismiss_ad_report",
-          target_id: reportId,
-          target_type: "ad_report",
-        }]);
+        await Promise.allSettled([
+          scanDeletePattern("admin:reports:*"),
+          redisConnection.del("admin:overview:stats"),
+          redisConnection.del("admin:overview:stats:v2"),
+        ]);
       } catch {}
+
+      await recordAdminAuditTrail({
+        adminEmail,
+        action: "dismiss_ad_report",
+        targetId: String(reportId),
+        targetType: "ad_report",
+        reason: "Report dismissed by admin",
+        req,
+      });
 
       return NextResponse.json({ success: true, message: "Report dismissed." });
     }
 
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });
-  } catch (e: any) {
+  } catch (e) {
     console.error("❌ Exception in POST /api/admin/reports:", e);
-    return NextResponse.json({ error: e.message }, { status: 500 });
+    return NextResponse.json({ error: "Failed to process report action" }, { status: 500 });
   }
 }

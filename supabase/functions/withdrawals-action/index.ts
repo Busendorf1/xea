@@ -1,16 +1,24 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { getUserCurrencyEdge } from "../_shared/adPricing.ts";
 import { checkAccountBlockedEdge, getVerifiedUserEmail } from "../_shared/auth.ts";
-import { computePhoneHash, corsHeaders, errorResponse, jsonResponse } from "../_shared/cors.ts";
+import {
+  computePhoneHash,
+  errorResponse,
+  handleCorsOptions,
+  jsonResponse,
+  withCors,
+} from "../_shared/cors.ts";
 import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
 import { deductWalletAtomic, refundWalletAtomic } from "../_shared/paymentActivation.ts";
 import {
   calculateTransferFee,
   getActiveGateway,
-  initiatePayout,
-  listBanks,
-  resolveBankAccount,
+  initiatePayoutWithProvider,
+  listBanksWithProvider,
+  resolveBankAccountWithProvider,
 } from "../_shared/payoutProvider.ts";
+import { checkEdgeRateLimit } from "../_shared/rateLimit.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
 
 function normalizeLast10Digits(phone: string): string {
@@ -20,7 +28,7 @@ function normalizeLast10Digits(phone: string): string {
 
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return handleCorsOptions(req);
   }
 
   try {
@@ -31,124 +39,180 @@ serve(async (req: Request) => {
     const body = await req.json().catch(() => ({}));
     const action = String(body?.action || "banks").toLowerCase().trim();
 
-    if (action === "banks") {
-      const res = await listBanks();
-      if (!res.success) {
-        return errorResponse(res.error || "Unable to fetch bank list.", 503);
+    // Require JWT authentication BEFORE banks, resolve, and initiate actions
+    const verifiedEmail = await getVerifiedUserEmail(req);
+    if (!verifiedEmail) {
+      return withCors(errorResponse("Please sign in again to continue.", 401), req);
+    }
+
+    const requestedEmail = (
+      req.headers.get("x-user-email") || String(body?.email || "")
+    )
+      .toLowerCase()
+      .trim();
+
+    if (
+      verifiedEmail !== "service_role" &&
+      requestedEmail &&
+      verifiedEmail !== requestedEmail
+    ) {
+      return withCors(errorResponse("Session mismatch. Please sign in again.", 403), req);
+    }
+
+    const cleanEmail =
+      verifiedEmail === "service_role" ? requestedEmail : verifiedEmail;
+    if (!cleanEmail) {
+      return withCors(errorResponse("Authentication required.", 401), req);
+    }
+
+    if (verifiedEmail !== "service_role") {
+      const blockStatus = await checkAccountBlockedEdge(supabase, cleanEmail);
+      if (blockStatus.blocked) {
+        return withCors(
+          errorResponse(
+            blockStatus.message || "Your account is currently blocked from accessing Paayh.",
+            403,
+            {
+              code: "ACCOUNT_BLOCKED",
+              blocked: true,
+              blockType: blockStatus.blockType || "permanent",
+              blockedUntil: blockStatus.blockedUntil ?? null,
+              reason: blockStatus.reason ?? null,
+            },
+          ),
+          req,
+        );
       }
-      return jsonResponse({ provider: res.provider, banks: res.banks });
+    }
+
+    // Per-user rate limiting across all withdrawal actions
+    const rateLimits: Record<string, { limit: number; windowSec: number }> = {
+      banks: { limit: 30, windowSec: 60 },
+      resolve: { limit: 15, windowSec: 60 },
+      initiate: { limit: 5, windowSec: 60 },
+    };
+    const rlCfg = rateLimits[action] || { limit: 20, windowSec: 60 };
+    const rl = await checkEdgeRateLimit(
+      `withdrawals:${action}:${cleanEmail}`,
+      rlCfg.limit,
+      rlCfg.windowSec,
+    );
+    if (!rl.allowed) {
+      return withCors(
+        errorResponse("Too many requests. Please wait a moment and try again.", 429, {
+          retryAfter: rl.retryAfter,
+        }),
+        req,
+      );
+    }
+
+    if (action === "banks") {
+      const res = await listBanksWithProvider();
+      if (!res.success) {
+        return withCors(errorResponse(res.error || "Unable to fetch bank list.", 503), req);
+      }
+      return withCors(jsonResponse({ provider: res.provider, banks: res.banks }), req);
     }
 
     if (action === "resolve") {
       const accountNumber = String(body?.accountNumber || body?.account_number || "").trim();
       const bankCode = String(body?.bankCode || body?.bank_code || "").trim();
       if (!/^\d{10}$/.test(accountNumber) || !bankCode) {
-        return errorResponse("Valid 10-digit account number and bank code are required.", 400);
-      }
-      const res = await resolveBankAccount(accountNumber, bankCode);
-      if (!res.success) {
-        return errorResponse(
-          res.error || "Could not verify bank account. Please check the account number and bank.",
-          400,
+        return withCors(
+          errorResponse("Valid 10-digit account number and bank code are required.", 400),
+          req,
         );
       }
-      return jsonResponse({
-        provider: res.provider,
-        account_number: res.account_number,
-        account_name: res.account_name,
-        accountName: res.account_name,
-      });
+      const res = await resolveBankAccountWithProvider(accountNumber, bankCode);
+      if (!res.success) {
+        return withCors(
+          errorResponse(
+            res.error || "Could not verify bank account. Please check the account number and bank.",
+            400,
+          ),
+          req,
+        );
+      }
+      return withCors(
+        jsonResponse({
+          provider: res.provider,
+          account_number: res.account_number,
+          account_name: res.account_name,
+          accountName: res.account_name,
+        }),
+        req,
+      );
     }
 
     if (action === "initiate") {
-      const verifiedEmail = await getVerifiedUserEmail(req);
-      if (!verifiedEmail) {
-        return errorResponse("Please sign in again to initiate a withdrawal.", 401);
-      }
-
-      const requestedEmail = (
-        req.headers.get("x-user-email") || String(body?.email || "")
-      )
-        .toLowerCase()
-        .trim();
-
-      if (
-        verifiedEmail !== "service_role" &&
-        requestedEmail &&
-        verifiedEmail !== requestedEmail
-      ) {
-        return errorResponse("Session mismatch. Please sign in again.", 403);
-      }
-
-      const cleanEmail =
-        verifiedEmail === "service_role" ? requestedEmail : verifiedEmail;
-      if (!cleanEmail) {
-        return errorResponse("Authentication required.", 401);
-      }
-
       const amount = Math.round(Number(body?.amount || 0) * 100) / 100;
       const bankCode = String(body?.bankCode || body?.bank_code || "").trim();
       const accountNumber = String(body?.accountNumber || body?.account_number || "").trim();
-      const accountName = String(body?.accountName || body?.account_name || "").trim();
       const bankName = String(body?.bankName || body?.bank_name || "").trim();
       const pin = body?.pin ?? body?.walletPin ?? body?.transactionPin;
       const providedPhone = String(
         body?.phone || body?.phoneNumber || body?.registeredPhone || "",
       ).trim();
 
-      const MIN_WITHDRAWAL = 10000;
-      if (!Number.isFinite(amount) || amount < MIN_WITHDRAWAL) {
-        return errorResponse(`Minimum withdrawal amount is ₦${MIN_WITHDRAWAL.toLocaleString("en-NG")}.`, 400);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return withCors(
+          errorResponse("Withdrawal amount must be greater than zero.", 400),
+          req,
+        );
       }
-      if (!/^\d{10}$/.test(accountNumber) || !bankCode || !accountName) {
-        return errorResponse("Complete 10-digit bank account details are required.", 400);
-      }
-
-      // 0. Check admin temporary/permanent block
-      const blockStatus = await checkAccountBlockedEdge(supabase, cleanEmail);
-      if (blockStatus.blocked) {
-        return errorResponse(
-          blockStatus.message || "Your account is currently blocked from accessing Paayh.",
-          403,
-          {
-            code: "ACCOUNT_BLOCKED",
-            blocked: true,
-            blockType: blockStatus.blockType || "permanent",
-            blockedUntil: blockStatus.blockedUntil ?? null,
-            reason: blockStatus.reason ?? null,
-          },
+      if (!/^\d{10}$/.test(accountNumber) || !bankCode) {
+        return withCors(
+          errorResponse("Complete 10-digit bank account details are required.", 400),
+          req,
         );
       }
 
       // 1. Enforce mandatory Wallet PIN + DB brute-force lockout
       const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin);
       if (!pinCheck.valid) {
-        return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
-          attemptsLeft: pinCheck.attemptsLeft,
-          retryAfter: pinCheck.retryAfter,
-        });
+        return withCors(
+          errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
+            attemptsLeft: pinCheck.attemptsLeft,
+            retryAfter: pinCheck.retryAfter,
+          }),
+          req,
+        );
       }
 
-      // 2. Reject deactivated / banned / suspended accounts
+      // 2. Reject deactivated / banned / suspended / security-held accounts
       const { data: tomb } = await supabase
         .from("deactivated_users")
         .select("email")
         .eq("email", cleanEmail)
         .maybeSingle();
       if (tomb) {
-        return errorResponse("This account has been deactivated.", 403);
+        return withCors(errorResponse("This account has been deactivated.", 403), req);
       }
 
       const { data: user, error: userErr } = await supabase
         .from("users")
         .select(
-          "email, balance, withdrawal, phone, phone_hash, ad_account_status, suspended_until, firstName, lastName, username",
+          "email, country, balance, withdrawal, phone, phone_hash, ad_account_status, suspended_until, security_hold_until, firstName, lastName, username",
         )
-        .ilike("email", cleanEmail)
+        .eq("email", cleanEmail)
         .maybeSingle();
 
       if (userErr || !user) {
-        return errorResponse("User profile not found.", 404);
+        return withCors(errorResponse("User profile not found.", 404), req);
+      }
+
+      const isUsdUser = getUserCurrencyEdge(user.country) === "USD";
+      const minWithdrawalNgn = isUsdUser ? 1500 : 100;
+      if (amount < minWithdrawalNgn) {
+        return withCors(
+          errorResponse(
+            isUsdUser
+              ? "Minimum withdrawal amount is $1.00 (₦1,500)."
+              : "Minimum withdrawal amount is ₦100.",
+            400,
+          ),
+          req,
+        );
       }
 
       if (
@@ -158,20 +222,37 @@ serve(async (req: Request) => {
         user.ad_account_status === "deactivated" ||
         (user.suspended_until && new Date(user.suspended_until).getTime() > Date.now())
       ) {
-        return errorResponse("Your account is restricted from withdrawals.", 403);
+        return withCors(errorResponse("Your account is restricted from withdrawals.", 403), req);
+      }
+
+      if (
+        user.security_hold_until &&
+        new Date(user.security_hold_until).getTime() > Date.now()
+      ) {
+        return withCors(
+          errorResponse(
+            "Withdrawals are temporarily paused for 24 hours following a PIN reset or phone number change.",
+            403,
+            { securityHoldUntil: user.security_hold_until },
+          ),
+          req,
+        );
       }
 
       // 3. Enforce registered phone verification
       const inputDigits = normalizeLast10Digits(providedPhone);
       if (inputDigits.length < 10) {
-        return errorResponse(
-          "Registered phone number verification is required to withdraw.",
-          400,
+        return withCors(
+          errorResponse(
+            "Registered phone number verification is required to withdraw.",
+            400,
+          ),
+          req,
         );
       }
 
       const decryptedStoredPhone = user.phone
-        ? await decryptSensitiveFieldEdge(String(user.phone))
+        ? (await decryptSensitiveFieldEdge(String(user.phone))) || ""
         : "";
       const storedDigits = normalizeLast10Digits(decryptedStoredPhone);
       const inputHash = await computePhoneHash(providedPhone);
@@ -180,39 +261,65 @@ serve(async (req: Request) => {
         (Boolean(user.phone_hash) && user.phone_hash === inputHash);
 
       if (!storedDigits && !user.phone_hash) {
-        return errorResponse(
-          "Please update your profile with a verified phone number before withdrawing.",
-          403,
+        return withCors(
+          errorResponse(
+            "Please update your profile with a verified phone number before withdrawing.",
+            403,
+          ),
+          req,
         );
       }
       if (!phoneMatches) {
-        return errorResponse(
-          "Phone number does not match the registered phone number on this account.",
-          403,
+        return withCors(
+          errorResponse(
+            "Phone number does not match the registered phone number on this account.",
+            403,
+          ),
+          req,
         );
       }
 
-      // 4. Unified fee calculation (H-04 parity: deduct fee FROM payout so user can withdraw 100% of balance)
+      // 4. Server-side bank account resolution (never trust client-supplied accountName)
+      const resolvedBank = await resolveBankAccountWithProvider(accountNumber, bankCode);
+      if (!resolvedBank.success || !resolvedBank.account_name) {
+        return withCors(
+          errorResponse(
+            resolvedBank.error ||
+              "Could not verify bank account details. Please check your account number and bank.",
+            400,
+          ),
+          req,
+        );
+      }
+      const verifiedAccountName = resolvedBank.account_name;
+
+      // 5. Unified Kora fee calculation
       const primaryProvider = getActiveGateway();
       const quotedFee = calculateTransferFee(amount, primaryProvider);
       const netAmount = Math.round((amount - quotedFee) * 100) / 100;
       if (netAmount <= 0) {
-        return errorResponse(
-          `Withdrawal amount must exceed the ₦${quotedFee} network transfer fee.`,
-          400,
+        return withCors(
+          errorResponse(
+            `Withdrawal amount must exceed the ₦${quotedFee} network transfer fee.`,
+            400,
+          ),
+          req,
         );
       }
 
       if (Number(user.balance || 0) < amount) {
-        return errorResponse(
-          `Insufficient balance. Your available balance is ₦${Number(user.balance || 0).toLocaleString()}.`,
-          400,
+        return withCors(
+          errorResponse(
+            `Insufficient balance. Your available balance is ₦${Number(user.balance || 0).toLocaleString()}.`,
+            400,
+          ),
+          req,
         );
       }
 
       const reference = `wd_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
 
-      // 5. Atomic wallet deduction BEFORE disbursement (deduct gross amount; disburse netAmount)
+      // 6. Atomic wallet deduction BEFORE disbursement
       const deduction = await deductWalletAtomic(
         supabase,
         cleanEmail,
@@ -221,27 +328,28 @@ serve(async (req: Request) => {
         reference,
       );
       if (!deduction.success) {
-        return errorResponse(deduction.error || "Insufficient balance.", 400);
+        return withCors(errorResponse(deduction.error || "Insufficient balance.", 400), req);
       }
 
       const customerName =
         `${user.firstName || ""} ${user.lastName || ""}`.trim() ||
         user.username ||
-        accountName;
+        verifiedAccountName;
 
-      // 6. Execute disbursement via unified payout provider
-      const payout = await initiatePayout({
+      // 7. Execute Kora disbursement
+      const payout = await initiatePayoutWithProvider({
         reference,
         amount: netAmount,
         bankCode,
         accountNumber,
-        accountName,
+        accountName: verifiedAccountName,
         customerEmail: cleanEmail,
         customerName,
         narration: `Paayh Withdrawal - ${reference}`,
       });
 
-      if (!payout.success) {
+      // Deterministic pre-dispatch failure -> safe to auto-refund
+      if (!payout.success && !payout.ambiguous) {
         await refundWalletAtomic(
           supabase,
           cleanEmail,
@@ -249,61 +357,85 @@ serve(async (req: Request) => {
           "withdrawal_failed_rollback",
           `refund_${reference}`,
         );
-        return errorResponse(
-          payout.error || "Withdrawal payout failed. Your wallet balance has been refunded.",
-          502,
+        return withCors(
+          errorResponse(
+            payout.error || "Withdrawal payout failed. Your wallet balance has been refunded.",
+            502,
+          ),
+          req,
         );
       }
 
-      const actualFee = quotedFee;
+      // Ambiguous timeout / 5xx -> NEVER auto-refund; persist processing + needs_reconciliation
+      const needsReconciliation = !payout.success && Boolean(payout.ambiguous);
+      const finalStatus = payout.success && payout.status === "success" ? "success" : "processing";
       const nextWithdrawn = Math.round((Number(user.withdrawal || 0) + amount) * 100) / 100;
       await supabase
         .from("users")
         .update({ withdrawal: nextWithdrawn })
-        .ilike("email", cleanEmail);
+        .eq("email", cleanEmail);
 
       await supabase.from("payments").insert([
         {
           user_email: cleanEmail,
           reference: payout.reference || reference,
           amount,
-          status: payout.status === "success" ? "success" : "processing",
+          status: finalStatus,
           type: "withdrawal",
           description: `Withdrawal to ${bankName || bankCode} (${accountNumber.slice(-4)})`,
           metadata: {
             provider: payout.provider,
-            fee: actualFee,
+            fee: quotedFee,
             net_amount: netAmount,
             fee_bearer: "user",
             bank_code: bankCode,
             bank_name: bankName,
             account_last4: accountNumber.slice(-4),
-            account_name: accountName,
+            account_name: verifiedAccountName,
             transfer_code: payout.transferCode || null,
+            ...(needsReconciliation
+              ? {
+                  needs_reconciliation: true,
+                  reconciliation_reason: payout.error || "ambiguous_kora_timeout",
+                }
+              : {}),
           },
         },
       ]);
 
-      return jsonResponse({
-        success: true,
-        provider: payout.provider,
-        reference: payout.reference || reference,
-        status: payout.status === "success" ? "success" : "processing",
-        amount,
-        netAmount,
-        fee: actualFee,
-        totalDebited: amount,
-        newBalance: deduction.newBalance,
-        message: "Withdrawal initiated successfully.",
-      });
+      return withCors(
+        jsonResponse(
+          {
+            success: true,
+            provider: payout.provider,
+            reference: payout.reference || reference,
+            status: finalStatus,
+            needs_reconciliation: needsReconciliation,
+            amount,
+            netAmount,
+            fee: quotedFee,
+            totalDebited: amount,
+            accountName: verifiedAccountName,
+            newBalance: deduction.newBalance,
+            message: needsReconciliation
+              ? "Withdrawal submitted and awaiting bank confirmation."
+              : "Withdrawal initiated successfully.",
+          },
+          needsReconciliation ? 202 : 200,
+        ),
+        req,
+      );
     }
 
-    return errorResponse("Unsupported withdrawal action.", 400);
+    return withCors(errorResponse("Unsupported withdrawal action.", 400), req);
   } catch (err: unknown) {
     console.error("withdrawals-action error:", err);
-    return errorResponse(
-      "Unable to process withdrawal request right now. Please try again.",
-      500,
+    return withCors(
+      errorResponse(
+        "Unable to process withdrawal request right now. Please try again.",
+        500,
+      ),
+      req,
     );
   }
 });

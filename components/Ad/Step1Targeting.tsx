@@ -1,7 +1,9 @@
 "use client";
 
 import React from "react";
-import { Category, AdFormSelections } from "./types";
+import { AlertCircle, CheckCircle2, Info } from "lucide-react";
+import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
+import { Category, AdFormSelections, normalizePrivacySafeCapacity } from "./types";
 import styles from "./page.module.css";
 
 interface Step1TargetingProps {
@@ -11,18 +13,80 @@ interface Step1TargetingProps {
   formSelections: AdFormSelections;
   toggleSelection: (category: Category, item: string) => void;
   handleTargetAll: (category: Category, e: React.MouseEvent) => void;
+  capacity?: AdCapacityAssessment | null;
+  checkingCapacity?: boolean;
 }
 
 export default function Step1Targeting({
-  adType,
+  adType: _adType,
   activeCategories,
   optionsMap,
   formSelections,
   toggleSelection,
   handleTargetAll,
+  capacity,
+  checkingCapacity,
 }: Step1TargetingProps) {
+  const safeCapacity = normalizePrivacySafeCapacity(capacity);
+
   return (
     <>
+      {safeCapacity && safeCapacity.telemetryAvailable && (safeCapacity.availability === "unavailable" || safeCapacity.availability === "tight") && (
+        <div
+          className={`${styles.capacityStatusBox} ${
+            safeCapacity.availability === "unavailable"
+              ? styles.capacityStatusUnavailable
+              : styles.capacityStatusTight
+          }`}
+          style={{ marginBottom: 14 }}
+          role="status"
+          aria-live="polite"
+        >
+          <div className={styles.capacityStatusHeaderRow}>
+            <span
+              className={`${styles.capacityBadgePill} ${
+                safeCapacity.availability === "unavailable"
+                  ? styles.capacityBadgeUnavailable
+                  : styles.capacityBadgeTight
+              }`}
+            >
+              {safeCapacity.availability === "unavailable" ? (
+                <AlertCircle size={12} />
+              ) : (
+                <Info size={12} />
+              )}
+              <span>{safeCapacity.badgeLabel}</span>
+            </span>
+            {checkingCapacity && (
+              <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>Updating...</span>
+            )}
+          </div>
+          <span>{safeCapacity.message}</span>
+          {safeCapacity.actionableGuidance && (
+            <p className={styles.capacityGuidanceText}>{safeCapacity.actionableGuidance}</p>
+          )}
+        </div>
+      )}
+
+      {safeCapacity && safeCapacity.telemetryAvailable && safeCapacity.availability === "available" && (
+        <div
+          className={`${styles.capacityStatusBox} ${styles.capacityStatusAvailable}`}
+          style={{ marginBottom: 14 }}
+          role="status"
+          aria-live="polite"
+        >
+          <div className={styles.capacityStatusHeaderRow}>
+            <span className={`${styles.capacityBadgePill} ${styles.capacityBadgeAvailable}`}>
+              <CheckCircle2 size={12} />
+              <span>Available</span>
+            </span>
+            {checkingCapacity && (
+              <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>Updating...</span>
+            )}
+          </div>
+          <span>{safeCapacity.message}</span>
+        </div>
+      )}
       {activeCategories.map((cat) => {
         const items = optionsMap[cat] || [];
         const selectedList = formSelections[cat] || [];

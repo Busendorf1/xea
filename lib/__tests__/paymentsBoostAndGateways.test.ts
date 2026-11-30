@@ -121,37 +121,47 @@ describe("KoraPay, Paystack Mobile Callback Bridge & Boost Payment Verification"
     expect(body.metadata.boost_reference).toBe("BOOST-1");
   });
 
-  it("PaystackService.initializeTransaction bridges custom mobile schemes via mobile-callback", async () => {
-    process.env.PAYSTACK_SECRET_KEY = "sk_live_paystack_123456";
+  it("PayoutProvider is Kora-only and bridges custom mobile schemes via mobile-callback", async () => {
+    process.env.KORA_SECRET_KEY = "sk_live_kora_123456";
+    process.env.PAYMENT_PROVIDER = "paystack"; // Even legacy env values must resolve to Kora-only
 
     vi.doMock("@/lib/redis", () => ({ default: {} }));
     vi.doMock("@/lib/utils/dbAdmin", () => ({ default: {} }));
 
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        status: true,
-        data: {
-          authorization_url: "https://checkout.paystack.com/xyz789",
-          access_code: "acc_1",
-          reference: "ref_ps_1",
-        },
-      }),
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (String(url).includes("/session/")) {
+        return {
+          ok: true,
+          json: async () => ({ success: true, data: { reference: "kora_ref_1" } }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          status: true,
+          data: {
+            checkout_url: "https://checkout.korapay.com/KPY-PI-xyz789/pay",
+            reference: "kora_ref_1",
+          },
+        }),
+      };
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const { PaystackService } = await import("../payment/paystack");
-    const res = await PaystackService.initializeTransaction(
-      "advertiser@paayh.com",
-      5000,
-      "xea-auth://payment-callback?boost_ref=BOOST-77"
-    );
+    const { PayoutProvider } = await import("../payment/payoutProvider");
+    expect(PayoutProvider.getActiveGateway()).toBe("kora");
+    const res = await PayoutProvider.initializePayment({
+      email: "advertiser@paayh.com",
+      amountInNaira: 5000,
+      callbackUrl: "xea-auth://payment-callback?boost_ref=BOOST-77",
+    });
 
-    expect(res.authorization_url).toBe("https://checkout.paystack.com/xyz789");
+    expect(res.authorization_url).toBe("https://checkout.korapay.com/KPY-PI-xyz789/pay");
+    expect(res.reference).toBe("kora_ref_1");
     const [, init] = fetchMock.mock.calls[0];
     const body = JSON.parse(String(init.body));
-    expect(body.callback_url).toContain("https://paayh.com/api/payments/mobile-callback");
-    expect(body.callback_url).toContain("boost_ref=BOOST-77");
+    expect(body.redirect_url).toContain("https://paayh.com/api/payments/mobile-callback");
+    expect(body.redirect_url).toContain("boost_ref=BOOST-77");
   });
 
   it("POST /api/campaigns/boost preserves boost_highlight metadata & Kora gateway reference", async () => {
@@ -389,22 +399,39 @@ describe("KoraPay, Paystack Mobile Callback Bridge & Boost Payment Verification"
     };
 
     const supabaseMock = {
-      from: vi.fn(() => ({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
-          }),
-          contains: vi.fn((_col: string, obj: any) => ({
-            maybeSingle: vi.fn().mockResolvedValue({
-              data: obj?.kora_reference === "kora_pay_wh_2" ? boostPaymentRow : null,
-              error: null,
+      from: vi.fn((table: string) => {
+        if (table === "webhook_events") {
+          return {
+            insert: vi.fn().mockResolvedValue({ error: null }),
+          };
+        }
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
             }),
-          })),
-        }),
-      })),
+            contains: vi.fn((_col: string, obj: any) => ({
+              maybeSingle: vi.fn().mockResolvedValue({
+                data: obj?.kora_reference === "kora_pay_wh_2" ? boostPaymentRow : null,
+                error: null,
+              }),
+            })),
+          }),
+        };
+      }),
     };
 
     vi.doMock("@/lib/utils/dbAdmin", () => ({ default: supabaseMock }));
+    vi.doMock("@/lib/payment/kora", () => ({
+      KoraService: {
+        verifyCharge: vi.fn().mockResolvedValue({
+          status: "success",
+          amount: 3000,
+          reference: "kora_pay_wh_2",
+        }),
+        verifyPayout: vi.fn(),
+      },
+    }));
     vi.doMock("@/lib/utils/cache", () => ({
       invalidateCachedProfile: vi.fn().mockResolvedValue(undefined),
     }));

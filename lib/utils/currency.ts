@@ -145,25 +145,88 @@ export const MIN_AD_ATTENTIONS = 100;
 export const MAX_AD_DURATION_DAYS = 90;
 export const PRODUCT_SALES_SUBSIDY_MULTIPLIER = 0.7;
 
-// Floor rates in NGN
+export const MIN_WITHDRAWAL_NGN = 100;
+export const MIN_WITHDRAWAL_USD = 1;
+export const MIN_WITHDRAWAL_USD_EQUIVALENT_NGN = NGN_PER_USD * MIN_WITHDRAWAL_USD;
+
+export function getMinWithdrawalAmount(country?: string | null): {
+  currency: PlatformCurrency;
+  amountLocal: number;
+  amountNgn: number;
+  formatted: string;
+} {
+  const isUSD = getUserCurrency(country) === "USD";
+  if (isUSD) {
+    return {
+      currency: "USD",
+      amountLocal: MIN_WITHDRAWAL_USD,
+      amountNgn: MIN_WITHDRAWAL_USD_EQUIVALENT_NGN,
+      formatted: `$${MIN_WITHDRAWAL_USD.toFixed(2)}`,
+    };
+  }
+  return {
+    currency: "NGN",
+    amountLocal: MIN_WITHDRAWAL_NGN,
+    amountNgn: MIN_WITHDRAWAL_NGN,
+    formatted: `₦${MIN_WITHDRAWAL_NGN.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+  };
+}
+
+// Selectable floor rates in NGN (religion removed; creators_and_artist added)
 export const NGN_AD_RATES: Record<string, number> = {
-  politics: 900,
-  business: 45,
-  government: 750,
-  individual: 25,
-  religion: 900,
-  product_sales: 55,
+  individual: 15,
+  creators_and_artist: 20,
+  business: 33,
+  product_sales: 48,
+  government: 599,
+  politics: 675,
 };
 
-// Floor rates in USD with 4x value baseline (NGN / 1500 * 4)
+// Selectable floor rates in USD with 4x value baseline (NGN / 1500 * 4)
 export const USD_AD_RATES: Record<string, number> = {
-  politics: 2.40,
-  business: 0.12,
-  government: 2.00,
-  individual: 0.07,
-  religion: 2.40,
-  product_sales: 0.15,
+  individual: 0.04,
+  creators_and_artist: 0.05,
+  business: 0.09,
+  product_sales: 0.13,
+  government: 1.60,
+  politics: 1.80,
 };
+
+// Read-only fallback rates for legacy `religion` ads already persisted in DB
+export const LEGACY_NGN_AD_RATES: Record<string, number> = {
+  religion: 675,
+};
+
+export const LEGACY_USD_AD_RATES: Record<string, number> = {
+  religion: 1.80,
+};
+
+export const AD_CATEGORY_LABELS: Record<string, string> = {
+  individual: "Individual",
+  creators_and_artist: "Creators and Artist",
+  business: "Business",
+  product_sales: "Product Sales",
+  government: "Government",
+  politics: "Politics",
+};
+
+export const LEGACY_AD_CATEGORY_LABELS: Record<string, string> = {
+  religion: "Religion (Legacy)",
+};
+
+export function getAdCategoryLabel(category?: string | null): string {
+  const cat = String(category || "").trim().toLowerCase();
+  if (!cat) return "Campaign";
+  return (
+    AD_CATEGORY_LABELS[cat] ||
+    LEGACY_AD_CATEGORY_LABELS[cat] ||
+    cat
+      .split("_")
+      .filter(Boolean)
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(" ")
+  );
+}
 
 export const AD_FLOOR_CATEGORIES = Object.keys(NGN_AD_RATES) as readonly string[];
 
@@ -216,9 +279,9 @@ export function getLocalizedAdFloorRate(category: string, country?: string | nul
   const isUSD = getUserCurrency(country) === "USD";
   const cat = category.trim().toLowerCase();
   if (isUSD) {
-    return USD_AD_RATES[cat] ?? 0.07;
+    return USD_AD_RATES[cat] ?? LEGACY_USD_AD_RATES[cat] ?? 0.04;
   }
-  return NGN_AD_RATES[cat] ?? 25;
+  return NGN_AD_RATES[cat] ?? LEGACY_NGN_AD_RATES[cat] ?? 15;
 }
 
 /**

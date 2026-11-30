@@ -7,6 +7,22 @@
  */
 
 import { z } from "zod";
+import {
+  ALL_BEHAVIORS,
+  ALL_INDUSTRIES,
+  ALL_INTERESTS,
+  ALL_LIFESTYLES,
+  ALL_PERSONALITY_TRAITS,
+} from "./categoryTargetingMap";
+import { validateAdCtasForCategory, validatePollPayload } from "./ads/ctaRestrictions";
+import { MIN_WITHDRAWAL_NGN } from "./utils/currency";
+
+export const VIEWER_TARGETING_CAP_RATIO = 0.8;
+
+export function getViewerTargetingMaxCap(optionsOrCount: readonly unknown[] | number): number {
+  const count = typeof optionsOrCount === "number" ? optionsOrCount : optionsOrCount.length;
+  return Math.max(1, Math.floor(count * VIEWER_TARGETING_CAP_RATIO));
+}
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -45,6 +61,11 @@ function safeStrInject(field: string) {
 export const profileSetupStep1Schema = z.object({
   username: z
     .string()
+    .trim()
+    .refine(
+      (v) => !v.replace(/^@+/, "").includes("@") && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(v),
+      "Email addresses cannot be used as a username"
+    )
     .min(3, "Username must be at least 3 characters")
     .max(20, "Username must be at most 20 characters")
     .regex(/^[a-z0-9_]{3,20}$/, "Username can only contain lowercase letters, numbers, and underscores"),
@@ -72,9 +93,33 @@ export const profileSetupStep1Schema = z.object({
   bio:          z.string().max(90, "Bio must be 90 characters or fewer").optional().or(z.literal("")),
 });
 
+const MAX_INDUSTRY_CAP = getViewerTargetingMaxCap(ALL_INDUSTRIES);
+const MAX_INTEREST_CAP = getViewerTargetingMaxCap(ALL_INTERESTS);
+const MAX_BEHAVIOR_CAP = getViewerTargetingMaxCap(ALL_BEHAVIORS);
+const MAX_LIFESTYLE_CAP = getViewerTargetingMaxCap(ALL_LIFESTYLES);
+const MAX_PERSONALITY_CAP = getViewerTargetingMaxCap(ALL_PERSONALITY_TRAITS);
+
 export const profileSetupStep2Schema = z.object({
-  industry: z.array(z.string()).optional(),
-  interest: z.array(z.string()).min(1, "Select at least one interest so we can target relevant ads for you"),
+  industry: z
+    .array(z.string())
+    .max(MAX_INDUSTRY_CAP, `Select at most ${MAX_INDUSTRY_CAP} industries (80% max)`)
+    .optional(),
+  interest: z
+    .array(z.string())
+    .min(1, "Select at least one interest so we can target relevant ads for you")
+    .max(MAX_INTEREST_CAP, `Select at most ${MAX_INTEREST_CAP} interests (80% max)`),
+  behavior: z
+    .array(z.string())
+    .max(MAX_BEHAVIOR_CAP, `Select at most ${MAX_BEHAVIOR_CAP} behaviors (80% max)`)
+    .optional(),
+  lifestyle: z
+    .array(z.string())
+    .max(MAX_LIFESTYLE_CAP, `Select at most ${MAX_LIFESTYLE_CAP} lifestyles (80% max)`)
+    .optional(),
+  personality: z
+    .array(z.string())
+    .max(MAX_PERSONALITY_CAP, `Select at most ${MAX_PERSONALITY_CAP} personality traits (80% max)`)
+    .optional(),
 });
 
 export type ProfileSetupStep1 = z.infer<typeof profileSetupStep1Schema>;
@@ -163,12 +208,38 @@ function countWords(text: string): number {
   return trimmed.split(/\s+/).length;
 }
 
+/** Reusable Poll CTA schema (2 to 5 trimmed non-empty options, question 3–180 chars) */
+export const adPollSchema = z.object({
+  pollQuestion: z
+    .string()
+    .trim()
+    .min(3, "Poll question must be at least 3 characters")
+    .max(180, "Poll question must be 180 characters or fewer")
+    .refine((v) => !hasLinks(v), { message: noLinksMsg("Poll question") })
+    .refine((v) => !hasInjection(v), { message: noInjectionMsg("Poll question") }),
+  pollOptions: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1, "Poll option cannot be empty")
+        .max(80, "Each poll option must be 80 characters or fewer")
+        .refine((v) => !hasLinks(v), { message: noLinksMsg("Poll option") })
+        .refine((v) => !hasInjection(v), { message: noInjectionMsg("Poll option") })
+    )
+    .min(2, "Poll must include at least 2 options")
+    .max(5, "Poll cannot exceed 5 options"),
+});
+
 /** Step 3 — ad creative (non-product_sales) */
 export const adCreativeSchema = z.object({
+  adType: z.string().optional(),
   adContent: z.string().min(5, "Ad content is too short"),
   adMediaType: z.string().optional(),
   actionDetails: actionDetailsSchema,
   adActionButtons: z.array(z.string()).optional(),
+  pollQuestion: z.string().optional(),
+  pollOptions: z.array(z.string()).optional(),
 }).refine((data) => {
   const isLongFormAllowed =
     data.adMediaType === "text" || data.adActionButtons?.includes("read_more");
@@ -185,12 +256,41 @@ export const adCreativeSchema = z.object({
 }).refine((data) => !hasInjection(data.adContent), {
   message: "Ad content contains disallowed content",
   path: ["adContent"]
+}).superRefine((data, ctx) => {
+  const pollCheck = validatePollPayload({
+    adActionButtons: data.adActionButtons,
+    pollQuestion: data.pollQuestion,
+    pollOptions: data.pollOptions,
+  });
+  if (!pollCheck.ok) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: pollCheck.error,
+      path: [pollCheck.field],
+    });
+  }
+  if (!data.adType) return;
+  const ctaCheck = validateAdCtasForCategory({
+    adType: data.adType,
+    adActionButtons: data.adActionButtons,
+    actionDetails: data.actionDetails as Record<string, unknown> | undefined,
+  });
+  if (!ctaCheck.ok) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: ctaCheck.error,
+      path: ["adActionButtons"],
+    });
+  }
 });
 
 /** Step 3 extra fields for product_sales */
 export const adCreativeProductSchema = z.object({
   adContent: safeStr("Ad content", 200).min(5, "Ad content is too short"),
   actionDetails: actionDetailsSchema,
+  adActionButtons: z.array(z.string()).optional(),
+  pollQuestion: z.string().optional(),
+  pollOptions: z.array(z.string()).optional(),
   productName: z
     .string()
     .min(1, "Product name is required")
@@ -210,6 +310,19 @@ export const adCreativeProductSchema = z.object({
       (v) => !v.startsWith("javascript:") && !v.startsWith("data:") && !v.startsWith("file:"),
       "Invalid link scheme"
     ),
+}).superRefine((data, ctx) => {
+  const pollCheck = validatePollPayload({
+    adActionButtons: data.adActionButtons,
+    pollQuestion: data.pollQuestion,
+    pollOptions: data.pollOptions,
+  });
+  if (!pollCheck.ok) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: pollCheck.error,
+      path: [pollCheck.field],
+    });
+  }
 });
 
 // ─── Help Center (web) ───────────────────────────────────────────────────────
@@ -297,7 +410,7 @@ export type TransferApiPayload = z.infer<typeof transferApiSchema>;
 export const withdrawalSchema = z.object({
   amount: z
     .number()
-    .min(500, "Minimum withdrawal amount is ₦500")
+    .min(MIN_WITHDRAWAL_NGN, `Minimum withdrawal amount is ₦${MIN_WITHDRAWAL_NGN}`)
     .max(5_000_000, "Maximum withdrawal limit per transaction is ₦5,000,000"),
   bankCode: z.string().min(1, "Select a bank"),
   accountNumber: z
@@ -325,7 +438,7 @@ export const boostSchema = z.object({
   adId: z.string().min(1, "Ad ID is required"),
   bidAmount: z
     .number()
-    .min(0.07, "Bid amount is below minimum floor")
+    .min(0.04, "Bid amount is below minimum floor")
     .max(1_000_000, "Maximum bid amount per boost is 1,000,000"),
   paymentMethod: z.enum(["card", "wallet"]),
 });

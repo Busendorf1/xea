@@ -13,7 +13,7 @@ services:
     # exceeds 20,000 users or CPU/Memory exceeds 70-75% to drain BullMQ queues instantly.
     scaling:
       minInstances: 1
-      maxInstances: 4
+      maxInstances: 10
       targetCPUPercent: 70
       targetMemoryPercent: 75
     buildCommand: npm install
@@ -32,6 +32,8 @@ services:
       - key: REDIS_URL
         sync: false
       - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: SUPABASE_READONLY_URL
         sync: false
       - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
         sync: false

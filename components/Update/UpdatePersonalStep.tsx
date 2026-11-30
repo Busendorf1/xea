@@ -27,7 +27,7 @@ export function UpdatePersonalStep({
           <label>Username / Handle</label>
           <input
             name="username"
-            placeholder={dbProfile.username || "e.g. alex_dev or user@example.com"}
+            placeholder={dbProfile.username || "e.g. alex_dev"}
             value={formData.username || ""}
             onChange={handleChange}
             disabled={isFormDisabled}

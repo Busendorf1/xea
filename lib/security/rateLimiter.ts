@@ -161,7 +161,7 @@ export async function reserveSenderBalance(senderEmail: string, amountNaira: num
   const { data: user, error: fetchErr } = await supabaseAdmin
     .from("users")
     .select("balance")
-    .ilike("email", cleanSender)
+    .eq("email", cleanSender)
     .maybeSingle();
 
   if (fetchErr || !user) {

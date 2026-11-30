@@ -1,7 +1,10 @@
+import crypto from "crypto";
+
 /**
  * Shared L1 In-Memory & L2 Redis Notification Cache across Next.js Route Handlers.
- * Allows milestone, support, campaign, and admin notification writers to immediately
- * evict stale per-user and global announcement payloads (even when Redis is offline).
+ * Allows milestone, support, campaign, wallet, and admin notification writers to
+ * immediately evict stale per-user and global announcement payloads and serve
+ * conditional 304 Not Modified ETag responses.
  */
 
 const USER_NOTIF_L1_TTL_MS = 25 * 1000;
@@ -9,15 +12,51 @@ const GLOBAL_ANN_L1_TTL_MS = 60 * 1000;
 const MAX_L1_NOTIF_USERS = 3000;
 
 export const GLOBAL_ANN_CACHE_KEY = "notifications:global_announcements:v1";
+export const GLOBAL_ANN_VER_KEY = "notifications:global_announcements:ver:v1";
 
-const l1UserNotifCache = new Map<string, { data: unknown[]; expiresAt: number }>();
+interface L1NotifEntry {
+  data: unknown[];
+  etag: string;
+  expiresAt: number;
+}
+
+const l1UserNotifCache = new Map<string, L1NotifEntry>();
 let l1GlobalAnnCache: { data: unknown[]; expiresAt: number } | null = null;
 
 export function getUserNotifCacheKey(emailLower: string): string {
   return `notifications:user:${emailLower}`;
 }
 
-export function getL1UserNotif<T = unknown>(emailLower: string): T[] | null {
+export function getUserNotifVersionKey(emailLower: string): string {
+  return `notifications:ver:${emailLower}`;
+}
+
+export function computeWeakEtag(payload: unknown): string {
+  const hash = crypto
+    .createHash("sha1")
+    .update(JSON.stringify(payload ?? null))
+    .digest("base64url")
+    .slice(0, 16);
+  return `W/"${hash}"`;
+}
+
+export function isIfNoneMatchHit(ifNoneMatchHeader: string | null, currentEtag: string): boolean {
+  if (!ifNoneMatchHeader || !currentEtag) return false;
+  const normCurrent = currentEtag.replace(/^W\//, "").replace(/^"+|"+$/g, "").trim();
+  const candidates = ifNoneMatchHeader.split(",").map((c) => c.trim());
+  for (const cand of candidates) {
+    if (!cand) continue;
+    if (cand === "*") return true;
+    if (cand === currentEtag) return true;
+    const normCand = cand.replace(/^W\//, "").replace(/^"+|"+$/g, "").trim();
+    if (normCand && normCand === normCurrent) return true;
+  }
+  return false;
+}
+
+export function getL1UserNotifWithEtag<T = unknown>(
+  emailLower: string
+): { data: T[]; etag: string } | null {
   const clean = String(emailLower || "").toLowerCase().trim();
   if (!clean) return null;
   const hit = l1UserNotifCache.get(clean);
@@ -26,20 +65,28 @@ export function getL1UserNotif<T = unknown>(emailLower: string): T[] | null {
     l1UserNotifCache.delete(clean);
     return null;
   }
-  return hit.data as T[];
+  return { data: hit.data as T[], etag: hit.etag };
 }
 
-export function setL1UserNotif(emailLower: string, data: unknown[]): void {
+export function getL1UserNotif<T = unknown>(emailLower: string): T[] | null {
+  const hit = getL1UserNotifWithEtag<T>(emailLower);
+  return hit ? hit.data : null;
+}
+
+export function setL1UserNotif(emailLower: string, data: unknown[], etag?: string): string {
   const clean = String(emailLower || "").toLowerCase().trim();
-  if (!clean) return;
+  const resolvedEtag = etag || computeWeakEtag(data);
+  if (!clean) return resolvedEtag;
   if (l1UserNotifCache.size >= MAX_L1_NOTIF_USERS && !l1UserNotifCache.has(clean)) {
     const firstKey = l1UserNotifCache.keys().next().value;
     if (firstKey) l1UserNotifCache.delete(firstKey);
   }
   l1UserNotifCache.set(clean, {
     data,
+    etag: resolvedEtag,
     expiresAt: Date.now() + USER_NOTIF_L1_TTL_MS,
   });
+  return resolvedEtag;
 }
 
 export function invalidateL1UserNotif(emailLower: string): void {
@@ -75,10 +122,14 @@ export async function invalidateUserNotificationCaches(email: string): Promise<v
   try {
     const { default: redisConnection, isRedisReady } = await import("../redis");
     if (!isRedisReady()) return;
-    await Promise.allSettled([
+    const ops: Promise<unknown>[] = [
       redisConnection.del(getUserNotifCacheKey(clean)),
       redisConnection.del(`notifications:${clean}`),
-    ]);
+    ];
+    if (typeof (redisConnection as any).incr === "function") {
+      ops.push(redisConnection.incr(getUserNotifVersionKey(clean)));
+    }
+    await Promise.allSettled(ops);
   } catch {
     // Non-blocking cache invalidation
   }
@@ -86,10 +137,15 @@ export async function invalidateUserNotificationCaches(email: string): Promise<v
 
 export async function invalidateGlobalAnnouncementsCaches(): Promise<void> {
   invalidateL1GlobalAnnouncements();
+  l1UserNotifCache.clear();
   try {
     const { default: redisConnection, isRedisReady } = await import("../redis");
     if (!isRedisReady()) return;
-    await redisConnection.del(GLOBAL_ANN_CACHE_KEY);
+    const ops: Promise<unknown>[] = [redisConnection.del(GLOBAL_ANN_CACHE_KEY)];
+    if (typeof (redisConnection as any).incr === "function") {
+      ops.push(redisConnection.incr(GLOBAL_ANN_VER_KEY));
+    }
+    await Promise.allSettled(ops);
   } catch {
     // Non-blocking cache invalidation
   }

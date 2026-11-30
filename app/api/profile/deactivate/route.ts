@@ -8,6 +8,7 @@ import { invalidateUserNotificationCaches } from "@/lib/notifications/notificati
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { purgeDeletedUserFromAgentCaches } from "@/lib/agent/agentCache";
 import { deleteAuth0IdentitiesByEmail } from "@/lib/security/auth0Management";
+import { getMinWithdrawalAmount } from "@/lib/utils/currency";
 
 export async function POST(req: NextRequest) {
   try {
@@ -45,15 +46,15 @@ export async function POST(req: NextRequest) {
     // 0. Verify User Balance Status & Pending Withdrawals
     const { data: userProfile } = await supabaseAdmin
       .from("users")
-      .select('username, balance, "profileImage"')
-      .ilike("email", emailLower)
+      .select('username, balance, country, "profileImage"')
+      .eq("email", emailLower)
       .maybeSingle();
 
     try {
       const pendingQuery: any = supabaseAdmin
         .from("payments")
         .select("id")
-        .ilike("user_email", emailLower)
+        .eq("user_email", emailLower)
         .eq("type", "withdrawal");
       const pendingRes =
         typeof pendingQuery?.in === "function"
@@ -74,21 +75,17 @@ export async function POST(req: NextRequest) {
     }
 
     const currentBalance = parseFloat(userProfile?.balance || 0);
-
-    if (currentBalance >= 10000) {
-      const formattedBal = new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN" }).format(currentBalance);
-      return NextResponse.json(
-        { error: `You have an active balance of ${formattedBal}. Please initiate a withdrawal before deactivating your account.` },
-        { status: 400 }
-      );
-    }
+    const minWithdrawal = getMinWithdrawalAmount((userProfile as any)?.country);
 
     if (currentBalance > 0 && !forfeitConfirmed) {
       const formattedBal = new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN" }).format(currentBalance);
+      const isAboveThreshold = currentBalance >= minWithdrawal.amountNgn;
       return NextResponse.json(
         {
           error: "FORFEIT_REQUIRED",
-          message: `Your balance of ${formattedBal} is below the ₦10,000 minimum withdrawal limit. You must confirm that you willingly forfeit these remaining funds before deactivating your account.`,
+          message: isAboveThreshold
+            ? `Your balance of ${formattedBal} meets the ${minWithdrawal.formatted} minimum withdrawal limit. Withdraw first or confirm that you forfeit any remaining balance to the Paayh Platform Payment Rail & Maintenance Fee before deactivating your account.`
+            : `Your balance of ${formattedBal} is below the ${minWithdrawal.formatted} minimum withdrawal limit. You must confirm that you forfeit these remaining funds to the Paayh Platform Payment Rail & Maintenance Fee before deactivating your account.`,
           balance: currentBalance,
         },
         { status: 400 }
@@ -108,7 +105,7 @@ export async function POST(req: NextRequest) {
             username,
             amount: currentBalance,
             currency: "NGN",
-            reason: `Account deactivation forfeiture (Balance: ₦${currentBalance.toFixed(2)})`,
+            reason: `Account deactivation forfeiture — Platform Payment Rail & Maintenance Fee (Balance: ₦${currentBalance.toFixed(2)})`,
             status: "PENDING",
           }]);
 
@@ -246,9 +243,9 @@ export async function POST(req: NextRequest) {
     if (!rpcSucceeded) {
       // Capture graph edges before deletion so caches can be purged precisely
       const [upRow, downRows, mutualRows] = await Promise.all([
-        supabaseAdmin.from("referrals").select("referrer_email").ilike("referee_email", emailLower).maybeSingle(),
-        supabaseAdmin.from("referrals").select("referee_email").ilike("referrer_email", emailLower),
-        supabaseAdmin.from("user_mutuals").select("holder_email").ilike("mutual_email", emailLower),
+        supabaseAdmin.from("referrals").select("referrer_email").eq("referee_email", emailLower).maybeSingle(),
+        supabaseAdmin.from("referrals").select("referee_email").eq("referrer_email", emailLower),
+        supabaseAdmin.from("user_mutuals").select("holder_email").eq("mutual_email", emailLower),
       ]);
       graph.referrerEmail = upRow.data?.referrer_email ? String(upRow.data.referrer_email).toLowerCase() : null;
       graph.refereeEmails = (downRows.data || []).map((r: any) => String(r.referee_email).toLowerCase());
@@ -261,30 +258,30 @@ export async function POST(req: NextRequest) {
       const amlSalt = process.env.PII_ENCRYPTION_KEY || process.env.AUTH0_SECRET || "paayh-aml-pseudonym-salt";
       const pseudonym = `deleted_${createHmac("sha256", amlSalt).update(emailLower).digest("hex").slice(0, 32)}`;
       await Promise.allSettled([
-        supabaseAdmin.from("payments").update({ user_email: pseudonym }).ilike("user_email", emailLower),
-        supabaseAdmin.from("forfeited_balances").update({ user_email: pseudonym, username: null }).ilike("user_email", emailLower),
+        supabaseAdmin.from("payments").update({ user_email: pseudonym }).eq("user_email", emailLower),
+        supabaseAdmin.from("forfeited_balances").update({ user_email: pseudonym, username: null }).eq("user_email", emailLower),
       ]);
 
       await Promise.allSettled([
-        supabaseAdmin.from("adds").delete().or(`user_email.ilike.${emailLower},email.ilike.${emailLower}`),
-        supabaseAdmin.from("addsactive").delete().or(`user_email.ilike.${emailLower},email.ilike.${emailLower}`),
-        supabaseAdmin.from("completed_ads").delete().or(`user_email.ilike.${emailLower},email.ilike.${emailLower}`),
-        supabaseAdmin.from("addscompleted").delete().or(`user_email.ilike.${emailLower},email.ilike.${emailLower}`),
-        supabaseAdmin.from("bidded_ads").delete().or(`user_email.ilike.${emailLower},email.ilike.${emailLower}`),
-        supabaseAdmin.from("news").delete().or(`user_email.ilike.${emailLower},email.ilike.${emailLower}`),
-        supabaseAdmin.from("newsactive").delete().or(`user_email.ilike.${emailLower},email.ilike.${emailLower}`),
-        supabaseAdmin.from("bidded_highlights").delete().or(`user_email.ilike.${emailLower},email.ilike.${emailLower}`),
-        supabaseAdmin.from("notifications").delete().ilike("user_email", emailLower),
-        supabaseAdmin.from("ad_impressions").delete().ilike("user_email", emailLower),
-        supabaseAdmin.from("read_announcements").delete().ilike("user_email", emailLower),
-        supabaseAdmin.from("help_tickets").delete().ilike("user_email", emailLower),
-        supabaseAdmin.from("referrals").delete().or(`referrer_email.ilike.${emailLower},referee_email.ilike.${emailLower}`),
-        supabaseAdmin.from("ad_reports").delete().or(`reporter_email.ilike.${emailLower},advertiser_email.ilike.${emailLower}`),
-        supabaseAdmin.from("blocked_advertisers").delete().or(`reporter_email.ilike.${emailLower},advertiser_email.ilike.${emailLower}`),
-        supabaseAdmin.from("blocked_ads").delete().ilike("reporter_email", emailLower),
-        supabaseAdmin.from("completed_ads_ratings").delete().ilike("advertiser_email", emailLower),
-        supabaseAdmin.from("newsletter_subscribers").delete().ilike("email", emailLower),
-        supabaseAdmin.from("premium_subscribers").delete().ilike("user_email", emailLower),
+        supabaseAdmin.from("adds").delete().or(`user_email.eq.${emailLower},email.eq.${emailLower}`),
+        supabaseAdmin.from("addsactive").delete().or(`user_email.eq.${emailLower},email.eq.${emailLower}`),
+        supabaseAdmin.from("completed_ads").delete().or(`user_email.eq.${emailLower},email.eq.${emailLower}`),
+        supabaseAdmin.from("addscompleted").delete().or(`user_email.eq.${emailLower},email.eq.${emailLower}`),
+        supabaseAdmin.from("bidded_ads").delete().or(`user_email.eq.${emailLower},email.eq.${emailLower}`),
+        supabaseAdmin.from("news").delete().or(`user_email.eq.${emailLower},email.eq.${emailLower}`),
+        supabaseAdmin.from("newsactive").delete().or(`user_email.eq.${emailLower},email.eq.${emailLower}`),
+        supabaseAdmin.from("bidded_highlights").delete().or(`user_email.eq.${emailLower},email.eq.${emailLower}`),
+        supabaseAdmin.from("notifications").delete().eq("user_email", emailLower),
+        supabaseAdmin.from("ad_impressions").delete().eq("user_email", emailLower),
+        supabaseAdmin.from("read_announcements").delete().eq("user_email", emailLower),
+        supabaseAdmin.from("help_tickets").delete().eq("user_email", emailLower),
+        supabaseAdmin.from("referrals").delete().or(`referrer_email.eq.${emailLower},referee_email.eq.${emailLower}`),
+        supabaseAdmin.from("ad_reports").delete().or(`reporter_email.eq.${emailLower},advertiser_email.eq.${emailLower}`),
+        supabaseAdmin.from("blocked_advertisers").delete().or(`reporter_email.eq.${emailLower},advertiser_email.eq.${emailLower}`),
+        supabaseAdmin.from("blocked_ads").delete().eq("reporter_email", emailLower),
+        supabaseAdmin.from("completed_ads_ratings").delete().eq("advertiser_email", emailLower),
+        supabaseAdmin.from("newsletter_subscribers").delete().eq("email", emailLower),
+        supabaseAdmin.from("premium_subscribers").delete().eq("user_email", emailLower),
       ]);
 
       // Notify connected follower/referee/mutual accounts cleanly in fallback mode (RPC handles this in SQL)
@@ -329,7 +326,7 @@ export async function POST(req: NextRequest) {
       const { error: deleteUserErr } = await supabaseAdmin
         .from("users")
         .delete()
-        .ilike("email", emailLower);
+        .eq("email", emailLower);
 
       if (deleteUserErr) {
         console.error("❌ Error deleting user from users table:", deleteUserErr);

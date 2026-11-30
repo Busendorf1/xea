@@ -2,8 +2,9 @@
 
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { TrendingUp, X, Wallet, CreditCard, SlidersHorizontal } from "lucide-react";
-import { formatCurrency } from "@/lib/utils/currency";
+import { TrendingUp, X, Wallet, CreditCard } from "lucide-react";
+import { formatCurrency, getCurrencyConfig } from "@/lib/utils/currency";
+import { computeHighlightBoostQuote } from "@/lib/ads/boostQuote";
 import LocationSelector from "../LocationSelector";
 import PaymentConfirmationModal from "@/components/ui/PaymentConfirmationModal";
 import { isWalletPinErrorResponse, formatWalletPinErrorMessage } from "@/components/ui/WalletPinField";
@@ -14,6 +15,7 @@ interface HighlightBoosterModalProps {
   item: HighlightItem | null;
   onClose: () => void;
   userBalance?: number;
+  userCountry?: string | null;
   onSuccess: (message?: string) => void;
   onShowNotice: (title: string, message: string) => void;
 }
@@ -22,6 +24,7 @@ export default function HighlightBoosterModal({
   item,
   onClose,
   userBalance,
+  userCountry,
   onSuccess,
   onShowNotice,
 }: HighlightBoosterModalProps) {
@@ -37,10 +40,18 @@ export default function HighlightBoosterModal({
   const [pinError, setPinError] = useState<string | null>(null);
   const [boosting, setBoosting] = useState(false);
 
+  const pricingCountry = userCountry || item?.country || null;
+
   useEffect(() => {
     if (item) {
-      const currentRate = item.is_bidded && item.bid_price ? Number(item.bid_price) : 1000;
-      setNewBidPrice(currentRate);
+      const initialQuote = computeHighlightBoostQuote({
+        pricingCountry: userCountry || item.country || null,
+        campaignDays: item.campaign_days,
+        isBidded: item.is_bidded,
+        bidPriceNgn: item.bid_price,
+        additionalDays: 0,
+      });
+      setNewBidPrice(initialQuote.currentDailyLocal);
       setBoosterCountry(item.country || "Nigeria");
       setBoosterState(item.state || "");
       setBoosterProvince(item.province || "");
@@ -51,28 +62,28 @@ export default function HighlightBoosterModal({
       setWalletPin("");
       setPinError(null);
     }
-  }, [item]);
+  }, [item, userCountry]);
 
   if (!item) return null;
 
-  const currentDailyRate = item.is_bidded && item.bid_price ? Number(item.bid_price) : 1000;
-  const effectiveDailyRate = newBidPrice > 0 && newBidPrice > currentDailyRate ? newBidPrice : currentDailyRate;
+  const boostQuote = computeHighlightBoostQuote({
+    pricingCountry,
+    campaignDays: item.campaign_days,
+    isBidded: item.is_bidded,
+    bidPriceNgn: item.bid_price,
+    additionalDays: addDays,
+    requestedDailyBidLocal: newBidPrice,
+  });
 
-  const calculateBoosterCost = () => {
-    let cost = 0;
-    if (addDays > 0) {
-      cost += addDays * effectiveDailyRate;
-    }
-    if (newBidPrice > currentDailyRate) {
-      cost += (newBidPrice - currentDailyRate) * Number(item.campaign_days || 1);
-    }
-    return cost;
-  };
+  const currencySymbol = getCurrencyConfig(pricingCountry).symbol;
+  const formatMoney = (ngnAmount: number) =>
+    formatCurrency(ngnAmount, pricingCountry, { convertFromNgn: true });
 
-  const totalCost = calculateBoosterCost();
-
-  const currentDays = Math.max(1, Math.min(90, Number(item.campaign_days || 1)));
-  const maxExtendDays = Math.max(0, Math.min(30, 90 - currentDays));
+  const totalCost = boostQuote.totalCostNgn;
+  const currentDays = boostQuote.currentDays;
+  const maxExtendDays = Math.min(30, boostQuote.maxExtendDays);
+  const effectiveAddDays = Math.min(addDays, maxExtendDays);
+  const requiresWalletPin = totalCost === 0 || boosterPaymentMethod === "wallet";
 
   const handleInitiateBoost = () => {
     if (boosting) return;
@@ -96,40 +107,48 @@ export default function HighlightBoosterModal({
       return;
     }
 
-    const totalCost = calculateBoosterCost();
-    if (boosterPaymentMethod === "wallet" && typeof userBalance === "number" && totalCost > userBalance) {
+    if (
+      totalCost > 0 &&
+      boosterPaymentMethod === "wallet" &&
+      typeof userBalance === "number" &&
+      totalCost > userBalance
+    ) {
       onClose();
       onShowNotice(
         "Insufficient Wallet Balance",
-        `Your wallet balance (₦${userBalance.toLocaleString()}) is insufficient to cover this highlight boost (₦${totalCost.toLocaleString()}). Please choose Card / Bank Transfer or fund your wallet.`
+        `Your wallet balance (${formatMoney(userBalance)}) is insufficient to cover this highlight boost (${formatMoney(totalCost)}). Please choose Card / Bank Transfer or fund your wallet.`
       );
       return;
     }
 
-    if (totalCost > 0) {
-      setWalletPin("");
-      setPinError(null);
-      setShowBoosterPaymentConfirmModal(true);
-    } else {
-      handleExecuteBoost();
-    }
+    // Always confirm (Wallet PIN is required by /api/campaigns/boost for both wallet charges and ₦0 live updates)
+    setWalletPin("");
+    setPinError(null);
+    setShowBoosterPaymentConfirmModal(true);
   };
 
   const handleExecuteBoost = async () => {
     if (boosting) return;
-    const totalCost = calculateBoosterCost();
-    const requiresWalletPin = totalCost > 0 && boosterPaymentMethod === "wallet";
     if (requiresWalletPin && !/^\d{4}$/.test(walletPin)) {
-      setPinError("Please enter your 4-digit Wallet PIN to authorize wallet payment.");
+      setPinError(
+        totalCost > 0
+          ? "Please enter your 4-digit Wallet PIN to authorize wallet payment."
+          : "Please enter your 4-digit Wallet PIN to authorize this campaign update."
+      );
       return;
     }
 
-    if (boosterPaymentMethod === "wallet" && typeof userBalance === "number" && totalCost > userBalance) {
+    if (
+      totalCost > 0 &&
+      boosterPaymentMethod === "wallet" &&
+      typeof userBalance === "number" &&
+      totalCost > userBalance
+    ) {
       setShowBoosterPaymentConfirmModal(false);
       onClose();
       onShowNotice(
         "Insufficient Wallet Balance",
-        `Your wallet balance (₦${userBalance.toLocaleString()}) is insufficient to cover this highlight boost (₦${totalCost.toLocaleString()}). Please choose Card / Bank Transfer or fund your wallet.`
+        `Your wallet balance (${formatMoney(userBalance)}) is insufficient to cover this highlight boost (${formatMoney(totalCost)}). Please choose Card / Bank Transfer or fund your wallet.`
       );
       return;
     }
@@ -142,8 +161,9 @@ export default function HighlightBoosterModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           adId: item.id,
-          additionalDays: addDays,
-          newCostPerImpression: newBidPrice > 0 ? newBidPrice : undefined,
+          additionalDays: effectiveAddDays,
+          newCostPerImpression: boostQuote.effectiveDailyNgn,
+          newBidPrice: boostQuote.effectiveDailyNgn,
           country: boosterCountry,
           state: boosterState,
           province: boosterProvince || (boosterMultiLocations.length > 0 ? boosterMultiLocations.join("; ") : ""),
@@ -257,18 +277,18 @@ export default function HighlightBoosterModal({
 
               <div className={`${styles.boosterGroup} ${styles.boosterFullWidth}`}>
                 <label className={styles.boosterLabel}>
-                  Priority Daily Bid Rate ({formatCurrency(0, item.country).charAt(0)})
+                  Priority Daily Bid Rate ({currencySymbol})
                 </label>
                 <input
                   type="number"
-                  min={currentDailyRate}
-                  step={250}
+                  min={boostQuote.currentDailyLocal}
+                  step={boostQuote.isUsd ? 0.5 : 250}
                   className={styles.boosterInput}
                   value={newBidPrice}
                   onChange={(e) => setNewBidPrice(Number(e.target.value))}
                 />
                 <span className={styles.boosterSliderHint}>
-                  Current bid: {formatCurrency(currentDailyRate, item.country)}/day. Increasing daily bid outranks other highlights for prominent feed drop placement.
+                  Current bid: {formatMoney(boostQuote.currentDailyNgn)}/day. Increasing daily bid outranks other highlights for prominent feed drop placement.
                 </span>
               </div>
 
@@ -317,6 +337,27 @@ export default function HighlightBoosterModal({
               </div>
             )}
 
+            <div className={styles.boosterCostCard}>
+              <div className={styles.boosterCostRow}>
+                <span>
+                  Schedule Extension (+{effectiveAddDays}d × {formatMoney(boostQuote.effectiveDailyNgn)}/day)
+                </span>
+                <span>{formatMoney(boostQuote.extensionCostNgn)}</span>
+              </div>
+              {boostQuote.isBidUpgraded && (
+                <div className={styles.boosterCostRow}>
+                  <span>
+                    Bid Upgrade (+{formatMoney(boostQuote.effectiveDailyNgn - boostQuote.currentDailyNgn)} × {currentDays}d)
+                  </span>
+                  <span>{formatMoney(boostQuote.bidUpgradeCostNgn)}</span>
+                </div>
+              )}
+              <div className={styles.boosterCostTotal}>
+                <span>Total Boost Cost</span>
+                <span>{formatMoney(totalCost)}</span>
+              </div>
+            </div>
+
             <button
               type="button"
               className={`${styles.boostBtn} ${styles.boostLaunchBtn}`}
@@ -326,7 +367,7 @@ export default function HighlightBoosterModal({
               {boosting
                 ? "Processing Booster..."
                 : totalCost > 0
-                ? `Boost Highlight (${formatCurrency(totalCost, item.country)})`
+                ? `Boost Highlight (${formatMoney(totalCost)})`
                 : "Update Highlight Settings"}
             </button>
           </motion.div>
@@ -343,10 +384,16 @@ export default function HighlightBoosterModal({
           }
         }}
         onConfirm={handleExecuteBoost}
-        serviceTitle="Highlight Priority Booster"
-        amountFormatted={formatCurrency(totalCost, item.country)}
-        paymentMethodText={boosterPaymentMethod === "wallet" ? "Wallet Balance" : "Card / Bank Transfer"}
-        requireWalletPin={boosterPaymentMethod === "wallet" && totalCost > 0}
+        serviceTitle={totalCost > 0 ? "Highlight Priority Booster" : "Confirm Highlight Update"}
+        amountFormatted={formatMoney(totalCost)}
+        paymentMethodText={
+          totalCost === 0
+            ? "Wallet PIN Verification (No Charge)"
+            : boosterPaymentMethod === "wallet"
+            ? "Wallet Balance"
+            : "Card / Bank Transfer"
+        }
+        requireWalletPin={requiresWalletPin}
         walletPin={walletPin}
         onWalletPinChange={(val) => {
           setWalletPin(val);
@@ -355,10 +402,18 @@ export default function HighlightBoosterModal({
         pinError={pinError}
         summaryItems={[
           { label: "Highlight Title", value: item.title },
-          { label: "Schedule Extension", value: `+${addDays} ${addDays === 1 ? "day" : "days"}` },
+          { label: "Schedule Extension", value: `+${effectiveAddDays} ${effectiveAddDays === 1 ? "day" : "days"} (${formatMoney(boostQuote.extensionCostNgn)})` },
+          ...(boostQuote.isBidUpgraded
+            ? [
+                {
+                  label: "Bid Upgrade (Existing Days)",
+                  value: `${currentDays}d (${formatMoney(boostQuote.bidUpgradeCostNgn)})`,
+                },
+              ]
+            : []),
           {
             label: "Priority Daily Bid",
-            value: `${formatCurrency(effectiveDailyRate, item.country)} / day`,
+            value: `${formatMoney(boostQuote.effectiveDailyNgn)} / day`,
           },
         ]}
         isSubmitting={boosting}

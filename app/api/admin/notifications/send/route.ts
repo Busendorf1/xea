@@ -1,9 +1,12 @@
 // app/api/admin/notifications/send/route.ts
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminUser } from "@/lib/authHelper";
-import supabaseAdmin from "@/lib/utils/dbAdmin";
+import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { adminNotificationSchema } from "@/lib/validationSchemas";
-import redisConnection from "@/lib/redis";
+import redisConnection, { isRedisReady } from "@/lib/redis";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
+import { getCachedProfile } from "@/lib/utils/cache";
 import {
   invalidateGlobalAnnouncementsCaches,
   invalidateUserNotificationCaches,
@@ -13,78 +16,289 @@ import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 
 export const dynamic = "force-dynamic";
 
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+};
+
+const MAX_RAW_BODY_BYTES = 16_384;
+const IDEMPOTENCY_TTL_SECONDS = 300;
+const CONTENT_DEDUP_TTL_SECONDS = 15;
+const MAX_L1_IDEMPOTENCY_KEYS = 500;
+
+// Bounded L1 fallback for explicit idempotency keys when Redis is unavailable
+const l1NotificationIdempotencyMap = new Map<string, number>();
+
+function checkAndRecordL1Idempotency(idemKey: string): boolean {
+  const now = Date.now();
+  const existing = l1NotificationIdempotencyMap.get(idemKey);
+  if (existing && now < existing) {
+    return false; // Already processed
+  }
+  if (l1NotificationIdempotencyMap.size >= MAX_L1_IDEMPOTENCY_KEYS) {
+    for (const [k, exp] of l1NotificationIdempotencyMap.entries()) {
+      if (now >= exp) l1NotificationIdempotencyMap.delete(k);
+    }
+    if (l1NotificationIdempotencyMap.size >= MAX_L1_IDEMPOTENCY_KEYS) {
+      const oldestKey = l1NotificationIdempotencyMap.keys().next().value;
+      if (oldestKey) l1NotificationIdempotencyMap.delete(oldestKey);
+    }
+  }
+  l1NotificationIdempotencyMap.set(idemKey, now + IDEMPOTENCY_TTL_SECONDS * 1000);
+  return true;
+}
+
+function releaseL1Idempotency(idemKey: string): void {
+  l1NotificationIdempotencyMap.delete(idemKey);
+}
+
+/**
+ * 500M+ Scale Admin Notification & Announcement Dispatcher:
+ * - Global (`all`) and segment (`monetized`) broadcasts NEVER fan-out 500M rows to `notifications`;
+ *   they write strictly ONE row to `global_announcements` and bump the versioned L1 + Redis announcement
+ *   epoch in O(1) (`invalidateGlobalAnnouncementsCaches`).
+ * - Single-user (`user`) notifications resolve user existence via L1/L2 `getCachedProfile` -> Redis
+ *   `cache:user_exists:<email>` -> indexed `.eq("email", emailLower)` on `supabaseReadOnly` before
+ *   inserting 1 row into `notifications`.
+ * - Enforces rate limiting, 16KB raw payload cap, Zod schema bounds, and double-submit / idempotency protection.
+ */
 export async function POST(req: NextRequest) {
-  const admin = await verifyAdminUser(req);
-  if (!admin) {
-    return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
+  const rateLimit = await checkRateLimit(req, {
+    limit: 30,
+    windowSeconds: 60,
+    identifierPrefix: "admin_notif_send",
+  });
+  if (!rateLimit.allowed && rateLimit.response) {
+    return rateLimit.response;
   }
 
-  try {
-    const body = await req.json();
+  const admin = await verifyAdminUser(req);
+  if (!admin) {
+    return NextResponse.json(
+      { error: "Forbidden: Admin access required" },
+      { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
 
-    // 1. Synchronous Zod Validation (Zero CPU / Zero DB overhead on invalid payload)
+  let acquiredRedisDedupKey: string | null = null;
+  let acquiredL1IdemKey: string | null = null;
+
+  try {
+    const declaredLength = Number(req.headers?.get?.("content-length") || 0);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_RAW_BODY_BYTES) {
+      return NextResponse.json(
+        { error: "Notification payload exceeds maximum size limit (16 KB)." },
+        { status: 413, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    let body: any;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json(
+        { error: "Malformed JSON request body." },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    if (body && JSON.stringify(body).length > MAX_RAW_BODY_BYTES) {
+      return NextResponse.json(
+        { error: "Notification payload exceeds maximum size limit (16 KB)." },
+        { status: 413, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    // 1. Synchronous Zod Validation (Zero DB overhead on invalid payload)
     const validation = adminNotificationSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(
         { error: validation.error.issues[0]?.message || "Invalid notification payload" },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
-    const { target, title, message, targetEmail } = validation.data;
+    const { target, targetEmail } = validation.data;
+    const cleanTitle = validation.data.title.trim();
+    const cleanMessage = validation.data.message.trim();
+    const adminEmailLower = admin.email.toLowerCase().trim();
+    const normalizedTargetEmail = target === "user" && targetEmail ? targetEmail.toLowerCase().trim() : "";
 
-    if (target === "user" && targetEmail) {
-      const emailLower = targetEmail.toLowerCase().trim();
+    // 2. Idempotency & Rapid Double-Submit Protection (guards against accidental duplicate 500M broadcasts)
+    const rawIdempotencyKey = String(
+      req.headers?.get?.("x-idempotency-key") ||
+        (typeof body?.idempotencyKey === "string" ? body.idempotencyKey : "")
+    )
+      .trim()
+      .slice(0, 128);
 
-      // 2. High-Performance Redis Cache Lookup for User Existence (Eliminates redundant DB roundtrips)
+    const deliveryMode =
+      target === "user" ? "direct_single_user" : "global_single_row_broadcast";
+
+    if (rawIdempotencyKey) {
+      const scopedIdemKey = `${adminEmailLower}:${rawIdempotencyKey}`;
+      if (!checkAndRecordL1Idempotency(scopedIdemKey)) {
+        return NextResponse.json(
+          {
+            success: true,
+            deduplicated: true,
+            deliveryMode,
+            rowsWritten: 0,
+            message: "Duplicate notification suppressed (idempotency key already processed).",
+          },
+          { headers: NO_STORE_HEADERS }
+        );
+      }
+      acquiredL1IdemKey = scopedIdemKey;
+
+      if (isRedisReady() && typeof (redisConnection as any).set === "function") {
+        try {
+          const redisIdemKey = `lock:admin:notif:idem:${crypto
+            .createHash("sha256")
+            .update(scopedIdemKey)
+            .digest("hex")
+            .slice(0, 32)}`;
+          const acquired = await redisConnection.set(
+            redisIdemKey,
+            "1",
+            "EX",
+            IDEMPOTENCY_TTL_SECONDS,
+            "NX"
+          );
+          if (!acquired) {
+            return NextResponse.json(
+              {
+                success: true,
+                deduplicated: true,
+                deliveryMode,
+                rowsWritten: 0,
+                message: "Duplicate notification suppressed (idempotency key already processed).",
+              },
+              { headers: NO_STORE_HEADERS }
+            );
+          }
+          acquiredRedisDedupKey = redisIdemKey;
+        } catch (redisErr) {
+          console.warn("⚠️ Redis idempotency check warning:", redisErr);
+        }
+      }
+    } else if (isRedisReady() && typeof (redisConnection as any).set === "function") {
+      try {
+        const contentHash = crypto
+          .createHash("sha256")
+          .update(`${adminEmailLower}|${target}|${normalizedTargetEmail}|${cleanTitle}|${cleanMessage}`)
+          .digest("hex")
+          .slice(0, 32);
+        const contentLockKey = `lock:admin:notif:dedup:${contentHash}`;
+        const acquired = await redisConnection.set(
+          contentLockKey,
+          "1",
+          "EX",
+          CONTENT_DEDUP_TTL_SECONDS,
+          "NX"
+        );
+        if (!acquired) {
+          return NextResponse.json(
+            {
+              success: true,
+              deduplicated: true,
+              deliveryMode,
+              rowsWritten: 0,
+              message: "Duplicate broadcast suppressed within 15-second cooldown window.",
+            },
+            { headers: NO_STORE_HEADERS }
+          );
+        }
+        acquiredRedisDedupKey = contentLockKey;
+      } catch (redisErr) {
+        console.warn("⚠️ Redis rapid double-submit lock warning:", redisErr);
+      }
+    }
+
+    if (target === "user" && normalizedTargetEmail) {
+      const emailLower = normalizedTargetEmail;
       const cacheKey = `cache:user_exists:${emailLower}`;
       let userExists = false;
 
+      // 3a. Sub-millisecond L1/L2 profile cache hit first
       try {
-        const cached = await redisConnection.get(cacheKey);
-        if (cached === "true") {
+        const cachedProf = await getCachedProfile(emailLower);
+        if (cachedProf) {
           userExists = true;
         }
-      } catch (redisErr) {
-        console.warn("⚠️ Redis cache read warning:", redisErr);
+      } catch {}
+
+      // 3b. Dedicated Redis existence flag
+      if (!userExists && isRedisReady()) {
+        try {
+          const cached = await redisConnection.get(cacheKey);
+          if (cached === "true") {
+            userExists = true;
+          }
+        } catch (redisErr) {
+          console.warn("⚠️ Redis cache read warning:", redisErr);
+        }
       }
 
+      // 3c. Indexed exact email lookup on read replica (or primary fallback) — never ILIKE scan
       if (!userExists) {
-        const escapedEmail = emailLower.replace(/[%_\\]/g, "\\$&");
-        const { data: dbUser, error: checkErr } = await supabaseAdmin
+        const lookupClient = supabaseReadOnly || supabaseAdmin;
+        const { data: dbUser, error: checkErr } = await lookupClient
           .from("users")
           .select("email")
-          .ilike("email", escapedEmail)
+          .eq("email", emailLower)
           .maybeSingle();
 
         if (checkErr) {
           console.error("❌ Database error checking user existence:", checkErr);
-          return NextResponse.json({ error: "Internal database error" }, { status: 500 });
+          if (acquiredL1IdemKey) releaseL1Idempotency(acquiredL1IdemKey);
+          if (acquiredRedisDedupKey && isRedisReady()) {
+            await redisConnection.del(acquiredRedisDedupKey).catch(() => {});
+          }
+          return NextResponse.json(
+            { error: "Internal database error" },
+            { status: 500, headers: NO_STORE_HEADERS }
+          );
         }
 
         if (!dbUser) {
-          return NextResponse.json({ error: `User with email ${targetEmail} does not exist.` }, { status: 400 });
+          if (acquiredL1IdemKey) releaseL1Idempotency(acquiredL1IdemKey);
+          if (acquiredRedisDedupKey && isRedisReady()) {
+            await redisConnection.del(acquiredRedisDedupKey).catch(() => {});
+          }
+          return NextResponse.json(
+            { error: `User with email ${targetEmail} does not exist.` },
+            { status: 400, headers: NO_STORE_HEADERS }
+          );
         }
 
         userExists = true;
-        try {
-          await redisConnection.set(cacheKey, "true", "EX", 3600); // Cache for 1 hour
-        } catch (redisErr) {
-          console.warn("⚠️ Redis cache write warning:", redisErr);
+        if (isRedisReady()) {
+          try {
+            await redisConnection.set(cacheKey, "true", "EX", 3600);
+          } catch (redisErr) {
+            console.warn("⚠️ Redis cache write warning:", redisErr);
+          }
         }
       }
 
-      // Insert private notification
+      // Insert single private notification row
       const notifRow = {
         user_email: emailLower,
-        title,
-        message,
+        title: cleanTitle,
+        message: cleanMessage,
       };
       const { error: insertErr } = await supabaseAdmin.from("notifications").insert(notifRow);
 
       if (insertErr) {
         console.error("❌ Error inserting private notification:", insertErr);
-        return NextResponse.json({ error: "Failed to send private notification" }, { status: 500 });
+        if (acquiredL1IdemKey) releaseL1Idempotency(acquiredL1IdemKey);
+        if (acquiredRedisDedupKey && isRedisReady()) {
+          await redisConnection.del(acquiredRedisDedupKey).catch(() => {});
+        }
+        return NextResponse.json(
+          { error: "Failed to send private notification" },
+          { status: 500, headers: NO_STORE_HEADERS }
+        );
       }
 
       await invalidateUserNotificationCaches(emailLower);
@@ -94,21 +308,28 @@ export async function POST(req: NextRequest) {
         action: "send_private_notification",
         targetId: emailLower,
         targetType: "notification",
-        reason: title,
-        newState: { target: "user", title },
+        reason: cleanTitle,
+        newState: { target: "user", title: cleanTitle, deliveryMode },
         req,
       });
     } else {
-      // Broadcast announcement (single row insertion)
+      // 4. O(1) Single-Row Broadcast Announcement — NEVER fan-outs across 500M `notifications` rows
       const { error: insertErr } = await supabaseAdmin.from("global_announcements").insert({
-        title,
-        message,
+        title: cleanTitle,
+        message: cleanMessage,
         target, // 'all' or 'monetized'
       });
 
       if (insertErr) {
         console.error("❌ Error inserting global announcement:", insertErr);
-        return NextResponse.json({ error: "Failed to broadcast announcement" }, { status: 500 });
+        if (acquiredL1IdemKey) releaseL1Idempotency(acquiredL1IdemKey);
+        if (acquiredRedisDedupKey && isRedisReady()) {
+          await redisConnection.del(acquiredRedisDedupKey).catch(() => {});
+        }
+        return NextResponse.json(
+          { error: "Failed to broadcast announcement" },
+          { status: 500, headers: NO_STORE_HEADERS }
+        );
       }
 
       await invalidateGlobalAnnouncementsCaches();
@@ -117,15 +338,32 @@ export async function POST(req: NextRequest) {
         action: "send_global_announcement",
         targetId: target,
         targetType: "global_announcement",
-        reason: title,
-        newState: { target, title },
+        reason: cleanTitle,
+        newState: { target, title: cleanTitle, deliveryMode, rowsWritten: 1 },
         req,
       });
     }
 
-    return NextResponse.json({ success: true, message: "Announcement processed successfully." });
-  } catch (err: any) {
+    return NextResponse.json(
+      {
+        success: true,
+        deduplicated: false,
+        deliveryMode,
+        rowsWritten: 1,
+        target,
+        message: "Announcement processed successfully.",
+      },
+      { headers: NO_STORE_HEADERS }
+    );
+  } catch (err) {
+    if (acquiredL1IdemKey) releaseL1Idempotency(acquiredL1IdemKey);
+    if (acquiredRedisDedupKey && isRedisReady()) {
+      await redisConnection.del(acquiredRedisDedupKey).catch(() => {});
+    }
     console.error("❌ Unexpected error in POST /api/admin/notifications/send:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 }

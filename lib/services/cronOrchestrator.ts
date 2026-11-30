@@ -1,4 +1,12 @@
+import crypto from "crypto";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+
+const RELEASE_LOCK_IF_OWNER_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
 
 export interface JobDefinition {
   name: string;
@@ -80,8 +88,9 @@ export async function triggerSelfHealingJobsIfDue(): Promise<void> {
       const now = Math.floor(Date.now() / 1000);
 
       if (now - lastRun >= job.maxIntervalSeconds) {
-        // Overdue! Attempt to acquire distributed lock
-        const locked = await redisConnection.set(lockKey, "1", "EX", job.lockTtlSeconds, "NX").catch(() => null);
+        // Overdue! Attempt to acquire distributed lock with unique owner UUID
+        const lockOwner = crypto.randomUUID();
+        const locked = await redisConnection.set(lockKey, lockOwner, "EX", job.lockTtlSeconds, "NX").catch(() => null);
         if (locked) {
           // Lock acquired: execute in background
           (async () => {
@@ -93,7 +102,11 @@ export async function triggerSelfHealingJobsIfDue(): Promise<void> {
             } catch (err: any) {
               console.error(`❌ Self-healing job [${jobKey}] failed:`, err);
             } finally {
-              await redisConnection.del(lockKey).catch(() => {});
+              if (typeof (redisConnection as any).eval === "function") {
+                await (redisConnection as any).eval(RELEASE_LOCK_IF_OWNER_LUA, 1, lockKey, lockOwner).catch(() => {});
+              } else {
+                await redisConnection.del(lockKey).catch(() => {});
+              }
             }
           })().catch(() => {});
         }

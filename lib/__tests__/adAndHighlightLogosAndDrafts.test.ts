@@ -567,26 +567,31 @@ describe("Web Ad & Highlight Logos, Monetized Badges, Feed Hydration & Draft Per
 
     const { GET } = await import("../../app/api/highlights/route");
 
-    // 1. Cache miss hydrates highlights + profiles keyed by lowercased email
+    // 1. Cache miss hydrates highlights + profiles keyed by opaque publisher_key (never leaking raw email)
     const missRes = await GET(new NextRequest("https://paayh.com/api/highlights?interests=Tech"));
     const missJson = await missRes.json();
     expect(missRes.status).toBe(200);
     expect(missJson.highlights).toHaveLength(1);
-    expect(missJson.highlights[0].user_email).toBe("Publisher@Brand.io");
-    expect(missJson.profiles["publisher@brand.io"]).toMatchObject({
-      email: "publisher@brand.io",
+    expect(missJson.highlights[0].user_email).toBeUndefined();
+    const pubKey = missJson.highlights[0].publisher_key;
+    expect(pubKey).toMatch(/^pub_[a-f0-9]{16}$/);
+    expect(missJson.profiles["publisher@brand.io"]).toBeUndefined();
+    expect(missJson.profiles[pubKey]).toMatchObject({
+      publisher_key: pubKey,
       business_name: "Publisher Brand",
       profileImage: "https://paayh.com/cdn/storage/avatars/pub-logo.png",
       monetized: true,
     });
+    expect(missJson.profiles[pubKey].email).toBeUndefined();
     expect(setCachedHighlights).toHaveBeenCalledTimes(1);
 
-    // 2. Cache hit still returns hydrated profiles alongside cached highlights
+    // 2. Cache hit still returns hydrated profiles alongside cached highlights without leaking raw email
     const hitRes = await GET(new NextRequest("https://paayh.com/api/highlights?interests=Tech"));
     const hitJson = await hitRes.json();
     expect(hitRes.status).toBe(200);
     expect(hitJson.highlights).toHaveLength(1);
-    expect(hitJson.profiles["publisher@brand.io"]?.profileImage).toBe(
+    expect(hitJson.highlights[0].user_email).toBeUndefined();
+    expect(hitJson.profiles[pubKey]?.profileImage).toBe(
       "https://paayh.com/cdn/storage/avatars/pub-logo.png"
     );
 
@@ -632,9 +637,14 @@ describe("Web Ad & Highlight Logos, Monetized Badges, Feed Hydration & Draft Per
     const { getUserProfileForDashboard } = await import("../getUserProfileForDashboard");
     const ssrResult = await getUserProfileForDashboard({ user: { email: "viewer@paayh.com" } });
     expect(ssrResult.initialHighlights).toHaveLength(1);
-    expect(ssrResult.initialHighlightProfiles?.["publisher@brand.io"]?.profileImage).toBe(
+    const firstSsrHl = ssrResult.initialHighlights?.[0];
+    expect(firstSsrHl?.user_email).toBeUndefined();
+    const ssrPubKey = firstSsrHl?.publisher_key;
+    expect(ssrPubKey).toBe(pubKey);
+    expect(ssrPubKey ? ssrResult.initialHighlightProfiles?.[ssrPubKey]?.profileImage : undefined).toBe(
       "https://paayh.com/cdn/storage/avatars/pub-logo.png"
     );
+    expect(ssrResult.initialHighlightProfiles?.["publisher@brand.io"]).toBeUndefined();
   });
 
   it("Req #3: HighlightCard, Newsdisplay, and extractHighlightsPayload render publisher logo & badge instead of hardcoded HL", async () => {

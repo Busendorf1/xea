@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
@@ -6,15 +7,16 @@ import { KoraService } from "@/lib/payment/kora";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
+import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
+import { getMinWithdrawalAmount } from "@/lib/utils/currency";
 import { captureApiException } from "@/lib/logger";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
 import { initiateWithdrawalApiSchema } from "@/lib/validationSchemas";
 import { decryptSensitiveField } from "@/lib/security/piiCrypto";
 import { verifyTransactionPin, resolveStoredWalletPinHash } from "@/lib/security/walletPinHelper";
-import crypto from "crypto";
 
-const MIN_WITHDRAWAL_AMOUNT = 10000; // 10,000 NGN
 const l1WithdrawalMutex = new Map<string, number>();
+const l1WithdrawalIdempotency = new Map<string, number>();
 
 function isTerminalBankAccountError(msg: string): boolean {
   const m = (msg || "").toLowerCase();
@@ -31,16 +33,58 @@ function isTerminalBankAccountError(msg: string): boolean {
   );
 }
 
-function isAmbiguousGatewayTimeout(msg: string): boolean {
+function isExplicitPreDispatchQueueableError(msg: string): boolean {
   const m = (msg || "").toLowerCase();
+  return (
+    m.includes("insufficient float") ||
+    m.includes("insufficient payout") ||
+    m.includes("insufficient funds on merchant") ||
+    m.includes("rate limit") ||
+    m.includes("too many requests") ||
+    m.includes("429")
+  );
+}
+
+function isAmbiguousProviderError(err: any): boolean {
+  const status = Number(err?.status || err?.statusCode || err?.response?.status || 0);
+  if (status >= 500) return true;
+  const m = String(err?.message || "").toLowerCase();
   return (
     m.includes("timeout") ||
     m.includes("timed out") ||
     m.includes("etimedout") ||
     m.includes("econnreset") ||
+    m.includes("econnrefused") ||
+    m.includes("enotfound") ||
+    m.includes("epipe") ||
     m.includes("socket hang up") ||
-    m.includes("aborted")
+    m.includes("aborted") ||
+    m.includes("fetch failed") ||
+    m.includes("network") ||
+    m.includes("bad gateway") ||
+    m.includes("service unavailable") ||
+    m.includes("gateway timeout") ||
+    m.includes("internal server error") ||
+    /\b50[0-4]\b/.test(m)
   );
+}
+
+async function invalidateWithdrawalSyncCaches(emailLower: string): Promise<void> {
+  const ops: Promise<unknown>[] = [
+    invalidateCachedProfile(emailLower).catch(() => {}),
+    invalidateUserNotificationCaches(emailLower).catch(() => {}),
+  ];
+  if (typeof (redisConnection as any).incr === "function") {
+    ops.push(redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}));
+  }
+  if (typeof (redisConnection as any).del === "function") {
+    ops.push(
+      redisConnection
+        .del(`statement:withdrawals:${emailLower}`, `statement:all:${emailLower}`)
+        .catch(() => {})
+    );
+  }
+  await Promise.all(ops);
 }
 
 export async function POST(req: NextRequest) {
@@ -49,6 +93,10 @@ export async function POST(req: NextRequest) {
   let reference = "";
   let withdrawAmount = 0;
   let walletDeducted = false;
+  let l1MutexAcquired = false;
+  let redisMutexKey = "";
+  let redisIdempotencyKey = "";
+  let l1IdempotencyKey = "";
   let rollbackAtomicDebit: ((reason: string) => Promise<void>) | null = null;
 
   try {
@@ -71,11 +119,24 @@ export async function POST(req: NextRequest) {
 
     try {
       if (isRedisReady()) {
-        const pausedFlag = await redisConnection.get("system:transfers_paused").catch(() => null);
+        const pausedFlag =
+          typeof (redisConnection as any).get === "function"
+            ? await redisConnection.get("system:transfers_paused").catch(() => null)
+            : null;
         if (pausedFlag === "true" || pausedFlag === "1") {
           return NextResponse.json(
             { error: "Withdrawals are temporarily paused for security reconciliation." },
             { status: 503 }
+          );
+        }
+        const securityHold =
+          typeof (redisConnection as any).get === "function"
+            ? await redisConnection.get(`security:hold:${emailClean}`).catch(() => null)
+            : null;
+        if (securityHold) {
+          return NextResponse.json(
+            { error: "Your account is on a temporary 24-hour security hold following a Wallet PIN reset. Withdrawals are restricted until the hold expires." },
+            { status: 403 }
           );
         }
       }
@@ -91,7 +152,7 @@ export async function POST(req: NextRequest) {
       }
     } catch {}
 
-    // 0b. Atomic In-Flight Mutex (Prevents concurrent double-click race conditions, resilient to Redis quota cooldown)
+    // 0b. Atomic In-Flight Mutex (Fail closed on lock conflict or lock acquisition error in prod)
     const nowMs = Date.now();
     const existingL1Lock = l1WithdrawalMutex.get(emailClean);
     if (existingL1Lock && existingL1Lock > nowMs) {
@@ -100,7 +161,8 @@ export async function POST(req: NextRequest) {
         { status: 429 }
       );
     }
-    l1WithdrawalMutex.set(emailClean, nowMs + 5000);
+    l1WithdrawalMutex.set(emailClean, nowMs + 15_000);
+    l1MutexAcquired = true;
     if (l1WithdrawalMutex.size > 2000) {
       for (const [k, exp] of l1WithdrawalMutex) {
         if (exp <= nowMs) l1WithdrawalMutex.delete(k);
@@ -110,14 +172,23 @@ export async function POST(req: NextRequest) {
     if (isRedisReady()) {
       const lockKey = `withdrawal:mutex:${emailClean}`;
       try {
-        const res = await redisConnection.set(lockKey, "LOCKED", "EX", 5, "NX");
-        if (res === null && isRedisReady()) {
+        const res = await redisConnection.set(lockKey, "LOCKED", "EX", 15, "NX");
+        if (!res) {
           return NextResponse.json(
             { error: "A withdrawal request is already processing for this account. Please wait a moment." },
             { status: 429 }
           );
         }
-      } catch {}
+        redisMutexKey = lockKey;
+      } catch (lockErr) {
+        console.error("❌ Failed to acquire Redis withdrawal mutex:", lockErr);
+        if (process.env.NODE_ENV === "production") {
+          return NextResponse.json(
+            { error: "Unable to acquire secure withdrawal lock. Please try again shortly." },
+            { status: 503 }
+          );
+        }
+      }
     }
 
     const body = await req.json();
@@ -131,7 +202,65 @@ export async function POST(req: NextRequest) {
     const { bankCode, bankName, accountNumber, amount: parsedAmount, phone, pin } = parsed.data;
     withdrawAmount = parsedAmount;
 
-    // 1. Flush any buffered/sharded affiliate yield first and fetch user's profile
+    // 0c. Strict Per-Submission Idempotency Key Enforcement
+    const rawHeaderKey = req.headers.get("x-idempotency-key");
+    const rawBodyKey = typeof body?.idempotencyKey === "string" ? body.idempotencyKey : null;
+    const suppliedIdempotencyKey = (rawHeaderKey || rawBodyKey || "").trim();
+
+    if ((rawHeaderKey !== null || rawBodyKey !== null) && suppliedIdempotencyKey.length < 8) {
+      return NextResponse.json(
+        { error: "Invalid 'x-idempotency-key'. Withdrawal submissions require a unique idempotency key (min 8 chars)." },
+        { status: 400 }
+      );
+    }
+
+    const effectiveIdemToken = suppliedIdempotencyKey
+      ? suppliedIdempotencyKey
+      : `auto_${crypto
+          .createHash("sha256")
+          .update(`${emailClean}|${bankCode}|${accountNumber}|${withdrawAmount}|${Math.floor(nowMs / 15_000)}`)
+          .digest("hex")
+          .slice(0, 24)}`;
+
+    const idemTtlSeconds = suppliedIdempotencyKey ? 86400 : 15;
+    l1IdempotencyKey = `${emailClean}:${effectiveIdemToken}`;
+    const existingL1Idem = l1WithdrawalIdempotency.get(l1IdempotencyKey);
+    if (existingL1Idem && existingL1Idem > nowMs) {
+      return NextResponse.json(
+        { error: "Duplicate withdrawal submission detected. This request is already being processed." },
+        { status: 409 }
+      );
+    }
+    l1WithdrawalIdempotency.set(l1IdempotencyKey, nowMs + idemTtlSeconds * 1000);
+    if (l1WithdrawalIdempotency.size > 4000) {
+      for (const [k, exp] of l1WithdrawalIdempotency) {
+        if (exp <= nowMs) l1WithdrawalIdempotency.delete(k);
+      }
+    }
+
+    if (isRedisReady()) {
+      const idemKey = `idempotency:withdrawal:${emailClean}:${effectiveIdemToken}`;
+      try {
+        const acquiredIdem = await redisConnection.set(idemKey, "LOCKED", "EX", idemTtlSeconds, "NX");
+        if (!acquiredIdem) {
+          return NextResponse.json(
+            { error: "Duplicate withdrawal submission detected. This request has already been submitted." },
+            { status: 409 }
+          );
+        }
+        redisIdempotencyKey = idemKey;
+      } catch (idemErr) {
+        console.error("❌ Redis withdrawal idempotency check failed:", idemErr);
+        if (process.env.NODE_ENV === "production") {
+          return NextResponse.json(
+            { error: "Unable to verify withdrawal idempotency safely. Please try again shortly." },
+            { status: 503 }
+          );
+        }
+      }
+    }
+
+    // 1. Flush any buffered/sharded affiliate yield first and fetch user's profile (including country)
     emailLower = email.toLowerCase().trim();
     const { isExemptFromBarriersAndInactivity } = await import("@/lib/adminHelper");
     const { flushPendingAffiliateYield } = await import("@/lib/affiliateEngine");
@@ -141,13 +270,23 @@ export async function POST(req: NextRequest) {
 
     const { data: user, error: userFetchErr } = await supabaseAdmin
       .from("users")
-      .select("balance, withdrawal, phone, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, wallet_pin_hash, passphrase, ad_account_status, suspended_until")
-      .ilike("email", emailLower)
+      .select("balance, withdrawal, phone, country, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, wallet_pin_hash, passphrase, ad_account_status, suspended_until, security_hold_until")
+      .eq("email", emailLower)
       .maybeSingle();
 
     if (userFetchErr || !user) {
       console.error("❌ Error fetching user for withdrawal:", userFetchErr);
       return NextResponse.json({ error: "Failed to verify account balance" }, { status: 500 });
+    }
+
+    const securityHoldMs = (user as any).security_hold_until
+      ? Date.parse(String((user as any).security_hold_until))
+      : NaN;
+    if (Number.isFinite(securityHoldMs) && securityHoldMs > Date.now()) {
+      return NextResponse.json(
+        { error: "Your account is on a temporary 24-hour security hold following a Wallet PIN reset. Withdrawals are restricted until the hold expires." },
+        { status: 403 }
+      );
     }
 
     const acctStatus = String((user as any).ad_account_status || "").toLowerCase().trim();
@@ -173,6 +312,11 @@ export async function POST(req: NextRequest) {
     });
 
     if (!pinCheck.valid) {
+      // Release idempotency slot on pre-debit auth failure so user can correct PIN
+      l1WithdrawalIdempotency.delete(l1IdempotencyKey);
+      if (redisIdempotencyKey && typeof (redisConnection as any).del === "function") {
+        await redisConnection.del(redisIdempotencyKey).catch(() => {});
+      }
       return NextResponse.json(
         {
           error: pinCheck.error,
@@ -186,24 +330,30 @@ export async function POST(req: NextRequest) {
 
     const currentBalance = parseFloat(user.balance || 0);
     const currentWithdrawal = parseFloat(user.withdrawal || 0);
+    const minWithdrawal = getMinWithdrawalAmount((user as any).country);
+    const minWithdrawalNgn = minWithdrawal.amountNgn;
+    const minWithdrawalDisplay =
+      minWithdrawal.currency === "USD"
+        ? `${minWithdrawal.formatted} (₦${minWithdrawalNgn.toLocaleString("en-NG")})`
+        : minWithdrawal.formatted;
 
     const isAdmin = isAdminEmail(email) || isExemptFromBarriersAndInactivity(emailLower, user as any);
 
-    // Rule 1: Minimum balance requirement (Bypassed for Admins)
-    if (!isAdmin && currentBalance < MIN_WITHDRAWAL_AMOUNT) {
+    // Rule 1: Localized minimum balance requirement (₦100 NGN / $1 = ₦1,500 USD; bypassed for Admins)
+    if (!isAdmin && currentBalance < minWithdrawalNgn) {
       return NextResponse.json(
         {
-          error: `Minimum wallet balance required to initiate a withdrawal is ₦${MIN_WITHDRAWAL_AMOUNT.toLocaleString("en-NG")}. Your current balance is ₦${currentBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
+          error: `Minimum wallet balance required to initiate a withdrawal is ${minWithdrawalDisplay}. Your current balance is ₦${currentBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
         },
         { status: 400 }
       );
     }
 
-    // Rule 2: Minimum withdrawal amount per transaction (Bypassed for Admins)
-    if (!isAdmin && (!Number.isFinite(withdrawAmount) || withdrawAmount < MIN_WITHDRAWAL_AMOUNT)) {
+    // Rule 2: Localized minimum withdrawal amount per transaction (Bypassed for Admins)
+    if (!isAdmin && (!Number.isFinite(withdrawAmount) || withdrawAmount < minWithdrawalNgn)) {
       return NextResponse.json(
         {
-          error: `Minimum withdrawal amount per transaction is ₦${MIN_WITHDRAWAL_AMOUNT.toLocaleString("en-NG")}.`,
+          error: `Minimum withdrawal amount per transaction is ${minWithdrawalDisplay}.`,
         },
         { status: 400 }
       );
@@ -246,7 +396,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Attempt Bank Resolution with High-Volume Queue Fallback (Never reject on gateway timeout/rate-limit)
+    // Attempt Bank Resolution with High-Volume Queue Fallback
     let accountName = "Verified Account";
     let shouldQueue = false;
     let queueReason = "";
@@ -267,7 +417,6 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      // High-volume / transient bank resolution timeout: Do NOT cancel! Queue for batch window.
       console.warn("⚠️ Gateway busy during bank resolution — queueing withdrawal instead of cancelling:", errMsg);
       accountName = "Verified Beneficiary";
       shouldQueue = true;
@@ -287,10 +436,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Generate unique transaction reference BEFORE atomic wallet debit for idempotent ledger tracking
-    reference = `trsf_${Date.now()}_${crypto.randomUUID().replace(/-/g, "").substring(0, 12)}`;
+    // Deterministic unique transaction reference from per-submission idempotency key
+    reference = suppliedIdempotencyKey
+      ? `trsf_${crypto.createHash("sha256").update(`${emailLower}:${suppliedIdempotencyKey}`).digest("hex").slice(0, 24)}`
+      : `trsf_${Date.now()}_${crypto.randomUUID().replace(/-/g, "").substring(0, 12)}`;
 
-    // Deduct user's balance atomically via PostgreSQL FOR UPDATE row-lock RPC (no non-atomic OCC fallback)
+    // Deduct user's balance atomically via PostgreSQL FOR UPDATE row-lock RPC
     let newBalance = Math.max(0, Number((currentBalance - withdrawAmount).toFixed(2)));
     let newWithdrawal = Number((currentWithdrawal + withdrawAmount).toFixed(2));
 
@@ -310,16 +461,15 @@ export async function POST(req: NextRequest) {
       }
       walletDeducted = true;
       newBalance = Number(deductRes.new_balance ?? newBalance);
-      await supabaseAdmin
-        .from("users")
-        .update({ withdrawal: newWithdrawal })
-        .ilike("email", emailLower);
+      if (typeof deductRes.new_withdrawal === "number") {
+        newWithdrawal = Number(deductRes.new_withdrawal);
+      }
     } else {
       // Compatibility fallback to initiate_atomic_withdrawal if deduct_wallet_atomic is not yet deployed
       const { data: atomicResult, error: atomicErr } = await supabaseAdmin.rpc("initiate_atomic_withdrawal", {
         p_email: emailLower,
         p_amount: withdrawAmount,
-        p_min_amount: MIN_WITHDRAWAL_AMOUNT,
+        p_min_amount: minWithdrawalNgn,
         p_is_admin: isAdmin,
       });
 
@@ -356,10 +506,7 @@ export async function POST(req: NextRequest) {
           p_reference: reference,
         });
       }
-      await Promise.all([
-        invalidateCachedProfile(emailLower).catch(() => {}),
-        redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}),
-      ]);
+      await invalidateWithdrawalSyncCaches(emailLower);
     };
 
     // Record processing withdrawal in payments ledger
@@ -373,6 +520,7 @@ export async function POST(req: NextRequest) {
       fee: WITHDRAWAL_TRANSFER_FEE,
       net_amount: netDisbursementAmount,
       fee_bearer: "user",
+      idempotency_key: suppliedIdempotencyKey || effectiveIdemToken,
     };
 
     const { error: paymentInsertErr } = await supabaseAdmin.from("payments").insert({
@@ -394,7 +542,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Check available disbursement float balance & queue depth before attempting immediate payout
+    // 4. Check available disbursement float balance before attempting immediate payout
     try {
       if (!shouldQueue && activeGateway === "kora") {
         const floatBal = await KoraService.getNairaBalance();
@@ -443,17 +591,13 @@ export async function POST(req: NextRequest) {
         console.warn("⚠️ Failed to push withdrawal to Redis payout queue:", redisErr);
       }
 
-      await Promise.all([
-        invalidateCachedProfile(emailLower),
-        redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}),
-        redisConnection.del(`statement:withdrawals:${emailLower}`, `statement:all:${emailLower}`).catch(() => {}),
-      ]);
-
       await supabaseAdmin.from("notifications").insert({
         user_email: emailLower,
         title: "Withdrawal Queued",
         message: `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net: ₦${netDisbursementAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} after ₦${WITHDRAWAL_TRANSFER_FEE} network transfer fee) has been queued for our scheduled payout window.`,
       });
+
+      await invalidateWithdrawalSyncCaches(emailLower);
 
       walletDeducted = false;
       return NextResponse.json({
@@ -487,7 +631,6 @@ export async function POST(req: NextRequest) {
       payoutStatus = payoutRes.status || "processing";
       console.log(`✅ Gateway payout accepted: status=${payoutStatus}, ref=${payoutRes.reference}`);
 
-      // Update payment record with gateway response
       await supabaseAdmin
         .from("payments")
         .update({
@@ -502,44 +645,26 @@ export async function POST(req: NextRequest) {
       console.error("❌ Payout Gateway disbursement error:", payoutErr);
       const errMsg = payoutErr?.message || "Gateway disbursement error";
 
-      // On ambiguous network timeout AFTER calling initiatePayout, NEVER blindly re-queue
-      // (could double-disburse if gateway actually accepted the transfer). Mark processing for webhook/reconciliation!
-      if (isAmbiguousGatewayTimeout(errMsg)) {
-        await supabaseAdmin
-          .from("payments")
-          .update({
-            status: "processing",
-            metadata: {
-              ...paymentMetadata,
-              needs_reconciliation: true,
-              timeout_reason: errMsg,
-              timeout_at: new Date().toISOString(),
-            },
-          })
-          .eq("reference", reference);
-
-        await Promise.all([
-          invalidateCachedProfile(emailLower).catch(() => {}),
-          redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}),
-          redisConnection.del(`statement:withdrawals:${emailLower}`, `statement:all:${emailLower}`).catch(() => {}),
-        ]);
-
-        walletDeducted = false;
-        return NextResponse.json({
-          success: true,
-          status: "processing",
-          message: "Your withdrawal was submitted and is being verified with our payment partner. We will update your balance automatically if it does not settle.",
-          reference,
-          newBalance,
-          fee: WITHDRAWAL_TRANSFER_FEE,
-          netAmount: netDisbursementAmount,
+      // 1) Terminal beneficiary rejection ONLY: Atomically refund user's full gross balance
+      if (isTerminalBankAccountError(errMsg)) {
+        await settleWithdrawalByReference(reference, "failed", errMsg, {
+          error: errMsg,
+          refunded_at: new Date().toISOString(),
         });
+        await invalidateWithdrawalSyncCaches(emailLower);
+        walletDeducted = false;
+
+        return NextResponse.json(
+          {
+            error: `Bank rejected beneficiary account (${errMsg}). Your full ₦${withdrawAmount.toLocaleString("en-NG")} balance has been restored to your wallet. Disbursements are settled via Nigerian clearing rails; please verify your bank details or try using a Nigerian bank account (NUBAN).`,
+          },
+          { status: 400 }
+        );
       }
 
-      // Only fail & refund immediately if the bank explicitly rejected the beneficiary account.
-      // For non-timeout rate limits / float depletion / 5xx before dispatch, QUEUE IT!
-      if (!isTerminalBankAccountError(errMsg)) {
-        console.log(`⏳ Holding withdrawal [${reference}] in high-volume queue due to transient gateway status: ${errMsg}`);
+      // 2) Explicit pre-dispatch float depletion / 429 rate-limit: safe to queue for batch payout
+      if (isExplicitPreDispatchQueueableError(errMsg) && !isAmbiguousProviderError(payoutErr)) {
+        console.log(`⏳ Holding withdrawal [${reference}] in payout queue due to pre-dispatch rate/float status: ${errMsg}`);
 
         await supabaseAdmin
           .from("payments")
@@ -573,18 +698,13 @@ export async function POST(req: NextRequest) {
           console.warn("⚠️ Failed to push withdrawal to Redis payout queue:", redisErr);
         }
 
-        await Promise.all([
-          invalidateCachedProfile(emailLower),
-          redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}),
-          redisConnection.del(`statement:withdrawals:${emailLower}`, `statement:all:${emailLower}`).catch(() => {}),
-        ]);
-
         await supabaseAdmin.from("notifications").insert({
           user_email: emailLower,
           title: "Withdrawal Queued",
           message: `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} has been safely queued and will be disbursed during our next payout batch window.`,
         });
 
+        await invalidateWithdrawalSyncCaches(emailLower);
         walletDeducted = false;
         return NextResponse.json({
           success: true,
@@ -598,35 +718,55 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      // Terminal failure (e.g. Invalid/closed bank account): Atomically refund user's full gross balance
-      await settleWithdrawalByReference(reference, "failed", errMsg, {
-        error: errMsg,
-        refunded_at: new Date().toISOString(),
-      });
-      await redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {});
-      walletDeducted = false;
+      // 3) Ambiguous network / 5xx / unknown provider error AFTER calling initiatePayout:
+      // NEVER auto-refund and NEVER blindly re-queue (could double-disburse if gateway accepted it).
+      // Keep status="pending" with needs_reconciliation=true for webhook/admin verification!
+      await supabaseAdmin
+        .from("payments")
+        .update({
+          status: "pending",
+          metadata: {
+            ...paymentMetadata,
+            needs_reconciliation: true,
+            reconciliation_reason: errMsg,
+            ambiguous_error_at: new Date().toISOString(),
+          },
+        })
+        .eq("reference", reference);
 
-      return NextResponse.json(
-        {
-          error: `Bank rejected beneficiary account (${errMsg}). Your full ₦${withdrawAmount.toLocaleString("en-NG")} balance has been restored to your wallet. Disbursements are settled via Nigerian clearing rails; please verify your bank details or try using a Nigerian bank account (NUBAN).`,
-        },
-        { status: 400 }
-      );
+      await supabaseAdmin.from("notifications").insert({
+        user_email: emailLower,
+        title: "Withdrawal Pending Verification",
+        message: `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} was submitted and is pending confirmation with our payment partner.`,
+      });
+
+      await invalidateWithdrawalSyncCaches(emailLower);
+      walletDeducted = false;
+      return NextResponse.json({
+        success: true,
+        status: "pending",
+        needsReconciliation: true,
+        message: "Your withdrawal was submitted and is being verified with our payment partner. We will update your balance automatically if it does not settle.",
+        reference,
+        newBalance,
+        fee: WITHDRAWAL_TRANSFER_FEE,
+        netAmount: netDisbursementAmount,
+      });
     }
 
     walletDeducted = false;
-    await Promise.all([
-      invalidateCachedProfile(emailLower),
-      redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}),
-      redisConnection.del(`statement:withdrawals:${emailLower}`, `statement:all:${emailLower}`).catch(() => {}),
-    ]);
 
-    // Send user notification
+    // Send user notification & immediately bump caches so notification + statement update live
     await supabaseAdmin.from("notifications").insert({
       user_email: emailLower,
-      title: "Withdrawal Processing",
-      message: `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${bankName} (${accountNumber}) has been sent to the bank and is processing.`,
+      title: payoutStatus === "success" ? "Withdrawal Completed" : "Withdrawal Processing",
+      message:
+        payoutStatus === "success"
+          ? `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${bankName} (${accountNumber}) has completed.`
+          : `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${bankName} (${accountNumber}) has been sent to the bank and is processing.`,
     });
+
+    await invalidateWithdrawalSyncCaches(emailLower);
 
     return NextResponse.json({
       success: true,
@@ -652,5 +792,12 @@ export async function POST(req: NextRequest) {
       },
       { status: 500 }
     );
+  } finally {
+    if (l1MutexAcquired && email) {
+      l1WithdrawalMutex.delete(email.toLowerCase().trim());
+    }
+    if (redisMutexKey && typeof (redisConnection as any).del === "function") {
+      await redisConnection.del(redisMutexKey).catch(() => {});
+    }
   }
 }

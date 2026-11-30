@@ -32,36 +32,49 @@ export default function AdvertiserGuidelinesPage() {
 
         {/* SECTION 1 */}
         <section>
-          <h2 className={styles.heading}>1. Platform Role: Neutral Intermediary</h2>
+          <h2 className={styles.heading}>1. Platform Role: Neutral Intermediary &amp; Watch Time Delivery</h2>
           <p>
-            Paayh is an attention exchange technology platform that provides algorithmic delivery channels connecting
-            publishers with real users. Paayh is not an advertising agency, creative production studio, or sponsor of
-            advertiser offerings.
+            Paayh is an advertising and verified attention platform delivering campaigns to Listeners who chose your
+            category themselves. Paayh guarantees watch time, visibility, and exposure, never sales, conversions, or
+            revenue outcomes; your offer and creative determine audience action. Paayh is not an ad agency or sponsor.
           </p>
           <p>
-            All creatives, images, copy, links, and products submitted by advertisers are classified as{" "}
-            <strong>User Generated Promotional Content and Sponsored Posts</strong>. Advertisers bear sole legal
-            responsibility for the truthfulness, legality, and claims made within their materials.
+            All creatives, copy, links, and products submitted by Promoters are{" "}
+            <strong>User Generated Promotional Content and Sponsored Posts</strong>. Promoters bear sole legal
+            responsibility for the truthfulness, legality, offer quality, and claims made within their materials.
           </p>
         </section>
 
         {/* SECTION 2 */}
         <section>
-          <h2 className={styles.heading}>2. Attention Bidding Engine &amp; Placement Priority</h2>
+          <h2 className={styles.heading}>2. Attention Bidding, Mandatory Watch Time &amp; Fraud Protection</h2>
           <p>
-            Paayh provides a dynamic attention auction engine. Advertisers and promoters may bid competitively above
-            baseline industry floor rates to prioritize campaign distribution, bypass queues, and present their promotions
-            to target audiences ahead of competing initiatives.
+            Start affordably at category floor rates to see how your offer and creative perform under guaranteed watch
+            time and scale at your pace, or bid above floor rates for priority feed placement.
           </p>
           <ul className={styles.list}>
             <li className={styles.listItem}>
-              <strong>Competitive Queue Delivery:</strong> Higher bids receive preferential delivery weight within active user feeds and flash highlight rotations.
+              <strong>Guaranteed Mandatory Watch Time &amp; Chosen Interests:</strong> Campaigns run in front of
+              Listeners who selected your category themselves, with a mandatory 16 second human verification window (and
+              an optional second 16 second countdown up to 32 seconds total) so your message is heard rather than skipped.
             </li>
             <li className={styles.listItem}>
-              <strong>Audience Reward Alignment:</strong> A variable portion of your attention bid (up to 50%) is disbursed directly to verified monetized community members who voluntarily complete the required engagement countdown, ensuring genuine interest and high recall.
+              <strong>Bot &amp; Fraud Farm Interception Record:</strong> Every campaign dashboard displays a live{" "}
+              <code>Fraud Intercepted</code> counter recording automated bot bursts and click farm attempts blocked so
+              your budget pays strictly for real human attention.
             </li>
             <li className={styles.listItem}>
-              <strong>Consumable Bid Fees:</strong> All funds committed to attention bids are consumable infrastructure fees governed strictly by our non refundable policy once impressions are queued or delivered.
+              <strong>Competitive Queue Delivery:</strong> Higher bids receive priority delivery in active Listener feeds
+              and flash highlight rotations.
+            </li>
+            <li className={styles.listItem}>
+              <strong>Audience Reward Alignment (15% Minimum Platform Fee):</strong> Verified monetized Listeners earn
+              between 51% baseline and 85% maximum of your campaign impression rate (leaving as little as a 15% platform
+              fee) for completing the focus countdown, retaining real attention without forcing patronage.
+            </li>
+            <li className={styles.listItem}>
+              <strong>Consumable Bid Fees:</strong> All funds committed to campaigns and attention bids are consumable
+              infrastructure fees governed strictly by our non refundable policy once queued or delivered.
             </li>
           </ul>
         </section>
@@ -98,7 +111,7 @@ export default function AdvertiserGuidelinesPage() {
               schemes, fabricated customer reviews, fake celebrity endorsements, or deceptive MLM solicitations.
             </li>
             <li className={styles.listItem}>
-              <strong>Incentivized App Downloads, Reviews &amp; Ratings:</strong> Campaigns that pay, reward, or incentivize users to download third-party applications, rate mobile apps, or post reviews on digital storefronts (such as the Apple App Store or Google Play Store) are strictly prohibited.
+              <strong>Incentivized App Downloads, Reviews &amp; Ratings:</strong> Campaigns that pay, reward, or incentivize users to download third party applications, rate mobile apps, or post reviews on digital storefronts (such as the Apple App Store or Google Play Store) are strictly prohibited.
             </li>
             <li className={styles.listItem}>
               <strong>Counterfeits &amp; IP Infringement:</strong> Knockoff luxury items, unauthorized replicas, pirated
@@ -157,16 +170,16 @@ export default function AdvertiserGuidelinesPage() {
 
         {/* SECTION 6 */}
         <section>
-          <h2 className={styles.heading}>6. Pre-Screening Review, In-Feed Reporting &amp; 24-Hour Moderation SLA</h2>
+          <h2 className={styles.heading}>6. Pre Screening Review, In Feed Reporting &amp; 24 Hour Moderation SLA</h2>
           <p>
-            All submitted creatives undergo automated and human pre-screening review before entering active circulation. Paayh acts swiftly upon community reports and formal notices:
+            All submitted creatives undergo automated and human pre screening review before entering active circulation. Paayh acts swiftly upon community reports and formal notices:
           </p>
           <ul className={styles.list}>
             <li className={styles.listItem}>
-              <strong>Pre-Publication Screening:</strong> Campaigns are verified against community standards and prohibited category rules prior to queuing.
+              <strong>Pre Publication Screening:</strong> Campaigns are verified against community standards and prohibited category rules prior to queuing.
             </li>
             <li className={styles.listItem}>
-              <strong>24-Hour Moderation Action SLA:</strong> Any campaign flagged via in-feed user reporting (three dots <code>...</code>) is reviewed and acted upon within twenty-four (24) hours, with offending materials purged immediately.
+              <strong>24 Hour Moderation Action SLA:</strong> Any campaign flagged via in feed user reporting (three dots <code>...</code>) is reviewed and acted upon within twenty four (24) hours, with offending materials purged immediately.
             </li>
             <li className={styles.listItem}>
               <strong>Immediate Regulatory Suspension:</strong> Violating campaigns identified by ARCON, law enforcement, or intellectual property rights holders are terminated without prior warning.
@@ -184,7 +197,7 @@ export default function AdvertiserGuidelinesPage() {
           <h2 className={styles.heading}>7. Non Refundable Infrastructure Compensation Policy</h2>
           <div className={styles.warningBox}>
             <strong>STRICT NO REFUND POLICY:</strong> All payments made to Paayh for interactive feed campaigns, clicks,
-            impressions, or configurable 1–90 day Highlights represent consumable service fees for digital infrastructure
+            impressions, or configurable 1 to 90 day Highlights represent consumable service fees for digital infrastructure
             provisioning, algorithmic audience placement, and server capacity already consumed upon campaign launch.
             <br />
             <br />

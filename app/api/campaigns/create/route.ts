@@ -4,6 +4,11 @@ import { isAdminEmail } from "@/lib/adminHelper";
 import { campaignsQueue } from "@/lib/queue";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { validateAndComputeAdPricing } from "@/lib/ads/pricingEnforcement";
+import { validateAdCtasForCategory, validatePollPayload } from "@/lib/ads/ctaRestrictions";
+import {
+  assessAdDeliveryCapacity,
+  toPublicAdCapacityResponse,
+} from "@/lib/ads/capacityEstimator";
 import { getCanonicalHighlightFloorRateNgn, getUserCurrency, convertUsdToNgn } from "@/lib/utils/currency";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 
@@ -18,7 +23,7 @@ export async function POST(request: NextRequest) {
       return rateLimit.response;
     }
 
-    const email = await getAuthenticatedEmail(request);
+    const email = await getAuthenticatedEmail(request, { allowMobileHeader: true });
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -103,18 +108,113 @@ export async function POST(request: NextRequest) {
       if (!pricing.ok) {
         return NextResponse.json({ error: pricing.error }, { status: pricing.status });
       }
+
+      const rawButtons = Array.isArray(payload.ad_action_buttons ?? payload.adActionButtons)
+        ? (payload.ad_action_buttons ?? payload.adActionButtons)
+        : [];
+
+      const pollValidation = validatePollPayload({
+        adActionButtons: rawButtons,
+        pollQuestion: payload.poll_question ?? payload.pollQuestion,
+        pollOptions: payload.poll_options ?? payload.pollOptions,
+      });
+      if (!pollValidation.ok) {
+        return NextResponse.json(
+          { error: pollValidation.error, field: pollValidation.field },
+          { status: pollValidation.status }
+        );
+      }
+
+      const ctaValidation = validateAdCtasForCategory({
+        adType: pricing.adCategory,
+        adActionButtons: rawButtons,
+        actionPhone: payload.action_phone ?? payload.actionPhone,
+        actionWhatsapp: payload.action_whatsapp ?? payload.actionWhatsapp,
+        actionWebsite: payload.action_website ?? payload.actionWebsite,
+        actionEmail: payload.action_email ?? payload.actionEmail,
+        actionIos: payload.action_ios ?? payload.actionIos,
+        actionAndroid: payload.action_android ?? payload.actionAndroid,
+        actionWatchNow: payload.action_watch_now ?? payload.actionWatchNow,
+        productCtaLink: payload.product_cta_link ?? payload.productCtaLink,
+        productCtaType: payload.product_cta_type ?? payload.productCtaType,
+        actionDetails: payload.actionDetails,
+      });
+      if (!ctaValidation.ok) {
+        return NextResponse.json({ error: ctaValidation.error }, { status: ctaValidation.status });
+      }
+
       const days = Number(payload.campaign_days ?? payload.campaignDays ?? 1);
       if (!Number.isFinite(days) || days < 1 || days > 90) {
         return NextResponse.json({ error: "Campaign duration must be between 1 and 90 days." }, { status: 400 });
       }
+      const normalizedDays = Math.floor(days);
+      const normalizedFreqCap = Math.max(
+        1,
+        Math.min(5_000_000, Math.floor(Number(payload.user_frequency_cap ?? payload.userFrequencyCap ?? 1)))
+      );
+
+      if (!pricing.isAdminFreePost) {
+        const capacity = await assessAdDeliveryCapacity(supabaseAdmin, {
+          requestedImpressions: pricing.impressionsCount,
+          userFrequencyCap: normalizedFreqCap,
+          campaignDays: normalizedDays,
+          targetingAll: Boolean(payload.targeting_all ?? payload.targetingAll),
+          country: payload.country ?? null,
+          state: payload.state ?? null,
+          province: payload.province ?? null,
+          gender: payload.gender ?? null,
+          ageRange: payload.age_range ?? payload.ageRange ?? [18, 65],
+          employmentStatus: payload.employment_status ?? payload.employmentStatus ?? null,
+          industry: Array.isArray(payload.industry) ? payload.industry : [],
+          interest: Array.isArray(payload.interest) ? payload.interest : [],
+          lifestyle: Array.isArray(payload.lifestyle) ? payload.lifestyle : [],
+          behavior: Array.isArray(payload.behavior) ? payload.behavior : [],
+          personality: Array.isArray(payload.personality) ? payload.personality : [],
+          advertiserEmail: cleanEmail,
+        });
+        if (capacity.telemetryAvailable && !capacity.allowed) {
+          const publicCap = toPublicAdCapacityResponse(capacity);
+          return NextResponse.json(
+            {
+              error: publicCap.message,
+              capacityCapped: true,
+              canPublish: false,
+              availability: "unavailable",
+              suggestBroadenTarget: publicCap.suggestBroadenTarget,
+              suggestIncreaseFrequency: publicCap.suggestIncreaseFrequency,
+            },
+            { status: 400 }
+          );
+        }
+      }
+
+      const normalizedActionButtons = Array.from(
+        new Set(
+          [
+            ...rawButtons
+              .map((b: unknown) => String(b || "").trim().toLowerCase())
+              .filter((b: string) => Boolean(b) && (pollValidation.hasPoll || b !== "poll")),
+            ...(pollValidation.hasPoll ? ["poll"] : []),
+          ]
+        )
+      );
+
       Object.assign(sanitizedPayload, {
         ad_type: pricing.adCategory,
         ad_content: String(payload.ad_content ?? payload.adContent ?? "").slice(0, 2000),
         ad_media_type: String(payload.ad_media_type ?? payload.adMediaType ?? "image"),
         ad_media: payload.ad_media ?? payload.adMedia ?? null,
+        ad_action_buttons: normalizedActionButtons,
+        action_phone: payload.action_phone ?? payload.actionPhone ?? null,
+        action_whatsapp: payload.action_whatsapp ?? payload.actionWhatsapp ?? null,
+        action_website: payload.action_website ?? payload.actionWebsite ?? null,
+        action_email: payload.action_email ?? payload.actionEmail ?? null,
+        action_ios: payload.action_ios ?? payload.actionIos ?? null,
+        action_android: payload.action_android ?? payload.actionAndroid ?? null,
+        action_watch_now: payload.action_watch_now ?? payload.actionWatchNow ?? null,
         impressions: pricing.impressionsCount,
-        campaign_days: Math.floor(days),
-        user_frequency_cap: Math.max(1, Math.min(5_000_000, Math.floor(Number(payload.user_frequency_cap ?? payload.userFrequencyCap ?? 1)))),
+        campaign_days: normalizedDays,
+        user_frequency_cap: normalizedFreqCap,
         cost_per_impression: pricing.canonicalRateNgn,
         bid_price: pricing.isBidded ? pricing.canonicalRateNgn : null,
         is_bidded: pricing.isBidded,
@@ -132,6 +232,10 @@ export async function POST(request: NextRequest) {
         personality: Array.isArray(payload.personality) ? payload.personality : [],
         product_cta_type: payload.product_cta_type ?? payload.productCtaType ?? null,
         product_cta_link: payload.product_cta_link ?? payload.productCtaLink ?? null,
+        poll_question: pollValidation.hasPoll ? pollValidation.pollQuestion : null,
+        poll_options: pollValidation.hasPoll ? pollValidation.pollOptions : [],
+        poll_vote_counts: pollValidation.hasPoll ? pollValidation.pollOptions.map(() => 0) : [],
+        poll_total_votes: 0,
         is_ai_content: Boolean(payload.is_ai_content ?? payload.isAiContent),
       });
     } else {

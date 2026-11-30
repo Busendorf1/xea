@@ -4,15 +4,12 @@ import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
-import {
-  incrementCachedMonetizationClicks,
-  invalidateCachedProfile,
-  invalidateCachedUserCampaigns,
-} from "@/lib/utils/cache";
+import { incrementCachedMonetizationClicks } from "@/lib/utils/cache";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { computeCampaignBroadeningPlan, getEarnTokenSecret, verifyHmacSignature } from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
 import { recordCoalescedAdSeen } from "@/lib/impressionBuffer";
+import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
 import { dispatchImpressionWebhook } from "@/lib/webhookDispatcher";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
@@ -36,7 +33,7 @@ export async function POST(request: NextRequest) {
       return rateLimit.response;
     }
 
-    const email = await getAuthenticatedEmail(request);
+    const email = await getAuthenticatedEmail(request, { allowMobileHeader: true });
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -71,8 +68,9 @@ export async function POST(request: NextRequest) {
       const isValidToken = verifyHmacSignature(payloads, String(token), candidateKeys);
       if (!isValidToken) {
         console.warn("🚨 Potential fraud: Invalid verification token on ad seen:", adId, "user:", emailKey);
+        await recordFraudIntercepted(String(adId)).catch(() => {});
         return NextResponse.json(
-          { error: "Cryptographic token verification failed. Seen rejected." },
+          { error: "Cryptographic token verification failed. Seen rejected.", code: "FRAUD_INTERCEPTED", intercepted: true },
           { status: 403 }
         );
       }
@@ -123,6 +121,8 @@ export async function POST(request: NextRequest) {
     let currentLifetimeViews = 0;
     let adOwnerEmail: string | null = null;
     let adCpi = 0;
+    let dbImpressionsTarget = 0;
+    let dbImpressionCount = 0;
 
     let existingLifetimeCached: string | null = null;
 
@@ -188,6 +188,8 @@ export async function POST(request: NextRequest) {
             maxPossibleCap = plan.maxPossibleUserCap ?? userCap;
             adOwnerEmail = parsed.user_email || parsed.email || null;
             adCpi = Number(parsed.cost_per_impression || 0);
+            dbImpressionsTarget = Number(parsed.impressions || 0);
+            dbImpressionCount = Number(parsed.impression_count || 0);
             isPlatformPost = plan.isPlatformPost ?? Boolean(
               parsed.is_admin_post ||
               !parsed.cost_per_impression ||
@@ -202,8 +204,6 @@ export async function POST(request: NextRequest) {
     }
 
     // Resolve ad metadata BEFORE evaluating frequency cap when cache misses
-    let dbImpressionsTarget = 0;
-    let dbImpressionCount = 0;
     if (!checkedFromCache) {
       try {
         const { data: adRow } = await supabaseAdmin
@@ -248,7 +248,7 @@ export async function POST(request: NextRequest) {
           .from("ad_impressions")
           .select("view_count")
           .eq("ad_id", adId)
-          .ilike("user_email", emailKey)
+          .eq("user_email", emailKey)
           .maybeSingle();
         if (impRow) {
           currentLifetimeViews = Number(impRow.view_count || 0);
@@ -349,10 +349,6 @@ export async function POST(request: NextRequest) {
           }
         } catch {}
 
-        if (adOwnerEmail) {
-          invalidateCachedUserCampaigns(adOwnerEmail).catch(() => {});
-        }
-
         streamImpressionsToClickHouse([
           {
             ad_id: adId,
@@ -368,7 +364,7 @@ export async function POST(request: NextRequest) {
         const { data: prevUserRow } = await supabaseAdmin
           .from("users")
           .select("id, monetization_clicks, monetized, has_cancelled_monetization, atw_tier, attention_worth_score, is_affiliate, is_career")
-          .ilike("email", emailKey)
+          .eq("email", emailKey)
           .maybeSingle();
 
         const prevClicks = Number(prevUserRow?.monetization_clicks || 0);
@@ -446,7 +442,7 @@ export async function POST(request: NextRequest) {
           }
           const updateQuery = prevUserRow?.id
             ? supabaseAdmin.from("users").update(syncPayload).eq("id", prevUserRow.id)
-            : supabaseAdmin.from("users").update(syncPayload).ilike("email", emailKey);
+            : supabaseAdmin.from("users").update(syncPayload).eq("email", emailKey);
           await Promise.resolve(updateQuery).catch(() => {});
         }
 
@@ -475,7 +471,6 @@ export async function POST(request: NextRequest) {
           redisConnection.del(`monetize:status:${emailKey}`).catch(() => {});
         }
 
-        invalidateCachedProfile(emailKey).catch(() => {});
         resolvedAtwTier = nextAtwTier || existingAtwTier;
         resolvedAtwScore = existingAtwScore;
       })(),
@@ -497,18 +492,24 @@ export async function POST(request: NextRequest) {
       }).catch(() => {});
     }
 
-    return NextResponse.json({
-      success: true,
-      queued: false,
-      clicksCount,
-      isMonetized: Boolean(isMonetized || resolvedIsExempt),
-      atwTier: tierDetails.tierCode,
-      holdingCap: tierDetails.isUnlimited ? null : tierDetails.holdingCap,
-      impressionCount,
-      milestoneNotified,
-      monetizationUnlocked,
-      atwUpgraded,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        queued: false,
+        clicksCount,
+        isMonetized: Boolean(isMonetized || resolvedIsExempt),
+        atwTier: tierDetails.tierCode,
+        holdingCap: tierDetails.isUnlimited ? null : tierDetails.holdingCap,
+        impressionCount,
+        seen: impressionCount,
+        milestoneNotified,
+        monetizationUnlocked,
+        atwUpgraded,
+      },
+      {
+        headers: { "Cache-Control": "no-store, max-age=0" },
+      }
+    );
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/seen:", err);
     return NextResponse.json({ error: "Try again later" }, { status: 500 });

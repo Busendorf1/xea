@@ -91,38 +91,7 @@ function resolveSafeReturnTo(req: NextRequest, baseUrl: string): string {
   return baseUrl;
 }
 
-export async function GET(req: NextRequest) {
-  const rawDomain =
-    process.env.AUTH0_DOMAIN ||
-    process.env.AUTH0_ISSUER_BASE_URL ||
-    "auth.paayh.com";
-  const cleanDomain = rawDomain.replace(/^https?:\/\//, "").replace(/\/$/, "");
-  const clientId = process.env.AUTH0_CLIENT_ID || "";
-  const baseUrl = resolveSafeAbsoluteBaseUrl(req);
-  const returnToUrl = resolveSafeReturnTo(req, baseUrl);
-
-  // Mitigate cross-site logout CSRF (C-09): reject cross-origin Referer/Origin requests
-  const originHeader = req.headers.get("origin");
-  const refererHeader = req.headers.get("referer");
-  const reqOrigin = req.nextUrl?.origin || baseUrl;
-  const originAllowed =
-    isSameOriginHeader(originHeader, baseUrl) || isSameOriginHeader(originHeader, reqOrigin);
-  const refererAllowed =
-    isSameOriginHeader(refererHeader, baseUrl) || isSameOriginHeader(refererHeader, reqOrigin);
-  if ((originHeader && !originAllowed) || (refererHeader && !refererAllowed)) {
-    return NextResponse.json({ error: "Cross-origin logout request rejected" }, { status: 403 });
-  }
-
-  await revokeSessionAndCaches(req);
-
-  // Build direct Auth0 v2 logout URL with a guaranteed absolute http(s) returnTo URL
-  const auth0LogoutUrl =
-    clientId && clientId !== "placeholder-client-id"
-      ? `https://${cleanDomain}/v2/logout?client_id=${encodeURIComponent(clientId)}&returnTo=${encodeURIComponent(returnToUrl)}`
-      : returnToUrl;
-
-  const response = NextResponse.redirect(auth0LogoutUrl);
-
+function applyClearedSessionCookies(response: NextResponse, req: NextRequest): NextResponse {
   const cookiesToClear = new Set<string>([
     "appSession",
     "__session",
@@ -160,8 +129,41 @@ export async function GET(req: NextRequest) {
   );
   response.headers.set("Pragma", "no-cache");
   response.headers.set("Expires", "0");
-
   return response;
+}
+
+export async function GET(req: NextRequest) {
+  const rawDomain =
+    process.env.AUTH0_DOMAIN ||
+    process.env.AUTH0_ISSUER_BASE_URL ||
+    "auth.paayh.com";
+  const cleanDomain = rawDomain.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const clientId = process.env.AUTH0_CLIENT_ID || "";
+  const baseUrl = resolveSafeAbsoluteBaseUrl(req);
+  const returnToUrl = resolveSafeReturnTo(req, baseUrl);
+
+  // Mitigate cross-site logout CSRF (C-09): reject cross-origin Referer/Origin requests
+  const originHeader = req.headers.get("origin");
+  const refererHeader = req.headers.get("referer");
+  const reqOrigin = req.nextUrl?.origin || baseUrl;
+  const originAllowed =
+    isSameOriginHeader(originHeader, baseUrl) || isSameOriginHeader(originHeader, reqOrigin);
+  const refererAllowed =
+    isSameOriginHeader(refererHeader, baseUrl) || isSameOriginHeader(refererHeader, reqOrigin);
+  if ((originHeader && !originAllowed) || (refererHeader && !refererAllowed)) {
+    return NextResponse.json({ error: "Cross-origin logout request rejected" }, { status: 403 });
+  }
+
+  await revokeSessionAndCaches(req);
+
+  // Build direct Auth0 v2 logout URL with a guaranteed absolute http(s) returnTo URL
+  const auth0LogoutUrl =
+    clientId && clientId !== "placeholder-client-id"
+      ? `https://${cleanDomain}/v2/logout?client_id=${encodeURIComponent(clientId)}&returnTo=${encodeURIComponent(returnToUrl)}`
+      : returnToUrl;
+
+  const response = NextResponse.redirect(auth0LogoutUrl);
+  return applyClearedSessionCookies(response, req);
 }
 
 /**
@@ -170,6 +172,5 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   await revokeSessionAndCaches(req);
   const response = NextResponse.json({ success: true });
-  response.headers.set("Cache-Control", "private, no-store, max-age=0");
-  return response;
+  return applyClearedSessionCookies(response, req);
 }

@@ -2,9 +2,11 @@
 
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Info, XCircle } from "lucide-react";
+import { Info, XCircle, AlertCircle, CheckCircle2 } from "lucide-react";
 import { Ad } from "./types";
 import { formatCurrency } from "@/lib/utils/currency";
+import { normalizePrivacySafeCapacity } from "@/components/Ad/types";
+import { useAdCapacityCheck } from "@/lib/hooks/useAdCapacityCheck";
 import WalletPinField, {
   isWalletPinErrorResponse,
   formatWalletPinErrorMessage,
@@ -32,6 +34,32 @@ export default function PublishAdPaymentModal({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const isFreeOrAdmin = Boolean(
+    !ad || Number(ad.total_cost || (ad as any).cost || 0) <= 0 || ad.is_admin_post
+  );
+
+  const { capacity } = useAdCapacityCheck({
+    enabled: Boolean(isOpen && ad && !isFreeOrAdmin),
+    impressions: Number(ad?.impressions || 100),
+    campaignDays: Number(ad?.campaign_days || 1),
+    userFrequencyCap: Number(ad?.user_frequency_cap || 1),
+    targetingAll: Boolean(ad?.targeting_all),
+    country: ad?.country,
+    state: ad?.state,
+    province: ad?.province,
+    gender: ad?.gender,
+    ageRange: ad?.age_range,
+    employmentStatus: ad?.employment_status,
+    industry: ad?.industry,
+    interest: ad?.interest,
+    lifestyle: ad?.lifestyle,
+    behavior: ad?.behavior,
+    personality: ad?.personality,
+  });
+
+  const safeCapacity = !isFreeOrAdmin ? normalizePrivacySafeCapacity(capacity) : null;
+  const isCapacityBlocked = Boolean(safeCapacity && !safeCapacity.canPublish);
+
   useEffect(() => {
     if (isOpen) {
       setStep("options");
@@ -54,6 +82,13 @@ export default function PublishAdPaymentModal({
   const hasInsufficientWallet = !isFree && paymentMethod === "wallet" && userBalance < totalCost;
 
   const handlePayClick = () => {
+    if (isCapacityBlocked) {
+      setErrorMsg(
+        safeCapacity?.actionableGuidance ||
+          "Broaden your targeting or increase frequency per viewer to proceed."
+      );
+      return;
+    }
     if (isFree) {
       handlePublish();
       return;
@@ -72,6 +107,14 @@ export default function PublishAdPaymentModal({
 
   const handlePublish = async () => {
     if (isSubmitting) return;
+
+    if (isCapacityBlocked) {
+      setErrorMsg(
+        safeCapacity?.actionableGuidance ||
+          "Broaden your targeting or increase frequency per viewer to proceed."
+      );
+      return;
+    }
 
     if (!isFree && hasInsufficientWallet) {
       setErrorMsg("Insufficient wallet balance. Please choose Card / Bank Transfer to pay.");
@@ -294,6 +337,45 @@ export default function PublishAdPaymentModal({
               </>
             )}
 
+            {safeCapacity && safeCapacity.telemetryAvailable && (
+              <div
+                className={`${styles.capacityBanner} ${
+                  safeCapacity.availability === "unavailable"
+                    ? styles.capacityBannerUnavailable
+                    : safeCapacity.availability === "tight"
+                    ? styles.capacityBannerTight
+                    : styles.capacityBannerAvailable
+                }`}
+                role="status"
+                aria-live="polite"
+              >
+                <span
+                  className={styles.capacityBadge}
+                  style={{
+                    color:
+                      safeCapacity.availability === "unavailable"
+                        ? "#ef4444"
+                        : safeCapacity.availability === "tight"
+                        ? "#f59e0b"
+                        : "#10b981",
+                  }}
+                >
+                  {safeCapacity.availability === "unavailable" ? (
+                    <AlertCircle size={13} />
+                  ) : safeCapacity.availability === "tight" ? (
+                    <Info size={13} />
+                  ) : (
+                    <CheckCircle2 size={13} />
+                  )}
+                  <span>{safeCapacity.badgeLabel}</span>
+                </span>
+                <span>{safeCapacity.message}</span>
+                {safeCapacity.actionableGuidance && (
+                  <strong style={{ fontSize: "0.77rem" }}>{safeCapacity.actionableGuidance}</strong>
+                )}
+              </div>
+            )}
+
             {errorMsg && <div className={styles.errorBanner}>{errorMsg}</div>}
           </div>
 
@@ -314,7 +396,7 @@ export default function PublishAdPaymentModal({
                     type="button"
                     className={styles.modalPrimaryBtn}
                     onClick={handlePublish}
-                    disabled={isSubmitting || !isWalletPinReady}
+                    disabled={isSubmitting || !isWalletPinReady || isCapacityBlocked}
                   >
                     {isSubmitting ? (
                       <>
@@ -340,7 +422,7 @@ export default function PublishAdPaymentModal({
                     type="button"
                     className={styles.modalPrimaryBtn}
                     onClick={handlePayClick}
-                    disabled={isSubmitting || hasInsufficientWallet}
+                    disabled={isSubmitting || hasInsufficientWallet || isCapacityBlocked}
                   >
                     Pay
                   </button>
@@ -359,7 +441,7 @@ export default function PublishAdPaymentModal({
                     type="button"
                     className={styles.modalPrimaryBtn}
                     onClick={handlePublish}
-                    disabled={isSubmitting || !isWalletPinReady}
+                    disabled={isSubmitting || !isWalletPinReady || isCapacityBlocked}
                   >
                     {isSubmitting ? (
                       <>

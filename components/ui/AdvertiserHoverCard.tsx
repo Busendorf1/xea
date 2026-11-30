@@ -7,7 +7,12 @@ import Avatar from "./Avatar";
 import VerifiedBadge from "./VerifiedBadge";
 import RoleStarBadges from "./RoleStarBadges";
 import { Calendar, MapPin, Star } from "lucide-react";
-import { isProfileMonetizedBadgeEligible } from "../../lib/utils/profileDisplay";
+import {
+  isEmailLikeString,
+  isProfileMonetizedBadgeEligible,
+  resolvePublisherDisplayName,
+  resolvePublisherHandle,
+} from "../../lib/utils/profileDisplay";
 
 export interface AdvertiserProfileData {
   email?: string;
@@ -187,39 +192,28 @@ export default function AdvertiserHoverCard({
     };
   }, [isOpen, updatePosition]);
 
-  // Determine display values
-  const displayName = (() => {
-    if (customName && customName.trim() !== "") return customName.trim();
-    if (profile?.business_name && profile.business_name.trim() !== "") return profile.business_name;
-    if (profile?.firstName && profile.firstName.trim() !== "") {
-      return `${profile.firstName} ${profile.lastName || ""}`.trim();
-    }
-    if (profile?.username && profile.username.trim() !== "") return profile.username;
-    const emailToUse = profile?.email || userEmail;
-    if (emailToUse && !isPlatformPost) {
-      return emailToUse.split("@")[0];
-    }
-    if (isPlatformPost) return "Paayh";
-    return "Advertiser";
-  })();
+  // Determine display values (never expose lastName, email addresses, or leading '@' on bold name)
+  const displayName = resolvePublisherDisplayName({
+    customName,
+    profile,
+    fallbackName: isPlatformPost ? "Paayh" : "Advertiser",
+  });
 
   const handleText = (() => {
-    if (customHandle && customHandle.trim() !== "") {
-      const clean = customHandle.trim().replace(/^@/, "");
-      return `@${clean}`;
-    }
-    if (profile?.username && profile.username.trim() !== "") {
-      return `@${profile.username.toLowerCase().replace(/\s+/g, "")}`;
-    }
-    if (profile?.firstName && profile.firstName.trim() !== "") {
-      return `@${profile.firstName.toLowerCase().replace(/\s+/g, "")}`;
-    }
-    const emailToUse = profile?.email || userEmail;
-    if (emailToUse && !isPlatformPost) {
-      return `@${emailToUse.split("@")[0].toLowerCase()}`;
+    const resolved = resolvePublisherHandle(customHandle, profile);
+    if (resolved) return resolved;
+    if (
+      profile?.firstName &&
+      !profile.firstName.startsWith("enc:v1:") &&
+      !isEmailLikeString(profile.firstName)
+    ) {
+      const cleanFirst = profile.firstName.trim().replace(/^@+/, "").toLowerCase().replace(/\s+/g, "");
+      if (cleanFirst && !isEmailLikeString(cleanFirst)) {
+        return `@${cleanFirst}`;
+      }
     }
     if (isPlatformPost) return "@paayh";
-    return "@user";
+    return "";
   })();
 
   const avatarSrc = customLogo || profile?.profileImage || null;

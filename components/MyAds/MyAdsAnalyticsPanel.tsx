@@ -10,6 +10,7 @@ type ChartMetric = "views" | "clicks" | "ctr";
 interface MyAdsAnalyticsPanelProps {
   series: AnalyticsSeriesPoint[];
   summary: AnalyticsSummary;
+  totalFraudIntercepted?: number;
   currencyCountry?: string | null;
   autoRefreshEnabled?: boolean;
 }
@@ -23,6 +24,7 @@ function formatShortDate(isoDate: string): string {
 export default function MyAdsAnalyticsPanel({
   series,
   summary,
+  totalFraudIntercepted,
   currencyCountry,
   autoRefreshEnabled = false,
 }: MyAdsAnalyticsPanelProps) {
@@ -116,6 +118,11 @@ export default function MyAdsAnalyticsPanel({
       ? chartGeometry.points[hoveredIdx]
       : chartGeometry.points[chartGeometry.points.length - 1];
 
+  const effectiveFraudIntercepted = Math.max(
+    Number(totalFraudIntercepted ?? 0),
+    Number(summary.totalFraudIntercepted ?? 0)
+  );
+
   const financialItems = [
     {
       label: "Total Spend",
@@ -128,6 +135,10 @@ export default function MyAdsAnalyticsPanel({
     {
       label: "Effective CPC",
       value: summary.effectiveCpc > 0 ? formatCurrency(summary.effectiveCpc, currencyCountry) : "—",
+    },
+    {
+      label: "Fraud Intercepted",
+      value: effectiveFraudIntercepted.toLocaleString(),
     },
   ];
 

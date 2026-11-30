@@ -218,7 +218,7 @@ export async function incrementCachedMonetizationClicks(email: string, count: nu
     if (!exists) {
       let base = 0;
       try {
-        const { data: u } = await supabaseAdmin.from("users").select("monetization_clicks").ilike("email", emailLower).maybeSingle();
+        const { data: u } = await supabaseAdmin.from("users").select("monetization_clicks").eq("email", emailLower).maybeSingle();
         base = Number(u?.monetization_clicks || 0);
       } catch {}
       liveClicks = base + count;

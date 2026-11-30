@@ -93,6 +93,7 @@ function MyHighlightCard({
   const dailyRate = isBidded ? Number(item.bid_price || 1500) : 1000;
   const scheduleInfo = getHighlightScheduleInfo(item, timeNow);
   const totalCost = dailyRate * scheduleInfo.scheduledDays;
+  const impressionCount = Math.max(0, Number(item.impression_count ?? 0), Number(item.views ?? 0));
 
   const geoText =
     [item.province, item.state, item.country].filter(Boolean).join(" • ") ||
@@ -131,10 +132,9 @@ function MyHighlightCard({
   return (
     <motion.div
       key={item.id}
-      layout
-      initial={{ opacity: 0, y: 8 }}
+      initial={false}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.22 }}
+      transition={{ duration: 0.18 }}
       className={styles.card}
     >
       {/* Main Horizontal Row Body */}
@@ -288,16 +288,20 @@ function MyHighlightCard({
             <div className={styles.deliveryProgressTrack}>
               <motion.div
                 className={styles.deliveryProgressFill}
-                initial={{ width: 0 }}
+                initial={false}
                 animate={{ width: status === "review" ? "100%" : `${scheduleInfo.elapsedPercent}%` }}
-                transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
               />
             </div>
           </div>
         </div>
 
-        {/* Key Metrics 2x2 Bento Panel */}
+        {/* Key Metrics Bento Panel */}
         <div className={styles.metricsCol}>
+          <div className={styles.metricCell}>
+            <span className={styles.metricTitle}>Views Delivered</span>
+            <span className={styles.metricVal}>{impressionCount.toLocaleString()}</span>
+          </div>
           <div className={styles.metricCell}>
             <span className={styles.metricTitle}>Audience Category</span>
             <span className={styles.metricVal}>{item.interest || "General"}</span>

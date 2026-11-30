@@ -1,12 +1,19 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { getVerifiedUserEmail } from "../_shared/auth.ts";
-import { corsHeaders, errorResponse, jsonResponse } from "../_shared/cors.ts";
+import { checkAccountBlockedEdge, getVerifiedUserEmail } from "../_shared/auth.ts";
+import {
+  errorResponse,
+  handleCorsOptions,
+  jsonResponse,
+  withCors,
+} from "../_shared/cors.ts";
 import {
   handlePauseOrCancel,
   handleRateListeners,
+  handleRecordClick,
   handleRecordSeen,
   handleReportAd,
+  handleVotePoll,
 } from "./engagement.ts";
 import { handleGetFeed, handleGetHighlights } from "./feed.ts";
 import {
@@ -19,7 +26,7 @@ import {
 
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return handleCorsOptions(req);
   }
 
   try {
@@ -31,10 +38,10 @@ serve(async (req: Request) => {
     const action = String(body?.action || "list_campaigns").toLowerCase().trim();
 
     if (action === "get_feed") {
-      return await handleGetFeed(supabase, req, body);
+      return withCors(await handleGetFeed(supabase, req, body), req);
     }
     if (action === "get_highlights") {
-      return await handleGetHighlights(supabase, req, body);
+      return withCors(await handleGetHighlights(supabase, req, body), req);
     }
 
     // Zero-Trust caller verification for authenticated actions
@@ -46,7 +53,7 @@ serve(async (req: Request) => {
       .trim();
 
     if (!verifiedEmail) {
-      return errorResponse("Please sign in again to continue.", 401);
+      return withCors(errorResponse("Please sign in again to continue.", 401), req);
     }
 
     if (
@@ -54,23 +61,43 @@ serve(async (req: Request) => {
       requestedEmail &&
       verifiedEmail !== requestedEmail
     ) {
-      return errorResponse("Session mismatch. Please sign in again.", 403);
+      return withCors(errorResponse("Session mismatch. Please sign in again.", 403), req);
     }
 
     const cleanEmail =
       verifiedEmail === "service_role" ? requestedEmail : verifiedEmail;
     if (!cleanEmail) {
-      return errorResponse("Authentication required.", 401);
+      return withCors(errorResponse("Authentication required.", 401), req);
+    }
+
+    if (verifiedEmail !== "service_role") {
+      const blockStatus = await checkAccountBlockedEdge(supabase, cleanEmail);
+      if (blockStatus.blocked) {
+        return withCors(
+          errorResponse(
+            blockStatus.message || "Your account is currently blocked from accessing Paayh.",
+            403,
+            {
+              code: "ACCOUNT_BLOCKED",
+              blocked: true,
+              blockType: blockStatus.blockType || "permanent",
+              blockedUntil: blockStatus.blockedUntil ?? null,
+              reason: blockStatus.reason ?? null,
+            },
+          ),
+          req,
+        );
+      }
     }
 
     if (action === "check_capacity") {
-      return await handleCheckCapacity(supabase, cleanEmail, body);
+      return withCors(await handleCheckCapacity(supabase, cleanEmail, body), req);
     }
     if (action === "submit_ad") {
-      return await handleSubmitAd(supabase, cleanEmail, body);
+      return withCors(await handleSubmitAd(supabase, cleanEmail, body), req);
     }
     if (action === "submit_highlight") {
-      return await handleSubmitHighlight(supabase, cleanEmail, body);
+      return withCors(await handleSubmitHighlight(supabase, cleanEmail, body), req);
     }
     if (
       action === "pause_ad" ||
@@ -78,32 +105,41 @@ serve(async (req: Request) => {
       action === "cancel_ad" ||
       action === "delete_highlight"
     ) {
-      return await handlePauseOrCancel(supabase, cleanEmail, action, body);
+      return withCors(await handlePauseOrCancel(supabase, cleanEmail, action, body), req);
     }
     if (action === "boost_ad" || action === "boost_highlight") {
-      return await handleBoostCampaignOrHighlight(supabase, cleanEmail, action, body);
+      return withCors(
+        await handleBoostCampaignOrHighlight(supabase, cleanEmail, action, body),
+        req,
+      );
     }
     if (action === "list_campaigns") {
-      return await handleListCampaigns(supabase, cleanEmail);
+      return withCors(await handleListCampaigns(supabase, cleanEmail), req);
     }
     if (action === "record_seen") {
-      return await handleRecordSeen(supabase, cleanEmail, body);
+      return withCors(await handleRecordSeen(supabase, cleanEmail, body), req);
+    }
+    if (action === "record_click") {
+      return withCors(await handleRecordClick(supabase, cleanEmail, body), req);
+    }
+    if (action === "vote_poll" || action === "poll_vote") {
+      return withCors(await handleVotePoll(supabase, cleanEmail, body), req);
     }
     if (action === "rate_listeners") {
-      return await handleRateListeners(supabase, cleanEmail, body);
+      return withCors(await handleRateListeners(supabase, cleanEmail, body), req);
     }
     if (action === "report_ad") {
-      return await handleReportAd(supabase, cleanEmail, body);
+      return withCors(await handleReportAd(supabase, cleanEmail, body), req);
     }
     if (action === "business_subscribe_status") {
       const { data } = await supabase
         .from("business_subscribers")
         .select("*")
-        .ilike("user_email", cleanEmail)
+        .eq("user_email", cleanEmail)
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
-      return jsonResponse({ subscriber: data || null });
+      return withCors(jsonResponse({ subscriber: data || null }), req);
     }
     if (action === "business_subscribe_submit") {
       const { business_name, domain, contact_email } = body;
@@ -121,17 +157,23 @@ serve(async (req: Request) => {
         .select()
         .maybeSingle();
       if (error) {
-        return errorResponse("Unable to submit business registration right now.", 400);
+        return withCors(
+          errorResponse("Unable to submit business registration right now.", 400),
+          req,
+        );
       }
-      return jsonResponse({ success: true, subscriber: data });
+      return withCors(jsonResponse({ success: true, subscriber: data }), req);
     }
 
-    return errorResponse("Unsupported campaign action.", 400);
+    return withCors(errorResponse("Unsupported campaign action.", 400), req);
   } catch (err: unknown) {
     console.error("campaigns-action error:", err);
-    return errorResponse(
-      "Unable to process campaign request right now. Please try again.",
-      500,
+    return withCors(
+      errorResponse(
+        "Unable to process campaign request right now. Please try again.",
+        500,
+      ),
+      req,
     );
   }
 });

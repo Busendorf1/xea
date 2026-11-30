@@ -4,6 +4,7 @@ import { verifyAdminUser } from "@/lib/authHelper";
 import redisConnection, { scanDeletePattern } from "@/lib/redis";
 import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
 import { dispatchNotificationWebhook } from "@/lib/webhookDispatcher";
+import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,7 @@ async function invalidateTicketCaches() {
     await Promise.allSettled([
       scanDeletePattern("admin:tickets:*"),
       redisConnection.del("admin:overview:stats"),
-      redisConnection.del("admin:overview_stats"),
+      redisConnection.del("admin:overview:stats:v2"),
     ]);
   } catch {}
 }
@@ -41,7 +42,6 @@ export async function GET(req: NextRequest) {
 
     const cacheKey = `admin:tickets:page:${page}:${limit}:${search.toLowerCase()}`;
 
-    // 1. Try Redis cache (30s TTL)
     if (!fresh) {
       try {
         const cached = await redisConnection.get(cacheKey);
@@ -58,7 +58,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const dbClient = supabaseReadOnly || supabaseAdmin;
+    const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
     let query = dbClient
       .from("help_tickets")
       .select("*", { count: "exact" });
@@ -75,7 +75,7 @@ export async function GET(req: NextRequest) {
 
     if (error) {
       console.error("❌ Error fetching help tickets:", error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: "Failed to fetch help tickets" }, { status: 500 });
     }
 
     const payload = {
@@ -90,22 +90,10 @@ export async function GET(req: NextRequest) {
     } catch {}
 
     return NextResponse.json(payload);
-  } catch (err: any) {
+  } catch (err) {
     console.error("❌ Unexpected error in GET /api/admin/help-tickets:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
-}
-
-async function recordAdminAudit(adminEmail: string, action: string, targetId?: string, reason?: string) {
-  try {
-    await supabaseAdmin.from("admin_audit_logs").insert([{
-      admin_email: adminEmail.toLowerCase(),
-      action,
-      target_id: targetId || null,
-      target_type: "help_ticket",
-      reason: reason || null,
-    }]);
-  } catch {}
 }
 
 export async function POST(req: NextRequest) {
@@ -145,10 +133,9 @@ export async function POST(req: NextRequest) {
 
       if (updateErr) {
         console.error("❌ Error updating ticket to closed:", updateErr);
-        return NextResponse.json({ error: updateErr.message }, { status: 500 });
+        return NextResponse.json({ error: "Failed to close help ticket" }, { status: 500 });
       }
 
-      // Send notification to ticket owner and evict L1/L2 caches
       if (ticket.user_email) {
         try {
           const notifRow = {
@@ -162,7 +149,14 @@ export async function POST(req: NextRequest) {
         } catch {}
       }
 
-      await recordAdminAudit(adminEmail, "close_help_ticket", ticketId);
+      await recordAdminAuditTrail({
+        adminEmail,
+        action: "close_help_ticket",
+        targetId: String(ticketId),
+        targetType: "help_ticket",
+        reason: "Support ticket closed by admin",
+        req,
+      });
       await invalidateTicketCaches();
 
       return NextResponse.json({ success: true, status: "closed", resolved_at: now });
@@ -176,10 +170,17 @@ export async function POST(req: NextRequest) {
 
       if (deleteErr) {
         console.error("❌ Error deleting help ticket:", deleteErr);
-        return NextResponse.json({ error: deleteErr.message }, { status: 500 });
+        return NextResponse.json({ error: "Failed to delete help ticket" }, { status: 500 });
       }
 
-      await recordAdminAudit(adminEmail, "delete_help_ticket", ticketId);
+      await recordAdminAuditTrail({
+        adminEmail,
+        action: "delete_help_ticket",
+        targetId: String(ticketId),
+        targetType: "help_ticket",
+        reason: "Support ticket deleted by admin",
+        req,
+      });
       await invalidateTicketCaches();
 
       return NextResponse.json({ success: true });
@@ -201,18 +202,25 @@ export async function POST(req: NextRequest) {
 
       if (replyErr) {
         console.error("❌ Error replying to help ticket:", replyErr);
-        return NextResponse.json({ error: replyErr.message }, { status: 500 });
+        return NextResponse.json({ error: "Failed to save help ticket reply" }, { status: 500 });
       }
 
-      await recordAdminAudit(adminEmail, "reply_help_ticket", ticketId, replyText.trim().slice(0, 200));
+      await recordAdminAuditTrail({
+        adminEmail,
+        action: "reply_help_ticket",
+        targetId: String(ticketId),
+        targetType: "help_ticket",
+        reason: replyText.trim().slice(0, 200),
+        req,
+      });
       await invalidateTicketCaches();
 
       return NextResponse.json({ success: true });
     }
 
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });
-  } catch (err: any) {
+  } catch (err) {
     console.error("❌ Unexpected error in POST /api/admin/help-tickets:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

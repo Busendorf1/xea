@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import redisConnection, { isRedisReady } from "@/lib/redis";
-import { verifyAdminUser } from "@/lib/authHelper";
+import supabaseAdmin from "@/lib/utils/dbAdmin";
 import {
   dispatchFeedDropWebhook,
   getWebhookSecret,
@@ -16,10 +16,9 @@ export const dynamic = "force-dynamic";
  * Receives real-time ad drop webhooks from:
  * 1. Internal/External HMAC-SHA256 signed webhook dispatches (`X-Xea-Signature-256`)
  * 2. Supabase Database Webhooks on `public.addsactive` (`INSERT` / `UPDATE`) authenticated via `x-webhook-secret`
- * 3. Authenticated Admin triggers
  *
  * Enriches the dropped ad with publisher metadata, caches `ad:detail:{id}`,
- * and broadcasts to scrolling users via `live:feed:new_ad` Redis PubSub.
+ * and broadcasts sanitized payloads to scrolling users via `live:feed:new_ad` Redis PubSub.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -29,59 +28,72 @@ export async function POST(req: NextRequest) {
     }
 
     const webhookSecret = getWebhookSecret();
+    if (!webhookSecret) {
+      console.error("❌ CRITICAL: WEBHOOK_SECRET_KEY is not configured for /api/webhooks/feed-drop.");
+      return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
+    }
+
     const signatureHeader = req.headers.get("x-xea-signature-256") || "";
     const timestampHeader = req.headers.get("x-xea-timestamp") || "";
     const nonceHeader = req.headers.get("x-xea-nonce") || "";
-    const supabaseWebhookSecret = req.headers.get("x-webhook-secret") || req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
+    const supabaseWebhookSecret =
+      req.headers.get("x-webhook-secret") ||
+      req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ||
+      "";
 
     let isAuthorized = false;
 
     // 1. Check HMAC-SHA256 signature (`X-Xea-Signature-256`)
-    if (signatureHeader && timestampHeader && nonceHeader && webhookSecret) {
+    if (signatureHeader && timestampHeader && nonceHeader) {
       const ts = parseInt(timestampHeader, 10);
       if (!isNaN(ts) && Math.abs(Date.now() - ts) <= 5 * 60 * 1000) {
         const expectedSig = signWebhookPayload(`${timestampHeader}.${nonceHeader}.${rawBody}`, webhookSecret);
         try {
-          if (
-            expectedSig.length === signatureHeader.length &&
-            crypto.timingSafeEqual(Buffer.from(expectedSig), Buffer.from(signatureHeader))
-          ) {
+          const expectedBuf = Buffer.from(expectedSig, "utf8");
+          const actualBuf = Buffer.from(signatureHeader, "utf8");
+          if (expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf)) {
             isAuthorized = true;
           }
         } catch {}
       }
     }
 
-    // 2. Check Supabase Database Webhook secret header
-    if (!isAuthorized && supabaseWebhookSecret && webhookSecret) {
+    // 2. Check timing-safe `x-webhook-secret` header (no cookie-only CSRF fallback)
+    if (!isAuthorized && supabaseWebhookSecret) {
       try {
-        if (
-          supabaseWebhookSecret.length === webhookSecret.length &&
-          crypto.timingSafeEqual(Buffer.from(supabaseWebhookSecret), Buffer.from(webhookSecret))
-        ) {
+        const secretBuf = Buffer.from(webhookSecret, "utf8");
+        const providedBuf = Buffer.from(supabaseWebhookSecret, "utf8");
+        if (providedBuf.length === secretBuf.length && crypto.timingSafeEqual(providedBuf, secretBuf)) {
           isAuthorized = true;
         }
       } catch {}
-    }
-
-    // 3. Fallback: check if triggered by an authenticated Admin session
-    if (!isAuthorized) {
-      const admin = await verifyAdminUser(req).catch(() => null);
-      if (admin) {
-        isAuthorized = true;
-      }
     }
 
     if (!isAuthorized) {
       return NextResponse.json({ error: "Invalid webhook signature or unauthorized" }, { status: 401 });
     }
 
-    // Replay protection on nonce if provided
-    if (nonceHeader && isRedisReady()) {
-      const nonceKey = `webhook:feed_drop:nonce:${nonceHeader}`;
-      const acquired = await redisConnection.set(nonceKey, "1", "EX", 300, "NX").catch(() => "OK");
-      if (!acquired) {
-        return NextResponse.json({ received: true, duplicate: true });
+    // Replay protection on nonce if provided (Redis primary, durable DB webhook_events fallback)
+    if (nonceHeader) {
+      if (isRedisReady()) {
+        const nonceKey = `webhook:feed_drop:nonce:${nonceHeader}`;
+        const acquired = await redisConnection.set(nonceKey, "1", "EX", 300, "NX").catch(() => null);
+        if (!acquired) {
+          return NextResponse.json({ received: true, duplicate: true });
+        }
+      } else {
+        const payloadHash = crypto.createHash("sha256").update(rawBody).digest("hex");
+        const { error: dbErr } = await supabaseAdmin.from("webhook_events").insert({
+          provider: "feed_drop",
+          event_key: nonceHeader,
+          payload_hash: payloadHash,
+        });
+        if (dbErr) {
+          if (dbErr.code === "23505" || String(dbErr.message || "").toLowerCase().includes("duplicate")) {
+            return NextResponse.json({ received: true, duplicate: true });
+          }
+          return NextResponse.json({ error: "Replay guard unavailable" }, { status: 503 });
+        }
       }
     }
 

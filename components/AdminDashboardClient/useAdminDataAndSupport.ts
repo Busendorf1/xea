@@ -9,6 +9,7 @@ export function useAdminDataAndSupport(params: {
   activeTab: AdminTab;
   setActiveTab: (t: AdminTab) => void;
   setLoading: (l: boolean) => void;
+  setOverviewLoaded?: (loaded: boolean) => void;
   setRefreshing: (r: boolean) => void;
   setStats: (s: any) => void;
   setPendingSubscribersCount: (c: number) => void;
@@ -82,6 +83,7 @@ export function useAdminDataAndSupport(params: {
     activeTab,
     setActiveTab,
     setLoading,
+    setOverviewLoaded,
     setRefreshing,
     setStats,
     setPendingSubscribersCount,
@@ -208,15 +210,46 @@ export function useAdminDataAndSupport(params: {
     setNotificationErrorMsg,
   });
 
+  const overviewSeqRef = useRef(0);
+  const overviewAbortRef = useRef<AbortController | null>(null);
+  const tabSeqRef = useRef(0);
+  const tabAbortRef = useRef<AbortController | null>(null);
+  const activeTabRef = useRef<AdminTab>(activeTab);
+  activeTabRef.current = activeTab;
+
+  useEffect(() => {
+    return () => {
+      overviewAbortRef.current?.abort();
+      tabAbortRef.current?.abort();
+    };
+  }, []);
+
   const fetchOverviewStats = async (fresh = false) => {
+    overviewAbortRef.current?.abort();
+    const controller = new AbortController();
+    overviewAbortRef.current = controller;
+    const seq = ++overviewSeqRef.current;
+
     try {
       const [res, subRes] = await Promise.all([
-        fetch(`/api/admin/stats${fresh ? "?fresh=true" : ""}`),
-        fetch(`/api/admin/subscribers?limit=1${fresh ? "&fresh=true" : ""}`).catch(() => null),
+        fetch(`/api/admin/stats${fresh ? "?fresh=true" : ""}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        }),
+        fetch(`/api/admin/subscribers?limit=1${fresh ? "&fresh=true" : ""}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        }).catch(() => null),
       ]);
+
+      if (seq !== overviewSeqRef.current) return;
 
       if (res.ok) {
         const statsData = await res.json();
+        if (seq !== overviewSeqRef.current) return;
+        const resolvedViews = Number(statsData.totalViews ?? statsData.totalSeen ?? 0) || 0;
+        const resolvedCtaClicks = Number(statsData.totalCtaClicks ?? statsData.totalClicks ?? 0) || 0;
+        const resolvedCtr = Number(statsData.ctr ?? statsData.clickRate ?? 0) || 0;
         const nextStats = {
           totalUsers: statsData.totalUsers || 0,
           monetizedUsers: statsData.monetizedUsers || 0,
@@ -227,14 +260,21 @@ export function useAdminDataAndSupport(params: {
           activeAdsCount: statsData.activeAdsCount || 0,
           pendingHighlightsCount: statsData.pendingHighlightsCount || 0,
           activeHighlightsCount: statsData.activeHighlightsCount || 0,
-          totalClicks: statsData.totalClicks || 0,
+          totalViews: resolvedViews,
+          totalSeen: resolvedViews,
+          totalCtaClicks: resolvedCtaClicks,
+          totalClicks: resolvedCtaClicks,
           totalMutuals: statsData.totalMutuals || 0,
-          clickRate: statsData.clickRate || 0,
+          clickRate: resolvedCtr,
+          ctr: resolvedCtr,
+          totalFraudIntercepted: Number(statsData.totalFraudIntercepted || 0) || 0,
+          totalAdSpend: Number(statsData.totalAdSpend || 0) || 0,
           reportedCount: statsData.reportedCount || 0,
           helpTicketsCount: statsData.helpTicketsCount || 0,
           pausedAdsCount: statsData.pausedAdsCount || 0,
         };
         setStats(nextStats);
+        setOverviewLoaded?.(true);
         if (typeof window !== "undefined") {
           try {
             sessionStorage.setItem("paayh_admin_stats_cache", JSON.stringify(nextStats));
@@ -244,12 +284,21 @@ export function useAdminDataAndSupport(params: {
 
       if (subRes && subRes.ok) {
         const subData = await subRes.json().catch(() => null);
+        if (seq !== overviewSeqRef.current) return;
         if (subData?.metrics && typeof subData.metrics.pending === "number") {
           setPendingSubscribersCount(subData.metrics.pending);
         }
       }
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.name === "AbortError" || seq !== overviewSeqRef.current) return;
       console.error("Error fetching overview stats:", e);
+    } finally {
+      if (seq === overviewSeqRef.current) {
+        setOverviewLoaded?.(true);
+        if (activeTabRef.current === "overview") {
+          setLoading(false);
+        }
+      }
     }
   };
 
@@ -258,104 +307,152 @@ export function useAdminDataAndSupport(params: {
     search: string,
     limit: number = usersLimit,
     fresh = false,
-    filter = usersFilter
+    filter = usersFilter,
+    silent = false
   ) => {
-    if (users.length === 0) setLoading(true);
+    tabAbortRef.current?.abort();
+    const controller = new AbortController();
+    tabAbortRef.current = controller;
+    const seq = ++tabSeqRef.current;
+
+    if (!silent && users.length === 0) setLoading(true);
     try {
       const res = await fetch(
         `/api/admin/users?page=${page}&limit=${limit}&search=${encodeURIComponent(search || "")}${
           filter ? `&filter=${encodeURIComponent(filter)}` : ""
-        }${fresh ? "&fresh=true" : ""}`
+        }${fresh ? "&fresh=true" : ""}`,
+        { cache: "no-store", signal: controller.signal }
       );
+      if (seq !== tabSeqRef.current) return;
       if (!res.ok) {
         const errorData = await res.json().catch(() => null);
         throw new Error(errorData?.error || `Failed to fetch admin users (${res.status})`);
       }
       const { users: resolvedUsers, count } = await res.json();
+      if (seq !== tabSeqRef.current) return;
 
       setUsersCount(count || 0);
       setUsers(resolvedUsers || []);
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.name === "AbortError" || seq !== tabSeqRef.current) return;
       console.error("Error fetching users page:", e);
       if (users.length === 0) setUsers([]);
     } finally {
-      setLoading(false);
+      if (seq === tabSeqRef.current && !silent) setLoading(false);
     }
   };
 
   const fetchPendingAdsTab = async (page: number, fresh = false, silent = false) => {
-    if (!silent && pendingAds.length === 0) setLoading(true);
+    let controller: AbortController | null = null;
+    let seq = 0;
+    if (!silent) {
+      tabAbortRef.current?.abort();
+      controller = new AbortController();
+      tabAbortRef.current = controller;
+      seq = ++tabSeqRef.current;
+      if (pendingAds.length === 0) setLoading(true);
+    }
     try {
       const res = await fetch(
         `/api/admin/campaigns?tab=ad-approvals&page=${page}&limit=10${fresh ? "&fresh=true" : ""}`,
-        { cache: "no-store" }
+        { cache: "no-store", ...(controller ? { signal: controller.signal } : {}) }
       );
+      if (!silent && seq !== tabSeqRef.current) return;
       if (!res.ok) throw new Error("Failed to fetch pending ads");
       const json = await res.json();
+      if (!silent && seq !== tabSeqRef.current) return;
       setPendingAds(json.data || []);
       setPendingAdsCount(json.count || 0);
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.name === "AbortError" || (!silent && seq !== tabSeqRef.current)) return;
       console.error("Error fetching pending ads:", e);
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && seq === tabSeqRef.current) setLoading(false);
     }
   };
 
-  const fetchActiveAdsTab = async (page: number, search: string, fresh = false) => {
-    if (activeAds.length === 0) setLoading(true);
+  const fetchActiveAdsTab = async (page: number, search: string, fresh = false, silent = false) => {
+    tabAbortRef.current?.abort();
+    const controller = new AbortController();
+    tabAbortRef.current = controller;
+    const seq = ++tabSeqRef.current;
+
+    if (!silent && activeAds.length === 0) setLoading(true);
     try {
       const res = await fetch(
         `/api/admin/campaigns?tab=active-ads&page=${page}&limit=10&search=${encodeURIComponent(
           search || ""
         )}${fresh ? "&fresh=true" : ""}`,
-        { cache: "no-store" }
+        { cache: "no-store", signal: controller.signal }
       );
+      if (seq !== tabSeqRef.current) return;
       if (!res.ok) throw new Error("Failed to fetch active ads");
       const json = await res.json();
+      if (seq !== tabSeqRef.current) return;
       setActiveAds(json.data || []);
       setActiveAdsCount(json.count || 0);
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.name === "AbortError" || seq !== tabSeqRef.current) return;
       console.error("Error fetching active ads:", e);
     } finally {
-      setLoading(false);
+      if (seq === tabSeqRef.current && !silent) setLoading(false);
     }
   };
 
   const fetchPendingHighlightsTab = async (page: number, fresh = false, silent = false) => {
-    if (!silent && pendingHighlights.length === 0) setLoading(true);
+    let controller: AbortController | null = null;
+    let seq = 0;
+    if (!silent) {
+      tabAbortRef.current?.abort();
+      controller = new AbortController();
+      tabAbortRef.current = controller;
+      seq = ++tabSeqRef.current;
+      if (pendingHighlights.length === 0) setLoading(true);
+    }
     try {
       const res = await fetch(
         `/api/admin/campaigns?tab=highlight-approvals&page=${page}&limit=10${fresh ? "&fresh=true" : ""}`,
-        { cache: "no-store" }
+        { cache: "no-store", ...(controller ? { signal: controller.signal } : {}) }
       );
+      if (!silent && seq !== tabSeqRef.current) return;
       if (!res.ok) throw new Error("Failed to fetch pending highlights");
       const json = await res.json();
+      if (!silent && seq !== tabSeqRef.current) return;
       setPendingHighlights(json.data || []);
       setPendingHighlightsCount(json.count || 0);
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.name === "AbortError" || (!silent && seq !== tabSeqRef.current)) return;
       console.error("Error fetching pending highlights:", e);
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && seq === tabSeqRef.current) setLoading(false);
     }
   };
 
-  const fetchActiveHighlightsTab = async (page: number, search: string, fresh = false) => {
-    if (activeHighlights.length === 0) setLoading(true);
+  const fetchActiveHighlightsTab = async (page: number, search: string, fresh = false, silent = false) => {
+    tabAbortRef.current?.abort();
+    const controller = new AbortController();
+    tabAbortRef.current = controller;
+    const seq = ++tabSeqRef.current;
+
+    if (!silent && activeHighlights.length === 0) setLoading(true);
     try {
       const res = await fetch(
         `/api/admin/campaigns?tab=active-highlights&page=${page}&limit=10&search=${encodeURIComponent(
           search || ""
         )}${fresh ? "&fresh=true" : ""}`,
-        { cache: "no-store" }
+        { cache: "no-store", signal: controller.signal }
       );
+      if (seq !== tabSeqRef.current) return;
       if (!res.ok) throw new Error("Failed to fetch active highlights");
       const json = await res.json();
+      if (seq !== tabSeqRef.current) return;
       setActiveHighlights(json.data || []);
       setActiveHighlightsCount(json.count || 0);
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.name === "AbortError" || seq !== tabSeqRef.current) return;
       console.error("Error fetching active highlights:", e);
     } finally {
-      setLoading(false);
+      if (seq === tabSeqRef.current && !silent) setLoading(false);
     }
   };
 
@@ -425,31 +522,37 @@ export function useAdminDataAndSupport(params: {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    if (activeTab === "overview") {
-      await fetchOverviewStats(true);
-    } else if (activeTab === "accounts") {
-      await fetchUsersTab(usersPage, searchQuery, usersLimit, true, usersFilter);
-    } else if (activeTab === "ad-approvals") {
-      await fetchPendingAdsTab(pendingAdsPage, true);
-    } else if (activeTab === "active-ads") {
-      await fetchActiveAdsTab(activeAdsPage, searchQuery, true);
-    } else if (activeTab === "highlight-approvals") {
-      await fetchPendingHighlightsTab(pendingHighlightsPage, true);
-    } else if (activeTab === "active-highlights") {
-      await fetchActiveHighlightsTab(activeHighlightsPage, searchQuery, true);
-    } else if (activeTab === "help-center") {
-      await fetchHelpTickets(helpTicketsPage, helpTicketSearch, true);
-    } else if (activeTab === "reported-ads") {
-      await fetchReportedAds(reportedAdsPage, reportedAdsSearch, true);
-    } else if (activeTab === "queues") {
-      await fetchDlqJobs();
-    } else {
-      await fetchOverviewStats(true);
+    try {
+      if (activeTab === "overview") {
+        await fetchOverviewStats(true);
+      } else if (activeTab === "accounts") {
+        await fetchUsersTab(usersPage, searchQuery, usersLimit, true, usersFilter, true);
+      } else if (activeTab === "ad-approvals") {
+        await fetchPendingAdsTab(pendingAdsPage, true, true);
+      } else if (activeTab === "active-ads") {
+        await fetchActiveAdsTab(activeAdsPage, searchQuery, true, true);
+      } else if (activeTab === "highlight-approvals") {
+        await fetchPendingHighlightsTab(pendingHighlightsPage, true, true);
+      } else if (activeTab === "active-highlights") {
+        await fetchActiveHighlightsTab(activeHighlightsPage, searchQuery, true, true);
+      } else if (activeTab === "help-center") {
+        await fetchHelpTickets(helpTicketsPage, helpTicketSearch, true, true);
+      } else if (activeTab === "reported-ads") {
+        await fetchReportedAds(reportedAdsPage, reportedAdsSearch, true, true);
+      } else if (activeTab === "queues") {
+        await fetchDlqJobs();
+      } else {
+        await fetchOverviewStats(true);
+      }
+    } finally {
+      setRefreshing(false);
     }
-    setRefreshing(false);
   };
 
   const handleTabChange = (tab: AdminTab) => {
+    tabAbortRef.current?.abort();
+    tabSeqRef.current += 1;
+    setLoading(false);
     setActiveTab(tab);
     setSearchQuery("");
     setUsersPage(0);

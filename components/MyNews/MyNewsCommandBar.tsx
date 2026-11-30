@@ -31,6 +31,9 @@ export default function MyNewsCommandBar({
   activeLiveCount,
   pausedCount,
 }: MyNewsCommandBarProps) {
+  const pendingReviewCount = reviewNews.filter(
+    (h) => !(h.admin_statement && h.admin_statement.startsWith("APPROVED:"))
+  ).length;
   const approvedCount =
     activeNews.length + reviewNews.filter((h) => h.admin_statement?.startsWith("APPROVED:")).length;
 
@@ -62,7 +65,7 @@ export default function MyNewsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "pending" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("pending")}
         >
-          Pending <span className={styles.tabCount}>{reviewNews.length}</span>
+          Pending <span className={styles.tabCount}>{pendingReviewCount}</span>
         </button>
         <button
           type="button"

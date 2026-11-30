@@ -48,11 +48,6 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
 
   const handleReportAction = async (reportType: AdReportType) => {
     if (submittingType) return;
-    if (reportType === "advertiser" && !advertiserEmail) {
-      onToggleMenu(false);
-      notifyUser("Unable to block this advertiser: advertiser identifier missing.");
-      return;
-    }
 
     setSubmittingType(reportType);
     try {
@@ -62,7 +57,6 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
         credentials: "same-origin",
         body: JSON.stringify({
           adId,
-          advertiserEmail: advertiserEmail || "",
           reportType,
         }),
       });
@@ -85,9 +79,7 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
       if (typeof window !== "undefined") {
         const helpUrl =
           reportType === "advertiser"
-            ? `/help?reportAdId=${encodeURIComponent(adId)}&advertiserEmail=${encodeURIComponent(
-                advertiserEmail || ""
-              )}&type=advertiser&reported=1`
+            ? `/help?reportAdId=${encodeURIComponent(adId)}&type=advertiser&reported=1`
             : `/help?reportAdId=${encodeURIComponent(adId)}&type=ad&reported=1`;
         setTimeout(() => {
           window.location.href = helpUrl;

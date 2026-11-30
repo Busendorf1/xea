@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import * as authHelper from "@/lib/authHelper";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
-import supabaseAdmin from "@/lib/utils/dbAdmin";
+import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import * as cacheUtils from "@/lib/utils/cache";
 import { getCachedProfile, setCachedProfile } from "@/lib/utils/cache";
 import redisConnection, { isRedisReady } from "@/lib/redis";
@@ -149,11 +149,12 @@ export async function GET(req: NextRequest) {
         let data: any = null;
         let dbErr: any = null;
 
+        const readDb = supabaseReadOnly || supabaseAdmin;
         if (!useBaseline) {
-          const primaryRes = await supabaseAdmin
+          const primaryRes = await readDb
             .from("users")
             .select(PROFILE_COLUMNS)
-            .ilike("email", emailLower)
+            .eq("email", emailLower)
             .order("has_updated_profile", { ascending: false, nullsFirst: false })
             .limit(2);
           data = primaryRes.data;
@@ -164,10 +165,10 @@ export async function GET(req: NextRequest) {
           if (dbErr && (dbErr.code === "42703" || String(dbErr.message || "").includes("does not exist"))) {
             useBaselineProfileColumnsUntil = Date.now() + 30 * 60 * 1000;
           }
-          const fallback = await supabaseAdmin
+          const fallback = await readDb
             .from("users")
             .select(BASELINE_COLUMNS)
-            .ilike("email", emailLower)
+            .eq("email", emailLower)
             .limit(2);
 
           data = fallback.data as any;
@@ -234,7 +235,7 @@ export async function GET(req: NextRequest) {
       const { data: newUserRows, error: fetchError } = await supabaseAdmin
         .from("users")
         .select(Date.now() < useBaselineProfileColumnsUntil ? BASELINE_COLUMNS : PROFILE_COLUMNS)
-        .ilike("email", emailLower)
+        .eq("email", emailLower)
         .limit(1);
 
       if (fetchError) {

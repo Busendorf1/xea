@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { verifyAdminUser } from "@/lib/authHelper";
+import { overlayPendingCampaignMetrics } from "@/lib/impressionBuffer";
+import { normalizeAdminAdRecord } from "@/lib/admin/adminCampaignShared";
 
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+};
 
 export async function GET(req: NextRequest) {
   try {
@@ -32,7 +38,6 @@ export async function GET(req: NextRequest) {
       .maybeSingle();
 
     let ad = initialAd;
-
     let table = "addsactive";
 
     // 2. If not found in addsactive, search in adds (pending review queue)
@@ -75,13 +80,24 @@ export async function GET(req: NextRequest) {
     }
 
     if (!ad) {
-      return NextResponse.json({ error: `Ad campaign with ID '${cleanId}' was not found in database.` }, { status: 404 });
+      return NextResponse.json(
+        { error: `Ad campaign with ID '${cleanId}' was not found in database.` },
+        { status: 404, headers: NO_STORE_HEADERS }
+      );
     }
 
-    return NextResponse.json({ success: true, ad, table });
+    const [overlaidAd] = await overlayPendingCampaignMetrics([ad]);
+    const normalizedAd = normalizeAdminAdRecord(overlaidAd || ad);
 
-  } catch (err: any) {
+    return NextResponse.json(
+      { success: true, ad: normalizedAd, table },
+      { headers: NO_STORE_HEADERS }
+    );
+  } catch (err) {
     console.error("❌ Error in GET /api/admin/ad-details:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 }

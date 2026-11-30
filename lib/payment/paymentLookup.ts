@@ -90,7 +90,7 @@ export function resolvePublicPaymentOrigin(preferredOrigin?: string | null): str
 
 /**
  * Bridges non-HTTP mobile deep-link callback URLs (e.g. `xea-auth://payment-callback` or `exp://...`)
- * through `/api/payments/mobile-callback` so both Paystack and KoraPay return reliably to the mobile app.
+ * through `/api/payments/mobile-callback` so KoraPay returns reliably to the mobile app.
  */
 export function bridgeMobilePaymentCallbackUrl(
   callbackUrl: string,

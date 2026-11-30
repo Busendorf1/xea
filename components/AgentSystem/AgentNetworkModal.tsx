@@ -75,7 +75,12 @@ export default function AgentNetworkModal({
       onNavigateToAgentPage();
     } else if (typeof window !== "undefined") {
       onClose();
-      window.location.href = "/agent";
+      if (window.location.pathname === "/logged-in") {
+        sessionStorage.setItem("paayh_active_tab", "agent");
+        window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "agent" } }));
+      } else {
+        window.location.href = "/logged-in?view=agent";
+      }
     }
   };
 

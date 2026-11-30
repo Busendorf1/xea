@@ -95,6 +95,14 @@ export function verifyHmacSignature(
   );
 }
 
+function normalizeTargetingToken(raw: string): string {
+  return raw
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
 /**
  * Parses a potentially JSON-encoded, comma-separated, or array field into normalized lowercase tokens.
  */
@@ -103,7 +111,7 @@ export function normalizeStringArray(val: unknown): string[] {
   if (Array.isArray(val)) {
     return val
       .flatMap((item) => normalizeStringArray(item))
-      .map((s) => s.trim().toLowerCase())
+      .map(normalizeTargetingToken)
       .filter(Boolean);
   }
   if (typeof val === "string") {
@@ -113,7 +121,7 @@ export function normalizeStringArray(val: unknown): string[] {
       try {
         const parsed = JSON.parse(trimmed);
         if (Array.isArray(parsed)) {
-          return parsed.map((s) => String(s).trim().toLowerCase()).filter(Boolean);
+          return parsed.map((s) => normalizeTargetingToken(String(s))).filter(Boolean);
         }
       } catch {
         // Fallback to manual split
@@ -123,15 +131,15 @@ export function normalizeStringArray(val: unknown): string[] {
       return trimmed
         .slice(1, -1)
         .split(",")
-        .map((s) => s.replace(/^"+|"+$/g, "").trim().toLowerCase())
+        .map((s) => normalizeTargetingToken(s.replace(/^"+|"+$/g, "")))
         .filter(Boolean);
     }
     return trimmed
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
+      .split(/[;,]/)
+      .map(normalizeTargetingToken)
       .filter(Boolean);
   }
-  return [String(val).trim().toLowerCase()].filter(Boolean);
+  return [normalizeTargetingToken(String(val))].filter(Boolean);
 }
 
 export function isUnrestrictedTarget(tokens: string[]): boolean {

@@ -6,6 +6,41 @@ import { assessAdDeliveryCapacity } from "@/lib/ads/capacityEstimator";
 
 export const dynamic = "force-dynamic";
 
+function sanitizeForNonAdmin(assessment: any) {
+  const canPublish = Boolean(assessment?.canPublish ?? assessment?.allowed);
+  const availability: "available" | "tight" | "unavailable" =
+    assessment?.availability ??
+    (!assessment?.telemetryAvailable
+      ? "available"
+      : !canPublish
+      ? "unavailable"
+      : assessment?.status === "broadened_needed" || assessment?.broadeningApplied
+      ? "tight"
+      : "available");
+
+  const safeMessage =
+    typeof assessment?.message === "string" && !/\d/.test(assessment.message)
+      ? assessment.message
+      : !canPublish
+      ? "Requested reach exceeds current availability for this target. Broaden your targeting or increase frequency per viewer to proceed."
+      : availability === "tight"
+      ? "Audience is tight for this target. Rollover will help deliver your campaign, or you can broaden targeting or increase frequency."
+      : "Audience available — ready to publish.";
+
+  return {
+    telemetryAvailable: Boolean(assessment?.telemetryAvailable),
+    allowed: canPublish,
+    canPublish,
+    availability,
+    status: availability,
+    suggestBroadenTarget: Boolean(assessment?.suggestBroadenTarget),
+    suggestIncreaseFrequency: Boolean(
+      assessment?.suggestIncreaseFrequency ?? (!canPublish || availability === "tight")
+    ),
+    message: safeMessage,
+  };
+}
+
 export async function POST(req: NextRequest) {
   // High pre-auth IP DDoS guard so 500M+ carrier CGNAT users never lock each other out
   const ipRateLimit = await checkRateLimit(req, {
@@ -43,11 +78,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         telemetryAvailable: true,
         allowed: true,
-        status: "optimal",
-        requestedImpressions: Number(body?.impressions || 0),
-        maxOrderableImpressions: 5_000_000,
-        strictTierImpressions: 5_000_000,
-        broadeningApplied: false,
+        canPublish: true,
+        availability: "available",
+        status: "available",
+        suggestBroadenTarget: false,
+        suggestIncreaseFrequency: false,
         message: "Admin delivery capacity verified.",
       });
     }
@@ -71,7 +106,11 @@ export async function POST(req: NextRequest) {
       advertiserEmail: emailLower,
     });
 
-    return NextResponse.json(assessment);
+    if (isAdmin && body?.includeInternalMetrics === true) {
+      return NextResponse.json(assessment);
+    }
+
+    return NextResponse.json(sanitizeForNonAdmin(assessment));
   } catch (err: any) {
     console.error("❌ Error in POST /api/campaigns/capacity-check:", err);
     return NextResponse.json(

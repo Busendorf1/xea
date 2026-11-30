@@ -146,12 +146,12 @@
 
 .optionItem:hover,
 .optionItemFocused {
-  background-color: rgba(234, 179, 8, 0.12);
+  background-color: var(--primary-glow, rgba(128, 128, 128, 0.12));
   color: var(--foreground);
 }
 
 .optionItemSelected {
-  background-color: rgba(234, 179, 8, 0.16);
+  background-color: var(--primary-glow, rgba(128, 128, 128, 0.16));
   color: var(--primary);
   font-weight: 600;
 }
@@ -212,9 +212,9 @@
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 9999px;
-  background-color: rgba(234, 179, 8, 0.15);
+  background-color: var(--primary-glow, rgba(128, 128, 128, 0.14));
   color: var(--primary);
-  border: 1px solid rgba(234, 179, 8, 0.3);
+  border: 1px solid var(--card-border);
 }
 
 .checkIcon {
@@ -222,18 +222,51 @@
   flex-shrink: 0;
 }
 
-/* Light / Dark Mode Overrides */
+/* Light / White & Dark Mode Overrides */
+:global([data-theme="white"]) .trigger,
+:global([data-theme="light"]) .trigger {
+  background-color: #ffffff;
+  border-color: #d8d7d2;
+  color: #000000;
+}
+
+:global([data-theme="dark"]) .trigger {
+  background-color: #0e0f12;
+  border-color: #202227;
+  color: #f8fafc;
+}
+
+:global([data-theme="white"]) .dropdownMenu,
+:global([data-theme="light"]) .dropdownMenu {
+  background-color: #ffffff;
+  border-color: #e6e5e1;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.05);
+}
+
+:global([data-theme="dark"]) .dropdownMenu {
+  background-color: #111215;
+  border-color: #23252a;
+}
+
+:global([data-theme="white"]) .optionItem:hover,
+:global([data-theme="white"]) .optionItemFocused,
 :global([data-theme="light"]) .optionItem:hover,
 :global([data-theme="light"]) .optionItemFocused {
-  background-color: rgba(202, 138, 4, 0.12);
+  background-color: rgba(0, 0, 0, 0.06);
 }
 
+:global([data-theme="white"]) .optionItemSelected,
 :global([data-theme="light"]) .optionItemSelected {
-  background-color: rgba(202, 138, 4, 0.16);
+  background-color: rgba(0, 0, 0, 0.1);
 }
 
-:global([data-theme="light"]) .dropdownMenu {
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.05);
+:global([data-theme="dark"]) .optionItem:hover,
+:global([data-theme="dark"]) .optionItemFocused {
+  background-color: rgba(248, 250, 252, 0.08);
+}
+
+:global([data-theme="dark"]) .optionItemSelected {
+  background-color: rgba(248, 250, 252, 0.14);
 }
 
 .searchWrapper {

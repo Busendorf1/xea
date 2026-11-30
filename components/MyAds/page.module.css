@@ -821,8 +821,13 @@
   transition: all 0.15s ease;
 }
 
-.boostBtn:hover {
+.boostBtn:hover:not(:disabled) {
   background-color: var(--primary-hover);
+}
+
+.boostBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* Modal Overlay & Executive Content */
@@ -1516,6 +1521,14 @@
   gap: 4px;
 }
 
+.metricValAmber {
+  color: #f59e0b;
+  font-size: 0.85rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 /* ── Footer Left Group ── */
 .footerLeftGroupInner {
   display: flex;
@@ -1615,6 +1628,13 @@
 
 .specValRed {
   color: #ef4444;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.specValAmber {
+  color: #f59e0b;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2880,6 +2900,47 @@
   color: #f8fafc;
 }
 
+[data-theme='dark'] .boosterGenderBtn:hover,
+:global([data-theme='dark']) .boosterGenderBtn:hover {
+  border-color: #64748b;
+  background: #16181d;
+}
+
+[data-theme='dark'] .boosterGenderBtnActive,
+:global([data-theme='dark']) .boosterGenderBtnActive {
+  border-color: #f8fafc;
+  background: #f8fafc;
+  color: #000000;
+}
+
+[data-theme='dark'] .boosterFreqInput,
+:global([data-theme='dark']) .boosterFreqInput {
+  background: #0e0f12;
+  border-color: #202227;
+  color: #f8fafc;
+}
+
+[data-theme='dark'] .boosterDailyViewCard,
+:global([data-theme='dark']) .boosterDailyViewCard,
+[data-theme='dark'] .boosterCostCard,
+:global([data-theme='dark']) .boosterCostCard {
+  background: #0e0f12;
+  border-color: #202227;
+}
+
+[data-theme='dark'] .boostBtn,
+:global([data-theme='dark']) .boostBtn {
+  background-color: #f8fafc;
+  border-color: #f8fafc;
+  color: #000000;
+}
+
+[data-theme='dark'] .boostBtn:hover:not(:disabled),
+:global([data-theme='dark']) .boostBtn:hover:not(:disabled) {
+  background-color: #e2e8f0;
+  border-color: #e2e8f0;
+}
+
 [data-theme='dark'] .badgeActive,
 :global([data-theme='dark']) .badgeActive {
   background-color: rgba(248, 250, 252, 0.12);
@@ -2902,6 +2963,239 @@
 }
 
 /* Light / White Theme Explicit Polish */
+[data-theme='white'] .modalOverlay,
+[data-theme='light'] .modalOverlay,
+:global([data-theme='white']) .modalOverlay,
+:global([data-theme='light']) .modalOverlay {
+  background: rgba(15, 23, 42, 0.48);
+}
+
+[data-theme='white'] .modalContent,
+[data-theme='light'] .modalContent,
+:global([data-theme='white']) .modalContent,
+:global([data-theme='light']) .modalContent {
+  background: #ffffff;
+  border-color: #e6e5e1;
+  color: #000000;
+  box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.22);
+}
+
+[data-theme='white'] .modalClose,
+[data-theme='light'] .modalClose,
+:global([data-theme='white']) .modalClose,
+:global([data-theme='light']) .modalClose {
+  color: #52524e;
+}
+
+[data-theme='white'] .modalClose:hover,
+[data-theme='light'] .modalClose:hover,
+:global([data-theme='white']) .modalClose:hover,
+:global([data-theme='light']) .modalClose:hover {
+  color: #000000;
+}
+
+[data-theme='white'] .boosterInput,
+[data-theme='light'] .boosterInput,
+:global([data-theme='white']) .boosterInput,
+:global([data-theme='light']) .boosterInput,
+[data-theme='white'] .boosterFreqInput,
+[data-theme='light'] .boosterFreqInput,
+:global([data-theme='white']) .boosterFreqInput,
+:global([data-theme='light']) .boosterFreqInput {
+  background: #ffffff;
+  border-color: #d8d7d2;
+  color: #000000;
+}
+
+[data-theme='white'] .paymentSelectBtn,
+[data-theme='light'] .paymentSelectBtn,
+:global([data-theme='white']) .paymentSelectBtn,
+:global([data-theme='light']) .paymentSelectBtn {
+  background: #f4f4f2;
+  border-color: #e6e5e1;
+  color: #52524e;
+}
+
+[data-theme='white'] .paymentSelectBtnActive,
+[data-theme='light'] .paymentSelectBtnActive,
+:global([data-theme='white']) .paymentSelectBtnActive,
+:global([data-theme='light']) .paymentSelectBtnActive {
+  border-color: #000000;
+  background: rgba(0, 0, 0, 0.07);
+  color: #000000;
+}
+
+[data-theme='white'] .boosterGenderBtn,
+[data-theme='light'] .boosterGenderBtn,
+:global([data-theme='white']) .boosterGenderBtn,
+:global([data-theme='light']) .boosterGenderBtn {
+  background: #f4f4f2;
+  border-color: #e6e5e1;
+  color: #000000;
+}
+
+[data-theme='white'] .boosterGenderBtn:hover,
+[data-theme='light'] .boosterGenderBtn:hover,
+:global([data-theme='white']) .boosterGenderBtn:hover,
+:global([data-theme='light']) .boosterGenderBtn:hover {
+  background: #eaeae6;
+  border-color: #b8b7b0;
+}
+
+[data-theme='white'] .boosterGenderBtnActive,
+[data-theme='light'] .boosterGenderBtnActive,
+:global([data-theme='white']) .boosterGenderBtnActive,
+:global([data-theme='light']) .boosterGenderBtnActive {
+  border-color: #000000;
+  background: #000000;
+  color: #ffffff;
+}
+
+[data-theme='white'] .boosterFreqPresetBtn,
+[data-theme='light'] .boosterFreqPresetBtn,
+:global([data-theme='white']) .boosterFreqPresetBtn,
+:global([data-theme='light']) .boosterFreqPresetBtn {
+  background: #ffffff;
+  border-color: #e6e5e1;
+  color: #52524e;
+}
+
+[data-theme='white'] .boosterFreqPresetBtnActive,
+[data-theme='light'] .boosterFreqPresetBtnActive,
+:global([data-theme='white']) .boosterFreqPresetBtnActive,
+:global([data-theme='light']) .boosterFreqPresetBtnActive {
+  border-color: #4f46e5;
+  color: #3730a3;
+  background: rgba(79, 70, 229, 0.1);
+}
+
+[data-theme='white'] .boosterFreqValue,
+[data-theme='light'] .boosterFreqValue,
+:global([data-theme='white']) .boosterFreqValue,
+:global([data-theme='light']) .boosterFreqValue {
+  color: #4f46e5;
+}
+
+[data-theme='white'] .boosterDailyViewCard,
+[data-theme='light'] .boosterDailyViewCard,
+:global([data-theme='white']) .boosterDailyViewCard,
+:global([data-theme='light']) .boosterDailyViewCard,
+[data-theme='white'] .boosterCostCard,
+[data-theme='light'] .boosterCostCard,
+:global([data-theme='white']) .boosterCostCard,
+:global([data-theme='light']) .boosterCostCard {
+  background: #f8f8f6;
+  border-color: #e6e5e1;
+}
+
+[data-theme='white'] .boostBtn,
+[data-theme='light'] .boostBtn,
+:global([data-theme='white']) .boostBtn,
+:global([data-theme='light']) .boostBtn {
+  background-color: #000000;
+  border-color: #000000;
+  color: #ffffff;
+}
+
+[data-theme='white'] .boostBtn:hover:not(:disabled),
+[data-theme='light'] .boostBtn:hover:not(:disabled),
+:global([data-theme='white']) .boostBtn:hover:not(:disabled),
+:global([data-theme='light']) .boostBtn:hover:not(:disabled) {
+  background-color: #1f1f1f;
+  border-color: #1f1f1f;
+}
+
+[data-theme='white'] .boostUnavailableBtn,
+[data-theme='light'] .boostUnavailableBtn,
+:global([data-theme='white']) .boostUnavailableBtn,
+:global([data-theme='light']) .boostUnavailableBtn {
+  background-color: #f4f4f2;
+  border-color: #e6e5e1;
+  color: #7a7975;
+}
+
+[data-theme='white'] .paginationBar,
+[data-theme='light'] .paginationBar,
+:global([data-theme='white']) .paginationBar,
+:global([data-theme='light']) .paginationBar {
+  background-color: #f4f4f2;
+  border-color: #e6e5e1;
+}
+
+[data-theme='white'] .pageBtn,
+[data-theme='light'] .pageBtn,
+:global([data-theme='white']) .pageBtn,
+:global([data-theme='light']) .pageBtn {
+  background-color: #ffffff;
+  border-color: #e6e5e1;
+  color: #000000;
+}
+
+[data-theme='white'] .emptyStateCard,
+[data-theme='light'] .emptyStateCard,
+:global([data-theme='white']) .emptyStateCard,
+:global([data-theme='light']) .emptyStateCard,
+[data-theme='white'] .targetingMatrixBox,
+[data-theme='light'] .targetingMatrixBox,
+:global([data-theme='white']) .targetingMatrixBox,
+:global([data-theme='light']) .targetingMatrixBox {
+  background: #ffffff;
+  border-color: #e6e5e1;
+}
+
+[data-theme='white'] .targetingCard,
+[data-theme='light'] .targetingCard,
+:global([data-theme='white']) .targetingCard,
+:global([data-theme='light']) .targetingCard {
+  background: #f8f8f6;
+  border-color: #e6e5e1;
+}
+
+[data-theme='white'] .targetingChip,
+[data-theme='light'] .targetingChip,
+:global([data-theme='white']) .targetingChip,
+:global([data-theme='light']) .targetingChip {
+  background: #ffffff;
+  border-color: #e6e5e1;
+  color: #000000;
+}
+
+[data-theme='white'] .badgeActive,
+[data-theme='light'] .badgeActive,
+:global([data-theme='white']) .badgeActive,
+:global([data-theme='light']) .badgeActive {
+  background-color: rgba(0, 0, 0, 0.08);
+  color: #000000;
+  border: 1px solid #000000;
+}
+
+[data-theme='white'] .badgeReview,
+[data-theme='light'] .badgeReview,
+:global([data-theme='white']) .badgeReview,
+:global([data-theme='light']) .badgeReview,
+[data-theme='white'] .badgePaused,
+[data-theme='light'] .badgePaused,
+:global([data-theme='white']) .badgePaused,
+:global([data-theme='light']) .badgePaused {
+  background-color: #f4f4f2;
+  color: #52524e;
+  border: 1px solid #e6e5e1;
+}
+
+[data-theme='white'] .ratingAlertSuccess,
+[data-theme='light'] .ratingAlertSuccess,
+:global([data-theme='white']) .ratingAlertSuccess,
+:global([data-theme='light']) .ratingAlertSuccess {
+  color: #047857;
+}
+
+[data-theme='white'] .ratingAlertError,
+[data-theme='light'] .ratingAlertError,
+:global([data-theme='white']) .ratingAlertError,
+:global([data-theme='light']) .ratingAlertError {
+  color: #b91c1c;
+}
+
 [data-theme='white'] .card,
 [data-theme='light'] .card,
 :global([data-theme='white']) .card,
@@ -3267,7 +3561,7 @@
 }
 
 .perAdChartToggleBtn:hover {
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--primary-glow, rgba(128, 128, 128, 0.08));
 }
 
 .perAdChartToggleLeft {
@@ -3459,3 +3753,235 @@
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
+
+/* ── Booster Live Cost Breakdown Card ── */
+.boosterCostCard {
+  margin-top: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  background: var(--sidebar-bg, var(--card-bg));
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.boosterCostRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.boosterCostRow span:last-child {
+  color: var(--foreground);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.boosterCostTotal {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-top: 0.45rem;
+  margin-top: 0.15rem;
+  border-top: 1px solid var(--card-border);
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Fraud Intercepted KPI & Light/Dark Contrast Compliance ── */
+.kpiValueFraud {
+  color: #f59e0b;
+}
+
+:global([data-theme='white']) .kpiValueFraud,
+:global([data-theme='light']) .kpiValueFraud {
+  color: #b45309;
+}
+
+:global([data-theme='dark']) .kpiValueFraud {
+  color: #fbbf24;
+}
+
+:global([data-theme='white']) .metricValGreen,
+:global([data-theme='light']) .metricValGreen,
+:global([data-theme='white']) .specValGreen,
+:global([data-theme='light']) .specValGreen {
+  color: #047857;
+}
+
+:global([data-theme='white']) .metricValRed,
+:global([data-theme='light']) .metricValRed,
+:global([data-theme='white']) .specValRed,
+:global([data-theme='light']) .specValRed {
+  color: #b91c1c;
+}
+
+:global([data-theme='white']) .metricValAmber,
+:global([data-theme='light']) .metricValAmber,
+:global([data-theme='white']) .specValAmber,
+:global([data-theme='light']) .specValAmber {
+  color: #b45309;
+}
+
+:global([data-theme='dark']) .metricValAmber,
+:global([data-theme='dark']) .specValAmber {
+  color: #fbbf24;
+}
+
+:global([data-theme='white']) .metricsCol,
+:global([data-theme='light']) .metricsCol,
+:global([data-theme='white']) .specsDrawer,
+:global([data-theme='light']) .specsDrawer {
+  background: #f8f8f6;
+  border-color: #e6e5e1;
+}
+
+:global([data-theme='dark']) .metricsCol,
+:global([data-theme='dark']) .specsDrawer {
+  background: #0e0f12;
+  border-color: #202227;
+}
+
+:global([data-theme='white']) .clickBreakdownBox,
+:global([data-theme='light']) .clickBreakdownBox {
+  background: #ffffff;
+  border-color: #e6e5e1;
+}
+
+:global([data-theme='dark']) .clickBreakdownBox {
+  background: #111215;
+  border-color: #23252a;
+}
+
+/* ── Poll Results Breakdown (MyAdCard & CampaignSpecsDrawer — Dark & Light Themes) ── */
+.pollResultsBox {
+  margin-top: 0.7rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  background: var(--sidebar-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+:global([data-theme='white']) .pollResultsBox,
+:global([data-theme='light']) .pollResultsBox {
+  background: #ffffff;
+  border-color: #e6e5e1;
+}
+
+:global([data-theme='dark']) .pollResultsBox {
+  background: #111215;
+  border-color: #23252a;
+}
+
+.pollResultsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.pollResultsTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--primary);
+}
+
+.pollResultsTotalBadge {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pollResultsQuestion {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--foreground);
+  line-height: 1.35;
+}
+
+.pollResultsList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.pollResultsRow {
+  position: relative;
+  min-height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background: rgba(148, 163, 184, 0.08);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+
+:global([data-theme='white']) .pollResultsRow,
+:global([data-theme='light']) .pollResultsRow {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: #e6e5e1;
+}
+
+.pollResultsFill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background: rgba(29, 155, 240, 0.22);
+  border-radius: 7px;
+  transition: width 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+:global([data-theme='white']) .pollResultsFill,
+:global([data-theme='light']) .pollResultsFill {
+  background: rgba(29, 155, 240, 0.16);
+}
+
+.pollResultsRowContent {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  padding: 0.35rem 0.65rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.pollResultsOptionLabel {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--foreground);
+  word-break: break-word;
+}
+
+.pollResultsStat {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+

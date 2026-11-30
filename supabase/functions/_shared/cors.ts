@@ -1,19 +1,112 @@
-export const corsHeaders: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
+const PROD_ALLOWED_ORIGINS = new Set([
+  "https://paayh.com",
+  "https://www.paayh.com",
+]);
+
+function isDevEnvironment(): boolean {
+  const env = (
+    Deno.env.get("ENVIRONMENT") ||
+    Deno.env.get("DENO_ENV") ||
+    Deno.env.get("NODE_ENV") ||
+    ""
+  )
+    .toLowerCase()
+    .trim();
+  if (env === "development" || env === "local" || env === "test") return true;
+  if ((Deno.env.get("ALLOW_LOCALHOST_CORS") || "").toLowerCase().trim() === "true") {
+    return true;
+  }
+  const supaUrl = (Deno.env.get("SUPABASE_URL") || "").toLowerCase();
+  return (
+    supaUrl.includes("localhost") ||
+    supaUrl.includes("127.0.0.1") ||
+    supaUrl.includes("host.docker.internal")
+  );
+}
+
+function getExtraAllowedOrigins(): Set<string> {
+  const extra = new Set<string>();
+  const rawList = Deno.env.get("ALLOWED_CORS_ORIGINS") || "";
+  for (const item of rawList.split(",")) {
+    const clean = item.trim().replace(/\/+$/, "");
+    if (clean) extra.add(clean);
+  }
+  const appBase = (Deno.env.get("APP_BASE_URL") || "").trim().replace(/\/+$/, "");
+  if (appBase) extra.add(appBase);
+  return extra;
+}
+
+export function isAllowedOrigin(origin: string | null): boolean {
+  if (!origin) return false;
+  const clean = origin.trim().replace(/\/+$/, "");
+  if (PROD_ALLOWED_ORIGINS.has(clean) || getExtraAllowedOrigins().has(clean)) {
+    return true;
+  }
+  if (isDevEnvironment()) {
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean);
+  }
+  return false;
+}
+
+const BASE_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-supabase-auth",
+    "authorization, x-client-info, apikey, content-type, x-supabase-auth, x-user-authorization, x-user-email",
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+  "Vary": "Origin",
 };
+
+export const corsHeaders: Record<string, string> = {
+  "Access-Control-Allow-Origin": "https://paayh.com",
+  ...BASE_CORS_HEADERS,
+};
+
+export function getCorsHeaders(req?: Request): Record<string, string> {
+  const origin = req?.headers.get("origin") || null;
+  if (origin && isAllowedOrigin(origin)) {
+    return {
+      "Access-Control-Allow-Origin": origin.trim().replace(/\/+$/, ""),
+      ...BASE_CORS_HEADERS,
+    };
+  }
+  // Native mobile requests carry no Origin header; untrusted browser origins receive no ACAO header.
+  return { ...BASE_CORS_HEADERS };
+}
+
+export function handleCorsOptions(req: Request): Response {
+  const origin = req.headers.get("origin");
+  if (origin && !isAllowedOrigin(origin)) {
+    return new Response("Origin not allowed", {
+      status: 403,
+      headers: { "Vary": "Origin" },
+    });
+  }
+  return new Response("ok", { status: 200, headers: getCorsHeaders(req) });
+}
+
+export function withCors(res: Response, req: Request): Response {
+  const headers = new Headers(res.headers);
+  headers.delete("Access-Control-Allow-Origin");
+  const cors = getCorsHeaders(req);
+  for (const [k, v] of Object.entries(cors)) {
+    headers.set(k, v);
+  }
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
 
 export function jsonResponse(
   body: unknown,
   status = 200,
   extraHeaders: Record<string, string> = {},
+  req?: Request,
 ): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
-      ...corsHeaders,
+      ...getCorsHeaders(req),
       "Content-Type": "application/json",
       ...extraHeaders,
     },
@@ -24,8 +117,9 @@ export function errorResponse(
   message: string,
   status = 400,
   extra: Record<string, unknown> = {},
+  req?: Request,
 ): Response {
-  return jsonResponse({ error: message, ...extra }, status);
+  return jsonResponse({ error: message, ...extra }, status, {}, req);
 }
 
 export function isAdminEmail(email: string): boolean {

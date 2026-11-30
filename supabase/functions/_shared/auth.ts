@@ -6,19 +6,65 @@ const cleanDomain = AUTH0_DOMAIN.replace(/^https?:\/\//, "").replace(/\/+$/, "")
 
 interface CachedUser {
   email: string;
+  iatMs?: number;
   expiresAt: number;
 }
 
-const MAX_EDGE_TOKEN_CACHE = 5000;
+const MAX_EDGE_TOKEN_CACHE = 2000;
+const EDGE_TOKEN_CACHE_TTL_MS = 60 * 1000; // 60s TTL
 const tokenCache = new Map<string, CachedUser>();
 const jwksKeyCache = new Map<string, { key: CryptoKey; expiresAt: number }>();
 
+function getEdgeTokenCache(token: string): CachedUser | null {
+  const cached = tokenCache.get(token);
+  if (!cached) return null;
+  if (cached.expiresAt <= Date.now()) {
+    tokenCache.delete(token);
+    return null;
+  }
+  // Refresh LRU order
+  tokenCache.delete(token);
+  tokenCache.set(token, cached);
+  return cached;
+}
+
 function setEdgeTokenCache(token: string, entry: CachedUser) {
-  if (tokenCache.size >= MAX_EDGE_TOKEN_CACHE) {
+  if (tokenCache.has(token)) {
+    tokenCache.delete(token);
+  } else if (tokenCache.size >= MAX_EDGE_TOKEN_CACHE) {
     const oldest = tokenCache.keys().next().value;
     if (oldest) tokenCache.delete(oldest);
   }
   tokenCache.set(token, entry);
+}
+
+async function isTokenRevokedEdge(email: string, iatMs?: number): Promise<boolean> {
+  if (!iatMs) return false;
+  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
+  const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+  if (!url || !token) return false;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 1500);
+    const res = await fetch(
+      `${url.replace(/\/+$/, "")}/get/${encodeURIComponent(`revoked_before:${email}`)}`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
+      },
+    );
+    clearTimeout(timeoutId);
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    const revokedBeforeMs = Number(data?.result);
+    if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0 && iatMs < revokedBeforeMs) {
+      return true;
+    }
+  } catch {
+    // Non-blocking revocation lookup fallback
+  }
+  return false;
 }
 
 export interface EdgeAccountBlockStatus {
@@ -29,31 +75,15 @@ export interface EdgeAccountBlockStatus {
   message?: string;
 }
 
-/**
- * Checks whether an authenticated user is temporarily or permanently blocked by an admin.
- */
-export async function checkAccountBlockedEdge(
+export async function evaluateAccountBlockRows(
   // deno-lint-ignore no-explicit-any
   supabase: any,
-  email: string
+  // deno-lint-ignore no-explicit-any
+  deact: Record<string, any> | null | undefined,
+  // deno-lint-ignore no-explicit-any
+  userRow: Record<string, any> | null | undefined,
 ): Promise<EdgeAccountBlockStatus> {
-  const cleanEmail = email.toLowerCase().trim();
-  if (!cleanEmail || cleanEmail === "service_role") return { blocked: false };
-
   try {
-    const [{ data: deact }, { data: userRow }] = await Promise.all([
-      supabase
-        .from("deactivated_users")
-        .select("reason")
-        .ilike("email", cleanEmail)
-        .maybeSingle(),
-      supabase
-        .from("users")
-        .select("id, ad_account_status, suspended_until, ad_ban_reason")
-        .ilike("email", cleanEmail)
-        .maybeSingle(),
-    ]);
-
     const deactReason = String(deact?.reason || "").toLowerCase().trim();
     const status = String(userRow?.ad_account_status || "").toLowerCase().trim();
     const banReason = userRow?.ad_ban_reason ? String(userRow.ad_ban_reason).trim() : null;
@@ -78,7 +108,6 @@ export async function checkAccountBlockedEdge(
       const rawUntil = userRow?.suspended_until || null;
       const untilMs = rawUntil ? new Date(rawUntil).getTime() : NaN;
       if (Number.isFinite(untilMs) && untilMs <= Date.now()) {
-        // Auto-expire finished temporary block
         if (userRow?.id) {
           await supabase
             .from("users")
@@ -110,6 +139,37 @@ export async function checkAccountBlockedEdge(
   return { blocked: false };
 }
 
+/**
+ * Checks whether an authenticated user is temporarily or permanently blocked by an admin.
+ */
+export async function checkAccountBlockedEdge(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  email: string,
+): Promise<EdgeAccountBlockStatus> {
+  const cleanEmail = email.toLowerCase().trim();
+  if (!cleanEmail || cleanEmail === "service_role") return { blocked: false };
+
+  try {
+    const [{ data: deact }, { data: userRow }] = await Promise.all([
+      supabase
+        .from("deactivated_users")
+        .select("reason")
+        .eq("email", cleanEmail)
+        .maybeSingle(),
+      supabase
+        .from("users")
+        .select("id, ad_account_status, suspended_until, ad_ban_reason")
+        .eq("email", cleanEmail)
+        .maybeSingle(),
+    ]);
+
+    return await evaluateAccountBlockRows(supabase, deact, userRow);
+  } catch {
+    return { blocked: false };
+  }
+}
+
 function decodeBase64UrlToBytes(b64url: string): Uint8Array {
   const base64 = b64url.replace(/-/g, "+").replace(/_/g, "/");
   const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
@@ -121,6 +181,7 @@ function decodeBase64UrlToBytes(b64url: string): Uint8Array {
   return bytes;
 }
 
+// deno-lint-ignore no-explicit-any
 function decodeBase64UrlToJson(b64url: string): Record<string, any> | null {
   try {
     const bytes = decodeBase64UrlToBytes(b64url);
@@ -141,6 +202,7 @@ async function getAuth0PublicKey(kid?: string): Promise<CryptoKey | null> {
     const res = await fetch(`https://${cleanDomain}/.well-known/jwks.json`);
     if (!res.ok) return null;
     const jwks = await res.json();
+    // deno-lint-ignore no-explicit-any
     const keys: any[] = Array.isArray(jwks?.keys) ? jwks.keys : [];
     const matched =
       (kid ? keys.find((k) => k.kid === kid && k.kty === "RSA") : null) ||
@@ -152,12 +214,12 @@ async function getAuth0PublicKey(kid?: string): Promise<CryptoKey | null> {
       matched,
       { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
       false,
-      ["verify"]
+      ["verify"],
     );
 
     jwksKeyCache.set(cacheKey, {
       key: cryptoKey,
-      expiresAt: Date.now() + 60 * 60 * 1000, // 1 hour JWKS cache
+      expiresAt: Date.now() + 60 * 60 * 1000,
     });
     return cryptoKey;
   } catch {
@@ -165,15 +227,26 @@ async function getAuth0PublicKey(kid?: string): Promise<CryptoKey | null> {
   }
 }
 
+function extractNormalizedEmail(
+  // deno-lint-ignore no-explicit-any
+  claims: Record<string, any>,
+): string {
+  let email = String(claims.email || claims["https://xea.app/email"] || "")
+    .toLowerCase()
+    .trim();
+
+  if (!email && claims.sub && String(claims.sub).startsWith("apple|")) {
+    const sanitizedSub = String(claims.sub)
+      .replace(/^apple\|/, "")
+      .replace(/[^a-zA-Z0-9._-]/g, "_");
+    email = `${sanitizedSub}@privaterelay.appleid.com`.toLowerCase();
+  }
+  return email;
+}
+
 /**
  * Extracts and cryptographically/API-verifies user identity from the incoming request.
- * Checks:
- *   1. Internal service-role secret (for admin/cron tasks)
- *   2. `x-user-authorization: Bearer <token>` (Kong Gateway mobile forward)
- *   3. `authorization: Bearer <token>` (Standard Bearer)
- *
- * Verifies with Auth0 (/userinfo) or cryptographically verifies RS256 JWT signature against Auth0 JWKS.
- * Returns lowercase normalized email or null if unauthenticated.
+ * Returns lowercase normalized email or null if unauthenticated/unverified/revoked.
  */
 export async function getVerifiedUserEmail(req: Request): Promise<string | null> {
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -200,25 +273,31 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
 
   const token = userAuthHeader.substring(7).trim();
   const anonKey = Deno.env.get("SUPABASE_ANON_KEY") || "";
-
-  // If the token is just the public anon key, it does not prove user identity
   if (!token || token === anonKey) {
     return null;
   }
 
-  // 3. Fast In-Memory Cache Check (<0.1ms)
-  const cached = tokenCache.get(token);
-  if (cached && cached.expiresAt > Date.now()) {
+  // 3. Fast bounded LRU Cache Check (max 2,000, 60s TTL)
+  const cached = getEdgeTokenCache(token);
+  if (cached) {
+    if (await isTokenRevokedEdge(cached.email, cached.iatMs)) {
+      tokenCache.delete(token);
+      return null;
+    }
     return cached.email;
   }
 
-  // 4. Verify RS256 signed JWT via Auth0 JWKS first if it's a 3-part JWT (fast, 0 external calls after JWKS warm)
+  // 4. Verify RS256 signed JWT via Auth0 JWKS
   const parts = token.split(".");
   if (parts.length === 3) {
     try {
       const header = decodeBase64UrlToJson(parts[0]);
       const claims = decodeBase64UrlToJson(parts[1]);
       if (header?.alg === "RS256" && claims) {
+        if (claims.email_verified === false) {
+          return null;
+        }
+
         const issuer = String(claims.iss || "").replace(/\/+$/, "");
         const expectedIss = `https://${cleanDomain}`;
         const nowSec = Math.floor(Date.now() / 1000);
@@ -229,19 +308,22 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
         ]
           .map((v) => (v || "").trim())
           .filter(Boolean);
-        const tokenAudList = Array.isArray(claims.aud)
-          ? claims.aud.map(String)
-          : claims.aud
-          ? [String(claims.aud)]
-          : [];
+        const tokenAudList = (
+          Array.isArray(claims.aud)
+            ? claims.aud
+            : claims.aud
+            ? [claims.aud]
+            : []
+        )
+          .map((a) => String(a || "").trim())
+          .filter(Boolean);
+
         const audienceOk =
-          allowedAudiences.length === 0 ||
-          tokenAudList.some((a: string) => allowedAudiences.includes(a));
+          tokenAudList.length > 0 &&
+          (allowedAudiences.length === 0 ||
+            tokenAudList.some((a) => allowedAudiences.includes(a)));
 
         if (issuer === expectedIss && audienceOk && claims.exp && claims.exp > nowSec) {
-          if (claims.email_verified === false) {
-            return null;
-          }
           const pubKey = await getAuth0PublicKey(header.kid);
           if (pubKey) {
             const signedData = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
@@ -250,29 +332,22 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
               "RSASSA-PKCS1-v1_5",
               pubKey,
               signature,
-              signedData
+              signedData,
             );
 
             if (isValid) {
-              let email = (
-                claims.email ||
-                claims["https://xea.app/email"] ||
-                ""
-              )
-                .toLowerCase()
-                .trim();
-
-              if (!email && claims.sub && String(claims.sub).startsWith("apple|")) {
-                const sanitizedSub = String(claims.sub)
-                  .replace(/^apple\|/, "")
-                  .replace(/[^a-zA-Z0-9._-]/g, "_");
-                email = `${sanitizedSub}@privaterelay.appleid.com`.toLowerCase();
-              }
-
+              const email = extractNormalizedEmail(claims);
               if (email) {
+                const iatMs = Number.isFinite(Number(claims.iat))
+                  ? Number(claims.iat) * 1000
+                  : undefined;
+                if (await isTokenRevokedEdge(email, iatMs)) {
+                  return null;
+                }
                 setEdgeTokenCache(token, {
                   email,
-                  expiresAt: Math.min(claims.exp * 1000, Date.now() + 10 * 60 * 1000),
+                  iatMs,
+                  expiresAt: Math.min(claims.exp * 1000, Date.now() + EDGE_TOKEN_CACHE_TTL_MS),
                 });
                 return email;
               }
@@ -301,25 +376,11 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
       if (userInfo?.email_verified === false) {
         return null;
       }
-      let email = (
-        userInfo?.email ||
-        userInfo?.["https://xea.app/email"] ||
-        ""
-      )
-        .toLowerCase()
-        .trim();
-
-      if (!email && userInfo?.sub && String(userInfo.sub).startsWith("apple|")) {
-        const sanitizedSub = String(userInfo.sub)
-          .replace(/^apple\|/, "")
-          .replace(/[^a-zA-Z0-9._-]/g, "_");
-        email = `${sanitizedSub}@privaterelay.appleid.com`.toLowerCase();
-      }
-
+      const email = extractNormalizedEmail(userInfo || {});
       if (email) {
         setEdgeTokenCache(token, {
           email,
-          expiresAt: Date.now() + 5 * 60 * 1000, // 5 min TTL
+          expiresAt: Date.now() + EDGE_TOKEN_CACHE_TTL_MS,
         });
         return email;
       }

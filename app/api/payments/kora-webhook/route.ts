@@ -1,9 +1,10 @@
 // app/api/payments/kora-webhook/route.ts
 import { NextRequest, NextResponse } from "next/server";
-import { createHmac, timingSafeEqual } from "crypto";
+import { createHash, createHmac, timingSafeEqual } from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import redisConnection from "@/lib/redis";
+import { KoraService } from "@/lib/payment/kora";
 import { processSuccessfulPayment } from "@/lib/payment/processPayment";
 import { captureApiException } from "@/lib/logger";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
@@ -17,6 +18,7 @@ function safeCompareHex(a: string, b: string): boolean {
 
 export async function POST(req: NextRequest) {
   let lockKey: string | null = null;
+  let dbEventKey: string | null = null;
   try {
     const signature = req.headers.get("x-korapay-signature");
     const bodyText = await req.text();
@@ -70,48 +72,76 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Signature mismatch" }, { status: 401 });
     }
 
-    const event = payload.event || (payload.data?.status === "success" ? "transfer.success" : "transfer.unknown");
     const data = payload.data || {};
-    const reference = data.reference;
+    const statusNorm = String(data.status || "").toLowerCase().trim();
+    const event = String(payload.event || (statusNorm === "success" || statusNorm === "successful" ? "transfer.success" : "transfer.unknown")).trim();
+    const reference = typeof data.reference === "string" ? data.reference.trim() : "";
 
-    console.log(`📥 Received Kora Webhook Event: ${event} [${reference}] status: ${data.status}`);
-
-    // 2. Exactly-Once Idempotency Lock using Redis (Prevents duplicate webhook processing)
-    if (reference) {
-      lockKey = `kora:webhook:lock:${reference}:${event}`;
-      try {
-        const acquired = await redisConnection.set(lockKey, "PROCESSED", "EX", 86400, "NX");
-        if (!acquired) {
-          console.warn(`⚠️ Duplicate Kora Webhook Event ignored (Idempotent Lock): ${event} [${reference}]`);
-          return NextResponse.json({ message: "Event already processed" }, { status: 200 });
-        }
-      } catch (redisErr) {
-        console.warn("⚠️ Kora Webhook Redis lock warning:", redisErr);
-      }
+    if (!reference) {
+      return NextResponse.json({ error: "Missing webhook reference" }, { status: 400 });
     }
 
-    const isSuccessful =
-      event === "transfer.success" ||
-      event === "charge.success" ||
-      data.status === "success" ||
-      data.status === "successful";
+    console.log(`📥 Received Kora Webhook Event: ${event} [${reference}] status: ${statusNorm}`);
 
-    const isFailed =
-      event === "transfer.failed" ||
-      event === "transfer.reversed" ||
-      event === "charge.failed" ||
-      event === "charge.expired" ||
-      data.status === "failed" ||
-      data.status === "reversed" ||
-      data.status === "expired";
+    // 2. Durable PostgreSQL Idempotency Lock (fail closed on duplicate even if Redis is offline)
+    const payloadHash = createHash("sha256").update(bodyText).digest("hex");
+    const candidateEventKey = `${reference}:${event}:${statusNorm || "unknown"}`;
 
-    // 3. Await Deterministic Processing Before Returning 200 OK
+    const { error: eventInsertErr } = await supabaseAdmin.from("webhook_events").insert({
+      provider: "kora",
+      event_key: candidateEventKey,
+      reference,
+      payload_hash: payloadHash,
+    });
+
+    if (eventInsertErr) {
+      const errCode = String((eventInsertErr as any).code || "");
+      const errMsg = String((eventInsertErr as any).message || "").toLowerCase();
+      if (errCode === "23505" || errMsg.includes("duplicate")) {
+        console.warn(`⚠️ Duplicate Kora Webhook Event ignored (DB idempotent lock): ${candidateEventKey}`);
+        return NextResponse.json({ message: "Event already processed" }, { status: 200 });
+      }
+      console.error("❌ Kora Webhook durable idempotency insert failed:", eventInsertErr);
+      return NextResponse.json({ error: "Webhook idempotency check failed" }, { status: 500 });
+    }
+    dbEventKey = candidateEventKey;
+
+    // Secondary fast Redis lock
+    lockKey = `kora:webhook:lock:${reference}:${event}`;
+    try {
+      const acquired = await redisConnection.set(lockKey, "PROCESSED", "EX", 86400, "NX");
+      if (!acquired) {
+        console.warn(`⚠️ Duplicate Kora Webhook Event ignored (Redis Lock): ${event} [${reference}]`);
+        return NextResponse.json({ message: "Event already processed" }, { status: 200 });
+      }
+    } catch (redisErr) {
+      console.warn("⚠️ Kora Webhook Redis lock warning (DB lock active):", redisErr);
+    }
+
+    // Derive settlement strictly from verified status (cross-checked with Kora API inside executeKoraWebhook)
+    const isSuccessful = statusNorm === "success" || statusNorm === "successful";
+    const isFailed = statusNorm === "failed" || statusNorm === "reversed" || statusNorm === "expired";
+
+    if (!isSuccessful && !isFailed) {
+      return NextResponse.json({ received: true, ignored: true, status: statusNorm || "pending" }, { status: 200 });
+    }
+
+    // 3. Await Deterministic Processing (with Kora API Cross-Verification) Before Returning 200 OK
     await executeKoraWebhook(reference, event, data, isSuccessful, isFailed);
 
     return NextResponse.json({ received: true }, { status: 200 });
   } catch (err: any) {
     if (lockKey) {
       await redisConnection.del(lockKey).catch(() => {});
+    }
+    if (dbEventKey) {
+      try {
+        await supabaseAdmin
+          .from("webhook_events")
+          .delete()
+          .eq("provider", "kora")
+          .eq("event_key", dbEventKey);
+      } catch {}
     }
     console.error("❌ Kora Webhook error:", err);
     captureApiException(err, {
@@ -139,33 +169,19 @@ async function executeKoraWebhook(
 
   const canonicalRef = String(payment?.reference || reference);
 
-  if (isSuccessful) {
-    const amount = typeof data.amount === "number" ? data.amount : parseFloat(data.amount || payment?.amount || 0);
+  // Branch A: Payout / Withdrawal Completion (cross-verify via KoraService.verifyPayout)
+  if (payment && payment.type === "withdrawal") {
+    const verifiedPayout = await KoraService.verifyPayout(canonicalRef);
+    const verifiedStatus = String(verifiedPayout?.status || "").toLowerCase().trim();
 
-    // Branch A: Payout / Withdrawal Completion
-    if (payment && payment.type === "withdrawal") {
-      await settleWithdrawalByReference(canonicalRef, "success", "Kora transfer.success", {
+    if (isSuccessful && (verifiedStatus === "success" || verifiedStatus === "successful")) {
+      await settleWithdrawalByReference(canonicalRef, "success", "Kora transfer.success (verified)", {
         kora_fee: data.fee,
         kora_data: data,
       });
       console.log(`✅ Kora Webhook: Withdrawal finalized successfully for ${payment.user_email} [${canonicalRef}]`);
-    } else {
-      // Branch B: Inbound Collection (Ad, Highlight, Boost, Monetization, or Brand Subscription)
-      const metadata = {
-        ...(payment?.metadata || {}),
-        ...(data.metadata || {}),
-      };
-      const userEmail = metadata.user_email || metadata.userEmail || metadata.email || payment?.user_email;
-
-      await processSuccessfulPayment(canonicalRef, metadata, amount);
-      if (userEmail) {
-        await invalidateCachedProfile(userEmail);
-      }
-      console.log(`✅ Kora Webhook: Inbound payment processed successfully for ${userEmail} [${canonicalRef}]`);
-    }
-  } else if (isFailed) {
-    if (payment && payment.type === "withdrawal") {
-      const outcome = event === "transfer.reversed" || data.status === "reversed" ? "reversed" : "failed";
+    } else if (isFailed && (verifiedStatus === "failed" || verifiedStatus === "reversed")) {
+      const outcome = verifiedStatus === "reversed" || event === "transfer.reversed" ? "reversed" : "failed";
       await settleWithdrawalByReference(
         canonicalRef,
         outcome,
@@ -173,15 +189,47 @@ async function executeKoraWebhook(
         { kora_data: data }
       );
       console.log(`⚠️ Kora Webhook: Withdrawal ${outcome} and refunded for ${payment.user_email} [${canonicalRef}]`);
-    } else if (payment && payment.status !== "failed") {
+    } else {
+      throw new Error(`Kora Webhook payout verification mismatch: webhook=${data?.status}, api=${verifiedStatus}`);
+    }
+    return;
+  }
+
+  // Branch B: Inbound Collection (Ad, Highlight, Boost, Brand Subscription) — cross-verify via KoraService.verifyCharge
+  const verifiedCharge = await KoraService.verifyCharge(reference);
+  const verifiedChargeStatus = String(verifiedCharge?.status || "").toLowerCase().trim();
+
+  if (isSuccessful) {
+    if (verifiedChargeStatus !== "success" && verifiedChargeStatus !== "successful") {
+      throw new Error(`Kora Webhook charge verification mismatch: webhook=${data?.status}, api=${verifiedChargeStatus}`);
+    }
+    const verifiedAmount = Number(verifiedCharge.amount || 0);
+
+    // Authoritative DB metadata ALWAYS wins over gateway webhook data.metadata
+    const metadata = {
+      ...(data.metadata || {}),
+      ...(payment?.metadata || {}),
+    };
+    const userEmail = payment?.user_email || metadata.user_email || metadata.userEmail || metadata.email;
+
+    await processSuccessfulPayment(canonicalRef, metadata, verifiedAmount);
+    if (userEmail) {
+      await invalidateCachedProfile(String(userEmail).toLowerCase().trim());
+    }
+    console.log(`✅ Kora Webhook: Inbound payment processed successfully for ${userEmail} [${canonicalRef}]`);
+  } else if (isFailed) {
+    if (verifiedChargeStatus !== "failed" && verifiedChargeStatus !== "expired" && verifiedChargeStatus !== "abandoned") {
+      throw new Error(`Kora Webhook failed-charge verification mismatch: webhook=${data?.status}, api=${verifiedChargeStatus}`);
+    }
+    if (payment && payment.status !== "failed" && payment.status !== "success") {
       await supabaseAdmin
         .from("payments")
         .update({
           status: "failed",
           metadata: {
-            ...(payment.metadata || {}),
             failure_reason: data.message || "Payment failed",
             kora_data: data,
+            ...(payment.metadata || {}),
           },
         })
         .eq("reference", canonicalRef);

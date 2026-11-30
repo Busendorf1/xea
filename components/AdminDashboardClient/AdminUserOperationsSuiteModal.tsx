@@ -1,22 +1,20 @@
 "use client";
 
 import React from "react";
-import {
-  XCircle,
-  User,
-  Wallet,
-  Shield,
-  Users,
-} from "lucide-react";
 import styles from "./page.module.css";
 import { useAdminDialog } from "@/components/ui/AdminDialog";
-import RoleStarBadges from "@/components/ui/RoleStarBadges";
 import { AdminUserSuiteDownlineCard } from "./AdminUserSuiteDownlineCard";
 import { AdminUserSuiteProfileTab } from "./AdminUserSuiteProfileTab";
 import { AdminUserSuiteStatementTab } from "./AdminUserSuiteStatementTab";
 import { AdminUserSuiteSecurityTab } from "./AdminUserSuiteSecurityTab";
 import { AdminUserSuiteCampaignInspectorModal } from "./AdminUserSuiteCampaignInspectorModal";
 import { AdminUserSuiteAgencyBanModal } from "./AdminUserSuiteAgencyBanModal";
+import { AdminUserSuiteHeader } from "./AdminUserSuiteHeader";
+import {
+  buildInitialProfileFormData,
+  downloadUserSuiteExport,
+  getBanRemainingText,
+} from "./adminUserSuiteHelpers";
 
 export interface AdminUserOperationsSuiteModalProps {
   selectedUser: any;
@@ -72,7 +70,9 @@ export function AdminUserOperationsSuiteModal({
   setBanModalStatus,
   setBanModalReason,
 }: AdminUserOperationsSuiteModalProps) {
-  const [activeTab, setActiveTab] = React.useState<"profile" | "statement" | "network" | "security">((selectedUser?.initialTab as any) || "profile");
+  const [activeTab, setActiveTab] = React.useState<"profile" | "statement" | "network" | "security">(
+    (selectedUser?.initialTab as any) || "profile"
+  );
   const [userDetails, setUserDetails] = React.useState<any>(null);
   const [userStatement, setUserStatement] = React.useState<any[]>([]);
   const [userNetwork, setUserNetwork] = React.useState<any>(null);
@@ -87,9 +87,14 @@ export function AdminUserOperationsSuiteModal({
     news: any[];
     activeNews: any[];
   }>({ ads: [], activeAds: [], news: [], activeNews: [] });
-  const [expandedCampaignType, setExpandedCampaignType] = React.useState<"ads" | "activeAds" | "news" | "activeNews" | null>(null);
+  const [expandedCampaignType, setExpandedCampaignType] = React.useState<
+    "ads" | "activeAds" | "news" | "activeNews" | null
+  >(null);
   const [customSuspensionDateTime, setCustomSuspensionDateTime] = React.useState("");
-  const [inspectingCampaignItem, setInspectingCampaignItem] = React.useState<{ item: any; type: "ad" | "highlight" } | null>(null);
+  const [inspectingCampaignItem, setInspectingCampaignItem] = React.useState<{
+    item: any;
+    type: "ad" | "highlight";
+  } | null>(null);
   const [showAgencyBanDialog, setShowAgencyBanDialog] = React.useState(false);
   const [agencyBanType, setAgencyBanType] = React.useState<"temp" | "perm" | "unban">("temp");
   const [agencyBanDays, setAgencyBanDays] = React.useState(30);
@@ -100,43 +105,48 @@ export function AdminUserOperationsSuiteModal({
   const [specialAffiliate, setSpecialAffiliate] = React.useState(false);
   const [specialAffiliateRole, setSpecialAffiliateRole] = React.useState("");
   const { alertDialog } = useAdminDialog();
+  const detailsSeqRef = React.useRef(0);
+  const detailsAbortRef = React.useRef<AbortController | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      detailsAbortRef.current?.abort();
+    };
+  }, []);
 
   const fetchDetails = React.useCallback((userId: string) => {
+    detailsAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailsAbortRef.current = controller;
+    const seq = ++detailsSeqRef.current;
+
     setLoadingDetails(true);
-    fetch(`/api/admin/users?type=user_details&userId=${userId}`)
+    fetch(`/api/admin/users?type=user_details&userId=${encodeURIComponent(userId)}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
       .then((res) => res.json())
       .then((data) => {
+        if (seq !== detailsSeqRef.current) return;
         if (data.user) {
           setUserDetails(data.user);
           setSpecialCareer(Boolean(data.user.is_career));
           setSpecialAffiliate(Boolean(data.user.is_affiliate));
           setSpecialAffiliateRole(data.user.affiliate_role || "");
-          setProfileFormData({
-            firstName: data.user.firstName || "",
-            lastName: data.user.lastName || "",
-            business_name: data.user.business_name || "",
-            phone: data.user.phone || "",
-            state: data.user.state || "",
-            country: data.user.country || "",
-            location: data.user.location || "",
-            bio: data.user.bio || "",
-            industry: data.user.industry || "",
-            interest: data.user.interest || "",
-            lifestyle: data.user.lifestyle || "",
-            behavior: data.user.behavior || "",
-            personality: data.user.personality || "",
-            gender: data.user.gender || "",
-            employment: data.user.employment || "",
-            atw_tier: data.user.atw_tier || "",
-          });
+          setProfileFormData(buildInitialProfileFormData(data.user));
         }
         if (data.statement) setUserStatement(data.statement);
         if (data.network) setUserNetwork(data.network);
         if (data.referrals) setUserReferrals(data.referrals);
         if (data.campaigns) setUserCampaigns(data.campaigns);
       })
-      .catch((err) => console.error("Error fetching user details in admin modal:", err))
-      .finally(() => setLoadingDetails(false));
+      .catch((err: any) => {
+        if (err?.name === "AbortError" || seq !== detailsSeqRef.current) return;
+        console.error("Error fetching user details in admin modal:", err);
+      })
+      .finally(() => {
+        if (seq === detailsSeqRef.current) setLoadingDetails(false);
+      });
   }, []);
 
   React.useEffect(() => {
@@ -150,25 +160,7 @@ export function AdminUserOperationsSuiteModal({
       return;
     }
 
-    setProfileFormData({
-      firstName: selectedUser.firstName || "",
-      lastName: selectedUser.lastName || "",
-      business_name: selectedUser.business_name || "",
-      phone: selectedUser.phone || "",
-      state: selectedUser.state || "",
-      country: selectedUser.country || "",
-      location: selectedUser.location || "",
-      bio: selectedUser.bio || "",
-      industry: selectedUser.industry || "",
-      interest: selectedUser.interest || "",
-      lifestyle: selectedUser.lifestyle || "",
-      behavior: selectedUser.behavior || "",
-      personality: selectedUser.personality || "",
-      gender: selectedUser.gender || "",
-      employment: selectedUser.employment || "",
-      atw_tier: selectedUser.atw_tier || "",
-    });
-
+    setProfileFormData(buildInitialProfileFormData(selectedUser));
     setSpecialCareer(Boolean(selectedUser.is_career));
     setSpecialAffiliate(Boolean(selectedUser.is_affiliate));
     setSpecialAffiliateRole(selectedUser.affiliate_role || "");
@@ -183,83 +175,8 @@ export function AdminUserOperationsSuiteModal({
   if (!selectedUser) return null;
 
   const activeUser = userDetails || selectedUser;
-  const handleDownloadUserData = () => {
-    const payload = {
-      exportVersion: "1.0",
-      exportDate: new Date().toISOString(),
-      platform: "XEA",
-      userProfile: {
-        id: activeUser.id,
-        username: activeUser.username,
-        email: activeUser.email,
-        phone: activeUser.phone,
-        firstName: activeUser.firstName,
-        lastName: activeUser.lastName,
-        business_name: activeUser.business_name,
-        gender: activeUser.gender,
-        employment: activeUser.employment,
-        country: activeUser.country,
-        state: activeUser.state,
-        location: activeUser.location,
-        bio: activeUser.bio,
-        traits: {
-          industry: activeUser.industry,
-          interest: activeUser.interest,
-          lifestyle: activeUser.lifestyle,
-          behavior: activeUser.behavior,
-          personality: activeUser.personality,
-        },
-        monetization: {
-          monetized: activeUser.monetized,
-          monetized_at: activeUser.monetized_at,
-          monetization_clicks: activeUser.monetization_clicks,
-          atw_tier: activeUser.atw_tier,
-          attention_worth_score: activeUser.attention_worth_score,
-        },
-        financials: {
-          balance: activeUser.balance,
-          withdrawal: activeUser.withdrawal,
-        },
-        accountStatus: {
-          ad_account_status: activeUser.ad_account_status,
-          suspended_until: activeUser.suspended_until,
-          created_at: activeUser.created_at,
-        },
-        agency: {
-          is_agent: activeUser.is_agent,
-          referral_code: activeUser.referral_code,
-          referred_by: activeUser.referred_by,
-        },
-      },
-      financialStatement: userStatement,
-      agencyNetwork: userNetwork,
-      referrals: userReferrals,
-    };
-
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `xea-user-data-${activeUser.username?.replace(/^@/, "") || activeUser.id}-${Date.now()}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
-  const getBanRemainingText = (untilStr: string | null) => {
-    if (!untilStr) return null;
-    const diffMs = new Date(untilStr).getTime() - Date.now();
-    if (diffMs <= 0) return "Expired (Ready to restore)";
-    const totalMinutes = Math.floor(diffMs / (60 * 1000));
-    const hours = Math.floor(totalMinutes / 60);
-    const minutes = totalMinutes % 60;
-    const days = Math.floor(hours / 24);
-    const remHours = hours % 24;
-    if (days > 365) return "Permanent Ban Active";
-    if (days > 0) return `${days} day${days > 1 ? "s" : ""}, ${remHours} hr${remHours !== 1 ? "s" : ""} remaining`;
-    return `${hours} hr${hours !== 1 ? "s" : ""}, ${minutes} min remaining`;
-  };
+  const handleDownloadUserData = () =>
+    downloadUserSuiteExport(activeUser, userStatement, userNetwork, userReferrals);
 
   const handleCustomSuspend = () => {
     if (!customSuspensionDateTime) {
@@ -276,11 +193,13 @@ export function AdminUserOperationsSuiteModal({
   };
 
   const isMonetized = activeUser.monetized === "yes" || activeUser.monetized === true;
-  const isSuspended = activeUser.suspended_until && new Date(activeUser.suspended_until).getTime() > Date.now();
+  const isSuspended = Boolean(
+    activeUser.suspended_until && new Date(activeUser.suspended_until).getTime() > Date.now()
+  );
   const isDeactivated = activeUser.ad_account_status === "deactivated";
   const isAgentBanned = Boolean(
     activeUser.is_agent_banned ||
-    (activeUser.agent_banned_until && new Date(activeUser.agent_banned_until).getTime() > Date.now())
+      (activeUser.agent_banned_until && new Date(activeUser.agent_banned_until).getTime() > Date.now())
   );
   const isAgent = Boolean(activeUser.is_agent) && !isAgentBanned;
 
@@ -302,142 +221,24 @@ export function AdminUserOperationsSuiteModal({
           className={`${styles.modalContent} ${styles.userSuiteModal}`}
           onClick={(e) => e.stopPropagation()}
         >
-          {/* MODAL HEADER */}
-          <div className={styles.modalHeader}>
-            <div className={styles.adminCls_160}>
-              <div className={styles.adminCls_161} style={{ overflow: "hidden" }}>
-                {activeUser.profileImage ? (
-                  <img
-                    src={activeUser.profileImage}
-                    alt={activeUser.username || "User avatar"}
-                    style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                  />
-                ) : (
-                  activeUser.firstName ? activeUser.firstName.slice(0, 2).toUpperCase() : "US"
-                )}
-              </div>
-              <div>
-                <h3 className={`${styles.modalTitle} ${styles.mZero}`}>
-                  {activeUser.business_name || `${activeUser.firstName || ""} ${activeUser.lastName || ""}`.trim() || activeUser.username}
-                </h3>
-                <div className={styles.adminCls_162} style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                  <span>@{activeUser.username?.replace(/^@/, "")} &bull; {activeUser.email}</span>
-                  <RoleStarBadges
-                    email={activeUser.email}
-                    isCareer={activeUser.is_career}
-                    isAffiliate={activeUser.is_affiliate}
-                    affiliateRole={activeUser.affiliate_role}
-                    variant="profile"
-                  />
-                </div>
-                <div className={styles.suiteBadgesRow} style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                  {isMonetized ? (
-                    <span className={styles.suiteBadgeMonetized}>Monetized</span>
-                  ) : (
-                    <span className={styles.suiteBadgeNeutral}>Not Monetized</span>
-                  )}
-                  {isAgentBanned ? (
-                    <span
-                      className={styles.suiteBadgeDanger}
-                      style={{ cursor: "pointer" }}
-                      onClick={() => setActiveTab("network")}
-                      title={`Agency Privileges Banned: ${activeUser.agent_ban_reason || ""}`}
-                    >
-                      Agent Banned
-                    </span>
-                  ) : isAgent ? (
-                    <span className={styles.suiteBadgeAgent}>Agent</span>
-                  ) : (
-                    <span className={styles.suiteBadgeNeutral}>Standard User</span>
-                  )}
-                  {isDeactivated ? (
-                    <span className={styles.suiteBadgeDanger}>Deactivated</span>
-                  ) : isSuspended ? (
-                    <span className={styles.suiteBadgeDanger}>Suspended</span>
-                  ) : (
-                    <span className={styles.suiteBadgeMonetized}>Active</span>
-                  )}
+          <AdminUserSuiteHeader
+            activeUser={activeUser}
+            isMonetized={isMonetized}
+            isSuspended={isSuspended}
+            isDeactivated={isDeactivated}
+            isAgent={isAgent}
+            isAgentBanned={isAgentBanned}
+            userActionSubmitting={userActionSubmitting}
+            activeActionId={activeActionId}
+            activeTab={activeTab}
+            setActiveTab={setActiveTab}
+            statementCount={userStatement.length}
+            networkCount={userNetwork?.invitesCount ?? userReferrals.length}
+            onClose={() => setSelectedUser(null)}
+            handleToggleAgent={handleToggleAgent}
+            handleBanAgent={handleBanAgent}
+          />
 
-                  <div style={{ marginLeft: "auto", display: "inline-flex", gap: "4px" }}>
-                    {isAgentBanned ? (
-                      <button
-                        type="button"
-                        disabled={userActionSubmitting}
-                        onClick={() => handleBanAgent && handleBanAgent(activeUser, { banType: "unban", reason: "Administrative reinstatement" })}
-                        className={`${styles.btnAction} ${styles.btnSuccess}`}
-                        style={{ padding: "2px 8px", fontSize: "0.72rem" }}
-                        title="Lift agency ban"
-                      >
-                        {activeActionId === `ban-agent-${activeUser.id}` && <span className={styles.btnSpinner} />}
-                        {activeActionId === `ban-agent-${activeUser.id}` ? "Lifting..." : "Lift Ban"}
-                      </button>
-                    ) : isAgent ? (
-                      <button
-                        type="button"
-                        disabled={userActionSubmitting}
-                        onClick={() => handleToggleAgent && handleToggleAgent(activeUser, false)}
-                        className={`${styles.btnAction} ${styles.btnWarning}`}
-                        style={{ padding: "2px 8px", fontSize: "0.72rem" }}
-                        title="Revoke agent status (revert to standard user)"
-                      >
-                        {activeActionId === `toggle-agent-${activeUser.id}` && <span className={styles.btnSpinner} />}
-                        {activeActionId === `toggle-agent-${activeUser.id}` ? "Revoking..." : "Revoke Agent"}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={userActionSubmitting}
-                        onClick={() => handleToggleAgent && handleToggleAgent(activeUser, true)}
-                        className={`${styles.btnAction} ${styles.btnSuccess}`}
-                        style={{ padding: "2px 8px", fontSize: "0.72rem" }}
-                        title="Make this user an official platform Agent"
-                      >
-                        {activeActionId === `toggle-agent-${activeUser.id}` && <span className={styles.btnSpinner} />}
-                        {activeActionId === `toggle-agent-${activeUser.id}` ? "Activating..." : "+ Make Agent"}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-            <button onClick={() => setSelectedUser(null)} className={styles.btnClose}>
-              <XCircle size={22} />
-            </button>
-          </div>
-
-          {/* TAB NAVIGATION BAR */}
-          <div className={styles.userSuiteTabs}>
-            <button
-              onClick={() => setActiveTab("profile")}
-              className={`${styles.userSuiteTab} ${activeTab === "profile" ? styles.userSuiteTabActive : ""}`}
-            >
-              <User size={16} />
-              Profile & Details
-            </button>
-            <button
-              onClick={() => setActiveTab("statement")}
-              className={`${styles.userSuiteTab} ${activeTab === "statement" ? styles.userSuiteTabActive : ""}`}
-            >
-              <Wallet size={16} />
-              Wallet & Statement ({userStatement.length})
-            </button>
-            <button
-              onClick={() => setActiveTab("network")}
-              className={`${styles.userSuiteTab} ${activeTab === "network" ? styles.userSuiteTabActive : ""}`}
-            >
-              <Users size={16} />
-              Agent & Followers ({userNetwork?.invitesCount ?? userReferrals.length})
-            </button>
-            <button
-              onClick={() => setActiveTab("security")}
-              className={`${styles.userSuiteTab} ${activeTab === "security" ? styles.userSuiteTabActive : ""}`}
-            >
-              <Shield size={16} />
-              Security & Ban Controls
-            </button>
-          </div>
-
-          {/* TAB CONTENTS */}
           <div className={styles.userSuiteContent}>
             {activeTab === "profile" && (
               <AdminUserSuiteProfileTab
@@ -534,7 +335,6 @@ export function AdminUserOperationsSuiteModal({
             )}
           </div>
 
-          {/* MODAL FOOTER */}
           <div className={styles.modalFooter}>
             <button
               disabled={userActionSubmitting}
@@ -544,7 +344,9 @@ export function AdminUserOperationsSuiteModal({
               {activeActionId === `delete-user-${activeUser.id}` && <span className={styles.btnSpinner} />}
               {activeActionId === `delete-user-${activeUser.id}`
                 ? "Deleting Permanently..."
-                : userActionSubmitting ? "Processing..." : "Delete Account Permanently"}
+                : userActionSubmitting
+                ? "Processing..."
+                : "Delete Account Permanently"}
             </button>
             <button onClick={() => setSelectedUser(null)} className={styles.btnAction}>
               Close Panel

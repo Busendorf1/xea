@@ -1,0 +1,489 @@
+import { evaluateAccountBlockRows, getVerifiedUserEmail } from "../_shared/auth.ts";
+import { jsonResponse } from "../_shared/cors.ts";
+import {
+  type CampaignCandidate,
+  computeCampaignBroadeningPlanEdge,
+  evaluateAdTargeting,
+  interleaveBiddedAndStandardAds,
+  rankAndSpaceAds,
+  type ViewerTargetingProfile,
+} from "../_shared/targeting.ts";
+import { hydrateEdgePublisherProfiles, sanitizeEdgePublicFeedItems, signEarnTokenEdge } from "./feedProfiles.ts";
+import { normalizePollCountsEdge, normalizePollOptionsEdge } from "./engagementPollVote.ts";
+
+async function fetchEdgeRedisViewerFreq(viewerEmail: string, todayDate: string): Promise<{
+  lifetimeMap: Record<string, number>;
+  todayMap: Record<string, number>;
+  seenSet: Set<string>;
+}> {
+  const empty = { lifetimeMap: {}, todayMap: {}, seenSet: new Set<string>() };
+  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
+  const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+  if (!url || !token || !viewerEmail) return empty;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 800);
+    const res = await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify([
+        ["HGETALL", `user:freq_lifetime:${viewerEmail}`],
+        ["HGETALL", `user:freq:${viewerEmail}:${todayDate}`],
+        ["HGETALL", `user:pacing:${viewerEmail}:${todayDate}`],
+        ["SMEMBERS", `seen:ads:${viewerEmail}`],
+        ["SMEMBERS", `earned:ads:${viewerEmail}`],
+      ]),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    if (!res.ok) return empty;
+    const rows = await res.json().catch(() => null);
+    if (!Array.isArray(rows)) return empty;
+
+    const parseHashPairs = (raw: unknown): Record<string, number> => {
+      const map: Record<string, number> = {};
+      if (Array.isArray(raw)) {
+        for (let i = 0; i < raw.length; i += 2) {
+          const k = String(raw[i] ?? "");
+          const v = Math.max(0, Math.floor(Number(raw[i + 1]) || 0));
+          if (k && v > 0) map[k] = Math.max(map[k] || 0, v);
+        }
+      } else if (raw && typeof raw === "object") {
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+          const n = Math.max(0, Math.floor(Number(v) || 0));
+          if (k && n > 0) map[k] = Math.max(map[k] || 0, n);
+        }
+      }
+      return map;
+    };
+
+    const lifetimeMap = parseHashPairs(rows[0]?.result);
+    const freqToday = parseHashPairs(rows[1]?.result);
+    const pacingToday = parseHashPairs(rows[2]?.result);
+    const todayMap: Record<string, number> = { ...freqToday };
+    for (const [k, v] of Object.entries(pacingToday)) {
+      todayMap[k] = Math.max(todayMap[k] || 0, v);
+    }
+
+    const seenSet = new Set<string>();
+    for (const list of [rows[3]?.result, rows[4]?.result]) {
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (item) seenSet.add(String(item));
+        }
+      }
+    }
+    return { lifetimeMap, todayMap, seenSet };
+  } catch {
+    return empty;
+  }
+}
+
+export async function handleGetFeed(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  req: Request,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const verifiedEmail = await getVerifiedUserEmail(req);
+  const viewerEmail =
+    verifiedEmail && verifiedEmail !== "service_role"
+      ? verifiedEmail
+      : String(body?.email || req.headers.get("x-user-email") || "")
+          .toLowerCase()
+          .trim();
+
+  const limit = Math.max(1, Math.min(50, Number(body?.limit || 25)));
+  const offset = Math.max(0, Number(body?.offset || 0));
+
+  const [viewerRes, viewerDeactRes, blockedAdsRes, blockedAdvRes] = await Promise.all([
+    viewerEmail
+      ? supabase
+          .from("users")
+          .select(
+            "id, email, gender, dob, country, state, location, interest, industry, behavior, lifestyle, personality, employment, employment_status, ad_account_status, suspended_until, ad_ban_reason",
+          )
+          .eq("email", viewerEmail)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    viewerEmail
+      ? supabase
+          .from("deactivated_users")
+          .select("email, reason")
+          .eq("email", viewerEmail)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    viewerEmail
+      ? supabase.from("blocked_ads").select("ad_id").eq("reporter_email", viewerEmail)
+      : Promise.resolve({ data: [] }),
+    viewerEmail
+      ? supabase.from("blocked_advertisers").select("advertiser_email").eq("reporter_email", viewerEmail)
+      : Promise.resolve({ data: [] }),
+  ]);
+
+  if (
+    viewerEmail &&
+    (viewerDeactRes.data || viewerRes.data?.ad_account_status === "deactivated")
+  ) {
+    return jsonResponse({ ads: [], error: "Account is deactivated." }, 403);
+  }
+
+  if (viewerEmail) {
+    const blockInfo = await evaluateAccountBlockRows(supabase, viewerDeactRes.data, viewerRes.data);
+    if (blockInfo.blocked) {
+      return jsonResponse(
+        {
+          code: "ACCOUNT_BLOCKED",
+          blocked: true,
+          blockType: blockInfo.blockType || "permanent",
+          blockedUntil: blockInfo.blockedUntil ?? null,
+          reason: blockInfo.reason ?? null,
+          ads: [],
+          error: blockInfo.message || "Your account is currently blocked from accessing Paayh.",
+        },
+        403,
+      );
+    }
+  }
+
+  const viewerProfile: ViewerTargetingProfile | null = viewerRes.data || null;
+  const viewerCountry = String(viewerProfile?.country || "").trim();
+  const hasViewerCountry =
+    viewerCountry.length > 0 && viewerCountry.toUpperCase() !== "PLACEHOLDER";
+
+  const buildPoolQuery = (sliceMode: "main" | "standard" | "rollover") => {
+    let q = supabase
+      .from("addsactive")
+      .select("*")
+      .is("completed_at", null)
+      .or("is_paused.is.null,is_paused.eq.false");
+
+    if (sliceMode === "rollover") {
+      q = q.eq("is_rollover", true);
+    } else if (sliceMode === "standard") {
+      q = q.or("is_bidded.is.null,is_bidded.eq.false");
+    }
+
+    if (hasViewerCountry) {
+      const safeCountry = viewerCountry.replace(/[,()*%\\'"]/g, "").trim();
+      if (safeCountry) {
+        q = q.or(
+          `targeting_all.eq.true,is_admin_post.eq.true,country.is.null,country.eq.,country.ilike.%${safeCountry}%,country.ilike.%all%`,
+        );
+      }
+    }
+
+    const sliceLimit = sliceMode === "rollover" ? 60 : sliceMode === "standard" ? 65 : 250;
+    return q
+      .order("bid_price", { ascending: false, nullsFirst: false })
+      .order("cost_per_impression", { ascending: false, nullsFirst: false })
+      .order("created_at", { ascending: false })
+      .limit(sliceLimit);
+  };
+
+  const [mainAdsRes, standardAdsRes, rolloverAdsRes] = await Promise.all([
+    buildPoolQuery("main"),
+    Promise.resolve(buildPoolQuery("standard")).catch(() => ({ data: [], error: null })),
+    Promise.resolve(buildPoolQuery("rollover")).catch(() => ({ data: [], error: null })),
+  ]);
+
+  const mergedById = new Map<string, CampaignCandidate>();
+  for (const ad of mainAdsRes.data || []) {
+    if (ad?.id) mergedById.set(String(ad.id), ad as CampaignCandidate);
+  }
+  if (!standardAdsRes.error) {
+    for (const ad of standardAdsRes.data || []) {
+      if (ad?.id && !mergedById.has(String(ad.id))) mergedById.set(String(ad.id), ad as CampaignCandidate);
+    }
+  }
+  if (!rolloverAdsRes.error) {
+    for (const ad of rolloverAdsRes.data || []) {
+      if (ad?.id && !mergedById.has(String(ad.id))) mergedById.set(String(ad.id), ad as CampaignCandidate);
+    }
+  }
+
+  const poolAds = Array.from(mergedById.values());
+  if (poolAds.length === 0) {
+    return jsonResponse({ ads: [], count: 0 });
+  }
+
+  const candidateAdIds = poolAds.map((a) => String(a.id));
+  const candidateOwners = Array.from(
+    new Set(poolAds.map((a) => String(a.user_email || a.email || "").toLowerCase().trim()).filter(Boolean)),
+  );
+
+  const nowMs = Date.now();
+  const todayDate = new Date(nowMs).toISOString().slice(0, 10);
+
+  const fetchAllCandidateImpressions = async () => {
+    if (!viewerEmail || candidateAdIds.length === 0) return [] as Array<Record<string, unknown>>;
+    const CHUNK = 200;
+    const chunks: string[][] = [];
+    for (let i = 0; i < candidateAdIds.length; i += CHUNK) {
+      chunks.push(candidateAdIds.slice(i, i + CHUNK));
+    }
+    const results = await Promise.all(
+      chunks.map(async (chunk) => {
+        const { data } = await supabase
+          .from("ad_impressions")
+          .select("ad_id, view_count, today_view_count, last_viewed_at")
+          .eq("user_email", viewerEmail)
+          .in("ad_id", chunk);
+        return Array.isArray(data) ? data : [];
+      }),
+    );
+    return results.flat();
+  };
+
+  const [deactOwnersRes, impressionRows, redisFreq] = await Promise.all([
+    candidateOwners.length > 0
+      ? supabase.from("deactivated_users").select("email").in("email", candidateOwners.slice(0, 200))
+      : Promise.resolve({ data: [] }),
+    fetchAllCandidateImpressions(),
+    fetchEdgeRedisViewerFreq(viewerEmail, todayDate),
+  ]);
+
+  const deactivatedSet = new Set<string>(
+    (deactOwnersRes.data || []).map((r: { email: string }) => String(r.email || "").toLowerCase().trim()),
+  );
+  const blockedAdIds = new Set<string>(
+    (blockedAdsRes.data || []).map((r: { ad_id: string }) => String(r.ad_id)),
+  );
+  const blockedAdvertisers = new Set<string>(
+    (blockedAdvRes.data || []).map((r: { advertiser_email: string }) => String(r.advertiser_email || "").toLowerCase().trim()),
+  );
+
+  const impressionMap = new Map<string, { viewCount: number; todayViewCount: number; lastViewedMs: number | null }>();
+
+  for (const imp of impressionRows) {
+    const adId = String(imp.ad_id || "");
+    if (!adId) continue;
+    const lastMs = imp.last_viewed_at ? new Date(String(imp.last_viewed_at)).getTime() : NaN;
+    const isToday = Boolean(imp.last_viewed_at) && String(imp.last_viewed_at).slice(0, 10) === todayDate;
+    const dbToday = isToday ? Number(imp.today_view_count || 0) : 0;
+    const dbTotal = Math.max(Number(imp.view_count || 0), dbToday);
+    impressionMap.set(adId, {
+      viewCount: dbTotal,
+      todayViewCount: dbToday,
+      lastViewedMs: Number.isFinite(lastMs) ? lastMs : null,
+    });
+  }
+
+  for (const adId of new Set([...Object.keys(redisFreq.lifetimeMap), ...Object.keys(redisFreq.todayMap)])) {
+    const prev = impressionMap.get(adId);
+    const mergedToday = Math.max(prev?.todayViewCount || 0, redisFreq.todayMap[adId] || 0);
+    const mergedTotal = Math.max(prev?.viewCount || 0, redisFreq.lifetimeMap[adId] || 0, mergedToday);
+    impressionMap.set(adId, {
+      viewCount: mergedTotal,
+      todayViewCount: mergedToday,
+      lastViewedMs: prev?.lastViewedMs ?? null,
+    });
+  }
+
+  const strictFresh: Array<CampaignCandidate & { _relevanceScore?: number }> = [];
+  const strictRetargeted: Array<CampaignCandidate & { _relevanceScore?: number }> = [];
+  const relaxedGeoDemoFresh: Array<CampaignCandidate & { _relevanceScore?: number }> = [];
+  const relaxedGeoDemoRetargeted: Array<CampaignCandidate & { _relevanceScore?: number }> = [];
+
+  for (const ad of poolAds) {
+    const adId = String(ad.id || "");
+    const advEmail = String(ad.user_email || ad.email || "").toLowerCase().trim();
+    const adminStmt = String(ad.admin_statement || "").toUpperCase();
+
+    if (!adId || ad.is_paused === true || ad.completed_at) continue;
+    if (adminStmt.startsWith("REJECTED:") || adminStmt.startsWith("BLOCKED:")) continue;
+    if (!ad.is_admin_post && viewerEmail && advEmail === viewerEmail) continue;
+    if (advEmail && deactivatedSet.has(advEmail)) continue;
+    if (blockedAdIds.has(adId)) continue;
+    if (advEmail && blockedAdvertisers.has(advEmail)) continue;
+
+    const targetImps = Number(ad.impressions || 0);
+    const curImps = Number(ad.impression_count || 0);
+    if (!ad.is_admin_post && targetImps > 0 && curImps >= targetImps) continue;
+
+    const dailyCap = Number(ad.daily_impression_cap || 0);
+    if (dailyCap > 0 && String(ad.last_reset_date || "") === todayDate) {
+      const effectiveDailyCap = dailyCap + Math.max(0, Number(ad.rollover_balance || 0));
+      if (Number(ad.daily_impression_count || 0) >= effectiveDailyCap) continue;
+    }
+
+    const plan = computeCampaignBroadeningPlanEdge(ad, nowMs);
+    if (plan.isScheduledFuture || plan.isExpiredPlatformPost) continue;
+
+    const impInfo = impressionMap.get(adId);
+    const todayViews = impInfo?.todayViewCount || 0;
+    const rawSeenCount = impInfo
+      ? impInfo.viewCount
+      : redisFreq.seenSet.has(adId)
+      ? plan.baseUserCap
+      : 0;
+    const seenCount = Math.max(rawSeenCount, todayViews);
+
+    if (viewerEmail) {
+      if (!ad.is_admin_post) {
+        if (seenCount >= plan.effectiveUserCap) continue;
+        if (seenCount > 0) {
+          if (todayViews >= plan.dailyUserCap) continue;
+          if (impInfo?.lastViewedMs !== null && impInfo?.lastViewedMs !== undefined) {
+            if (nowMs - impInfo.lastViewedMs < plan.minSpacingMs) continue;
+          }
+        }
+      } else if (Number(ad.user_frequency_cap) > 0) {
+        const adminCap = Math.max(1, Math.floor(Number(ad.user_frequency_cap)));
+        if (seenCount >= adminCap) continue;
+      }
+    }
+
+    const strictCheck = evaluateAdTargeting(ad, viewerProfile, {
+      allowRolloverPsychographics: plan.broadeningStage >= 1,
+      broadeningStage: plan.broadeningStage,
+    });
+    const urgencyBoost = (plan.urgencyMultiplier - 1) * 20;
+
+    if (strictCheck.eligible) {
+      const enriched = { ...ad, _relevanceScore: strictCheck.relevanceScore + urgencyBoost };
+      if (seenCount > 0) strictRetargeted.push(enriched);
+      else strictFresh.push(enriched);
+      continue;
+    }
+
+    const relaxedCheck = evaluateAdTargeting(ad, viewerProfile, {
+      allowRolloverPsychographics: true,
+      broadeningStage: plan.broadeningStage,
+    });
+    if (relaxedCheck.eligible) {
+      const enriched = { ...ad, _relevanceScore: relaxedCheck.relevanceScore + urgencyBoost };
+      if (seenCount > 0) relaxedGeoDemoRetargeted.push(enriched);
+      else relaxedGeoDemoFresh.push(enriched);
+    }
+  }
+
+  const freshPool = strictFresh.length < 15 ? [...strictFresh, ...relaxedGeoDemoFresh] : strictFresh;
+  const retargetPool = strictFresh.length + strictRetargeted.length < 15
+    ? [...strictRetargeted, ...relaxedGeoDemoRetargeted]
+    : strictRetargeted;
+
+  const spacedFresh = interleaveBiddedAndStandardAds(rankAndSpaceAds(freshPool));
+  const spacedRetargeted = interleaveBiddedAndStandardAds(rankAndSpaceAds(retargetPool));
+
+  const combined: Array<CampaignCandidate & { _relevanceScore?: number }> = [];
+  let fIdx = 0;
+  let rIdx = 0;
+  let itemsSinceRetarget = 3;
+  while (fIdx < spacedFresh.length || rIdx < spacedRetargeted.length) {
+    let added = 0;
+    while (added < 3 && fIdx < spacedFresh.length) {
+      combined.push(spacedFresh[fIdx++]);
+      itemsSinceRetarget++;
+      added++;
+    }
+    if (rIdx < spacedRetargeted.length && (itemsSinceRetarget >= 3 || fIdx >= spacedFresh.length)) {
+      combined.push(spacedRetargeted[rIdx++]);
+      itemsSinceRetarget = 0;
+    }
+  }
+
+  const servedAt = Date.now();
+  const sliced = combined.slice(offset, offset + limit).map(({ _relevanceScore, ...rest }) => rest);
+
+  // Single batched poll-vote lookup (zero N+1!)
+  const pollAdIds = sliced
+    .filter((ad) => normalizePollOptionsEdge(ad.poll_options).length >= 2)
+    .map((ad) => String(ad.id || ""))
+    .filter(Boolean);
+
+  const userPollVotes = new Map<string, number>();
+  if (viewerEmail && pollAdIds.length > 0) {
+    try {
+      const { data: voteRows } = await supabase
+        .from("ad_poll_votes")
+        .select("ad_id, option_index")
+        .eq("user_email", viewerEmail)
+        .in("ad_id", pollAdIds);
+      for (const row of voteRows || []) {
+        const vAdId = String(row?.ad_id || "");
+        const optIdx = Number(row?.option_index);
+        if (vAdId && Number.isFinite(optIdx) && optIdx >= 0 && optIdx < 5) {
+          userPollVotes.set(vAdId, optIdx);
+        }
+      }
+    } catch {}
+  }
+
+  const hydratedSliced = sliced.map((ad) => {
+    const adId = String(ad.id || "");
+    const options = normalizePollOptionsEdge(ad.poll_options);
+    const hasPoll = options.length >= 2;
+    const counts = hasPoll ? normalizePollCountsEdge(ad.poll_vote_counts, options.length) : [];
+    const sumCounts = counts.reduce((s, n) => s + n, 0);
+    const totalVotes = hasPoll ? Math.max(sumCounts, Math.max(0, Math.floor(Number(ad.poll_total_votes) || 0))) : 0;
+    const rawStyle = String(ad.post_style || "").trim().toLowerCase();
+    const postStyle = rawStyle === "plain" || rawStyle === "branded" ? rawStyle : "standard";
+    const customBrandName =
+      typeof ad.custom_brand_name === "string" && ad.custom_brand_name.trim()
+        ? ad.custom_brand_name.trim()
+        : typeof ad.custom_sponsor_name === "string" && ad.custom_sponsor_name.trim()
+        ? ad.custom_sponsor_name.trim()
+        : null;
+    const customLogoUrl =
+      typeof ad.custom_logo_url === "string" && ad.custom_logo_url.trim()
+        ? ad.custom_logo_url.trim()
+        : typeof ad.custom_sponsor_logo === "string" && ad.custom_sponsor_logo.trim()
+        ? ad.custom_sponsor_logo.trim()
+        : null;
+
+    return {
+      ...ad,
+      poll_question: hasPoll && typeof ad.poll_question === "string" ? ad.poll_question.trim() : null,
+      poll_options: hasPoll ? options : [],
+      poll_vote_counts: hasPoll ? counts : [],
+      poll_total_votes: totalVotes,
+      user_poll_vote: hasPoll && userPollVotes.has(adId) ? userPollVotes.get(adId)! : null,
+      post_style: postStyle,
+      custom_brand_name: customBrandName,
+      custom_logo_url: customLogoUrl,
+      is_admin_post: Boolean(ad.is_admin_post),
+    };
+  });
+
+  const ranked = viewerEmail
+    ? await Promise.all(
+        hydratedSliced.map(async (ad) => {
+          const earnToken = await signEarnTokenEdge(String(ad.id || ""), viewerEmail, servedAt);
+          return earnToken
+            ? {
+                ...ad,
+                earnToken,
+                verification_token: earnToken,
+                _token: earnToken,
+                servedAt,
+                served_at: servedAt,
+                _served_at: servedAt,
+              }
+            : {
+                ...ad,
+                servedAt,
+                served_at: servedAt,
+                _served_at: servedAt,
+              };
+        }),
+      )
+    : hydratedSliced;
+
+  const adPublisherEmails = ranked.map((ad) => String(ad.user_email || ad.email || "").trim()).filter(Boolean);
+  const profiles = await hydrateEdgePublisherProfiles(supabase, adPublisherEmails);
+  const viewerMutuals = Array.isArray((viewerProfile as Record<string, unknown> | null)?.mutuals)
+    ? ((viewerProfile as Record<string, unknown>).mutuals as string[])
+    : null;
+  const sanitizedAds = await sanitizeEdgePublicFeedItems(
+    ranked as Array<Record<string, unknown>>,
+    viewerEmail,
+    viewerMutuals,
+  );
+
+  return jsonResponse({ ads: sanitizedAds, profiles, count: sanitizedAds.length });
+}

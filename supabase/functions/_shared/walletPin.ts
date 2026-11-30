@@ -74,7 +74,7 @@ export async function getPinLockoutStatusDb(
     const { data: uRow, error: uErr } = await supabaseAdmin
       .from("users")
       .select("wallet_pin_hash, wallet_pin_failed_attempts, wallet_pin_locked_until")
-      .ilike("email", cleanEmail)
+      .eq("email", cleanEmail)
       .maybeSingle();
 
     if (!uErr && uRow) {
@@ -169,7 +169,7 @@ export async function recordPinAttemptDb(
           wallet_pin_failed_attempts: 0,
           wallet_pin_locked_until: null,
         })
-        .ilike("email", cleanEmail);
+        .eq("email", cleanEmail);
 
       return {
         locked: false,
@@ -183,7 +183,7 @@ export async function recordPinAttemptDb(
     const { data: uRow } = await supabaseAdmin
       .from("users")
       .select("wallet_pin_failed_attempts, wallet_pin_locked_until")
-      .ilike("email", cleanEmail)
+      .eq("email", cleanEmail)
       .maybeSingle();
 
     const prevLockedMs = uRow?.wallet_pin_locked_until
@@ -204,7 +204,7 @@ export async function recordPinAttemptDb(
         wallet_pin_failed_attempts: nextCount,
         wallet_pin_locked_until: lockedUntil,
       })
-      .ilike("email", cleanEmail);
+      .eq("email", cleanEmail);
 
     return {
       locked: isNowLocked,
@@ -261,7 +261,7 @@ export async function verifyTransactionPinEdge(
   const { data: user, error: userErr } = await supabaseAdmin
     .from("users")
     .select("wallet_pin_hash, passphrase")
-    .ilike("email", cleanEmail)
+    .eq("email", cleanEmail)
     .maybeSingle();
 
   if (userErr || !user) {
@@ -314,6 +314,28 @@ export async function verifyTransactionPinEdge(
 
   await recordPinAttemptDb(supabaseAdmin, cleanEmail, true);
   return { valid: true, statusCode: 200 };
+}
+
+export const WEAK_WALLET_PINS = new Set([
+  "0000",
+  "1111",
+  "2222",
+  "3333",
+  "4444",
+  "5555",
+  "6666",
+  "7777",
+  "8888",
+  "9999",
+  "1234",
+  "4321",
+  "1212",
+  "0123",
+  "2580",
+]);
+
+export function isWeakWalletPin(pin: string): boolean {
+  return WEAK_WALLET_PINS.has(pin.trim());
 }
 
 export async function hashAndFormatPin(pin: string, email: string): Promise<string> {

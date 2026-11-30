@@ -34,7 +34,7 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
     rawAds,
     viewerProfile,
     emailKey,
-    isViewerAdmin,
+    isViewerAdmin: _isViewerAdmin,
     seenAdIdsSet,
     blockedAdIdsSet,
     blockedAdvertisersSet,
@@ -82,28 +82,37 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
     }
 
     const imp = userImpressionMap.get(ad.id);
-    const totalViews = imp
+    const isToday = imp?.last_viewed_at && imp.last_viewed_at.slice(0, 10) === todayDate;
+    const viewsToday = Math.max(
+      Number(todayPacingMap[ad.id] || 0),
+      isToday ? imp?.today_view_count || 0 : 0
+    );
+    const rawTotalViews = imp
       ? imp.view_count || 0
       : seenAdIdsSet.has(ad.id)
       ? plan.baseUserCap
       : 0;
+    const totalViews = Math.max(rawTotalViews, viewsToday);
 
-    if (!isViewerAdmin && !ad.is_admin_post && totalViews >= plan.effectiveUserCap) {
+    const explicitAdminCap =
+      ad.is_admin_post && Number(ad.user_frequency_cap) > 0
+        ? Math.max(1, Math.floor(Number(ad.user_frequency_cap)))
+        : null;
+
+    if (!ad.is_admin_post && totalViews >= plan.effectiveUserCap) {
       // Only add to long-lived seen:ads Redis set once user reaches maximum possible rollover cap
       if (totalViews >= plan.maxPossibleUserCap) {
         completedOrCappedAdIds.push(ad.id);
       }
       return;
     }
-
-    const isToday = imp?.last_viewed_at && imp.last_viewed_at.slice(0, 10) === todayDate;
-    const viewsToday = Math.max(
-      Number(todayPacingMap[ad.id] || 0),
-      isToday ? imp?.today_view_count || 0 : 0
-    );
+    if (explicitAdminCap !== null && totalViews >= explicitAdminCap) {
+      completedOrCappedAdIds.push(ad.id);
+      return;
+    }
 
     if (totalViews > 0) {
-      if (viewsToday >= plan.dailyUserCap) return;
+      if (!ad.is_admin_post && viewsToday >= plan.dailyUserCap) return;
       if (imp?.last_viewed_at) {
         const lastViewedMs = new Date(imp.last_viewed_at).getTime();
         if (!isNaN(lastViewedMs) && nowMs - lastViewedMs < plan.minSpacingMs) return;

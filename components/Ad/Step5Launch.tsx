@@ -1,10 +1,13 @@
 "use client";
 
 import React from "react";
+import { AlertCircle, CheckCircle2, Info, BarChart2 } from "lucide-react";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
 import dynamic from "next/dynamic";
 import PaymentConfirmationModal from "@/components/ui/PaymentConfirmationModal";
-import { AdFormSelections } from "./types";
+import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
+import { getAdCategoryLabel } from "@/lib/utils/currency";
+import { AdFormSelections, normalizePrivacySafeCapacity } from "./types";
 import styles from "./page.module.css";
 import {
   resolveUserLogoUrl,
@@ -40,6 +43,7 @@ interface Step5LaunchProps {
   setShowPaymentConfirmModal: (val: boolean) => void;
   submitAd: () => void;
   calculateTotalCost: () => number;
+  capacity?: AdCapacityAssessment | null;
 }
 
 export default function Step5Launch({
@@ -47,7 +51,7 @@ export default function Step5Launch({
   adType,
   isAdmin,
   paymentMethod,
-  setPaymentMethod,
+  setPaymentMethod: _setPaymentMethod,
   userProfile,
   sessionImage,
   formatCurrency,
@@ -61,7 +65,18 @@ export default function Step5Launch({
   setShowPaymentConfirmModal,
   submitAd,
   calculateTotalCost,
+  capacity,
 }: Step5LaunchProps) {
+  const safeCapacity = !isAdmin ? normalizePrivacySafeCapacity(capacity) : null;
+  const isCapacityBlocked = Boolean(safeCapacity && !safeCapacity.canPublish);
+  const hasPollPreview =
+    formSelections.adActionButtons.includes("poll") &&
+    (formSelections.pollOptions || []).filter((o) => o.trim().length > 0).length >= 2;
+  const previewPollOptions = (formSelections.pollOptions || [])
+    .map((o) => o.trim())
+    .filter(Boolean)
+    .slice(0, 5);
+  const contactPreviewButtons = formSelections.adActionButtons.filter((b) => b !== "poll");
   const sponsorLogo = resolveUserLogoUrl(formSelections.customSponsorLogo, userProfile, sessionImage);
   const sponsorName = resolvePublisherDisplayName({
     customName: formSelections.customSponsorName,
@@ -85,7 +100,7 @@ export default function Step5Launch({
         mediaType={formSelections.adMediaType}
         existingMedia={formSelections.existingMedia}
         adContent={formSelections.adContent}
-        actionButtons={formSelections.adActionButtons}
+        actionButtons={contactPreviewButtons}
         actionDetails={formSelections.actionDetails}
         displayMutualButton={formSelections.displayMutualButton}
         adType={adType}
@@ -100,6 +115,71 @@ export default function Step5Launch({
         sponsorGender={userProfile?.gender || null}
         isVerified={isVerified}
       />
+
+      {hasPollPreview && (
+        <div className={styles.pollLaunchPreviewCard}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.78rem", fontWeight: 700, color: "var(--primary)" }}>
+              <BarChart2 size={14} />
+              <span>Interactive Poll Preview</span>
+            </span>
+            <span style={{ fontSize: "0.72rem", color: "var(--text-muted)", fontWeight: 600, flexShrink: 0 }}>
+              Vote to earn
+            </span>
+          </div>
+          <p className={styles.pollPreviewQuestion}>
+            {formSelections.pollQuestion || "Poll Question"}
+          </p>
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.42rem", minWidth: 0, width: "100%" }}>
+            {previewPollOptions.map((opt, idx) => (
+              <div key={`launch-poll-prev-${idx}`} className={styles.pollPreviewOptionPill}>
+                <span className={styles.pollPreviewOptionText}>{opt}</span>
+                <span className={styles.pollPreviewOptionPct}>0%</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {safeCapacity && safeCapacity.telemetryAvailable && (
+        <div
+          className={`${styles.capacityStatusBox} ${
+            safeCapacity.availability === "unavailable"
+              ? styles.capacityStatusUnavailable
+              : safeCapacity.availability === "tight"
+              ? styles.capacityStatusTight
+              : styles.capacityStatusAvailable
+          }`}
+          style={{ marginTop: "1rem", marginBottom: "0.5rem" }}
+          role="status"
+          aria-live="polite"
+        >
+          <div className={styles.capacityStatusHeaderRow}>
+            <span
+              className={`${styles.capacityBadgePill} ${
+                safeCapacity.availability === "unavailable"
+                  ? styles.capacityBadgeUnavailable
+                  : safeCapacity.availability === "tight"
+                  ? styles.capacityBadgeTight
+                  : styles.capacityBadgeAvailable
+              }`}
+            >
+              {safeCapacity.availability === "unavailable" ? (
+                <AlertCircle size={12} />
+              ) : safeCapacity.availability === "tight" ? (
+                <Info size={12} />
+              ) : (
+                <CheckCircle2 size={12} />
+              )}
+              <span>{safeCapacity.badgeLabel}</span>
+            </span>
+          </div>
+          <span>{safeCapacity.message}</span>
+          {safeCapacity.actionableGuidance && (
+            <p className={styles.capacityGuidanceText}>{safeCapacity.actionableGuidance}</p>
+          )}
+        </div>
+      )}
 
       {isAdmin ? (
         <div className={styles.adminFreeBanner}>
@@ -160,7 +240,7 @@ export default function Step5Launch({
       <button
         className={`${styles.submitButton} ${styles.submitButtonContent}`}
         onClick={handleInitiateSubmit}
-        disabled={isSubmitting || !agreedToPolicy}
+        disabled={isSubmitting || !agreedToPolicy || isCapacityBlocked}
       >
         {isSubmitting ? (
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
@@ -187,9 +267,9 @@ export default function Step5Launch({
             label: "Duration",
             value: `${formSelections.campaignDays} ${formSelections.campaignDays === 1 ? "day" : "days"}`,
           },
-          { label: "Ad Type", value: adType === "product_sales" ? "Product Sales" : "Standard Promo" },
+          { label: "Ad Type", value: getAdCategoryLabel(adType) },
         ]}
-        isSubmitting={isSubmitting}
+        isSubmitting={isSubmitting || isCapacityBlocked}
       />
     </>
   );

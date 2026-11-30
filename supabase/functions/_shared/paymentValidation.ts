@@ -1,0 +1,375 @@
+import { assessAdDeliveryCapacityEdge, isConcreteTargetingValue } from "./adCapacity.ts";
+import { isAdminEmail } from "./cors.ts";
+import {
+  applyProductSalesSubsidyEdge,
+  convertUsdToNgnEdge,
+  getCanonicalHighlightFloorRateNgnEdge,
+  getLocalizedAdFloorRateEdge,
+  getUserCurrencyEdge,
+  isVerifiedSubscriberProductLinkEdge,
+  resolveUserPricingCountryEdge,
+  validateAndComputeAdPricingEdge,
+} from "./adPricing.ts";
+
+const BRAND_SUBSCRIPTION_FEE_NGN = 150000;
+const SEVENTY_TWO_HOURS_MS = 72 * 60 * 60 * 1000;
+
+export interface ResourceValidationResult {
+  valid: boolean;
+  statusCode: number;
+  error?: string;
+  serverCost: number;
+  draftRow?: Record<string, unknown>;
+  capacityCapped?: boolean;
+  maxOrderableImpressions?: number;
+}
+
+function isApprovedStatement(stmt: unknown, status: unknown): boolean {
+  const s = String(stmt || "").trim();
+  const st = String(status || "").toLowerCase().trim();
+  return s.startsWith("APPROVED:") || st === "approved_pending_publish";
+}
+
+function isDraftExpired(row: Record<string, unknown>): boolean {
+  const refDate = row.approved_at || row.created_at;
+  if (!refDate) return false;
+  const ts = new Date(String(refDate)).getTime();
+  return !Number.isNaN(ts) && Date.now() - ts > SEVENTY_TWO_HOURS_MS;
+}
+
+function fail(
+  statusCode: number,
+  error: string,
+  extra: Partial<ResourceValidationResult> = {},
+): ResourceValidationResult {
+  return { valid: false, statusCode, error, serverCost: 0, ...extra };
+}
+
+async function verifyApprovedDraftAndEditTarget(
+  // deno-lint-ignore no-explicit-any
+  supabaseAdmin: any,
+  opts: {
+    draftTable: "adds" | "news";
+    activeTable: "addsactive" | "newsactive";
+    id: string;
+    label: string;
+    cleanEmail: string;
+    meta: Record<string, unknown>;
+  },
+  // deno-lint-ignore no-explicit-any
+): Promise<{ ok: true; draft: Record<string, any> } | { ok: false; res: ResourceValidationResult }> {
+  const { data: row, error } = await supabaseAdmin
+    .from(opts.draftTable)
+    .select("*")
+    .eq("id", opts.id)
+    .maybeSingle();
+
+  if (error || !row) return { ok: false, res: fail(404, `Approved ${opts.label} draft not found.`) };
+  if (String(row.user_email || "").toLowerCase().trim() !== opts.cleanEmail) {
+    return { ok: false, res: fail(403, `You do not have permission to publish this ${opts.label}.`) };
+  }
+  if (!isApprovedStatement(row.admin_statement, row.status)) {
+    return { ok: false, res: fail(403, `This ${opts.label} has not been approved by moderation yet.`) };
+  }
+  if (isDraftExpired(row)) {
+    return { ok: false, res: fail(410, `${opts.label} approval expired after 72 hours. Please submit again.`) };
+  }
+
+  const editingId = String(row.editing_id || opts.meta.editingId || opts.meta.editing_id || "").trim();
+  if (editingId) {
+    const { data: activeRow } = await supabaseAdmin
+      .from(opts.activeTable)
+      .select("id, user_email")
+      .eq("id", editingId)
+      .maybeSingle();
+    if (!activeRow) {
+      return { ok: false, res: fail(404, `Referenced active ${opts.label} for edit does not exist.`) };
+    }
+    if (String(activeRow.user_email || "").toLowerCase().trim() !== opts.cleanEmail) {
+      return { ok: false, res: fail(403, `You do not own the active ${opts.label} referenced by editingId.`) };
+    }
+  }
+  return { ok: true, draft: row };
+}
+
+async function validatePublishAd(
+  // deno-lint-ignore no-explicit-any
+  supabaseAdmin: any,
+  cleanEmail: string,
+  isAdmin: boolean,
+  meta: Record<string, unknown>,
+): Promise<ResourceValidationResult> {
+  const adId = String(meta.ad_id || meta.adId || "").trim();
+  if (!adId) return fail(400, "Campaign ad_id is required to publish.");
+
+  const check = await verifyApprovedDraftAndEditTarget(supabaseAdmin, {
+    draftTable: "adds",
+    activeTable: "addsactive",
+    id: adId,
+    label: "campaign",
+    cleanEmail,
+    meta,
+  });
+  if (!check.ok) return check.res;
+  const ad = check.draft;
+
+  if (!isAdmin && !ad.is_admin_post) {
+    const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
+    const pricing = await validateAndComputeAdPricingEdge(supabaseAdmin, {
+      adType: ad.ad_type,
+      impressions: ad.impressions,
+      costPerImpression: ad.cost_per_impression,
+      isBidded: ad.is_bidded,
+      bidPrice: ad.bid_price,
+      productCtaLink: ad.product_cta_link,
+      userCountry,
+      isAdmin: false,
+      storedInCanonicalNgn: true,
+    });
+    if (!pricing.ok) return fail(pricing.status, pricing.error);
+
+    const capacity = await assessAdDeliveryCapacityEdge(supabaseAdmin, {
+      requestedImpressions: pricing.impressionsCount,
+      userFrequencyCap: ad.user_frequency_cap ?? 1,
+      campaignDays: ad.campaign_days ?? 1,
+      targetingAll: Boolean(ad.targeting_all),
+      country: ad.country ?? null,
+      state: ad.state ?? null,
+      province: ad.province ?? null,
+      gender: ad.gender ?? null,
+      ageRange: ad.age_range ?? null,
+      employmentStatus: ad.employment_status ?? null,
+      industry: ad.industry ?? null,
+      interest: ad.interest ?? null,
+      lifestyle: ad.lifestyle ?? null,
+      behavior: ad.behavior ?? null,
+      personality: ad.personality ?? null,
+      advertiserEmail: cleanEmail,
+    });
+    if (capacity.telemetryAvailable && !capacity.allowed) {
+      return fail(400, capacity.message, {
+        capacityCapped: true,
+        maxOrderableImpressions: capacity.maxOrderableImpressions,
+      });
+    }
+    const storedTotal = Number(ad.total_cost || 0);
+    if (storedTotal > 0 && Math.abs(storedTotal - pricing.canonicalTotalCostNgn) > 1) {
+      return fail(400, "Stored campaign cost does not match current category floor pricing.");
+    }
+    return { valid: true, statusCode: 200, serverCost: pricing.canonicalTotalCostNgn, draftRow: ad };
+  }
+
+  const impCount = Math.max(0, Number(ad.impressions || 0));
+  const cpi = Number(ad.bid_price || ad.cost_per_impression || 0);
+  const storedTotal = Math.round(Number(ad.total_cost || 0) * 100) / 100;
+  const serverCost = isAdmin ? 0 : (storedTotal > 0 ? storedTotal : Math.round(impCount * cpi * 100) / 100);
+  if (!isAdmin && (!Number.isFinite(serverCost) || serverCost <= 0)) {
+    return fail(400, "Campaign has invalid or zero server-computed cost and cannot be published free.");
+  }
+  return { valid: true, statusCode: 200, serverCost, draftRow: ad };
+}
+
+async function validateBoostCampaign(
+  // deno-lint-ignore no-explicit-any
+  supabaseAdmin: any,
+  cleanEmail: string,
+  isAdmin: boolean,
+  meta: Record<string, unknown>,
+): Promise<ResourceValidationResult> {
+  const adId = String(meta.ad_id || meta.adId || "").trim();
+  if (!adId) return fail(400, "ad_id is required.");
+
+  const { data: activeAd } = await supabaseAdmin
+    .from("addsactive")
+    .select("*")
+    .eq("id", adId)
+    .maybeSingle();
+  if (!activeAd) return fail(404, "Active campaign not found.");
+  if (String(activeAd.user_email || "").toLowerCase().trim() !== cleanEmail) {
+    return fail(403, "Unauthorized campaign boost.");
+  }
+
+  const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
+  const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
+  const adCategory = String(activeAd.ad_type || "individual").trim().toLowerCase();
+  const baseFloorLocal = getLocalizedAdFloorRateEdge(adCategory, userCountry);
+  const subsidyQualified = adCategory === "product_sales"
+    ? await isVerifiedSubscriberProductLinkEdge(supabaseAdmin, activeAd.product_cta_link)
+    : false;
+  const floorLocal = subsidyQualified ? applyProductSalesSubsidyEdge(baseFloorLocal) : baseFloorLocal;
+  const adFloorRate = isUsdUser ? convertUsdToNgnEdge(floorLocal) : floorLocal;
+
+  const addImp = Math.max(0, Math.floor(Number(
+    meta.additional_impressions ?? meta.additionalImpressions ?? meta.addImpressions ?? meta.add_impressions ?? 0,
+  )));
+  const remaining = Math.max(0, Math.max(0, Number(activeAd.impressions || 0)) - Math.max(0, Number(activeAd.impression_count || 0)));
+  const addDays = Math.max(0, Math.floor(Number(meta.additional_days ?? meta.addDays ?? meta.additionalDays ?? 0)));
+  const currentDays = Math.max(1, Number(activeAd.campaign_days || 1));
+  if (!isAdmin && addDays > 0 && currentDays + addDays > 90) {
+    return fail(400, "Maximum campaign duration is 90 days.");
+  }
+
+  const currentCpi = Math.max(adFloorRate, Number(activeAd.bid_price || activeAd.cost_per_impression || adFloorRate));
+  const newCpi = Number(meta.newCostPerImpression || meta.new_cpi || currentCpi);
+  const eps = isUsdUser ? 0.0005 : 0.001;
+  if (!isAdmin && (!Number.isFinite(newCpi) || newCpi < currentCpi - eps || newCpi < adFloorRate - eps)) {
+    return fail(400, `Boost CPI cannot be lowered below category floor (${adFloorRate}) or current CPI (${currentCpi}).`);
+  }
+
+  const rawFreqCap = meta.user_frequency_cap ?? meta.userFrequencyCap;
+  const existingFreqCap = Math.max(1, Math.min(5_000_000, Math.floor(Number(activeAd.user_frequency_cap ?? 1))));
+  const hasFreq = rawFreqCap !== undefined && rawFreqCap !== null && rawFreqCap !== "" &&
+    Number.isFinite(Number(rawFreqCap)) && Number(rawFreqCap) > 0;
+  const normalizedFreqCap = hasFreq ? Math.max(1, Math.min(5_000_000, Math.floor(Number(rawFreqCap)))) : existingFreqCap;
+  const freqCapLowered = hasFreq && normalizedFreqCap < existingFreqCap;
+  const hasTargetingSupplied = ["country", "state", "province", "gender", "industry", "interest"].some(
+    (k) => meta[k] !== undefined,
+  );
+  const nextRemainingTarget = remaining + addImp;
+
+  if (!isAdmin && nextRemainingTarget > 0 && (addImp > 0 || freqCapLowered || hasTargetingSupplied)) {
+    const capacity = await assessAdDeliveryCapacityEdge(supabaseAdmin, {
+      requestedImpressions: nextRemainingTarget,
+      userFrequencyCap: normalizedFreqCap,
+      campaignDays: Math.min(90, currentDays + addDays),
+      targetingAll: Boolean(activeAd.targeting_all) && !(
+        isConcreteTargetingValue(meta.country) ||
+        isConcreteTargetingValue(meta.state) ||
+        isConcreteTargetingValue(meta.province) ||
+        isConcreteTargetingValue(meta.gender)
+      ),
+      country: meta.country !== undefined ? meta.country : activeAd.country ?? null,
+      state: meta.state !== undefined ? meta.state : activeAd.state ?? null,
+      province: meta.province !== undefined ? meta.province : activeAd.province ?? null,
+      gender: meta.gender !== undefined ? meta.gender : activeAd.gender ?? null,
+      ageRange: activeAd.age_range ?? null,
+      employmentStatus: activeAd.employment_status ?? null,
+      industry: meta.industry !== undefined ? meta.industry : activeAd.industry ?? null,
+      interest: meta.interest !== undefined ? meta.interest : activeAd.interest ?? null,
+      lifestyle: activeAd.lifestyle ?? null,
+      behavior: activeAd.behavior ?? null,
+      personality: activeAd.personality ?? null,
+      advertiserEmail: cleanEmail,
+    });
+    if (capacity.telemetryAvailable && !capacity.allowed) {
+      return fail(400, capacity.message, {
+        capacityCapped: true,
+        maxOrderableImpressions: capacity.maxOrderableImpressions,
+      });
+    }
+  }
+
+  const upgradeCost = newCpi > currentCpi ? (newCpi - currentCpi) * remaining : 0;
+  const serverCost = isAdmin ? 0 : Math.round((addImp * newCpi + upgradeCost) * 100) / 100;
+  if (!isAdmin && (!Number.isFinite(serverCost) || serverCost <= 0)) {
+    return fail(400, "Computed boost cost must be greater than zero.");
+  }
+  return { valid: true, statusCode: 200, serverCost, draftRow: activeAd };
+}
+
+export async function validatePayableResource(
+  // deno-lint-ignore no-explicit-any
+  supabaseAdmin: any,
+  params: { payType: string; userEmail: string; metadata?: Record<string, unknown>; requestedAmount?: number },
+): Promise<ResourceValidationResult> {
+  const cleanEmail = params.userEmail.toLowerCase().trim();
+  const isAdmin = isAdminEmail(cleanEmail);
+  const payType = params.payType.toLowerCase().trim();
+  const meta = params.metadata || {};
+
+  if (!payType || payType === "wallet_fund") {
+    return fail(400, "Direct wallet funding is disabled. Please pay directly for a campaign or subscription.");
+  }
+  if (payType === "publish_ad") return await validatePublishAd(supabaseAdmin, cleanEmail, isAdmin, meta);
+  if (payType === "boost_campaign") return await validateBoostCampaign(supabaseAdmin, cleanEmail, isAdmin, meta);
+
+  if (payType === "publish_highlight") {
+    const highlightId = String(meta.highlight_id || meta.highlightId || "").trim();
+    if (!highlightId) return fail(400, "highlight_id is required to publish.");
+    const check = await verifyApprovedDraftAndEditTarget(supabaseAdmin, {
+      draftTable: "news",
+      activeTable: "newsactive",
+      id: highlightId,
+      label: "highlight",
+      cleanEmail,
+      meta,
+    });
+    if (!check.ok) return check.res;
+    const news = check.draft;
+
+    const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
+    const hlFloorNgn = getCanonicalHighlightFloorRateNgnEdge(userCountry);
+    const hlDays = Math.max(1, Math.min(90, Math.floor(Number(news.campaign_days || 1))));
+    const storedDaily = news.is_bidded && Number(news.bid_price || 0) > 0
+      ? Math.max(hlFloorNgn, Number(news.bid_price))
+      : hlFloorNgn;
+    const minExpectedCost = Math.round(hlDays * storedDaily);
+    const storedCost = Math.round(Number(news.total_cost || 0) * 100) / 100;
+    const serverCost = isAdmin ? 0 : Math.max(minExpectedCost, storedCost);
+    if (!isAdmin && (!Number.isFinite(serverCost) || serverCost <= 0)) {
+      return fail(400, "Highlight has invalid or zero cost.");
+    }
+    return { valid: true, statusCode: 200, serverCost, draftRow: news };
+  }
+
+  if (payType === "boost_highlight") {
+    const hlId = String(meta.highlight_id || meta.highlightId || meta.ad_id || "").trim();
+    if (!hlId) return fail(400, "highlight_id is required.");
+    const { data: activeHl } = await supabaseAdmin.from("newsactive").select("*").eq("id", hlId).maybeSingle();
+    if (!activeHl) return fail(404, "Active highlight not found.");
+    if (String(activeHl.user_email || "").toLowerCase().trim() !== cleanEmail) {
+      return fail(403, "Unauthorized highlight boost.");
+    }
+
+    const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
+    const floorNgn = getCanonicalHighlightFloorRateNgnEdge(userCountry);
+    const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
+    const currentDays = Math.max(1, Math.min(90, Math.floor(Number(activeHl.campaign_days || 1))));
+    const addDays = Math.max(0, Math.floor(Number(meta.additional_days ?? meta.addDays ?? meta.additionalDays ?? 0)));
+    if (!isAdmin && currentDays + addDays > 90) {
+      return fail(400, "Highlights cannot exceed 90 total days.");
+    }
+    const currentDaily = activeHl.is_bidded && Number(activeHl.bid_price || 0) >= floorNgn
+      ? Number(activeHl.bid_price)
+      : floorNgn;
+    const rawNewDaily = Number(meta.newBidPrice ?? meta.new_bid_price ?? meta.cost_per_impression ?? currentDaily);
+    const normalizedNewDaily = isUsdUser && rawNewDaily > 0 && rawNewDaily < 500
+      ? convertUsdToNgnEdge(rawNewDaily)
+      : rawNewDaily;
+    if (!isAdmin && (!Number.isFinite(normalizedNewDaily) || normalizedNewDaily < currentDaily - 0.01)) {
+      return fail(400, `Highlight daily rate cannot be below ${currentDaily} NGN.`);
+    }
+    const effectiveDaily = Math.max(currentDaily, normalizedNewDaily);
+    const upgradeCost = effectiveDaily > currentDaily ? (effectiveDaily - currentDaily) * currentDays : 0;
+    const serverCost = isAdmin ? 0 : Math.round((addDays * effectiveDaily + upgradeCost) * 100) / 100;
+    if (!isAdmin && (!Number.isFinite(serverCost) || serverCost <= 0)) {
+      return fail(400, "Boost cost must be greater than zero.");
+    }
+    return { valid: true, statusCode: 200, serverCost, draftRow: activeHl };
+  }
+
+  if (payType === "business_subscription" || payType === "brand_subscription") {
+    const subId = String(meta.subscriber_id || meta.brand_id || "").trim();
+    if (!subId) return fail(400, "subscriber_id is required.");
+    const { data: subRow } = await supabaseAdmin
+      .from("premium_subscribers")
+      .select("id, user_email, status, payment_status, domain, business_name")
+      .eq("id", subId)
+      .maybeSingle();
+    if (!subRow) return fail(404, "Business subscription application not found.");
+    if (String(subRow.user_email || "").toLowerCase().trim() !== cleanEmail) {
+      return fail(403, "You do not own this business subscription application.");
+    }
+    if (subRow.status !== "approved") {
+      return fail(
+        403,
+        subRow.status === "active"
+          ? "This business subscription is already active."
+          : "Your business subscription application must be approved by moderation before payment.",
+      );
+    }
+    return { valid: true, statusCode: 200, serverCost: isAdmin ? 0 : BRAND_SUBSCRIPTION_FEE_NGN, draftRow: subRow };
+  }
+
+  return fail(400, `Unsupported payment type "${payType}".`);
+}

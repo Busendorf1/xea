@@ -15,19 +15,26 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    const username = searchParams.get("username") || "";
-    const cleanUsername = username.trim().toLowerCase().replace(/^@/, "");
+    const rawUsername = (searchParams.get("username") || "").trim();
+    const cleanUsername = rawUsername.toLowerCase().replace(/^@/, "");
 
-    if (!cleanUsername || cleanUsername.length < 3) {
+    if (!cleanUsername || cleanUsername.length < 3 || cleanUsername.length > 30) {
       return NextResponse.json(
-        { available: false, message: "Username must be at least 3 characters long." },
+        { available: false, message: "Username must be between 3 and 30 characters long." },
         { status: 400 }
       );
     }
 
-    if (!/^[a-zA-Z0-9_@.-]+$/.test(cleanUsername)) {
+    if (cleanUsername.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(rawUsername)) {
       return NextResponse.json(
-        { available: false, message: "Username can contain letters, numbers, underscores, hyphens, periods, or email address format." },
+        { available: false, message: "Email addresses cannot be used as a username. Please choose a unique handle without '@'." },
+        { status: 400 }
+      );
+    }
+
+    if (!/^[a-z0-9_-]{3,30}$/.test(cleanUsername)) {
+      return NextResponse.json(
+        { available: false, message: "Username can only contain letters, numbers, underscores, and hyphens (no email addresses)." },
         { status: 400 }
       );
     }

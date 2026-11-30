@@ -10,6 +10,7 @@ interface HighlightKpiSummaryProps {
   approvedTotalCount: number;
   biddedCount: number;
   totalScheduleDays: number;
+  totalImpressions?: number;
 }
 
 export default function HighlightKpiSummary({
@@ -18,6 +19,7 @@ export default function HighlightKpiSummary({
   approvedTotalCount,
   biddedCount,
   totalScheduleDays,
+  totalImpressions = 0,
 }: HighlightKpiSummaryProps) {
   return (
     <motion.div
@@ -95,6 +97,20 @@ export default function HighlightKpiSummary({
           {biddedCount > 0 && <span className={styles.kpiTrendBadge}>#1 Auction</span>}
         </div>
         <span className={styles.kpiSub}>Priority top-carousel rank</span>
+      </motion.div>
+
+      <motion.div
+        variants={{
+          hidden: { opacity: 0, y: 10 },
+          show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.16, 1, 0.3, 1] } },
+        }}
+        className={styles.kpiCard}
+      >
+        <div className={styles.kpiHeaderRow}>
+          <span className={styles.kpiLabel}>Verified Views</span>
+        </div>
+        <span className={styles.kpiValue}>{totalImpressions.toLocaleString()}</span>
+        <span className={styles.kpiSub}>Total highlight impressions</span>
       </motion.div>
 
       <motion.div

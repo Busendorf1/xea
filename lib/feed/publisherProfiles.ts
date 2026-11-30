@@ -1,6 +1,125 @@
+import crypto from "crypto";
 import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
-import { isExemptFromBarriersAndInactivity } from "../adminHelper";
+import { isAdminEmail, isExemptFromBarriersAndInactivity } from "../adminHelper";
+import { decryptSensitiveField } from "../security/piiCrypto";
+import { isMonetizedFlag } from "../utils/monetizationStatus";
+import { isEmailLikeString } from "../utils/profileDisplay";
 import type { AdvertiserProfile } from "@/types/ads";
+
+export function getOpaquePublisherKey(email: string | null | undefined): string {
+  const normalized = String(email || "").toLowerCase().trim();
+  if (!normalized) return "";
+  if (normalized.startsWith("pub_")) return normalized;
+  const digest = crypto.createHash("sha256").update(`paayh-pub-v1:${normalized}`).digest("hex").slice(0, 16);
+  return `pub_${digest}`;
+}
+
+export function sanitizePublicPublisherProfile(
+  profile: AdvertiserProfile | null | undefined,
+  publisherKey?: string
+): AdvertiserProfile {
+  const safeKey = publisherKey || profile?.publisher_key || getOpaquePublisherKey(profile?.email);
+  const rawUsername = typeof profile?.username === "string" ? profile.username.trim().replace(/^@+/, "") : "";
+  const safeUsername = rawUsername && !isEmailLikeString(rawUsername) ? rawUsername : "";
+  const rawBiz = typeof profile?.business_name === "string" ? profile.business_name.trim() : "";
+  const safeBiz = rawBiz && !isEmailLikeString(rawBiz) ? rawBiz : "";
+  const rawFirst =
+    typeof profile?.firstName === "string" && !profile.firstName.startsWith("enc:v1:")
+      ? profile.firstName.trim()
+      : "";
+  const safeFirst = rawFirst && !isEmailLikeString(rawFirst) ? rawFirst : "";
+
+  return {
+    publisher_key: safeKey || undefined,
+    username: safeUsername || undefined,
+    business_name: safeBiz,
+    firstName: safeFirst,
+    profileImage: profile?.profileImage || "",
+    gender: profile?.gender || "",
+    bio: profile?.bio || "",
+    location: profile?.location || "",
+    country: profile?.country || "",
+    created_at: profile?.created_at || "",
+    monetized: Boolean(profile?.monetized),
+    is_career: Boolean(profile?.is_career),
+    is_affiliate: Boolean(profile?.is_affiliate),
+    affiliate_role: profile?.affiliate_role || null,
+    isExemptFromBarriersAndInactivity: Boolean(profile?.isExemptFromBarriersAndInactivity),
+  };
+}
+
+export function sanitizePublicFeedItems<T extends Record<string, any>>(
+  items: T[],
+  profilesByKeyOrEmail: Record<string, AdvertiserProfile> = {},
+  viewerContext?: {
+    viewerEmail?: string | null;
+    viewerMutuals?: string[] | null;
+  }
+): { items: T[]; profiles: Record<string, AdvertiserProfile> } {
+  const viewerLower = String(viewerContext?.viewerEmail || "").toLowerCase().trim();
+  const mutualSet = new Set(
+    (viewerContext?.viewerMutuals || [])
+      .map((m) => String(m || "").toLowerCase().trim())
+      .filter(Boolean)
+  );
+  const publicProfiles: Record<string, AdvertiserProfile> = {};
+
+  const sanitizedItems = (items || []).map((item) => {
+    const rawEmail = String(item?.user_email || item?.email || "").toLowerCase().trim();
+    const pubKey =
+      (typeof item?.publisher_key === "string" && item.publisher_key.trim()) ||
+      (rawEmail ? getOpaquePublisherKey(rawEmail) : "");
+
+    const matchedProfile =
+      (rawEmail && profilesByKeyOrEmail[rawEmail]) ||
+      (pubKey && profilesByKeyOrEmail[pubKey]) ||
+      null;
+
+    if (pubKey && matchedProfile && !publicProfiles[pubKey]) {
+      publicProfiles[pubKey] = sanitizePublicPublisherProfile(matchedProfile, pubKey);
+    }
+
+    const isOwnAd =
+      item?.is_own_ad === true ||
+      Boolean(viewerLower && rawEmail && rawEmail === viewerLower);
+
+    const isPlatformPost =
+      item?.is_platform_post === true ||
+      Boolean(
+        item?.is_admin_post ||
+          (rawEmail && isAdminEmail(rawEmail)) ||
+          item?.ad_type === "admin_broadcast"
+      );
+
+    const isMutual =
+      item?.is_mutual === true ||
+      Boolean(rawEmail && mutualSet.has(rawEmail));
+
+    const rawMutualTargets = Array.isArray(item?.mutual_targets) ? item.mutual_targets : [];
+    const isMutualTarget =
+      item?.is_mutual_target === true ||
+      Boolean(
+        viewerLower &&
+          rawMutualTargets.some((t: unknown) => String(t || "").toLowerCase().trim() === viewerLower)
+      );
+
+    const cloned: Record<string, any> = { ...item };
+    delete cloned.user_email;
+    delete cloned.email;
+    delete cloned.mutual_targets;
+    if (pubKey) cloned.publisher_key = pubKey;
+    cloned.is_own_ad = isOwnAd;
+    cloned.is_platform_post = isPlatformPost;
+    cloned.is_mutual = isMutual;
+    cloned.is_mutual_target = isMutualTarget;
+    if (isPlatformPost) {
+      cloned.is_admin_post = true;
+    }
+    return cloned as T;
+  });
+
+  return { items: sanitizedItems, profiles: publicProfiles };
+}
 
 export const l1PublisherProfilesCache = new Map<
   string,
@@ -14,31 +133,39 @@ const l1BlockedPublishersCache = new Map<
 
 export function formatPublisherProfile(p: any): AdvertiserProfile {
   const rawFirst =
-    typeof p.firstName === "string" && !p.firstName.startsWith("enc:v1:")
-      ? p.firstName
+    typeof p.firstName === "string"
+      ? (decryptSensitiveField(p.firstName) || "").trim()
       : "";
   const rawLast =
-    typeof p.lastName === "string" && !p.lastName.startsWith("enc:v1:")
-      ? p.lastName
+    typeof p.lastName === "string"
+      ? (decryptSensitiveField(p.lastName) || "").trim()
       : "";
+  const isExempt = isExemptFromBarriersAndInactivity(p.email, p);
+  const hasCancelled = Boolean(p.has_cancelled_monetization);
+  const clicks = Number(p.monetization_clicks || 0);
+  const isMonetized =
+    !hasCancelled && (isExempt || isMonetizedFlag(p.monetized) || clicks >= 500);
+  const rawUsername = typeof p.username === "string" ? p.username.trim().replace(/^@+/, "") : "";
+  const safeUsername = rawUsername && !isEmailLikeString(rawUsername) ? rawUsername : "";
+  const rawBiz = typeof p.business_name === "string" ? p.business_name.trim() : "";
+  const safeBiz = rawBiz && !isEmailLikeString(rawBiz) ? rawBiz : "";
+  const safeFirst = rawFirst && !isEmailLikeString(rawFirst) ? rawFirst : "";
   return {
-    email: p.email,
-    username: p.username || (p.email ? p.email.split("@")[0] : "Advertiser"),
-    business_name: p.business_name || "",
-    firstName: rawFirst,
-    lastName: rawLast,
+    publisher_key: getOpaquePublisherKey(p.email),
+    username: safeUsername,
+    business_name: safeBiz,
+    firstName: safeFirst,
     profileImage: p.profileImage || "",
     gender: p.gender || "",
     bio: p.bio || "",
     location: p.location || "",
     country: p.country || "",
     created_at: p.created_at || "",
-    monetized:
-      p.monetized === true || p.monetized === "true" || p.monetized === "yes",
+    monetized: isMonetized,
     is_career: Boolean(p.is_career),
     is_affiliate: Boolean(p.is_affiliate),
     affiliate_role: p.affiliate_role || null,
-    isExemptFromBarriersAndInactivity: isExemptFromBarriersAndInactivity(p.email, p),
+    isExemptFromBarriersAndInactivity: isExempt,
   };
 }
 
@@ -53,13 +180,18 @@ export async function hydratePublisherProfiles(
   profilesMap: Record<string, AdvertiserProfile>
 ): Promise<void> {
   const emailLookupSet = new Set<string>();
+  const lowerRequested = new Set<string>();
   for (const pubEmail of publisherEmails) {
-    const lower = pubEmail.toLowerCase().trim();
+    if (!pubEmail || typeof pubEmail !== "string") continue;
+    const trimmed = pubEmail.trim();
+    const lower = trimmed.toLowerCase();
+    if (!lower) continue;
+    lowerRequested.add(lower);
     const cachedPub = l1PublisherProfilesCache.get(lower);
     if (cachedPub && Date.now() < cachedPub.expiresAt) {
       profilesMap[lower] = cachedPub.profile;
     } else {
-      emailLookupSet.add(pubEmail);
+      emailLookupSet.add(trimmed);
       emailLookupSet.add(lower);
     }
   }
@@ -67,18 +199,34 @@ export async function hydratePublisherProfiles(
   const missingPublisherEmails = Array.from(emailLookupSet);
   if (missingPublisherEmails.length === 0) return;
 
-  const { data: profiles, error: profilesError } = await supabaseReadOnly
-    .from("users")
-    .select(
-      'email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized, is_career, is_affiliate, affiliate_role, ad_account_status'
-    )
-    .in("email", missingPublisherEmails);
+  const selectCols =
+    'email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized, monetization_clicks, has_cancelled_monetization, is_career, is_affiliate, affiliate_role, ad_account_status';
 
-  if (!profilesError && profiles) {
+  let profiles: any[] | null = null;
+  let profilesError: any = null;
+  try {
+    const res = await supabaseReadOnly
+      .from("users")
+      .select(selectCols)
+      .in("email", missingPublisherEmails);
+    profiles = res?.data ?? null;
+    profilesError = res?.error ?? null;
+  } catch (err) {
+    profilesError = err;
+  }
+
+  const allRows: any[] = !profilesError && Array.isArray(profiles) ? [...profiles] : [];
+  const matchedLowers = new Set(
+    allRows.map((p: any) => String(p?.email || "").toLowerCase().trim()).filter(Boolean)
+  );
+
+  // Case-insensitive fallback omitted: all emails are indexed/stored lowercase and matched via .in() above.
+
+  if (allRows.length > 0) {
     const pubExp = Date.now() + 5 * 60 * 1000;
-    profiles.forEach((p: any) => {
-      if (p.email) {
-        const lower = p.email.toLowerCase();
+    allRows.forEach((p: any) => {
+      if (p?.email) {
+        const lower = String(p.email).toLowerCase().trim();
         const status = String(p.ad_account_status || "active").toLowerCase().trim();
         l1BlockedPublishersCache.set(lower, {
           blocked: status === "deactivated" || status === "perm_banned",

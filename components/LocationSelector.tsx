@@ -123,9 +123,9 @@ export default function LocationSelector({
   const handleCountryChange = (val: string) => {
     if (gpsEnforced) markWebManualLocationSelected();
     if (val === "Other") {
-      onChange({ country: "", state: "", location: "" });
+      onChange({ country: "", state: "", location: "", multiLocations });
     } else {
-      onChange({ country: val, state: "", location: "" });
+      onChange({ country: val, state: "", location: "", multiLocations });
     }
   };
 

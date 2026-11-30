@@ -51,7 +51,7 @@ export async function POST(req: NextRequest) {
     }
 
     try {
-      // Resolves bank account via active gateway (Kora by default, with Paystack fallback)
+      // Resolves bank account via Kora
       const resolved = await PayoutProvider.resolveAccount(cleanAccount, bankCode);
       return NextResponse.json(resolved);
     } catch (resolveErr: any) {

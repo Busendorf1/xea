@@ -7,6 +7,7 @@ import { resizeImageToMax1080p, compressVideoIfHeavy } from "@/lib/utils/mediaOp
 import { clearUserCampaignsCache } from "@/lib/campaignsClient";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { NoticeModalData } from "@/components/MyAds/NoticeModal";
+import { sanitizeAdCtasForCategory } from "@/lib/ads/ctaRestrictions";
 import { AdFormSelections, Session } from "./types";
 import {
   AD_DRAFT_STORAGE_PREFIX,
@@ -34,6 +35,7 @@ export interface UseAdSubmissionProps {
     mutuals?: string[];
   } | null;
   agreedToPolicy: boolean;
+  canPublish?: boolean;
   calculateTotalCost: () => number;
   calculateTotalCostPerImpression: () => number;
   formatCurrency: (amount: number | string) => string;
@@ -54,6 +56,7 @@ export function useAdSubmission({
   paymentMethod,
   userProfile,
   agreedToPolicy,
+  canPublish = true,
   calculateTotalCost,
   calculateTotalCostPerImpression,
   formatCurrency,
@@ -69,6 +72,11 @@ export function useAdSubmission({
     setStepError("");
     if (!session || !session.user?.email) {
       setStepError("User not authenticated. Please log in.");
+      return;
+    }
+
+    if (!isAdmin && !canPublish) {
+      setStepError("Broaden your targeting or increase frequency per viewer to proceed.");
       return;
     }
 
@@ -100,6 +108,11 @@ export function useAdSubmission({
     setStepError("");
     if (!session || !session.user?.email) {
       setStepError("User not authenticated. Please log in.");
+      return;
+    }
+
+    if (!isAdmin && !canPublish) {
+      setStepError("Broaden your targeting or increase frequency per viewer to proceed.");
       return;
     }
 
@@ -202,6 +215,26 @@ export function useAdSubmission({
         mediaUrlString = uploadedUrls.filter(Boolean).join(",");
       }
 
+      const sanitizedCtas = sanitizeAdCtasForCategory(adType, {
+        adActionButtons: formSelections.adActionButtons,
+        actionDetails: { ...formSelections.actionDetails },
+        productCtaType: formSelections.productCtaType,
+        productCtaLink: formSelections.productCtaLink,
+      });
+
+      const hasPollCta = Array.isArray(sanitizedCtas.adActionButtons)
+        ? sanitizedCtas.adActionButtons.includes("poll")
+        : false;
+      const cleanedPollQuestion = hasPollCta
+        ? (formSelections.pollQuestion || "").trim()
+        : null;
+      const cleanedPollOptions = hasPollCta
+        ? (formSelections.pollOptions || [])
+            .map((opt) => String(opt || "").trim())
+            .filter(Boolean)
+            .slice(0, 5)
+        : [];
+
       const submitResponse = await fetch("/api/campaigns/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -223,7 +256,11 @@ export function useAdSubmission({
             userFrequencyCap: formSelections.userFrequencyCap,
             country: formSelections.country || null,
             state: formSelections.state || null,
-            province: formSelections.province || null,
+            province:
+              formSelections.targetLocations && formSelections.targetLocations.length > 0
+                ? formSelections.targetLocations.join("; ")
+                : formSelections.province || null,
+            targetLocations: formSelections.targetLocations || [],
             gender: formSelections.gender || null,
             employmentStatus: Array.isArray(formSelections.employmentStatus)
               ? formSelections.employmentStatus.join(", ")
@@ -232,14 +269,18 @@ export function useAdSubmission({
             adMedia: mediaUrlString,
             ad_media: mediaUrlString,
             adContent: formSelections.adContent,
-            adActionButtons: formSelections.adActionButtons,
-            actionPhone: formSelections.actionDetails.phone || null,
-            actionWhatsapp: formSelections.actionDetails.whatsapp || null,
-            actionWebsite: formSelections.actionDetails.website || null,
-            actionEmail: formSelections.actionDetails.email || null,
-            actionIos: formSelections.actionDetails.ios || null,
-            actionAndroid: formSelections.actionDetails.android || null,
-            actionWatchNow: formSelections.actionDetails.watch_now || null,
+            adActionButtons: sanitizedCtas.adActionButtons,
+            actionPhone: sanitizedCtas.actionDetails?.phone || null,
+            actionWhatsapp: sanitizedCtas.actionDetails?.whatsapp || null,
+            actionWebsite: sanitizedCtas.actionDetails?.website || null,
+            actionEmail: sanitizedCtas.actionDetails?.email || null,
+            actionIos: sanitizedCtas.actionDetails?.ios || null,
+            actionAndroid: sanitizedCtas.actionDetails?.android || null,
+            actionWatchNow: sanitizedCtas.actionDetails?.watch_now || null,
+            pollQuestion: cleanedPollQuestion,
+            poll_question: cleanedPollQuestion,
+            pollOptions: cleanedPollOptions,
+            poll_options: cleanedPollOptions,
             displayMutualButton: formSelections.displayMutualButton ?? true,
             costPerImpression,
             totalCost,
@@ -250,8 +291,8 @@ export function useAdSubmission({
             customSponsorHandle: formSelections.customSponsorHandle || null,
             productName: adType === "product_sales" ? formSelections.productName : null,
             productPrice: adType === "product_sales" ? parseFloat(formSelections.productPrice) : null,
-            productCtaType: formSelections.productCtaLink ? formSelections.productCtaType : null,
-            productCtaLink: formSelections.productCtaLink || null,
+            productCtaType: sanitizedCtas.productCtaLink ? sanitizedCtas.productCtaType : null,
+            productCtaLink: sanitizedCtas.productCtaLink || null,
             isAiContent: isAiContent,
             is_ai_content: isAiContent,
           },

@@ -5,11 +5,11 @@ import {
   parseNumericAtwLevel,
 } from "../_shared/milestoneNotifications.ts";
 
-export async function handleGetMonetization(
+export async function fetchMonetizationData(
   // deno-lint-ignore no-explicit-any
   supabase: any,
   cleanEmail: string,
-): Promise<Response> {
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> {
   const [{ data: tomb }, { data: user, error: userErr }] = await Promise.all([
     supabase.from("deactivated_users").select("email").eq("email", cleanEmail).maybeSingle(),
     supabase
@@ -17,22 +17,24 @@ export async function handleGetMonetization(
       .select(
         "id, email, username, balance, monetized, monetized_at, monetization_clicks, has_cancelled_monetization, attention_worth_score, atw_tier, last_active_at, is_affiliate, is_career, ad_account_status, suspended_until",
       )
-      .ilike("email", cleanEmail)
+      .eq("email", cleanEmail)
       .maybeSingle(),
   ]);
 
   if (tomb || user?.ad_account_status === "deactivated") {
-    return errorResponse("Account is deactivated.", 403, { code: "ACCOUNT_DEACTIVATED" });
+    return {
+      ok: false,
+      response: errorResponse("Account is deactivated.", 403, { code: "ACCOUNT_DEACTIVATED" }),
+    };
   }
   if (userErr || !user) {
-    return errorResponse("User profile not found.", 404);
+    return { ok: false, response: errorResponse("User profile not found.", 404) };
   }
 
   const isExempt = Boolean(
     user.is_affiliate || user.is_career || AFFILIATE_EMAILS.has(cleanEmail),
   );
 
-  // Compute accurate daysInactive from last_active_at (never hardcoded 0)
   let daysInactive = 0;
   if (user.last_active_at) {
     const lastActiveMs = new Date(user.last_active_at).getTime();
@@ -44,59 +46,66 @@ export async function handleGetMonetization(
   let wasReset = false;
   let dormantForfeited = false;
   let clicks = Math.max(0, Number(user.monetization_clicks || 0));
+  const dbMonetizedFlag =
+    user.monetized === true ||
+    ["true", "yes", "1", "t"].includes(String(user.monetized || "").toLowerCase().trim());
   let isMonetized =
     !user.has_cancelled_monetization &&
-    (isExempt ||
-      ["true", "yes", "1", "t"].includes(String(user.monetized || "").toLowerCase()));
+    (isExempt || dbMonetizedFlag || clicks >= 500);
   let balance = Number(user.balance || 0);
   let score = Number(user.attention_worth_score ?? 0.1);
   let currentTier = user.atw_tier;
 
-  // Execute canonical DB status sync RPC
-  const { data: rpcStatus } = await supabase
-    .rpc("check_and_update_monetization_status", { user_email_param: cleanEmail })
-    .catch(() => ({ data: null }));
+  const { data: rpcStatus } = await Promise.resolve(
+    supabase.rpc("check_and_update_monetization_status", { user_email_param: cleanEmail }),
+  ).catch(() => ({ data: null }));
 
   if (rpcStatus) {
-    isMonetized = Boolean(rpcStatus.is_monetized);
     clicks = Number(rpcStatus.clicks ?? clicks);
     wasReset = Boolean(rpcStatus.was_reset);
+    isMonetized =
+      !user.has_cancelled_monetization &&
+      (Boolean(rpcStatus.is_monetized) || isExempt || (!wasReset && dbMonetizedFlag) || clicks >= 500);
     if (typeof rpcStatus.days_inactive === "number") {
       daysInactive = Math.max(daysInactive, Number(rpcStatus.days_inactive));
     }
   }
 
-  // Enforce 60-day dormancy balance forfeiture for THIS user only (never call table-scanning RPC inline!)
   if (!isExempt && daysInactive >= 60) {
-    // Forfeit caller's own row directly without scanning 500M users inline
-    if (balance > 0) {
-      await supabase.from("forfeited_balances").insert({
-        user_email: cleanEmail,
-        username: user.username || null,
-        amount: balance,
-        currency: "NGN",
-        reason: "60-day dormant inactivity forfeiture",
-        status: "PENDING",
-      });
-      await supabase.from("system_reconciliation_logs").insert({
-        status: "RESOLVED",
-        total_credits_kobo: 0,
-        total_debits_kobo: Math.round(balance * 100),
-        variance_kobo: -Math.round(balance * 100),
-        notes: "60-day dormancy balance forfeiture executed.",
-      });
-    }
+    const { data: forfeitRpc, error: forfeitErr } = await Promise.resolve(
+      supabase.rpc("forfeit_single_dormant_user_60_days", { p_email: cleanEmail }),
+    ).catch(() => ({ data: null, error: { message: "rpc unavailable" } }));
 
-    await supabase
-      .from("users")
-      .update({
-        balance: 0,
-        monetized: "false",
-        monetization_clicks: 0,
-        atw_tier: "ATW1",
-        attention_worth_score: 0.1,
-      })
-      .eq("id", user.id);
+    if (forfeitErr || !forfeitRpc) {
+      if (balance > 0) {
+        await supabase.from("forfeited_balances").insert({
+          user_email: cleanEmail,
+          username: user.username || null,
+          amount: balance,
+          currency: "NGN",
+          reason: "60-day dormant inactivity forfeiture",
+          status: "PENDING",
+        });
+        await supabase.from("system_reconciliation_logs").insert({
+          status: "RESOLVED",
+          total_credits_kobo: 0,
+          total_debits_kobo: Math.round(balance * 100),
+          variance_kobo: -Math.round(balance * 100),
+          notes: "60-day dormancy balance forfeiture executed.",
+        });
+      }
+
+      await supabase
+        .from("users")
+        .update({
+          balance: 0,
+          monetized: "false",
+          monetization_clicks: 0,
+          atw_tier: "ATW1",
+          attention_worth_score: 0.1,
+        })
+        .eq("id", user.id);
+    }
 
     balance = 0;
     clicks = 0;
@@ -106,7 +115,6 @@ export async function handleGetMonetization(
     wasReset = true;
     dormantForfeited = true;
   } else if (!isExempt && daysInactive >= 7 && (isMonetized || clicks > 0)) {
-    // 7-day monetization pause & reset (aligned with SQL + web)
     await supabase
       .from("users")
       .update({
@@ -135,8 +143,8 @@ export async function handleGetMonetization(
 
   const dbWasMonetized = ["true", "yes", "1", "t"].includes(String(user.monetized || "").toLowerCase());
   const prevLevel = parseNumericAtwLevel(user.atw_tier);
-  if (!wasReset && !user.has_cancelled_monetization && (isMonetized || clicks >= 500)) {
-    const finalMonetized = isExempt || isMonetized || clicks >= 500;
+  if (!wasReset && !user.has_cancelled_monetization && (isMonetized || atw.effectiveClicks >= 500)) {
+    const finalMonetized = isExempt || isMonetized || atw.effectiveClicks >= 500;
     if ((finalMonetized && !dbWasMonetized) || atw.tier !== user.atw_tier) {
       await supabase
         .from("users")
@@ -153,7 +161,7 @@ export async function handleGetMonetization(
     if (
       !isExempt &&
       finalMonetized &&
-      clicks >= 500 &&
+      atw.effectiveClicks >= 500 &&
       (!dbWasMonetized || atw.tierLevel > prevLevel || unlockedRecently)
     ) {
       await checkAndInsertEdgeMilestoneNotifications(supabase, {
@@ -173,26 +181,56 @@ export async function handleGetMonetization(
     isMonetized = finalMonetized;
   }
 
-  return jsonResponse({
-    monetized: isMonetized,
-    hasCancelledMonetization: Boolean(user.has_cancelled_monetization),
-    clicks,
-    requiredClicks: 500,
-    daysInactive,
-    wasReset,
-    dormantForfeited,
-    balance,
-    atwTier: atw.tier,
-    atwLevel: atw.tierLevel,
-    holdingCap: atw.isUnlimited ? null : atw.holdingCap,
-    maxHoldingCap: atw.isUnlimited ? null : atw.maxHoldingCap,
-    attentionWorthScore: atw.score,
-    effectiveClicks: atw.effectiveClicks,
-    nextTierClicks: atw.nextTierClicks,
-    progressPercent: atw.progressPercent,
-    isUnlimited: atw.isUnlimited,
-    monetizationPausedWarning: !isExempt && daysInactive >= 7,
-  });
+  const hasCancelled = Boolean(user.has_cancelled_monetization);
+  const targetClicks = atw.isUnlimited
+    ? 0
+    : atw.effectiveClicks < 500
+    ? 500
+    : (atw.nextTierClicks ?? 7000);
+  const clicksRemaining = atw.isUnlimited
+    ? 0
+    : Math.max(0, targetClicks - atw.effectiveClicks);
+
+  return {
+    ok: true,
+    data: {
+      monetized: isMonetized,
+      isMonetized,
+      clicks,
+      clicksCount: clicks,
+      clicksRemaining,
+      targetClicks,
+      requiredClicks: 500,
+      hasCancelled,
+      hasCancelledMonetization: hasCancelled,
+      atwTier: atw.tier,
+      multiplier: atw.tierLevel,
+      daysInactive,
+      wasReset,
+      dormantForfeited,
+      balance,
+      atwLevel: atw.tierLevel,
+      holdingCap: atw.isUnlimited ? null : atw.holdingCap,
+      maxHoldingCap: atw.isUnlimited ? null : atw.maxHoldingCap,
+      attentionWorthScore: atw.score,
+      ratingBonusClicks: atw.ratingBonusClicks,
+      effectiveClicks: atw.effectiveClicks,
+      nextTierClicks: atw.nextTierClicks,
+      clicksPercent: atw.progressPercent,
+      progressPercent: atw.progressPercent,
+      isUnlimited: atw.isUnlimited,
+      monetizationPausedWarning: !isExempt && daysInactive >= 7,
+    },
+  };
+}
+
+export async function handleGetMonetization(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  cleanEmail: string,
+): Promise<Response> {
+  const res = await fetchMonetizationData(supabase, cleanEmail);
+  return res.ok ? jsonResponse(res.data) : res.response;
 }
 
 export async function handleResumeMonetization(
@@ -205,7 +243,7 @@ export async function handleResumeMonetization(
     supabase
       .from("users")
       .select("has_cancelled_monetization")
-      .ilike("email", cleanEmail)
+      .eq("email", cleanEmail)
       .maybeSingle(),
   ]);
   if (tomb) return errorResponse("Account is deactivated.", 403);
@@ -223,7 +261,7 @@ export async function handleResumeMonetization(
       has_cancelled_monetization: false,
       last_active_at: new Date().toISOString(),
     })
-    .ilike("email", cleanEmail);
+    .eq("email", cleanEmail);
 
   return jsonResponse({
     success: true,
@@ -255,7 +293,7 @@ export async function handleCancelMonetization(
       attention_worth_score: 0.1,
       has_cancelled_monetization: true,
     })
-    .ilike("email", cleanEmail);
+    .eq("email", cleanEmail);
 
   return jsonResponse({
     success: true,

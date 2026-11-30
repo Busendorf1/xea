@@ -1,8 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminUser } from "@/lib/authHelper";
 import redisConnection from "@/lib/redis";
-import { feedQueue } from "@/lib/queue";
+import {
+  feedQueue,
+  campaignsQueue,
+  paymentQueue,
+  adRatingQueue,
+  hlsQueue,
+} from "@/lib/queue";
+import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 import { z } from "zod";
+import { Queue } from "bullmq";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +18,40 @@ const dlqActionSchema = z.object({
   action: z.enum(["retry_all", "clear_all", "retry_job"]),
   jobId: z.string().optional(),
 });
+
+function resolveTargetQueue(queueName?: unknown): Queue {
+  const normalized = String(queueName || "").trim().toLowerCase();
+  if (
+    normalized === "campaigns-events" ||
+    normalized === "campaigns" ||
+    normalized === "campaignsqueue"
+  ) {
+    return campaignsQueue;
+  }
+  if (
+    normalized === "payment-processing" ||
+    normalized === "payment" ||
+    normalized === "payments" ||
+    normalized === "paymentqueue"
+  ) {
+    return paymentQueue;
+  }
+  if (
+    normalized === "ad-rating-events" ||
+    normalized === "ad-rating" ||
+    normalized === "adratingqueue"
+  ) {
+    return adRatingQueue;
+  }
+  if (
+    normalized === "hls-transcode-events" ||
+    normalized === "hls" ||
+    normalized === "hlsqueue"
+  ) {
+    return hlsQueue;
+  }
+  return feedQueue;
+}
 
 export async function GET(req: NextRequest) {
   const adminUser = await verifyAdminUser(req);
@@ -34,9 +76,9 @@ export async function GET(req: NextRequest) {
       count: jobs.length,
       jobs,
     });
-  } catch (err: any) {
+  } catch (err) {
     console.error("❌ Error fetching DLQ jobs:", err);
-    return NextResponse.json({ error: err.message || "Failed to fetch DLQ status" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to fetch DLQ status" }, { status: 500 });
   }
 }
 
@@ -63,7 +105,8 @@ export async function POST(req: NextRequest) {
         entries.map(async ([id, payloadStr]) => {
           try {
             const parsed = JSON.parse(payloadStr);
-            await feedQueue.add(parsed.name || "retried-dlq-job", parsed.data || parsed);
+            const targetQueue = resolveTargetQueue(parsed.queueName || parsed.queue || parsed.data?.queueName);
+            await targetQueue.add(parsed.name || "retried-dlq-job", parsed.data || parsed);
             await redisConnection.hdel(dlqKey, id);
             return true;
           } catch (err) {
@@ -73,9 +116,24 @@ export async function POST(req: NextRequest) {
         })
       );
       const retriedCount = results.filter(Boolean).length;
+      await recordAdminAuditTrail({
+        adminEmail: adminUser.email,
+        action: "dlq_retry_all",
+        targetType: "bullmq_dlq",
+        reason: `Retried ${retriedCount} DLQ jobs`,
+        newState: { retriedCount, totalEntries: entries.length },
+        req,
+      });
       return NextResponse.json({ success: true, retriedCount });
     } else if (action === "clear_all") {
       await redisConnection.del(dlqKey);
+      await recordAdminAuditTrail({
+        adminEmail: adminUser.email,
+        action: "dlq_clear_all",
+        targetType: "bullmq_dlq",
+        reason: "Cleared all DLQ jobs",
+        req,
+      });
       return NextResponse.json({ success: true, message: "DLQ cleared successfully" });
     } else if (action === "retry_job" && jobId) {
       const rawJobStr = await redisConnection.hget(dlqKey, jobId);
@@ -84,15 +142,26 @@ export async function POST(req: NextRequest) {
       }
 
       const parsed = JSON.parse(rawJobStr);
-      await feedQueue.add(parsed.name || "retried-dlq-job", parsed.data || parsed);
+      const targetQueue = resolveTargetQueue(parsed.queueName || parsed.queue || parsed.data?.queueName);
+      await targetQueue.add(parsed.name || "retried-dlq-job", parsed.data || parsed);
       await redisConnection.hdel(dlqKey, jobId);
 
-      return NextResponse.json({ success: true, jobId });
+      await recordAdminAuditTrail({
+        adminEmail: adminUser.email,
+        action: "dlq_retry_job",
+        targetId: jobId,
+        targetType: "bullmq_dlq",
+        reason: `Retried DLQ job on queue ${targetQueue.name}`,
+        newState: { queueName: targetQueue.name, jobName: parsed.name || "retried-dlq-job" },
+        req,
+      });
+
+      return NextResponse.json({ success: true, jobId, queueName: targetQueue.name });
     }
 
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });
-  } catch (err: any) {
+  } catch (err) {
     console.error("❌ Error performing DLQ action:", err);
-    return NextResponse.json({ error: err.message || "DLQ action failed" }, { status: 500 });
+    return NextResponse.json({ error: "DLQ action failed" }, { status: 500 });
   }
 }

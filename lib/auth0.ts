@@ -55,10 +55,10 @@ export const auth0 = new Auth0Client({
     // Fresh OAuth sign-in clears non-ban self/dormancy deactivation tombstones so returning users go through setup profile cleanly
     if (session?.user?.email) {
       const cleanEmail = String(session.user.email).toLowerCase().trim();
+      (session.user as Record<string, unknown>).loginAt = Date.now();
       try {
         const { clearSelfDeactivationForRejoinEdge } = await import("./edgeRejoinHelper");
         await clearSelfDeactivationForRejoinEdge(cleanEmail);
-        (session.user as Record<string, unknown>).loginAt = Date.now();
       } catch {}
     }
 

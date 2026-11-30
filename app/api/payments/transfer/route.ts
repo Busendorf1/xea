@@ -3,6 +3,7 @@ import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
 import { invalidateCachedProfile, getCachedRecipient, setCachedRecipient } from "@/lib/utils/cache";
+import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
 import { paymentQueue } from "@/lib/queue";
 import {
   checkEmergencyPause,
@@ -53,12 +54,33 @@ export async function POST(req: NextRequest) {
 
     const cleanSender = senderEmail.toLowerCase().trim();
 
-    // Verify Sender 4-Digit Wallet PIN (fail closed when unset)
+    // Verify Sender 4-Digit Wallet PIN (fail closed when unset) & 24h PIN-reset security hold
     const { data: senderPinData } = await supabaseAdmin
       .from("users")
-      .select("wallet_pin_hash, passphrase")
-      .ilike("email", cleanSender)
+      .select("username, wallet_pin_hash, passphrase, security_hold_until")
+      .eq("email", cleanSender)
       .maybeSingle();
+
+    const senderHoldMs = (senderPinData as any)?.security_hold_until
+      ? Date.parse(String((senderPinData as any).security_hold_until))
+      : NaN;
+    if (Number.isFinite(senderHoldMs) && senderHoldMs > Date.now()) {
+      return NextResponse.json(
+        { error: "Your account is on a temporary 24-hour security hold following a Wallet PIN reset. Transfers are restricted until the hold expires." },
+        { status: 403 }
+      );
+    }
+
+    const senderRedisHold =
+      typeof (redisConnection as any).get === "function"
+        ? await redisConnection.get(`security:hold:${cleanSender}`).catch(() => null)
+        : null;
+    if (senderRedisHold) {
+      return NextResponse.json(
+        { error: "Your account is on a temporary 24-hour security hold following a Wallet PIN reset. Transfers are restricted until the hold expires." },
+        { status: 403 }
+      );
+    }
 
     const pinCheck = await verifyTransactionPin({
       email: cleanSender,
@@ -77,9 +99,10 @@ export async function POST(req: NextRequest) {
         { status: pinCheck.statusCode || 401 }
       );
     }
+
     const rawRecipient = (recipientEmail || "").trim();
     const isEmailInput = rawRecipient.includes("@") && rawRecipient.includes(".") && !rawRecipient.startsWith("@");
-    const cleanRecipientSearch = isEmailInput ? rawRecipient.toLowerCase() : rawRecipient.toLowerCase().replace(/^@/, "");
+    const cleanRecipientSearch = isEmailInput ? rawRecipient.toLowerCase() : rawRecipient.toLowerCase().replace(/^@+/, "");
 
     // Quick syntax verification for username searches (alphanumeric and underscore, 2-30 chars)
     if (!isEmailInput && !/^[a-zA-Z0-9_]{2,30}$/.test(cleanRecipientSearch)) {
@@ -90,7 +113,6 @@ export async function POST(req: NextRequest) {
     }
 
     // 1. Verify Recipient Account Existence (Sub-millisecond Read-Through Cache + Exact B-Tree Match)
-    // Fast O(log N) indexed search: zero full table scans, zero DB locks, zero user enumeration exposure
     let recipientUser: { id: string; email: string; username?: string | null; firstName?: string | null; lastName?: string | null } | null = null;
 
     const cachedRecipient = await getCachedRecipient(cleanRecipientSearch);
@@ -103,7 +125,6 @@ export async function POST(req: NextRequest) {
       recipientUser = cachedRecipient;
     } else {
       if (isEmailInput) {
-        // Fast-path: Exact deterministic B-Tree equality on unique email index
         const { data: exactUser, error: recipientFetchErr } = await supabaseAdmin
           .from("users")
           .select("id, email, username, firstName, lastName")
@@ -120,8 +141,6 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "Failed to verify recipient account. Please try again." }, { status: 500 });
         }
       } else {
-        // Fast-path: Exact deterministic B-Tree equality on idx_users_lower_username index
-        // O(log N) lookup without wildcards, full-table scans, or DB locks
         const { data: userByHandle, error: handleErr } = await supabaseAdmin
           .from("users")
           .select("id, email, username, firstName, lastName")
@@ -132,7 +151,6 @@ export async function POST(req: NextRequest) {
           recipientUser = userByHandle;
           await setCachedRecipient(cleanRecipientSearch, recipientUser);
         } else if (!handleErr && !userByHandle) {
-          // Negative cache to defend against high-frequency enumeration
           await setCachedRecipient(cleanRecipientSearch, null);
           return NextResponse.json({ error: "User with this username does not exist." }, { status: 404 });
         } else {
@@ -148,9 +166,12 @@ export async function POST(req: NextRequest) {
     }
 
     // 2. Targeted Security Freeze Check (Sub-millisecond containment)
-    const [senderFrozen, recipientFrozen] = await Promise.all([
+    const [senderFrozen, recipientFrozen, recipientRedisHold] = await Promise.all([
       isUserAccountFrozen(cleanSender),
       isUserAccountFrozen(cleanRecipient),
+      typeof (redisConnection as any).get === "function"
+        ? redisConnection.get(`security:hold:${cleanRecipient}`).catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     if (senderFrozen.frozen) {
@@ -160,7 +181,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (recipientFrozen.frozen) {
+    if (recipientFrozen.frozen || recipientRedisHold) {
       return NextResponse.json(
         { error: "Recipient account is currently on security hold and cannot receive transfers." },
         { status: 403 }
@@ -170,7 +191,7 @@ export async function POST(req: NextRequest) {
     // Convert to Fixed-Point Integer Kobo (Prevents IEEE 754 precision rounding bugs)
     const amountKobo = Math.round(amountNum * 100);
 
-    // 3. Strict Mandatory Client Idempotency Lock Check
+    // 3. Strict Mandatory Client Idempotency Lock Check (Replay Protection)
     const reqHeaderKey = req.headers.get("x-idempotency-key");
     clientKey = (idempotencyKey || reqHeaderKey || "").trim();
     if (!clientKey || clientKey.length < 8) {
@@ -181,10 +202,9 @@ export async function POST(req: NextRequest) {
     }
 
     const rawIdempotency = clientKey.trim();
-    const idempotencyRedisKey = `idempotency:transfer:${rawIdempotency}`;
+    const idempotencyRedisKey = `idempotency:transfer:${cleanSender}:${rawIdempotency}`;
 
     try {
-      // Bounded 24h TTL prevents unbounded Redis memory growth while still defeating all replay/double-click races
       const isNew = await redisConnection.set(idempotencyRedisKey, "LOCKED", "EX", 86400, "NX");
       if (!isNew) {
         return NextResponse.json(
@@ -192,19 +212,24 @@ export async function POST(req: NextRequest) {
           { status: 409 }
         );
       }
-      // Record in sorted set for automated cron pruning
-      await redisConnection.zadd("idempotency:transfer:zset", Date.now(), rawIdempotency).catch(() => {});
+      if (typeof (redisConnection as any).zadd === "function") {
+        await redisConnection.zadd("idempotency:transfer:zset", Date.now(), rawIdempotency).catch(() => {});
+      }
     } catch (redisErr) {
-      console.warn("⚠️ Idempotency key Redis check warning:", redisErr);
+      console.warn("⚠️ Idempotency key Redis check warning (DB wallet_atomic_ops enforces idempotency):", redisErr);
     }
 
     // 4. Acquire Distributed Wallet Mutex Lock (Prevents Concurrency Double-Spending)
     walletLockAcquired = await acquireWalletLock(cleanSender);
     if (!walletLockAcquired) {
-      // Check for rapid concurrent lock collision attacks
       const collisionKey = `ratelimit:collisions:${cleanSender}`;
-      const collisions = await redisConnection.incr(collisionKey).catch(() => 1);
-      if (collisions === 1) await redisConnection.expire(collisionKey, 10).catch(() => {});
+      const collisions =
+        typeof (redisConnection as any).incr === "function"
+          ? await redisConnection.incr(collisionKey).catch(() => 1)
+          : 1;
+      if (collisions === 1 && typeof (redisConnection as any).expire === "function") {
+        await redisConnection.expire(collisionKey, 10).catch(() => {});
+      }
       if (collisions >= 5) {
         await freezeUserAccount(cleanSender, "Automated Security Hold: Repeated concurrent wallet mutex collision attack detected", 24);
         return NextResponse.json(
@@ -219,7 +244,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Rate Limits (Sender Velocity, Recipient Velocity, Daily Recipient Limit)
+    // 5. Rate Limits (Sender Velocity, Recipient Velocity, Daily Recipient Limit)
     const senderLimit = await checkSenderRateLimit(cleanSender, cleanRecipient);
     if (!senderLimit.allowed) {
       return NextResponse.json({ error: senderLimit.reason }, { status: senderLimit.statusCode || 429 });
@@ -230,24 +255,37 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: recipientLimit.reason }, { status: recipientLimit.statusCode || 429 });
     }
 
-    // 6. Verify & Reserve Sender Balance (Enforces 20% Limit & Sufficient Balance)
+    // 6. Pre-check Sender Balance (Enforces 20% Limit & Sufficient Balance before RPC)
     const balanceRes = await reserveSenderBalance(cleanSender, amountNum);
     if (!balanceRes.success) {
       return NextResponse.json({ error: balanceRes.error || "Balance check failed" }, { status: 400 });
     }
 
-    // 7. Execute Atomic Ledger Transfer (Supabase RPC with Row Locks & Double-Entry)
+    // Resolve clean usernames for privacy policy (never leak raw email on receipts or notifications)
+    const senderUsernameClean = String((senderPinData as any)?.username || cleanSender.split("@")[0] || "user")
+      .trim()
+      .replace(/^@+/, "");
+    const recipientUsernameClean = String(recipientUser?.username || cleanRecipient.split("@")[0] || "user")
+      .trim()
+      .replace(/^@+/, "");
+
+    // 7. Execute Single-Transaction ACID P2P Transfer RPC
+    // Locks both user rows in deterministic ORDER BY id ASC FOR UPDATE, verifies wallet_atomic_ops idempotency,
+    // enforces negative-balance/20%-cap/security-hold guards, and commits debit/credit + both payments rows +
+    // ledger_entries + both notifications atomically.
     const reference = rawIdempotency.startsWith("trf_") ? rawIdempotency : `trf_${rawIdempotency}`;
 
-    const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc("process_ledger_transfer", {
+    const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc("execute_p2p_transfer_atomic", {
       p_sender_email: cleanSender,
       p_recipient_email: cleanRecipient,
       p_amount_kobo: amountKobo,
       p_idempotency_key: reference,
+      p_sender_username: senderUsernameClean,
+      p_recipient_username: recipientUsernameClean,
     });
 
     if (rpcError) {
-      console.error("❌ RPC process_ledger_transfer error:", rpcError);
+      console.error("❌ RPC execute_p2p_transfer_atomic error:", rpcError);
       captureApiException(rpcError, {
         route: "/api/payments/transfer",
         email: cleanSender,
@@ -258,120 +296,68 @@ export async function POST(req: NextRequest) {
         },
       });
       return NextResponse.json(
-        { error: rpcError.message || "Transfer execution failed. Please verify your balance and try again." },
+        { error: "Transfer execution failed. Please verify your balance and try again." },
         { status: 500 }
       );
     }
 
     if (!rpcResult || rpcResult.success === false) {
+      const code = String(rpcResult?.code || "");
+      const status =
+        code === "ALREADY_PROCESSED" || code === "DUPLICATE_TRANSFER"
+          ? 409
+          : code === "SECURITY_HOLD" || code === "ACCOUNT_RESTRICTED" || code === "ACCOUNT_FROZEN"
+          ? 403
+          : 400;
+      if (status !== 409 && typeof (redisConnection as any).del === "function") {
+        await redisConnection.del(idempotencyRedisKey).catch(() => {});
+      }
       return NextResponse.json(
-        { error: rpcResult?.error || "Ledger entry creation failed. Operation rejected." },
-        { status: 400 }
+        {
+          error: rpcResult?.error || "Transfer execution failed. Operation rejected.",
+          ...(code ? { code } : {}),
+        },
+        { status }
       );
     }
 
-    // Authoritative sender balance returned directly from atomic PostgreSQL RPC (with FOR UPDATE lock)
+    if (rpcResult.already_processed === true) {
+      return NextResponse.json(
+        {
+          error: "Duplicate transfer request detected. This operation has already been submitted.",
+          reference: rpcResult.reference || reference,
+          already_processed: true,
+        },
+        { status: 409 }
+      );
+    }
+
+    const finalReference = String(rpcResult.reference || reference);
     const newBalance =
-      typeof rpcResult?.new_sender_balance === "number"
+      typeof rpcResult.new_sender_balance === "number"
         ? rpcResult.new_sender_balance
-        : Math.max(0, balanceRes.currentBalance - amountNum);
+        : Math.max(0, Number((balanceRes.currentBalance - amountNum).toFixed(2)));
+    const recipientHandle =
+      typeof rpcResult.recipient_handle === "string" && rpcResult.recipient_handle.trim()
+        ? rpcResult.recipient_handle.startsWith("@")
+          ? rpcResult.recipient_handle
+          : `@${rpcResult.recipient_handle}`
+        : `@${recipientUsernameClean}`;
 
-    // Resolve usernames for privacy policy (never leak raw email on receipts or notifications)
-    let senderUsername = cleanSender.split("@")[0] || "User";
-    try {
-      const { data: sUser } = await supabaseAdmin.from("users").select("username").eq("email", cleanSender).maybeSingle();
-      if (sUser?.username) senderUsername = sUser.username;
-    } catch {}
-
-    const senderHandle = senderUsername.startsWith("@") ? senderUsername : `@${senderUsername}`;
-    const recipientHandle = recipientUser?.username
-      ? (recipientUser.username.startsWith("@") ? recipientUser.username : `@${recipientUser.username}`)
-      : `@${cleanRecipient.split("@")[0] || "user"}`;
-
-    // 8. Synchronize with Payments Ledger for Statements (Sender Debit & Recipient Credit)
-    const senderRef = reference;
-    const recipientRef = `${reference}_rcv`;
-
-    try {
-      await Promise.all([
-        supabaseAdmin.from("payments").upsert(
-          {
-            user_email: cleanSender,
-            reference: senderRef,
-            amount: amountNum,
-            status: "success",
-            type: "transfer_sent",
-            description: `Sent money to ${recipientHandle}`,
-            metadata: {
-              recipient_email: cleanRecipient,
-              recipientEmail: cleanRecipient,
-              counterparty_email: cleanRecipient,
-              recipient_username: recipientHandle,
-              counterparty_username: recipientHandle,
-              amount: amountNum,
-              amount_kobo: amountKobo,
-              transfer_type: "outbound",
-              idempotency_key: reference,
-            },
-          },
-          { onConflict: "reference" }
-        ),
-        supabaseAdmin.from("payments").upsert(
-          {
-            user_email: cleanRecipient,
-            reference: recipientRef,
-            amount: amountNum,
-            status: "success",
-            type: "transfer_received",
-            description: `Received money from ${senderHandle}`,
-            metadata: {
-              sender_email: cleanSender,
-              senderEmail: cleanSender,
-              counterparty_email: cleanSender,
-              sender_username: senderHandle,
-              counterparty_username: senderHandle,
-              amount: amountNum,
-              amount_kobo: amountKobo,
-              transfer_type: "inbound",
-              idempotency_key: reference,
-            },
-          },
-          { onConflict: "reference" }
-        ),
-      ]);
-    } catch (paymentSyncErr) {
-      console.warn("⚠️ Warning synchronizing payments table for transfer:", paymentSyncErr);
-    }
-
-    // Direct in-app notifications for immediate delivery
-    try {
-      const formattedNaira = new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN" }).format(amountNum);
-      await Promise.all([
-        supabaseAdmin.from("notifications").insert({
-          user_email: cleanSender,
-          title: "Money Sent",
-          message: `You successfully sent ${formattedNaira} to ${recipientHandle}`,
-        }),
-        supabaseAdmin.from("notifications").insert({
-          user_email: cleanRecipient,
-          title: "Money Received",
-          message: `You received ${formattedNaira} from ${senderHandle}`,
-        }),
-      ]);
-    } catch (notifErr) {
-      console.warn("⚠️ Warning creating transfer notifications:", notifErr);
-    }
-
-    // 9. Update Redis Unique Recipients Rate Limit Set
+    // 8. Update Redis Unique Recipients Rate Limit Set
     try {
       const recipientSetKey = `ratelimit:send_money_recipients:${cleanSender}`;
-      await redisConnection.sadd(recipientSetKey, cleanRecipient);
-      await redisConnection.expire(recipientSetKey, 86400); // 24 hours TTL
+      if (typeof (redisConnection as any).sadd === "function") {
+        await redisConnection.sadd(recipientSetKey, cleanRecipient);
+      }
+      if (typeof (redisConnection as any).expire === "function") {
+        await redisConnection.expire(recipientSetKey, 86400);
+      }
     } catch (redisErr) {
       console.warn("⚠️ Redis recipient set update warning:", redisErr);
     }
 
-    // 10. Enqueue Settlement & Cache Sync Job to BullMQ paymentQueue (Audit & Notifications)
+    // 9. Enqueue Audit Settlement Job to BullMQ paymentQueue
     try {
       await paymentQueue.add("transfer-settlement", {
         type: "p2p_transfer",
@@ -379,7 +365,7 @@ export async function POST(req: NextRequest) {
         recipientEmail: cleanRecipient,
         amount: amountNum,
         amountKobo,
-        reference,
+        reference: finalReference,
         timestamp: new Date().toISOString(),
         settledImmediately: true,
       });
@@ -387,17 +373,19 @@ export async function POST(req: NextRequest) {
       console.warn("⚠️ BullMQ paymentQueue enqueue warning:", queueErr);
     }
 
-    // 11. Record In-Flight Live Delta & Real-Time Discrepancy Check
+    // 10. Record In-Flight Live Delta & Real-Time Discrepancy Check
     await recordLiveTransferDelta(amountKobo);
-    // Asynchronous non-blocking background auditor check
     runAutomatedDiscrepancyCheck().catch(() => {});
 
-    // 12. Invalidate Redis Caches & Statement Cache Immediately for both parties
+    // 11. Immediately Invalidate Profile, Notification & Statement Caches for BOTH Sender and Recipient
+    const canIncr = typeof (redisConnection as any).incr === "function";
     await Promise.all([
       invalidateCachedProfile(cleanSender),
       invalidateCachedProfile(cleanRecipient),
-      redisConnection.incr(`statement:ver:${cleanSender}`).catch(() => {}),
-      redisConnection.incr(`statement:ver:${cleanRecipient}`).catch(() => {}),
+      invalidateUserNotificationCaches(cleanSender).catch(() => {}),
+      invalidateUserNotificationCaches(cleanRecipient).catch(() => {}),
+      canIncr ? redisConnection.incr(`statement:ver:${cleanSender}`).catch(() => {}) : Promise.resolve(),
+      canIncr ? redisConnection.incr(`statement:ver:${cleanRecipient}`).catch(() => {}) : Promise.resolve(),
     ]);
 
     const formattedAmount = new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN" }).format(amountNum);
@@ -405,7 +393,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       message: `Successfully sent ${formattedAmount} to ${recipientHandle}`,
-      reference,
+      reference: finalReference,
       recipient: recipientHandle,
       recipient_username: recipientHandle,
       recipientUsername: recipientHandle,

@@ -14,9 +14,11 @@ import {
   MessageSquare,
   Globe,
   Mail,
+  BarChart2,
 } from "lucide-react";
 import { formatCurrency } from "@/lib/utils/currency";
-import { Ad, parseTargetingList, formatAgeRange } from "./types";
+import { Ad, parseTargetingList, formatAgeRange, parseMyAdPollBreakdown } from "./types";
+import { getCampaignSpend, getTotalAdClicks } from "./adUtils";
 import styles from "./page.module.css";
 
 interface CampaignSpecsDrawerProps {
@@ -62,16 +64,12 @@ export default function CampaignSpecsDrawer({
   const androidClicks = ad.clicks_android || 0;
   const watchNowClicks = ad.clicks_watch_now || 0;
   const readMoreClicks = ad.clicks_read_more || 0;
-  const clicksCount =
-    phoneClicks +
-    whatsappClicks +
-    websiteClicks +
-    emailClicks +
-    productCtaClicks +
-    iosClicks +
-    androidClicks +
-    watchNowClicks +
-    readMoreClicks;
+  const pollClicks = ad.clicks_poll || 0;
+  const pollBreakdown = parseMyAdPollBreakdown(ad);
+  const fraudInterceptedCount = Math.max(0, Number(ad.fraud_intercepted_count ?? 0));
+  const totalBudget = getCampaignSpend(ad);
+  const dailyBudgetRate = totalBudget / Math.max(1, Number(ad.campaign_days) || 1);
+  const clicksCount = getTotalAdClicks(ad);
 
   return (
     <AnimatePresence>
@@ -93,18 +91,16 @@ export default function CampaignSpecsDrawer({
             <div className={styles.specItem}>
               <span className={styles.specLabel}>Total Campaign Budget</span>
               <span className={styles.specVal}>
-                {formatCurrency((ad.impressions || 100) * (ad.cost_per_impression || 25), ad.country)}
+                {ad.is_admin_post
+                  ? `${formatCurrency(0, ad.country)} (Platform)`
+                  : formatCurrency(totalBudget, ad.country)}
               </span>
             </div>
 
             <div className={styles.specItem}>
               <span className={styles.specLabel}>Daily Budget Rate</span>
               <span className={styles.specVal}>
-                {formatCurrency(
-                  ((ad.impressions || 100) * (ad.cost_per_impression || 25)) / (ad.campaign_days || 1),
-                  ad.country
-                )}{" "}
-                / day
+                {formatCurrency(dailyBudgetRate, ad.country)} / day
               </span>
             </div>
 
@@ -131,7 +127,7 @@ export default function CampaignSpecsDrawer({
             </div>
 
             <div className={styles.specItem}>
-              <span className={styles.specLabel}>Ad Health & Shield Report</span>
+              <span className={styles.specLabel}>Ad Health &amp; Shield Report</span>
               <span className={`${styles.specVal} ${reportsCount > 0 ? styles.specValRed : styles.specValGreen}`}>
                 {reportsCount > 0 ? (
                   <>
@@ -142,6 +138,17 @@ export default function CampaignSpecsDrawer({
                     <CheckCircle2 size={13} color="#10b981" /> Clean ({dismissalsCount} Dismissals, {advertiserBlockCount} Account Blocks)
                   </>
                 )}
+              </span>
+            </div>
+
+            <div className={styles.specItem}>
+              <span className={styles.specLabel}>Fraud &amp; Bot Protection</span>
+              <span
+                className={`${styles.specVal} ${
+                  fraudInterceptedCount > 0 ? styles.specValAmber : styles.specValGreen
+                }`}
+              >
+                {fraudInterceptedCount.toLocaleString()} intercepted
               </span>
             </div>
 
@@ -374,6 +381,45 @@ export default function CampaignSpecsDrawer({
                     <Globe size={13} /> Read More: <strong>{readMoreClicks}</strong>
                   </span>
                 ) : null}
+                {pollClicks > 0 || (pollBreakdown && pollBreakdown.totalVotes > 0) ? (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                    <BarChart2 size={13} /> Poll Votes:{" "}
+                    <strong>{Math.max(pollClicks, pollBreakdown?.totalVotes ?? 0)}</strong>
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          )}
+
+          {pollBreakdown && (
+            <div className={styles.pollResultsBox}>
+              <div className={styles.pollResultsHeader}>
+                <span className={styles.pollResultsTitle}>
+                  <BarChart2 size={14} /> Interactive Poll Results Breakdown
+                </span>
+                <span className={styles.pollResultsTotalBadge}>
+                  {pollBreakdown.totalVotes.toLocaleString()} total{" "}
+                  {pollBreakdown.totalVotes === 1 ? "vote" : "votes"}
+                </span>
+              </div>
+              <p className={styles.pollResultsQuestion}>{pollBreakdown.question}</p>
+              <div className={styles.pollResultsList}>
+                {pollBreakdown.options.map((opt, idx) => (
+                  <div key={`specs-poll-${ad.id}-${idx}`} className={styles.pollResultsRow}>
+                    <div
+                      className={styles.pollResultsFill}
+                      style={{ width: `${opt.percent}%` }}
+                    />
+                    <div className={styles.pollResultsRowContent}>
+                      <span className={styles.pollResultsOptionLabel}>
+                        Option {idx + 1}: {opt.label}
+                      </span>
+                      <span className={styles.pollResultsStat}>
+                        {opt.count.toLocaleString()} {opt.count === 1 ? "vote" : "votes"} ({opt.percent}%)
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}

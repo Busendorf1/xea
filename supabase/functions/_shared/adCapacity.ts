@@ -1,223 +1,41 @@
 // Shared Edge Helper: Opaque Broadening-Aware Ad Delivery Capacity Estimator
 // Never exposes raw user counts or unquantized segment sizes.
 
-export interface EdgeAdCapacityInput {
-  requestedImpressions: number;
-  userFrequencyCap?: number | string | null;
-  campaignDays?: number | string | null;
-  targetingAll?: boolean | null;
-  country?: string | string[] | null;
-  state?: string | string[] | null;
-  province?: string | string[] | null;
-  gender?: string | string[] | null;
-  ageRange?: number[] | string[] | string | null;
-  employmentStatus?: string | string[] | null;
-  industry?: string[] | string | null;
-  interest?: string[] | string | null;
-  lifestyle?: string[] | string | null;
-  behavior?: string[] | string | null;
-  personality?: string[] | string | null;
-  advertiserEmail?: string | null;
-}
+import {
+  adjustOwnerPoolCount,
+  CAPACITY_WILDCARDS,
+  type CachedEdgeCounts,
+  type EdgeAdCapacityAssessment,
+  type EdgeAdCapacityInput,
+  type EdgePublicAdCapacityResponse,
+  type EdgePublicCapacityAvailability,
+  escapeLikePattern,
+  getEdgeL1Counts,
+  getEdgeReserveFactor,
+  isConcreteTargetingValue,
+  MAX_CAPACITY_TOKEN_LEN,
+  normalizeTokenList,
+  parseAgeSpan,
+  quantizeDeliverableCapacity,
+  setEdgeL1Counts,
+  toPublicEdgeCapacityResponse,
+} from "./adCapacityHelpers.ts";
 
-export interface EdgeAdCapacityAssessment {
-  telemetryAvailable: boolean;
-  allowed: boolean;
-  status: "optimal" | "broadened_needed" | "capped" | "unavailable";
-  requestedImpressions: number;
-  maxOrderableImpressions: number;
-  strictTierImpressions: number;
-  broadeningApplied: boolean;
-  message: string;
-}
-
-const CAPACITY_LADDER: readonly number[] = [
-  0,
-  100,
-  110,
-  125,
-  150,
-  175,
-  200,
-  225,
-  250,
-  300,
-  350,
-  400,
-  450,
-  500,
-  510,
-  525,
-  550,
-  575,
-  600,
-  650,
-  700,
-  750,
-  800,
-  850,
-  900,
-  950,
-  1_000,
-  1_250,
-  1_500,
-  1_750,
-  2_000,
-  2_250,
-  2_500,
-  2_750,
-  3_000,
-  3_250,
-  3_500,
-  3_750,
-  4_000,
-  4_500,
-  5_000,
-  6_000,
-  7_500,
-  10_000,
-  12_500,
-  15_000,
-  20_000,
-  25_000,
-  35_000,
-  50_000,
-  75_000,
-  100_000,
-  150_000,
-  200_000,
-  250_000,
-  350_000,
-  500_000,
-  750_000,
-  1_000_000,
-  1_500_000,
-  2_000_000,
-  2_500_000,
-  3_500_000,
-  5_000_000,
-];
-
-const WILDCARDS = new Set([
-  "",
-  "all",
-  "both",
-  "everyone",
-  "all countries",
-  "all gender",
-  "all genders",
-  "all states",
-  "all locations",
-  "all industries",
-  "all interests",
-  "any",
-  "worldwide",
-  "global",
-  "placeholder",
-  "none",
-]);
-
-const MAX_TOKEN_LEN = 80;
-const MAX_TOKENS_PER_DIM = 10;
-
-function normalizeToken(val: unknown): string {
-  return String(val ?? "").trim().toLowerCase().slice(0, MAX_TOKEN_LEN);
-}
-
-export function isConcreteTargetingValue(val: unknown): boolean {
-  if (Array.isArray(val)) {
-    return val.some((entry) => isConcreteTargetingValue(entry));
-  }
-  const raw = String(val ?? "").trim();
-  if (!raw) return false;
-  return raw
-    .split(/[;,]/)
-    .map((part) => normalizeToken(part))
-    .some((tok) => tok.length > 0 && !WILDCARDS.has(tok));
-}
-
-function escapeLikePattern(val: string): string {
-  return val.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-}
-
-function normalizeTokenList(val: unknown): string[] {
-  if (Array.isArray(val)) {
-    return val
-      .slice(0, 50)
-      .map(normalizeToken)
-      .filter((t) => t.length > 0 && !WILDCARDS.has(t))
-      .slice(0, MAX_TOKENS_PER_DIM);
-  }
-  if (typeof val === "string") {
-    const trimmed = val.trim().slice(0, 1000);
-    if (!trimmed) return [];
-    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (Array.isArray(parsed)) return normalizeTokenList(parsed);
-      } catch {}
-    }
-    return trimmed
-      .split(",")
-      .slice(0, 50)
-      .map(normalizeToken)
-      .filter((t) => t.length > 0 && !WILDCARDS.has(t))
-      .slice(0, MAX_TOKENS_PER_DIM);
-  }
-  return [];
-}
-
-async function getEdgeReserveFactor(): Promise<number> {
-  try {
-    const key =
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
-      "paayh-capacity-reserve";
-    const buf = new TextEncoder().encode(key);
-    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
-    return 0.8 + (hash[0] / 255) * 0.1;
-  } catch {
-    return 0.85;
-  }
-}
-
-function quantizeDeliverableCapacity(raw: number, reserveFactor: number): number {
-  if (!Number.isFinite(raw) || raw <= 0) return 0;
-  const buffered = Math.floor(raw * reserveFactor);
-  let selected = 0;
-  for (const step of CAPACITY_LADDER) {
-    if (step <= buffered) selected = step;
-    else break;
-  }
-  return selected;
-}
-
-export function adjustOwnerPoolCount(rawCount: number, ownerAdjustment: number): number {
-  const safeCount = Math.max(0, Math.floor(Number(rawCount) || 0));
-  if (safeCount <= 0) return 0;
-  if (safeCount === 1) return 1;
-  return Math.max(1, safeCount - ownerAdjustment);
-}
-
-function parseAgeSpan(ageRange: EdgeAdCapacityInput["ageRange"]): number {
-  if (Array.isArray(ageRange) && ageRange.length >= 2) {
-    const min = Number(ageRange[0]);
-    const max = Number(ageRange[1]);
-    if (Number.isFinite(min) && Number.isFinite(max) && max >= min) {
-      return Math.max(1, max - min);
-    }
-  }
-  if (typeof ageRange === "string" && ageRange.trim()) {
-    const nums = ageRange.match(/\d+/g)?.map(Number) || [];
-    if (nums.length >= 2 && nums[1] >= nums[0]) {
-      return Math.max(1, nums[1] - nums[0]);
-    }
-  }
-  return 82;
-}
+export {
+  adjustOwnerPoolCount,
+  isConcreteTargetingValue,
+  toPublicEdgeCapacityResponse,
+  type EdgeAdCapacityAssessment,
+  type EdgeAdCapacityInput,
+  type EdgePublicAdCapacityResponse,
+  type EdgePublicCapacityAvailability,
+};
 
 async function runHeadCountQueryEdge(
+  // deno-lint-ignore no-explicit-any
   supabase: any,
-  applyFilters: (q: any) => any
+  // deno-lint-ignore no-explicit-any
+  applyFilters: (q: any) => any,
 ): Promise<{ available: boolean; count: number }> {
   try {
     const usersTable = supabase?.from?.("users");
@@ -243,81 +61,10 @@ async function runHeadCountQueryEdge(
   }
 }
 
-interface CachedEdgeCounts {
-  globalCount: number;
-  countryCount: number;
-  strictCount: number;
-}
-
-const EDGE_L1_TTL_MS = 60_000;
-const EDGE_L1_SMALL_POOL_TTL_MS = 15_000;
-const EDGE_L1_MAX_ENTRIES = 2_000;
-const edgeCountsCacheByClient = new WeakMap<
-  object,
-  Map<string, { expiresAt: number; value: CachedEdgeCounts }>
->();
-const edgeCountsCacheByUrl = new Map<
-  string,
-  Map<string, { expiresAt: number; value: CachedEdgeCounts }>
->();
-
-function getEdgeClientUrlKey(client: unknown): string | null {
-  if (!client || typeof client !== "object") return null;
-  const rawUrl = (client as { supabaseUrl?: unknown }).supabaseUrl;
-  if (typeof rawUrl === "string" && rawUrl.trim().length > 0) {
-    return rawUrl.trim().toLowerCase();
-  }
-  return null;
-}
-
-function getEdgeL1Map(
-  client: unknown,
-  createIfMissing: boolean
-): Map<string, { expiresAt: number; value: CachedEdgeCounts }> | null {
-  if (!client || typeof client !== "object") return null;
-  const urlKey = getEdgeClientUrlKey(client);
-  if (urlKey) {
-    let map = edgeCountsCacheByUrl.get(urlKey);
-    if (!map && createIfMissing) {
-      map = new Map();
-      edgeCountsCacheByUrl.set(urlKey, map);
-    }
-    return map || null;
-  }
-  let map = edgeCountsCacheByClient.get(client);
-  if (!map && createIfMissing) {
-    map = new Map();
-    edgeCountsCacheByClient.set(client, map);
-  }
-  return map || null;
-}
-
-function getEdgeL1Counts(client: unknown, key: string): CachedEdgeCounts | null {
-  const map = getEdgeL1Map(client, false);
-  if (!map) return null;
-  const entry = map.get(key);
-  if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
-    map.delete(key);
-    return null;
-  }
-  return entry.value;
-}
-
-function setEdgeL1Counts(client: unknown, key: string, value: CachedEdgeCounts): void {
-  const map = getEdgeL1Map(client, true);
-  if (!map) return;
-  if (map.size >= EDGE_L1_MAX_ENTRIES) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
-  const ttlMs = value.globalCount < 1_000 ? EDGE_L1_SMALL_POOL_TTL_MS : EDGE_L1_TTL_MS;
-  map.set(key, { expiresAt: Date.now() + ttlMs, value });
-}
-
 export async function assessAdDeliveryCapacityEdge(
+  // deno-lint-ignore no-explicit-any
   supabase: any,
-  input: EdgeAdCapacityInput
+  input: EdgeAdCapacityInput,
 ): Promise<EdgeAdCapacityAssessment> {
   const requested = Math.max(0, Math.floor(Number(input.requestedImpressions) || 0));
   const baseCap = Math.max(1, Math.min(5_000_000, Math.floor(Number(input.userFrequencyCap) || 1)));
@@ -353,9 +100,9 @@ export async function assessAdDeliveryCapacityEdge(
           .slice(0, 1000)
           .split(";")
           .slice(0, 50)
-          .map((e) => e.split(",").pop()?.trim().toLowerCase().slice(0, MAX_TOKEN_LEN) || "")
-          .filter((c) => c && !WILDCARDS.has(c))
-      )
+          .map((e) => e.split(",").pop()?.trim().toLowerCase().slice(0, MAX_CAPACITY_TOKEN_LEN) || "")
+          .filter((c) => c && !CAPACITY_WILDCARDS.has(c)),
+      ),
     );
     if (countryTokens.length === 1) {
       primaryCountry = countryTokens[0];
@@ -393,7 +140,6 @@ export async function assessAdDeliveryCapacityEdge(
 
   let counts: CachedEdgeCounts | null = getEdgeL1Counts(supabase, filterKey);
 
-  // O(1) Precomputed Rollup RPC fast-path
   if (!counts && typeof supabase?.rpc === "function") {
     try {
       const { data: rpcData, error: rpcErr } = await supabase.rpc("get_ad_capacity_counts", {
@@ -417,11 +163,11 @@ export async function assessAdDeliveryCapacityEdge(
         const globalCount = Math.max(0, Math.floor(rpcData.global_users));
         const countryCount = Math.max(
           0,
-          Math.floor(typeof rpcData.country_users === "number" ? rpcData.country_users : globalCount)
+          Math.floor(typeof rpcData.country_users === "number" ? rpcData.country_users : globalCount),
         );
         const strictCount = Math.max(
           0,
-          Math.floor(typeof rpcData.strict_users === "number" ? rpcData.strict_users : countryCount)
+          Math.floor(typeof rpcData.strict_users === "number" ? rpcData.strict_users : countryCount),
         );
         counts = { globalCount, countryCount, strictCount };
         setEdgeL1Counts(supabase, filterKey, counts);
@@ -437,12 +183,16 @@ export async function assessAdDeliveryCapacityEdge(
       return {
         telemetryAvailable: false,
         allowed: true,
+        canPublish: true,
+        availability: "available",
         status: "unavailable",
         requestedImpressions: requested,
         maxOrderableImpressions: 5_000_000,
         strictTierImpressions: 5_000_000,
         broadeningApplied: false,
-        message: "Capacity check unavailable.",
+        suggestBroadenTarget: false,
+        suggestIncreaseFrequency: false,
+        message: "Audience availability check temporarily unavailable.",
       };
     }
 
@@ -452,11 +202,9 @@ export async function assessAdDeliveryCapacityEdge(
     if (primaryCountry) {
       const safeCountry = escapeLikePattern(primaryCountry);
       const countryRes = await runHeadCountQueryEdge(supabase, (q) =>
-        typeof q.ilike === "function" ? q.ilike("country", safeCountry) : q
+        typeof q.ilike === "function" ? q.ilike("country", safeCountry) : q,
       );
-      if (countryRes.available) {
-        countryCount = countryRes.count;
-      }
+      if (countryRes.available) countryCount = countryRes.count;
     }
 
     let strictCount = countryCount;
@@ -492,9 +240,7 @@ export async function assessAdDeliveryCapacityEdge(
           }
           return next;
         });
-        if (strictRes.available) {
-          strictCount = strictRes.count;
-        }
+        if (strictRes.available) strictCount = strictRes.count;
       }
     }
 
@@ -533,22 +279,28 @@ export async function assessAdDeliveryCapacityEdge(
   const strictTier = quantizeDeliverableCapacity(strictRaw, reserveFactor);
   const maxOrderable = quantizeDeliverableCapacity(
     Math.max(strictRaw, stage1Raw, stage2Raw),
-    reserveFactor
+    reserveFactor,
   );
 
   if (requested <= 0) {
+    const canPublish = maxOrderable >= 100;
     return {
       telemetryAvailable: true,
-      allowed: maxOrderable >= 100,
-      status: maxOrderable >= 100 ? "optimal" : "capped",
+      allowed: canPublish,
+      canPublish,
+      availability: canPublish ? "available" : "unavailable",
+      status: canPublish ? "optimal" : "capped",
       requestedImpressions: requested,
       maxOrderableImpressions: maxOrderable,
       strictTierImpressions: strictTier,
       broadeningApplied: strictTier < maxOrderable,
-      message:
-        maxOrderable >= 100
-          ? `Up to ${maxOrderable.toLocaleString()} active attentions available.`
-          : "Under 100 active attentions available. Adjust filters, days, or frequency.",
+      suggestBroadenTarget: !canPublish && hasNarrowFilters,
+      suggestIncreaseFrequency: !canPublish,
+      message: canPublish
+        ? "Audience available — ready to publish."
+        : hasNarrowFilters
+        ? "Requested reach exceeds current availability for this target. Broaden your targeting or increase frequency per viewer to proceed."
+        : "Requested reach exceeds current availability. Increase campaign duration or frequency per viewer to proceed.",
     };
   }
 
@@ -556,17 +308,18 @@ export async function assessAdDeliveryCapacityEdge(
     return {
       telemetryAvailable: true,
       allowed: false,
+      canPublish: false,
+      availability: "unavailable",
       status: "capped",
       requestedImpressions: requested,
       maxOrderableImpressions: maxOrderable,
       strictTierImpressions: strictTier,
       broadeningApplied: false,
-      message:
-        maxOrderable < 100
-          ? hasNarrowFilters
-            ? "Under 100 active attentions for these filters. Broaden targeting, days, or frequency."
-            : "Under 100 active attentions available. Increase days or frequency."
-          : `Max ${maxOrderable.toLocaleString()} active attentions available. Increase days or frequency.`,
+      suggestBroadenTarget: hasNarrowFilters,
+      suggestIncreaseFrequency: true,
+      message: hasNarrowFilters
+        ? "Requested reach exceeds current availability for this target. Broaden your targeting or increase frequency per viewer to proceed."
+        : "Requested reach exceeds current availability. Increase campaign duration or frequency per viewer to proceed.",
     };
   }
 
@@ -574,25 +327,33 @@ export async function assessAdDeliveryCapacityEdge(
     return {
       telemetryAvailable: true,
       allowed: true,
+      canPublish: true,
+      availability: "tight",
       status: "broadened_needed",
       requestedImpressions: requested,
       maxOrderableImpressions: maxOrderable,
       strictTierImpressions: strictTier,
       broadeningApplied: true,
+      suggestBroadenTarget: hasNarrowFilters,
+      suggestIncreaseFrequency: true,
       message: hasNarrowFilters
-        ? `~${strictTier.toLocaleString()} active attentions here; Rollover covers up to ${maxOrderable.toLocaleString()}.`
-        : `~${strictTier.toLocaleString()} active attentions at current pace; Rollover covers up to ${maxOrderable.toLocaleString()}.`,
+        ? "Audience is tight for this target. Rollover will help deliver your campaign, or you can broaden targeting or increase frequency."
+        : "Audience is tight at current pacing. Rollover will help deliver your campaign, or you can increase duration or frequency.",
     };
   }
 
   return {
     telemetryAvailable: true,
     allowed: true,
+    canPublish: true,
+    availability: "available",
     status: "optimal",
     requestedImpressions: requested,
     maxOrderableImpressions: maxOrderable,
     strictTierImpressions: strictTier,
     broadeningApplied: false,
-    message: `${requested.toLocaleString()} active attentions`,
+    suggestBroadenTarget: false,
+    suggestIncreaseFrequency: false,
+    message: "Audience available — ready to publish.",
   };
 }

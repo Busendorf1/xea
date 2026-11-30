@@ -32,13 +32,47 @@ export async function checkVelocityAndAdCache(
     const violationsKey = `user:violations:${emailKey}`;
     const adDetailKey = `ad:detail:${adId}`;
 
-    const [cachedCooldownRaw, historyListRaw, violationsCountRaw, cachedAd, cachedProf] = await Promise.all([
-      redisConnection.get(cooldownKey).catch(() => null),
-      type === "earn" ? redisConnection.lrange(historyKey, 0, 19).catch(() => []) : Promise.resolve([]),
-      type === "earn" ? redisConnection.get(violationsKey).catch(() => "0") : Promise.resolve("0"),
-      redisConnection.get(adDetailKey).catch(() => null),
-      getCachedProfile<any>(emailKey).catch(() => null),
-    ]);
+    const prePipe = typeof (redisConnection as any).pipeline === "function" ? redisConnection.pipeline() : null;
+    const canPipeline =
+      Boolean(prePipe) &&
+      typeof (prePipe as any).get === "function" &&
+      typeof (prePipe as any).lrange === "function" &&
+      typeof (prePipe as any).exec === "function";
+    let cachedCooldownRaw: string | null = null;
+    let historyListRaw: string[] = [];
+    let violationsCountRaw: string | null = "0";
+    let cachedAd: string | null = null;
+    let cachedProf: any = null;
+
+    if (canPipeline && prePipe) {
+      prePipe.get(cooldownKey);
+      prePipe.get(adDetailKey);
+      if (type === "earn") {
+        prePipe.lrange(historyKey, 0, 19);
+        prePipe.get(violationsKey);
+      }
+      const [pipeRes, profRes] = await Promise.all([
+        prePipe.exec().catch(() => null),
+        getCachedProfile<any>(emailKey).catch(() => null),
+      ]);
+      cachedProf = profRes;
+      if (Array.isArray(pipeRes)) {
+        cachedCooldownRaw = (pipeRes[0]?.[1] as string | null) ?? null;
+        cachedAd = (pipeRes[1]?.[1] as string | null) ?? null;
+        if (type === "earn") {
+          historyListRaw = Array.isArray(pipeRes[2]?.[1]) ? (pipeRes[2][1] as string[]) : [];
+          violationsCountRaw = (pipeRes[3]?.[1] as string | null) ?? "0";
+        }
+      }
+    } else {
+      [cachedCooldownRaw, historyListRaw, violationsCountRaw, cachedAd, cachedProf] = await Promise.all([
+        redisConnection.get(cooldownKey).catch(() => null),
+        type === "earn" ? redisConnection.lrange(historyKey, 0, 19).catch(() => []) : Promise.resolve([]),
+        type === "earn" ? redisConnection.get(violationsKey).catch(() => "0") : Promise.resolve("0"),
+        redisConnection.get(adDetailKey).catch(() => null),
+        getCachedProfile<any>(emailKey).catch(() => null),
+      ]);
+    }
 
     const isExemptAccount = isExemptFromBarriersAndInactivity(emailKey, cachedProf);
 
@@ -94,26 +128,43 @@ export async function checkVelocityAndAdCache(
         const cooldownUntil = new Date(now + cooldownMinutes * 60 * 1000).toISOString();
         const cooldownType = velocityResult.cooldownType || "pacing_15m";
 
-        await Promise.all([
-          redisConnection
-            .set(cooldownKey, JSON.stringify({ cooldownUntil, cooldownType }), "EX", cooldownMinutes * 60)
-            .catch(() => {}),
-          redisConnection.incr(violationsKey).catch(() => {}),
-          redisConnection.expire(violationsKey, 7 * 24 * 3600).catch(() => {}),
-          cachedProf
-            ? setCachedProfile(emailKey, {
-                ...cachedProf,
-                cooldown_until: cooldownUntil,
-                cooldown_type: cooldownType,
-              }).catch(() => {})
-            : Promise.resolve(),
-        ]);
+        if (canPipeline) {
+          const coolPipe = redisConnection.pipeline();
+          coolPipe.set(cooldownKey, JSON.stringify({ cooldownUntil, cooldownType }), "EX", cooldownMinutes * 60);
+          coolPipe.incr(violationsKey);
+          coolPipe.expire(violationsKey, 7 * 24 * 3600);
+          await Promise.all([
+            coolPipe.exec().catch(() => {}),
+            cachedProf
+              ? setCachedProfile(emailKey, {
+                  ...cachedProf,
+                  cooldown_until: cooldownUntil,
+                  cooldown_type: cooldownType,
+                }).catch(() => {})
+              : Promise.resolve(),
+          ]);
+        } else {
+          await Promise.all([
+            redisConnection
+              .set(cooldownKey, JSON.stringify({ cooldownUntil, cooldownType }), "EX", cooldownMinutes * 60)
+              .catch(() => {}),
+            redisConnection.incr(violationsKey).catch(() => {}),
+            redisConnection.expire(violationsKey, 7 * 24 * 3600).catch(() => {}),
+            cachedProf
+              ? setCachedProfile(emailKey, {
+                  ...cachedProf,
+                  cooldown_until: cooldownUntil,
+                  cooldown_type: cooldownType,
+                }).catch(() => {})
+              : Promise.resolve(),
+          ]);
+        }
 
         if (cooldownType === "review_hours") {
           supabaseAdmin
             .from("users")
             .update({ suspended_until: cooldownUntil })
-            .ilike("email", emailKey)
+            .eq("email", emailKey)
             .then(() => {});
         }
 
@@ -130,11 +181,13 @@ export async function checkVelocityAndAdCache(
         };
       }
 
+    if (canPipeline) {
       const pipe = redisConnection.pipeline();
       pipe.lpush(historyKey, String(now));
       pipe.ltrim(historyKey, 0, 19);
       pipe.expire(historyKey, 24 * 3600);
       pipe.exec().catch(() => {});
+    }
     }
 
     if (cachedAd) {
@@ -178,32 +231,69 @@ export async function syncPostEarnCaches(params: {
     const todayDate = nowIso.slice(0, 10);
     const earnedSetKey = `earned:ads:${emailKey}`;
 
-    const syncPromises: Promise<any>[] = [
-      redisConnection.set(`user:live_clicks:v2:${emailKey}`, String(liveClicks), "EX", 86400 * 30).catch(() => {}),
-      redisConnection.del(`monetize:status:v2:${emailKey}`).catch(() => {}),
-      redisConnection.del(`monetize:status:${emailKey}`).catch(() => {}),
-      redisConnection.del(`statement:payments:${emailKey}`).catch(() => {}),
-      redisConnection.del(`statement:withdrawals:${emailKey}`).catch(() => {}),
-      redisConnection.del(`statement:all:${emailKey}`).catch(() => {}),
-      redisConnection.hincrby(`user:freq:${emailKey}:${todayDate}`, adId, 1).catch(() => {}),
-      redisConnection.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2).catch(() => {}),
-      redisConnection.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1).catch(() => {}),
-      redisConnection.expire(`user:freq_lifetime:${emailKey}`, 86400 * 30).catch(() => {}),
-      redisConnection.hset(`user:last_viewed:${emailKey}`, adId, nowIso).catch(() => {}),
-      redisConnection.expire(`user:last_viewed:${emailKey}`, 86400 * 30).catch(() => {}),
-    ];
+    const profileKey = `user:profile:${emailKey}`;
+    const pipe = typeof (redisConnection as any).pipeline === "function" ? redisConnection.pipeline() : null;
+    const canPipeline =
+      Boolean(pipe) &&
+      typeof (pipe as any).set === "function" &&
+      typeof (pipe as any).del === "function" &&
+      typeof (pipe as any).hincrby === "function" &&
+      typeof (pipe as any).exec === "function";
+    let cachedRaw: string | null = null;
 
-    if (reachedCap) {
-      syncPromises.push(
-        redisConnection.sadd(earnedSetKey, adId).catch(() => null),
-        redisConnection.expire(earnedSetKey, 86400 * 30).catch(() => null)
+    if (canPipeline && pipe) {
+      pipe.set(`user:live_clicks:v2:${emailKey}`, String(liveClicks), "EX", 86400 * 30);
+      pipe.del(
+        `monetize:status:v2:${emailKey}`,
+        `monetize:status:${emailKey}`,
+        `statement:payments:${emailKey}`,
+        `statement:withdrawals:${emailKey}`,
+        `statement:all:${emailKey}`
       );
+      pipe.hincrby(`user:freq:${emailKey}:${todayDate}`, adId, 1);
+      pipe.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2);
+      pipe.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1);
+      pipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 30);
+      pipe.hset(`user:last_viewed:${emailKey}`, adId, nowIso);
+      pipe.expire(`user:last_viewed:${emailKey}`, 86400 * 30);
+      if (reachedCap) {
+        pipe.sadd(earnedSetKey, adId);
+        pipe.expire(earnedSetKey, 86400 * 30);
+      }
+      if (updatedBalance !== null) {
+        pipe.get(profileKey);
+      }
+      const pipeRes = await pipe.exec().catch(() => null);
+      if (updatedBalance !== null && Array.isArray(pipeRes) && pipeRes.length > 0) {
+        cachedRaw = (pipeRes[pipeRes.length - 1]?.[1] as string | null) ?? null;
+      }
+    } else {
+      const syncPromises: Promise<any>[] = [
+        redisConnection.set(`user:live_clicks:v2:${emailKey}`, String(liveClicks), "EX", 86400 * 30).catch(() => {}),
+        redisConnection.del(`monetize:status:v2:${emailKey}`).catch(() => {}),
+        redisConnection.del(`monetize:status:${emailKey}`).catch(() => {}),
+        redisConnection.del(`statement:payments:${emailKey}`).catch(() => {}),
+        redisConnection.del(`statement:withdrawals:${emailKey}`).catch(() => {}),
+        redisConnection.del(`statement:all:${emailKey}`).catch(() => {}),
+        redisConnection.hincrby(`user:freq:${emailKey}:${todayDate}`, adId, 1).catch(() => {}),
+        redisConnection.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2).catch(() => {}),
+        redisConnection.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1).catch(() => {}),
+        redisConnection.expire(`user:freq_lifetime:${emailKey}`, 86400 * 30).catch(() => {}),
+        redisConnection.hset(`user:last_viewed:${emailKey}`, adId, nowIso).catch(() => {}),
+        redisConnection.expire(`user:last_viewed:${emailKey}`, 86400 * 30).catch(() => {}),
+      ];
+      if (reachedCap) {
+        syncPromises.push(
+          redisConnection.sadd(earnedSetKey, adId).catch(() => null),
+          redisConnection.expire(earnedSetKey, 86400 * 30).catch(() => null)
+        );
+      }
+      await Promise.all(syncPromises);
+      if (updatedBalance !== null) {
+        cachedRaw = await redisConnection.get(profileKey).catch(() => null);
+      }
     }
 
-    await Promise.all(syncPromises);
-
-    const profileKey = `user:profile:${emailKey}`;
-    const cachedRaw = await redisConnection.get(profileKey).catch(() => null);
     let parsed = cachedRaw ? JSON.parse(cachedRaw) : null;
     if (updatedBalance !== null) {
       if (!parsed) {
@@ -212,7 +302,7 @@ export async function syncPostEarnCaches(params: {
           .select(
             'id, email, username, "firstName", "lastName", business_name, "profileImage", balance, withdrawal, monetized, monetization_clicks, atw_tier, attention_worth_score, country, state, location, interest, industry, gender, is_career, is_affiliate, is_agent, has_updated_profile, has_cancelled_monetization, ad_account_status, suspended_until, last_active_at'
           )
-          .ilike("email", emailKey)
+          .eq("email", emailKey)
           .maybeSingle();
         parsed = freshUser || { email: emailKey };
       }
@@ -254,19 +344,30 @@ export async function syncPacingAndSeenSet(
     const permanentCap = maxCap !== undefined ? Math.max(atomicCap, maxCap) : atomicCap;
     const reachedCap = atomicViews >= permanentCap;
 
-    const pacingPromises: Promise<any>[] = [
-      redisConnection.hincrby(pacingHashKey, adId, 1).catch(() => null),
-      redisConnection.expire(pacingHashKey, 86400).catch(() => null),
-    ];
+    const pipe = typeof (redisConnection as any).pipeline === "function" ? redisConnection.pipeline() : null;
+    if (pipe && typeof (pipe as any).hincrby === "function" && typeof (pipe as any).exec === "function") {
+      pipe.hincrby(pacingHashKey, adId, 1);
+      pipe.expire(pacingHashKey, 86400);
+      if (reachedCap) {
+        pipe.sadd(seenSetKey, adId);
+        pipe.expire(seenSetKey, 86400);
+      }
+      await pipe.exec().catch(() => null);
+    } else {
+      const pacingPromises: Promise<any>[] = [
+        redisConnection.hincrby(pacingHashKey, adId, 1).catch(() => null),
+        redisConnection.expire(pacingHashKey, 86400).catch(() => null),
+      ];
 
-    if (reachedCap) {
-      pacingPromises.push(
-        redisConnection.sadd(seenSetKey, adId).catch(() => null),
-        redisConnection.expire(seenSetKey, 86400).catch(() => null)
-      );
+      if (reachedCap) {
+        pacingPromises.push(
+          redisConnection.sadd(seenSetKey, adId).catch(() => null),
+          redisConnection.expire(seenSetKey, 86400).catch(() => null)
+        );
+      }
+
+      await Promise.all(pacingPromises);
     }
-
-    await Promise.all(pacingPromises);
   } catch {}
 }
 

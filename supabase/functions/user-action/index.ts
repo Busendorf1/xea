@@ -1,7 +1,12 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { checkAccountBlockedEdge, getVerifiedUserEmail } from "../_shared/auth.ts";
-import { corsHeaders, errorResponse } from "../_shared/cors.ts";
+import {
+  errorResponse,
+  handleCorsOptions,
+  jsonResponse,
+  withCors,
+} from "../_shared/cors.ts";
 import {
   handleAgentNetwork,
   handleAgentOptOut,
@@ -9,11 +14,13 @@ import {
 } from "./agent.ts";
 import { handleDeactivateAccount } from "./deactivation.ts";
 import {
+  fetchMonetizationData,
   handleCancelMonetization,
   handleGetMonetization,
   handleResumeMonetization,
 } from "./monetization.ts";
 import {
+  fetchUnreadNotificationsCount,
   handleDeleteNotifications,
   handleGetNotifications,
   handleGetStatement,
@@ -21,6 +28,7 @@ import {
 } from "./notificationsStatement.ts";
 import { handleWalletPinAction, handleWalletPinStatus } from "./pin.ts";
 import {
+  fetchProfileData,
   handleCheckUsername,
   handleGetProfile,
   handleRecalibrateLocation,
@@ -29,7 +37,7 @@ import {
 
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return handleCorsOptions(req);
   }
 
   try {
@@ -41,10 +49,9 @@ serve(async (req: Request) => {
     const action = String(body?.action || "").trim().toLowerCase();
 
     if (action === "check_username") {
-      return await handleCheckUsername(supabase, req, body);
+      return withCors(await handleCheckUsername(supabase, req, body), req);
     }
 
-    // Zero-Trust caller verification for all authenticated user actions
     const verifiedEmail = await getVerifiedUserEmail(req);
     const requestedEmail = (
       req.headers.get("x-user-email") || String(body?.email || "")
@@ -53,7 +60,7 @@ serve(async (req: Request) => {
       .trim();
 
     if (!verifiedEmail) {
-      return errorResponse("Please sign in again to continue.", 401);
+      return withCors(errorResponse("Please sign in again to continue.", 401), req);
     }
 
     if (
@@ -61,43 +68,64 @@ serve(async (req: Request) => {
       requestedEmail &&
       verifiedEmail !== requestedEmail
     ) {
-      return errorResponse("Session mismatch. Please sign in again.", 403);
+      return withCors(errorResponse("Session mismatch. Please sign in again.", 403), req);
     }
 
     const cleanEmail =
       verifiedEmail === "service_role" ? requestedEmail : verifiedEmail;
     if (!cleanEmail) {
-      return errorResponse("Authentication required.", 401);
+      return withCors(errorResponse("Authentication required.", 401), req);
     }
 
     if (verifiedEmail !== "service_role") {
       const blockStatus = await checkAccountBlockedEdge(supabase, cleanEmail);
       if (blockStatus.blocked) {
-        return errorResponse(
-          blockStatus.message || "Your account is currently blocked from accessing Paayh.",
-          403,
-          {
-            code: "ACCOUNT_BLOCKED",
-            blocked: true,
-            blockType: blockStatus.blockType || "permanent",
-            blockedUntil: blockStatus.blockedUntil ?? null,
-            reason: blockStatus.reason ?? null,
-          },
+        return withCors(
+          errorResponse(
+            blockStatus.message || "Your account is currently blocked from accessing Paayh.",
+            403,
+            {
+              code: "ACCOUNT_BLOCKED",
+              blocked: true,
+              blockType: blockStatus.blockType || "permanent",
+              blockedUntil: blockStatus.blockedUntil ?? null,
+              reason: blockStatus.reason ?? null,
+            },
+          ),
+          req,
         );
       }
     }
 
+    if (action === "boot_bundle") {
+      const [profRes, monRes, unreadCount] = await Promise.all([
+        fetchProfileData(supabase, cleanEmail, req),
+        fetchMonetizationData(supabase, cleanEmail),
+        fetchUnreadNotificationsCount(supabase, cleanEmail),
+      ]);
+      if (!profRes.ok) return withCors(profRes.response, req);
+      if (!monRes.ok) return withCors(monRes.response, req);
+      return withCors(
+        jsonResponse({
+          profile: profRes.data,
+          monetization: monRes.data,
+          unreadCount,
+        }),
+        req,
+      );
+    }
+
     if (action === "get_profile") {
-      return await handleGetProfile(supabase, cleanEmail, req);
+      return withCors(await handleGetProfile(supabase, cleanEmail, req), req);
     }
     if (action === "update_profile") {
-      return await handleUpdateProfile(supabase, cleanEmail, body);
+      return withCors(await handleUpdateProfile(supabase, cleanEmail, body), req);
     }
     if (action === "recalibrate_location") {
-      return await handleRecalibrateLocation(supabase, cleanEmail, body);
+      return withCors(await handleRecalibrateLocation(supabase, cleanEmail, body), req);
     }
     if (action === "wallet_pin_status") {
-      return await handleWalletPinStatus(supabase, cleanEmail);
+      return withCors(await handleWalletPinStatus(supabase, cleanEmail), req);
     }
     if (
       action === "wallet_pin_action" ||
@@ -106,45 +134,45 @@ serve(async (req: Request) => {
       action === "change" ||
       action === "reset"
     ) {
-      return await handleWalletPinAction(supabase, cleanEmail, action, body);
+      return withCors(await handleWalletPinAction(supabase, cleanEmail, action, body), req);
     }
     if (action === "get_notifications") {
-      return await handleGetNotifications(supabase, cleanEmail);
+      return withCors(await handleGetNotifications(supabase, cleanEmail), req);
     }
     if (action === "mark_notifications_read") {
-      return await handleMarkNotificationsRead(supabase, cleanEmail, body);
+      return withCors(await handleMarkNotificationsRead(supabase, cleanEmail, body), req);
     }
     if (action === "delete_notifications") {
-      return await handleDeleteNotifications(supabase, cleanEmail, body);
+      return withCors(await handleDeleteNotifications(supabase, cleanEmail, body), req);
     }
     if (action === "get_statement") {
-      return await handleGetStatement(supabase, cleanEmail);
+      return withCors(await handleGetStatement(supabase, cleanEmail), req);
     }
     if (action === "get_monetization") {
-      return await handleGetMonetization(supabase, cleanEmail);
+      return withCors(await handleGetMonetization(supabase, cleanEmail), req);
     }
     if (action === "resume_monetization") {
-      return await handleResumeMonetization(supabase, cleanEmail);
+      return withCors(await handleResumeMonetization(supabase, cleanEmail), req);
     }
     if (action === "cancel_monetization") {
-      return await handleCancelMonetization(supabase, cleanEmail, body);
+      return withCors(await handleCancelMonetization(supabase, cleanEmail, body), req);
     }
     if (action === "deactivate_account") {
-      return await handleDeactivateAccount(supabase, cleanEmail, body);
+      return withCors(await handleDeactivateAccount(supabase, cleanEmail, body), req);
     }
     if (action === "agent_network") {
-      return await handleAgentNetwork(supabase, cleanEmail, body);
+      return withCors(await handleAgentNetwork(supabase, cleanEmail, body), req);
     }
     if (action === "agent_register") {
-      return await handleAgentRegister(supabase, cleanEmail, body);
+      return withCors(await handleAgentRegister(supabase, cleanEmail, body), req);
     }
     if (action === "agent_opt_out") {
-      return await handleAgentOptOut(supabase, cleanEmail, body);
+      return withCors(await handleAgentOptOut(supabase, cleanEmail, body), req);
     }
 
-    return errorResponse("Unsupported user action.", 400);
+    return withCors(errorResponse("Unsupported user action.", 400), req);
   } catch (err: unknown) {
     console.error("user-action error:", err);
-    return errorResponse("Try again later", 500);
+    return withCors(errorResponse("Try again later", 500), req);
   }
 });

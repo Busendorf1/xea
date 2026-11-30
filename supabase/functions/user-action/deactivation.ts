@@ -21,11 +21,10 @@ export async function handleDeactivateAccount(
   const { data: user, error: userErr } = await supabase
     .from("users")
     .select("id, email, username, balance, mutuals, referred_by")
-    .ilike("email", cleanEmail)
+    .eq("email", cleanEmail)
     .maybeSingle();
 
   if (userErr || !user) {
-    // Still record tombstone if auth account exists without users row
     await supabase
       .from("deactivated_users")
       .upsert(
@@ -36,7 +35,9 @@ export async function handleDeactivateAccount(
         },
         { onConflict: "email" },
       );
-    await supabase.rpc("delete_auth_user_by_email", { p_email: cleanEmail }).catch(() => {});
+    await Promise.resolve(
+      supabase.rpc("delete_auth_user_by_email", { p_email: cleanEmail }),
+    ).catch(() => {});
     return jsonResponse({
       success: true,
       message: "Account deactivated successfully.",
@@ -45,11 +46,10 @@ export async function handleDeactivateAccount(
 
   const balance = Math.round(Number(user.balance || 0) * 100) / 100;
 
-  // Block deactivation while any bank withdrawal is still in-flight (prevents orphaned payouts)
   const { data: pendingWithdrawals } = await supabase
     .from("payments")
     .select("id")
-    .ilike("user_email", cleanEmail)
+    .eq("user_email", cleanEmail)
     .eq("type", "withdrawal")
     .in("status", ["pending", "processing", "queued"])
     .limit(1);
@@ -62,7 +62,6 @@ export async function handleDeactivateAccount(
     );
   }
 
-  // Balance >= 10,000 NGN blocks deactivation until withdrawn
   if (balance >= 10000) {
     return errorResponse(
       `You have ₦${balance.toLocaleString()} in your wallet. Please withdraw funds (balances ≥ ₦10,000 cannot be forfeited) before deactivating your account.`,
@@ -71,7 +70,6 @@ export async function handleDeactivateAccount(
     );
   }
 
-  // Balance > 0 && < 10,000 requires explicit forfeit confirmation
   if (balance > 0 && body?.forfeitConfirmed !== true) {
     return errorResponse(
       `Your remaining balance of ₦${balance.toLocaleString()} is below ₦10,000 and will be permanently forfeited upon deactivation. Confirm forfeiture to proceed.`,
@@ -83,7 +81,6 @@ export async function handleDeactivateAccount(
     );
   }
 
-  // Record forfeited balance & PII-free reconciliation log BEFORE purge
   if (balance > 0) {
     await supabase.from("forfeited_balances").insert({
       user_email: cleanEmail,
@@ -94,7 +91,6 @@ export async function handleDeactivateAccount(
       status: "PENDING",
     });
 
-    // Strictly omit raw PII (no email/phone/username in reconciliation logs)
     await supabase.from("system_reconciliation_logs").insert({
       status: "RESOLVED",
       total_credits_kobo: 0,
@@ -106,33 +102,29 @@ export async function handleDeactivateAccount(
     const adminEmail = (Deno.env.get("ADMIN_EMAIL") || "nonsom019@gmail.com")
       .toLowerCase()
       .trim();
-    await supabase
-      .from("notifications")
-      .insert({
+    await Promise.resolve(
+      supabase.from("notifications").insert({
         user_email: adminEmail,
         title: "Account Balance Forfeited",
         message: `₦${balance.toLocaleString()} was forfeited from a deactivated account and queued in Forfeited Balances.`,
         type: "admin_alert",
         is_read: false,
-      })
-      .catch(() => {});
+      }),
+    ).catch(() => {});
   }
 
-  // Capture network graph links BEFORE atomic deletion
   const [{ data: asReferee }, { data: asReferrer }, { data: mutualRows }] =
     await Promise.all([
-      supabase.from("referrals").select("referrer_email").ilike("referee_email", cleanEmail).limit(10),
-      supabase.from("referrals").select("referee_email").ilike("referrer_email", cleanEmail).limit(5000),
+      supabase.from("referrals").select("referrer_email").eq("referee_email", cleanEmail).limit(10),
+      supabase.from("referrals").select("referee_email").eq("referrer_email", cleanEmail).limit(5000),
       supabase.from("users").select("email").contains("mutuals", [cleanEmail]).limit(5000),
     ]);
 
-  // Execute canonical atomic account deletion RPC
   const { data: rpcRes, error: rpcErr } = await supabase.rpc(
     "deactivate_user_atomic",
     { p_email: cleanEmail },
   );
 
-  // Fallback cleanup if RPC errored (ensures tombstones, ads, links, & notifications always complete)
   if (rpcErr || !rpcRes?.success) {
     await supabase
       .from("deactivated_users")
@@ -145,17 +137,16 @@ export async function handleDeactivateAccount(
         { onConflict: "email" },
       );
 
-    // Remove ads, highlights, and bids
     await Promise.allSettled([
-      supabase.from("adds").delete().ilike("user_email", cleanEmail),
-      supabase.from("addsactive").delete().ilike("user_email", cleanEmail),
-      supabase.from("completed_ads").delete().ilike("user_email", cleanEmail),
-      supabase.from("addscompleted").delete().ilike("user_email", cleanEmail),
-      supabase.from("news").delete().ilike("user_email", cleanEmail),
-      supabase.from("newsactive").delete().ilike("user_email", cleanEmail),
-      supabase.from("users").update({ referred_by: null }).ilike("referred_by", cleanEmail),
-      supabase.from("referrals").delete().ilike("referrer_email", cleanEmail),
-      supabase.from("referrals").delete().ilike("referee_email", cleanEmail),
+      supabase.from("adds").delete().eq("user_email", cleanEmail),
+      supabase.from("addsactive").delete().eq("user_email", cleanEmail),
+      supabase.from("completed_ads").delete().eq("user_email", cleanEmail),
+      supabase.from("addscompleted").delete().eq("user_email", cleanEmail),
+      supabase.from("news").delete().eq("user_email", cleanEmail),
+      supabase.from("newsactive").delete().eq("user_email", cleanEmail),
+      supabase.from("users").update({ referred_by: null }).eq("referred_by", cleanEmail),
+      supabase.from("referrals").delete().eq("referrer_email", cleanEmail),
+      supabase.from("referrals").delete().eq("referee_email", cleanEmail),
     ]);
 
     for (const mRow of mutualRows || []) {
@@ -164,7 +155,7 @@ export async function handleDeactivateAccount(
       const { data: holder } = await supabase
         .from("users")
         .select("mutuals, mutual_count")
-        .ilike("email", mEmail)
+        .eq("email", mEmail)
         .maybeSingle();
       if (holder && Array.isArray(holder.mutuals)) {
         const filtered = holder.mutuals.filter(
@@ -173,14 +164,13 @@ export async function handleDeactivateAccount(
         await supabase
           .from("users")
           .update({ mutuals: filtered, mutual_count: filtered.length })
-          .ilike("email", mEmail);
+          .eq("email", mEmail);
       }
     }
 
     await supabase.from("users").delete().eq("id", user.id);
   }
 
-  // Emit follower, referee, & mutual notifications if the RPC did not already emit them
   const alreadyNotifiedCount = Number(rpcRes?.notifications_sent || 0);
   if (alreadyNotifiedCount === 0) {
     const handle = user.username ? `@${String(user.username).replace(/^@/, "")}` : "A connection";
@@ -242,13 +232,16 @@ export async function handleDeactivateAccount(
 
     if (notifRows.length > 0) {
       for (let i = 0; i < notifRows.length; i += 200) {
-        await supabase.from("notifications").insert(notifRows.slice(i, i + 200)).catch(() => {});
+        await Promise.resolve(
+          supabase.from("notifications").insert(notifRows.slice(i, i + 200)),
+        ).catch(() => {});
       }
     }
   }
 
-  // Delete Supabase Auth record cleanly
-  await supabase.rpc("delete_auth_user_by_email", { p_email: cleanEmail }).catch(() => {});
+  await Promise.resolve(
+    supabase.rpc("delete_auth_user_by_email", { p_email: cleanEmail }),
+  ).catch(() => {});
 
   return jsonResponse({
     success: true,

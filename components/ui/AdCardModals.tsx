@@ -34,6 +34,8 @@ interface SharedModalProps {
   isProcessing: boolean;
   isSuspended: boolean;
   seenAds: string[];
+  hasPoll?: boolean;
+  hasVotedPoll?: boolean;
   activeAction: "seen" | "earn" | "mutual" | null;
   successAction: "seen" | "earn" | "mutual" | null;
   interactionSecondsLeft: number;
@@ -79,6 +81,8 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal({
   isProcessing,
   isSuspended,
   seenAds,
+  hasPoll = false,
+  hasVotedPoll = false,
   activeAction,
   successAction,
   interactionSecondsLeft,
@@ -114,6 +118,7 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal({
   const [lightboxSwipeOffsetX, setLightboxSwipeOffsetX] = useState(0);
 
   if (typeof document === "undefined" || !mediaUrls[lightboxIndex]) return null;
+  const isPlainPost = String(ad.post_style || "").toLowerCase() === "plain";
 
   return createPortal(
     <div
@@ -163,16 +168,18 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal({
             )}
           </div>
 
-          <div className={styles.lightboxMenuContainer}>
-            <AdOptionsMenu
-              adId={ad.id}
-              advertiserEmail={ad.user_email}
-              showThreeDotMenu={showLightboxMenu}
-              onToggleMenu={setShowLightboxMenu}
-              onDismiss={handleDismiss}
-              onShowToast={showToast}
-            />
-          </div>
+          {!isPlainPost && (
+            <div className={styles.lightboxMenuContainer}>
+              <AdOptionsMenu
+                adId={ad.id}
+                advertiserEmail={ad.publisher_key}
+                showThreeDotMenu={showLightboxMenu}
+                onToggleMenu={setShowLightboxMenu}
+                onDismiss={handleDismiss}
+                onShowToast={showToast}
+              />
+            </div>
+          )}
         </div>
 
         {/* Center Media Stage with Smooth Horizontal Track & Vertical Swipe-to-Dismiss */}
@@ -424,6 +431,7 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal({
         </div>
 
         {/* Bottom Bar: CTA Buttons + Mutual / Seen / Earn Interaction Handler */}
+        {!isPlainPost && (
         <div className={styles.lightboxBottomBar}>
           <div className={styles.lightboxCtaGroup}>
             {ad.ad_type === "product_sales" && ad.product_price ? (
@@ -432,7 +440,7 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal({
               </span>
             ) : null}
 
-            {ad.product_cta_link && (
+            {ad.product_cta_link && ad.product_cta_type?.toLowerCase() !== "none" && (
               <a
                 href={
                   ad.product_cta_link.startsWith("http")
@@ -476,6 +484,7 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal({
               type="button"
               onClick={() => {
                 void shareAdToDeviceOrClipboard(ad, showToast, onShare);
+                handleCtaClick("share");
               }}
             >
               <Share2 size={15} strokeWidth={1.7} />
@@ -519,6 +528,8 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal({
                 brandName={brandName}
                 targetLink={targetLink}
                 forceInView={true}
+                hasPoll={hasPoll}
+                hasVotedPoll={hasVotedPoll}
                 externalSecondsLeft={interactionSecondsLeft}
                 onSecondsLeftChange={setInteractionSecondsLeft}
                 externalStage={interactionStage}
@@ -544,6 +555,7 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal({
             )}
           </div>
         </div>
+        )}
       </div>
     </div>,
     document.body
@@ -575,6 +587,8 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal({
   isProcessing,
   isSuspended,
   seenAds,
+  hasPoll = false,
+  hasVotedPoll = false,
   activeAction,
   successAction,
   interactionSecondsLeft,
@@ -601,6 +615,8 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal({
   formatTimestamp,
 }: AdTextReaderModalProps) {
   if (typeof document === "undefined") return null;
+  const isPlainPost = String(ad.post_style || "").toLowerCase() === "plain";
+  const effectiveLogo = ad.custom_logo_url || ad.custom_sponsor_logo || advertiserProfile?.profileImage;
 
   return createPortal(
     <div
@@ -631,52 +647,56 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal({
             {Math.max(1, Math.ceil(adWordCount / 200))} min read
           </span>
 
-          <div className={styles.lightboxMenuContainer}>
-            <AdOptionsMenu
-              adId={ad.id}
-              advertiserEmail={ad.user_email}
-              showThreeDotMenu={showReaderMenu}
-              onToggleMenu={setShowReaderMenu}
-              onDismiss={handleDismiss}
-              onShowToast={showToast}
-            />
-          </div>
+          {!isPlainPost && (
+            <div className={styles.lightboxMenuContainer}>
+              <AdOptionsMenu
+                adId={ad.id}
+                advertiserEmail={ad.publisher_key}
+                showThreeDotMenu={showReaderMenu}
+                onToggleMenu={setShowReaderMenu}
+                onDismiss={handleDismiss}
+                onShowToast={showToast}
+              />
+            </div>
+          )}
         </div>
 
         {/* Scrollable Full-Text Reader Body */}
         <div className={styles.textReaderBody}>
-          <div className={styles.textReaderAuthorRow}>
-            <Avatar
-              src={ad.custom_sponsor_logo || advertiserProfile?.profileImage}
-              name={brandName}
-              email={ad.user_email}
-              size={42}
-              alt={brandName}
-              gender={advertiserProfile?.gender || (ad as any).gender || null}
-            />
-            <div className={styles.textReaderAuthorMeta}>
-              <div className={styles.textReaderAuthorNameRow}>
-                <span className={styles.textReaderAuthorName}>{brandName}</span>
-                {Boolean(isPlatformPost || advertiserProfile?.monetized) && (
-                  <VerifiedBadge size={14} title="Verified Account" />
-                )}
-                {(ad.is_ai_content || (ad as any).is_ai || (ad as any).isAiContent) && (
-                  <AiContentTag placement="bottom" />
-                )}
+          {!isPlainPost && (
+            <div className={styles.textReaderAuthorRow}>
+              <Avatar
+                src={effectiveLogo}
+                name={brandName}
+                size={42}
+                alt={brandName}
+                gender={advertiserProfile?.gender || (ad as any).gender || null}
+              />
+              <div className={styles.textReaderAuthorMeta}>
+                <div className={styles.textReaderAuthorNameRow}>
+                  <span className={styles.textReaderAuthorName}>{brandName}</span>
+                  {Boolean(isPlatformPost || advertiserProfile?.monetized) && (
+                    <VerifiedBadge size={14} title="Verified Account" />
+                  )}
+                  {(ad.is_ai_content || (ad as any).is_ai || (ad as any).isAiContent) && (
+                    <AiContentTag placement="bottom" />
+                  )}
+                </div>
+                <span className={styles.textReaderAuthorSub}>
+                  Sponsored Post
+                </span>
               </div>
-              <span className={styles.textReaderAuthorSub}>
-                Sponsored Post
-              </span>
             </div>
-          </div>
+          )}
 
           <p className={styles.textReaderContent}>{formattedAdContent}</p>
         </div>
 
         {/* Bottom Bar: CTA Buttons + Mutual / Seen / Earn Interaction Handler */}
+        {!isPlainPost && (
         <div className={styles.lightboxBottomBar}>
           <div className={styles.lightboxCtaGroup}>
-            {ad.product_cta_link && (
+            {ad.product_cta_link && ad.product_cta_type?.toLowerCase() !== "none" && (
               <a
                 href={
                   ad.product_cta_link.startsWith("http")
@@ -718,6 +738,7 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal({
               type="button"
               onClick={() => {
                 void shareAdToDeviceOrClipboard(ad, showToast, onShare);
+                handleCtaClick("share");
               }}
             >
               <Share2 size={15} strokeWidth={1.7} />
@@ -761,6 +782,8 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal({
                 brandName={brandName}
                 targetLink={targetLink}
                 forceInView={true}
+                hasPoll={hasPoll}
+                hasVotedPoll={hasVotedPoll}
                 externalSecondsLeft={interactionSecondsLeft}
                 onSecondsLeftChange={setInteractionSecondsLeft}
                 externalStage={interactionStage}
@@ -786,6 +809,7 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal({
             )}
           </div>
         </div>
+        )}
       </div>
     </div>,
     document.body

@@ -156,24 +156,27 @@ describe("Auth, Profile & Permanent Deactivation", () => {
 
     const userChain: any = {
       select: vi.fn(() => userChain),
+      eq: vi.fn(() => userChain),
       ilike: vi.fn(() => userChain),
       order: vi.fn(() => userChain),
       limit: vi.fn().mockResolvedValue({ data: [userRow], error: null }),
     };
 
+    const dbMock = {
+      from: vi.fn((table: string) => {
+        if (table === "users") return userChain;
+        return {
+          select: vi.fn().mockReturnThis(),
+          ilike: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+        };
+      }),
+      rpc: vi.fn().mockResolvedValue({ data: { is_dormant: false }, error: null }),
+    };
     vi.doMock("@/lib/utils/dbAdmin", () => ({
-      default: {
-        from: vi.fn((table: string) => {
-          if (table === "users") return userChain;
-          return {
-            select: vi.fn().mockReturnThis(),
-            ilike: vi.fn().mockReturnThis(),
-            eq: vi.fn().mockReturnThis(),
-            maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
-          };
-        }),
-        rpc: vi.fn().mockResolvedValue({ data: { is_dormant: false }, error: null }),
-      },
+      default: dbMock,
+      supabaseReadOnly: dbMock,
     }));
 
     const { GET } = await import("../../app/api/profile/route");
@@ -245,6 +248,7 @@ describe("Auth, Profile & Permanent Deactivation", () => {
           if (table === "users") {
             return {
               select: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockReturnThis(),
               ilike: vi.fn().mockReturnThis(),
               maybeSingle: vi.fn().mockResolvedValue({
                 data: {
@@ -409,6 +413,7 @@ describe("Payments, Verify & Wallet-Pay Security", () => {
           if (table === "users") {
             return {
               select: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockReturnThis(),
               ilike: vi.fn().mockReturnThis(),
               maybeSingle: vi.fn().mockResolvedValue({
                 data: {

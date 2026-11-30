@@ -30,31 +30,31 @@ export default function FrontText() {
           <div className={styles.stepItem}>
             <div className={styles.stepNum}>1</div>
             <p className={styles.stepText}>
-              <strong>Smart Attention Exchange:</strong> We connect promotional content and brands seeking real human visibility with an engaged audience rewarded directly for their attention.
+              <strong>Guaranteed Watch Time:</strong> Crowded social and search ad feeds let people scroll past in half a second. Here, your offer gets 16 to 32 seconds of real attention so people actually hear you.
             </p>
           </div>
           <div className={styles.stepItem}>
             <div className={styles.stepNum}>2</div>
             <p className={styles.stepText}>
-              <strong>Targeted Impact (For Advertisers):</strong> Deliver bot free, verified campaigns matched directly to real human interests and demographics with zero wasted impressions.
+              <strong>Scale With Clarity &amp; Fraud Protection:</strong> Live bot and fraud interception records protect your budget. When you know real humans heard you, you know whether to refine your offer or creative and scale calmly.
             </p>
           </div>
           <div className={styles.stepItem}>
             <div className={styles.stepNum}>3</div>
             <p className={styles.stepText}>
-              <strong>Real Human Discovery:</strong> Viewers enjoy complete freedom to explore offers and content that genuinely interest them, with zero forced engagement or conversions.
+              <strong>Chosen Interests, Zero Burden:</strong> Listeners pick the exact topics they want to explore, so fashion fans see fashion and fitness fans see gym offers. Your ad lands where it is welcome.
             </p>
           </div>
           <div className={styles.stepItem}>
             <div className={styles.stepNum}>4</div>
             <p className={styles.stepText}>
-              <strong>Earn Rewards (For Listeners):</strong> Transparent reward path with prompt withdrawals. Paayh is an attention rewards platform, not a bank or escrow, so incentives are designed to be withdrawn promptly as you earn.
+              <strong>Turn Focus Into Buying Power:</strong> Your attention has value. Earn up to 85% of campaign spend in real wallet rewards while exploring topics you chose, with spending power ready when an offer clicks.
             </p>
           </div>
           <div className={styles.stepItem}>
             <div className={styles.stepNum}>5</div>
             <p className={styles.stepText}>
-              <strong>100% Free to Join:</strong> Completely free with no subscription fees or upfront deposits. Qualify for monetization naturally through regular activity or reaching 500 verified interactions.
+              <strong>100% Free to Join:</strong> Completely free for Listeners with no subscription fees. Unlock monetization naturally through regular activity or reaching 500 verified interactions, and withdraw promptly.
             </p>
           </div>
           <div className={styles.termsCallout}>
@@ -97,12 +97,12 @@ export default function FrontText() {
         {/* Left Side: Value Proposition */}
         <div className={styles.leftSection}>
           <h1 className={styles.title}>
-            <span className={styles.titleLine}>Pay for my attention,</span>
-            <span className={`${styles.titleLine} ${styles.gradientText}`}>I will offer it willingly!</span>
+            <span className={styles.titleLine}>Monetize your attention.</span>
+            <span className={`${styles.titleLine} ${styles.gradientText}`}>Be heard by real humans.</span>
           </h1>
 
           <p className={styles.subtitle}>
-            99.99% Ad deliverability. Advertise your business, reward your audience.
+            Stop paying for half second skips on crowded social feeds. Get guaranteed human watch time from Listeners who chose your category.
           </p>
 
           <div className={styles.howItWorksWrapper}>

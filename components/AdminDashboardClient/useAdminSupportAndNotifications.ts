@@ -1,6 +1,7 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef } from "react";
+import { v4 as uuidv4 } from "uuid";
 import {
   adminNotificationSchema,
   adminTicketReplySchema,
@@ -53,27 +54,44 @@ export function useAdminSupportAndNotifications({
   setNotificationErrorMsg,
 }: UseAdminSupportAndNotificationsParams) {
   const { alertDialog, confirmDialog } = useAdminDialog();
+  const ticketsSeqRef = useRef(0);
+  const ticketsAbortRef = useRef<AbortController | null>(null);
+  const notifSubmittingRef = useRef(false);
 
-  const fetchHelpTickets = async (page: number, search: string, fresh = false) => {
-    if (helpTickets.length === 0) setLoading(true);
+  useEffect(() => {
+    return () => {
+      ticketsAbortRef.current?.abort();
+    };
+  }, []);
+
+  const fetchHelpTickets = async (page: number, search: string, fresh = false, silent = false) => {
+    ticketsAbortRef.current?.abort();
+    const controller = new AbortController();
+    ticketsAbortRef.current = controller;
+    const seq = ++ticketsSeqRef.current;
+
+    if (!silent && helpTickets.length === 0) setLoading(true);
     try {
       const res = await fetch(
         `/api/admin/help-tickets?page=${page}&limit=10&search=${encodeURIComponent(search || "")}${
           fresh ? "&fresh=true" : ""
-        }`
+        }`,
+        { cache: "no-store", signal: controller.signal }
       );
       if (!res.ok) throw new Error("Failed to fetch help tickets");
       const json = await res.json();
+      if (seq !== ticketsSeqRef.current) return;
       setHelpTickets(json.tickets || []);
       setHelpTicketsCount(json.count || 0);
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.name === "AbortError" || seq !== ticketsSeqRef.current) return;
       console.error("Error fetching help tickets:", e);
       if (helpTickets.length === 0) {
         setHelpTickets([]);
         setHelpTicketsCount(0);
       }
     } finally {
-      setLoading(false);
+      if (seq === ticketsSeqRef.current && !silent) setLoading(false);
     }
   };
 
@@ -169,14 +187,16 @@ export function useAdminSupportAndNotifications({
 
   const handleSendNotification = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (notifSubmittingRef.current) return;
+
     setNotificationSuccessMsg("");
     setNotificationErrorMsg("");
 
     const validation = adminNotificationSchema.safeParse({
-      title: notificationTitle,
-      message: notificationMessage,
+      title: notificationTitle.trim(),
+      message: notificationMessage.trim(),
       target: notificationTarget,
-      targetEmail: notificationTargetEmail,
+      targetEmail: notificationTarget === "user" ? notificationTargetEmail.trim() : "",
     });
 
     if (!validation.success) {
@@ -186,22 +206,50 @@ export function useAdminSupportAndNotifications({
       return;
     }
 
+    if (notificationTarget === "all" || notificationTarget === "monetized") {
+      const audienceLabel =
+        notificationTarget === "all"
+          ? "ALL registered users"
+          : "ALL monetized users";
+      const confirmed = await confirmDialog(
+        `Broadcast "${notificationTitle.trim()}" to ${audienceLabel}? This publishes 1 announcement row and invalidates global notification caches immediately.`,
+        "Confirm Global Broadcast",
+        false
+      );
+      if (!confirmed) return;
+    }
+
+    const idempotencyKey = uuidv4();
+    notifSubmittingRef.current = true;
     setNotificationLoading(true);
     try {
       const res = await fetch("/api/admin/notifications/send", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Idempotency-Key": idempotencyKey,
+        },
         body: JSON.stringify({
+          idempotencyKey,
           target: notificationTarget,
-          title: notificationTitle,
-          message: notificationMessage,
-          targetEmail: notificationTarget === "user" ? notificationTargetEmail : undefined,
+          title: notificationTitle.trim(),
+          message: notificationMessage.trim(),
+          targetEmail:
+            notificationTarget === "user"
+              ? notificationTargetEmail.trim()
+              : undefined,
         }),
       });
 
       const data = await res.json();
       if (res.ok) {
-        setNotificationSuccessMsg(`Broadcast sent successfully!`);
+        setNotificationSuccessMsg(
+          data.deduplicated
+            ? "Duplicate submission suppressed — notification already delivered."
+            : notificationTarget === "user"
+              ? `Direct notification delivered to ${notificationTargetEmail.trim()}!`
+              : "Broadcast published (1 row in global_announcements • L1+Redis invalidated)!"
+        );
         setNotificationTitle("");
         setNotificationMessage("");
         setNotificationTargetEmail("");
@@ -211,6 +259,7 @@ export function useAdminSupportAndNotifications({
     } catch (err: any) {
       setNotificationErrorMsg(err.message || "Failed to send notifications.");
     } finally {
+      notifSubmittingRef.current = false;
       setNotificationLoading(false);
     }
   };

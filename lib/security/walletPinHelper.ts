@@ -5,6 +5,42 @@ export const MAX_FAILED_PIN_ATTEMPTS = 5;
 export const PIN_LOCKOUT_SECONDS = 45 * 60; // 45 minutes
 export const PIN_LOCKOUT_MINUTES = Math.ceil(PIN_LOCKOUT_SECONDS / 60); // 45 minutes
 
+export const WEAK_WALLET_PINS = new Set([
+  "0000",
+  "1111",
+  "2222",
+  "3333",
+  "4444",
+  "5555",
+  "6666",
+  "7777",
+  "8888",
+  "9999",
+  "1234",
+  "4321",
+  "0123",
+  "3210",
+  "1212",
+  "2580",
+]);
+
+/**
+ * Returns true when a 4-digit PIN is trivially guessable (repeated digits,
+ * sequential runs, alternating pairs, or keypad columns).
+ */
+export function isWeakWalletPin(pin: string): boolean {
+  const clean = String(pin || "").trim();
+  if (!/^\d{4}$/.test(clean)) return true;
+  return WEAK_WALLET_PINS.has(clean);
+}
+
+function isDbBackedPinBucket(bucketKey: string): boolean {
+  return (
+    bucketKey.startsWith("wallet_pin_fail:") ||
+    bucketKey.startsWith("wallet_pin_reset_fail:")
+  );
+}
+
 // Atomic Redis Lua script: increments failure count, sets/resets TTL on first attempt or lockout trigger,
 // and returns [count, ttlSeconds] in a single round-trip with zero INCR/EXPIRE race condition.
 const ATOMIC_PIN_FAIL_LUA = `
@@ -92,15 +128,17 @@ export async function getPinLockoutStatus(bucketKey: string): Promise<{
           minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
         };
       }
-      return { locked: false, secondsLeft: 0, minsLeft: 0 };
+      if (!bucketKey.startsWith("wallet_pin_reset_fail:")) {
+        return { locked: false, secondsLeft: 0, minsLeft: 0 };
+      }
     } catch {
-      // Fallback to in-memory store
+      // Fallback to DB / in-memory store
     }
   }
 
-  // Cross-instance DB fallback when Redis is unavailable (prevents cold-start lockout bypass)
+  // Cross-instance DB fallback (and durable check for wallet_pin_reset_fail:*)
   const cleanEmail = extractEmailFromBucket(bucketKey);
-  if (cleanEmail.includes("@") && bucketKey.startsWith("wallet_pin_fail:")) {
+  if (cleanEmail.includes("@") && isDbBackedPinBucket(bucketKey)) {
     try {
       const { default: supabaseAdmin } = await import("../utils/dbAdmin");
       if (typeof supabaseAdmin?.rpc === "function") {
@@ -119,6 +157,10 @@ export async function getPinLockoutStatus(bucketKey: string): Promise<{
     } catch {
       // Fall through to bounded in-memory store
     }
+  }
+
+  if (isRedisReady() && bucketKey.startsWith("wallet_pin_reset_fail:")) {
+    return { locked: false, secondsLeft: 0, minsLeft: 0 };
   }
 
   const rec = memoryPinFailStore.get(bucketKey);
@@ -171,6 +213,31 @@ export async function recordFailedPinAttempt(bucketKey: string): Promise<{
         ttl = count >= MAX_FAILED_PIN_ATTEMPTS ? await redisConnection.ttl(bucketKey) : PIN_LOCKOUT_SECONDS;
       }
 
+      // Always persist reset failures to Postgres so Redis eviction/restart cannot reset brute-force counters
+      const cleanResetEmail = extractEmailFromBucket(bucketKey);
+      if (cleanResetEmail.includes("@") && bucketKey.startsWith("wallet_pin_reset_fail:")) {
+        try {
+          const { default: supabaseAdmin } = await import("../utils/dbAdmin");
+          if (typeof supabaseAdmin?.rpc === "function") {
+            const { data: dbData } = await supabaseAdmin.rpc("record_wallet_pin_attempt", {
+              p_user_email: cleanResetEmail,
+              p_success: false,
+              p_max_attempts: MAX_FAILED_PIN_ATTEMPTS,
+              p_lock_minutes: PIN_LOCKOUT_MINUTES,
+            });
+            if (dbData && Boolean(dbData.is_locked) && count < MAX_FAILED_PIN_ATTEMPTS) {
+              const dbSecs = Math.max(1, Number(dbData.remaining_seconds ?? PIN_LOCKOUT_SECONDS));
+              return {
+                locked: true,
+                attemptsRemaining: 0,
+                secondsLeft: dbSecs,
+                minsLeft: Math.max(1, Math.ceil(dbSecs / 60)),
+              };
+            }
+          }
+        } catch {}
+      }
+
       if (count >= MAX_FAILED_PIN_ATTEMPTS) {
         const secondsLeft = ttl > 0 ? ttl : PIN_LOCKOUT_SECONDS;
         return {
@@ -187,13 +254,13 @@ export async function recordFailedPinAttempt(bucketKey: string): Promise<{
         minsLeft: PIN_LOCKOUT_MINUTES,
       };
     } catch {
-      // Fallback to in-memory store
+      // Fallback to DB / in-memory store
     }
   }
 
   // Cross-instance DB persistence when Redis is unavailable
   const cleanEmail = extractEmailFromBucket(bucketKey);
-  if (cleanEmail.includes("@") && bucketKey.startsWith("wallet_pin_fail:")) {
+  if (cleanEmail.includes("@") && isDbBackedPinBucket(bucketKey)) {
     try {
       const { default: supabaseAdmin } = await import("../utils/dbAdmin");
       if (typeof supabaseAdmin?.rpc === "function") {
@@ -258,7 +325,7 @@ export async function clearFailedPinAttempts(bucketKey: string): Promise<void> {
     } catch {}
   }
   const cleanEmail = extractEmailFromBucket(bucketKey);
-  if (cleanEmail.includes("@") && bucketKey.startsWith("wallet_pin_fail:")) {
+  if (cleanEmail.includes("@") && isDbBackedPinBucket(bucketKey)) {
     try {
       const { default: supabaseAdmin } = await import("../utils/dbAdmin");
       if (typeof supabaseAdmin?.rpc === "function") {

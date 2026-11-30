@@ -857,6 +857,8 @@ img.avatarImg {
   justify-content: space-between;
   width: 100%;
   max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   margin-top: 0.45rem;
   padding: 0.35rem 0;
   background-color: transparent;
@@ -869,15 +871,22 @@ img.avatarImg {
   align-items: center;
   gap: 0.4rem;
   flex-wrap: wrap;
+  max-width: 100%;
   min-width: 0;
+  box-sizing: border-box;
 }
 
 .interactionButtonGroup {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.4rem;
   margin-left: auto;
-  flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
+  flex-shrink: 1;
+  box-sizing: border-box;
 }
 
 .iconButton {
@@ -1612,14 +1621,17 @@ img.avatarImg {
   box-shadow: none !important;
 }
 
-/* Unlocked Row - Keeps Seen, Earn+, and Mutual+ pills cleanly grouped on the right */
+/* Unlocked Row - Keeps Seen, Earn+, and Mutual+ pills cleanly grouped on the right and wraps safely on narrow viewports */
 .unlockedRow {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 0.4rem;
   width: auto;
-  flex-wrap: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+  box-sizing: border-box;
 }
 
 .unlockedRow > button,
@@ -1776,6 +1788,7 @@ img.avatarImg {
   justify-content: space-between;
   width: 100%;
   max-width: 100%;
+  min-width: 0;
   margin-top: 0.45rem;
   padding: 0.35rem 0;
   flex-wrap: wrap;
@@ -1786,10 +1799,13 @@ img.avatarImg {
 .productLeftGroup {
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
+  max-width: 100%;
   min-width: 0;
   flex-shrink: 1;
+  box-sizing: border-box;
 }
 
 .adminRowGroup {
@@ -1841,9 +1857,13 @@ img.avatarImg {
 .productMiddleGroup {
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
-  flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
+  flex-shrink: 1;
+  box-sizing: border-box;
 }
 
 .productActionButton {
@@ -1879,11 +1899,14 @@ img.avatarImg {
 .productRightGroup {
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
+  gap: 0.4rem;
   margin-left: auto;
+  max-width: 100%;
   min-width: 0;
-  flex-shrink: 0;
+  flex-shrink: 1;
   box-sizing: border-box;
 }
 
@@ -2666,7 +2689,9 @@ img.avatarImg {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  max-width: 100%;
   min-width: 0;
+  box-sizing: border-box;
 }
 
 .lightboxActionBtn {
@@ -2695,8 +2720,13 @@ img.avatarImg {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-left: auto;
-  flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
+  flex-shrink: 1;
+  box-sizing: border-box;
 }
 
 .adTextClickable {
@@ -2899,4 +2929,261 @@ img.avatarImg {
 .textReaderDialog .lightboxMenuContainer .threeDotBtn {
   color: var(--foreground) !important;
 }
+
+/* ───── Plain Admin Announcement Card Variant ───── */
+.cardPlainAnnouncement {
+  padding: 1rem 1.05rem;
+}
+
+.plainAnnouncementTitle {
+  margin: 0 0 0.4rem 0;
+  font-size: 0.98rem;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--foreground);
+  letter-spacing: -0.015em;
+}
+
+/* ───── Interactive Social Poll Card (Dark & Light Themes) ───── */
+.pollCard {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  margin: 0.15rem 0 0.7rem 0;
+  padding: 0.75rem 0.85rem;
+  border-radius: 14px;
+  border: 1px solid var(--card-border);
+  background-color: var(--sidebar-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+:global([data-theme='white']) .pollCard,
+:global([data-theme='light']) .pollCard {
+  background-color: rgba(15, 23, 42, 0.025);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+.pollQuestion {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--foreground);
+  word-break: break-word;
+  letter-spacing: -0.01em;
+}
+
+.pollOptionsList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.pollOptionBtn {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0.5rem 0.85rem;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--primary);
+  background-color: transparent;
+  color: var(--foreground);
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+  word-break: break-word;
+}
+
+.pollOptionBtn:hover:not(:disabled) {
+  background-color: rgba(29, 155, 240, 0.12);
+}
+
+:global([data-theme='white']) .pollOptionBtn:hover:not(:disabled),
+:global([data-theme='light']) .pollOptionBtn:hover:not(:disabled) {
+  background-color: rgba(29, 155, 240, 0.08);
+}
+
+.pollOptionBtn:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.pollOptionBtn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.pollResultRow {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  background-color: rgba(148, 163, 184, 0.08);
+  overflow: hidden;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+}
+
+:global([data-theme='white']) .pollResultRow,
+:global([data-theme='light']) .pollResultRow {
+  background-color: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+.pollResultRowSelected {
+  border-color: var(--primary);
+}
+
+.pollResultFill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background-color: rgba(148, 163, 184, 0.22);
+  border-radius: 9px;
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+:global([data-theme='white']) .pollResultFill,
+:global([data-theme='light']) .pollResultFill {
+  background-color: rgba(15, 23, 42, 0.1);
+}
+
+.pollResultFillSelected {
+  background-color: rgba(29, 155, 240, 0.26);
+}
+
+:global([data-theme='white']) .pollResultFillSelected,
+:global([data-theme='light']) .pollResultFillSelected {
+  background-color: rgba(29, 155, 240, 0.18);
+}
+
+.pollResultContent {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  padding: 0.48rem 0.75rem;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.pollOptionLabelGroup {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pollOptionLabelText {
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--foreground);
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.pollOptionLabelTextSelected {
+  font-weight: 700;
+}
+
+.pollSelectedCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background-color: var(--primary);
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.pollPercentText {
+  font-size: 0.8rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pollFooterMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  line-height: 1.2;
+}
+
+/* ───── "Vote to earn" Disabled Gate Button (<= 3 words) ───── */
+.voteToEarnBtn {
+  background-color: var(--sidebar-bg);
+  color: var(--text-muted);
+  border: 1px dashed var(--card-border);
+  border-radius: 9999px;
+  padding: 0 clamp(10px, 2vw, 13px);
+  font-size: clamp(0.74rem, 2.1vw, 0.8rem);
+  font-weight: 700;
+  cursor: not-allowed;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.28rem;
+  height: 30px;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0.85;
+  user-select: none;
+}
+
+:global([data-theme='white']) .voteToEarnBtn,
+:global([data-theme='light']) .voteToEarnBtn {
+  background-color: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.18);
+  color: #64748b;
+}
+
+.earnedStatusBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--success);
+  background-color: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  padding: 0.28rem 0.75rem;
+  border-radius: 9999px;
+  white-space: nowrap;
+}
+
 

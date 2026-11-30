@@ -4,11 +4,15 @@ import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { getCachedProfile } from "@/lib/utils/cache";
 import {
-  getL1UserNotif,
+  getL1UserNotifWithEtag,
   setL1UserNotif,
-  invalidateL1UserNotif,
+  invalidateUserNotificationCaches,
   getUserNotifCacheKey,
+  getUserNotifVersionKey,
+  computeWeakEtag,
+  isIfNoneMatchHit,
   GLOBAL_ANN_CACHE_KEY,
+  GLOBAL_ANN_VER_KEY,
   getL1GlobalAnnouncements,
   setL1GlobalAnnouncements,
 } from "@/lib/notifications/notificationCache";
@@ -21,16 +25,35 @@ const GLOBAL_ANN_TTL_SECONDS = 60;
 // Coalesce concurrent global announcement DB loads across simultaneous requests
 let inFlightGlobalAnnPromise: Promise<any[]> | null = null;
 
-async function invalidateUserNotifCache(emailLower: string): Promise<void> {
-  invalidateL1UserNotif(emailLower);
-  if (!isRedisReady()) return;
+function buildNotifResponse(
+  req: NextRequest,
+  items: unknown[],
+  etag: string,
+  cacheState: string
+): NextResponse {
+  const headers: Record<string, string> = {
+    ETag: etag,
+    "Cache-Control": "private, no-cache, must-revalidate",
+    "X-Cache": cacheState,
+  };
+  if (isIfNoneMatchHit(req.headers.get("if-none-match"), etag)) {
+    return new NextResponse(null, { status: 304, headers });
+  }
+  return NextResponse.json(items, { headers });
+}
+
+async function getVersionedUserCacheKey(emailLower: string): Promise<string> {
+  if (!isRedisReady() || typeof (redisConnection as any).get !== "function") {
+    return getUserNotifCacheKey(emailLower);
+  }
   try {
-    await Promise.allSettled([
-      redisConnection.del(getUserNotifCacheKey(emailLower)),
-      redisConnection.del(`notifications:${emailLower}`),
+    const [uVer, gVer] = await Promise.all([
+      redisConnection.get(getUserNotifVersionKey(emailLower)).catch(() => null),
+      redisConnection.get(GLOBAL_ANN_VER_KEY).catch(() => null),
     ]);
+    return `${getUserNotifCacheKey(emailLower)}:u${uVer || "0"}:g${gVer || "0"}`;
   } catch {
-    // Non-blocking cache invalidation
+    return getUserNotifCacheKey(emailLower);
   }
 }
 
@@ -96,13 +119,13 @@ export async function GET(req: NextRequest) {
 
     const emailLower = email.toLowerCase().trim();
 
-    // 0a. Ultra-fast L1 In-Memory cache hit (<0.1ms)
-    const l1Hit = getL1UserNotif<any>(emailLower);
+    // 0a. Ultra-fast L1 In-Memory cache hit (<0.1ms) with ETag / 304 support
+    const l1Hit = getL1UserNotifWithEtag<any>(emailLower);
     if (l1Hit) {
-      return NextResponse.json(l1Hit);
+      return buildNotifResponse(req, l1Hit.data, l1Hit.etag, "HIT-L1");
     }
 
-    const userCacheKey = getUserNotifCacheKey(emailLower);
+    const userCacheKey = await getVersionedUserCacheKey(emailLower);
 
     // 0b. Fast-path L2 Redis cache hit
     if (isRedisReady()) {
@@ -110,8 +133,19 @@ export async function GET(req: NextRequest) {
         const cachedPayload = await redisConnection.get(userCacheKey);
         if (cachedPayload) {
           const parsed = JSON.parse(cachedPayload);
-          setL1UserNotif(emailLower, parsed);
-          return NextResponse.json(parsed);
+          const items = Array.isArray(parsed)
+            ? parsed
+            : Array.isArray(parsed?.items)
+            ? parsed.items
+            : null;
+          if (items) {
+            const etag =
+              typeof parsed?.etag === "string" && parsed.etag
+                ? parsed.etag
+                : computeWeakEtag(items);
+            setL1UserNotif(emailLower, items, etag);
+            return buildNotifResponse(req, items, etag, "HIT-L2");
+          }
         }
       } catch {}
     }
@@ -129,37 +163,37 @@ export async function GET(req: NextRequest) {
         const { data } = await supabaseReadOnly
           .from("users")
           .select("created_at, monetized")
-          .ilike("email", emailLower)
+          .eq("email", emailLower)
           .maybeSingle();
         return data;
       })(),
       supabaseReadOnly
         .from("notifications")
         .select("*")
-        .ilike("user_email", emailLower)
+        .eq("user_email", emailLower)
         .gte("created_at", fifteenDaysAgo)
         .order("created_at", { ascending: false })
         .limit(100),
       supabaseReadOnly
         .from("read_announcements")
         .select("announcement_id")
-        .ilike("user_email", emailLower)
+        .eq("user_email", emailLower)
         .limit(200),
       loadGlobalAnnouncements(fifteenDaysAgo),
     ]);
 
     if (!user) {
-      return NextResponse.json([]);
+      return buildNotifResponse(req, [], computeWeakEtag([]), "EMPTY");
     }
 
     if (privRes.error) {
       console.error("❌ Error fetching private notifications:", privRes.error);
-      return NextResponse.json({ error: privRes.error.message }, { status: 500 });
+      return NextResponse.json({ error: "Failed to fetch notifications" }, { status: 500 });
     }
 
     if (readLogsRes.error) {
       console.error("❌ Error fetching read announcements logs:", readLogsRes.error);
-      return NextResponse.json({ error: readLogsRes.error.message }, { status: 500 });
+      return NextResponse.json({ error: "Failed to fetch notifications" }, { status: 500 });
     }
 
     const userSignupTime = user.created_at ? new Date(user.created_at).getTime() : 0;
@@ -224,15 +258,20 @@ export async function GET(req: NextRequest) {
       deduplicated.push(item);
     }
 
-    setL1UserNotif(emailLower, deduplicated);
+    const etag = setL1UserNotif(emailLower, deduplicated);
 
     if (isRedisReady()) {
       redisConnection
-        .set(userCacheKey, JSON.stringify(deduplicated), "EX", USER_NOTIF_TTL_SECONDS)
+        .set(
+          userCacheKey,
+          JSON.stringify({ items: deduplicated, etag }),
+          "EX",
+          USER_NOTIF_TTL_SECONDS
+        )
         .catch(() => {});
     }
 
-    return NextResponse.json(deduplicated);
+    return buildNotifResponse(req, deduplicated, etag, "MISS");
   } catch (err: any) {
     console.warn("⚠️ Error in GET /api/notifications:", err?.message || err);
     return NextResponse.json([]);
@@ -255,11 +294,11 @@ export async function POST(req: NextRequest) {
         supabaseAdmin
           .from("notifications")
           .update({ read: true })
-          .ilike("user_email", emailLower),
+          .eq("user_email", emailLower),
         supabaseAdmin
           .from("users")
           .select("created_at, monetized")
-          .ilike("email", emailLower)
+          .eq("email", emailLower)
           .maybeSingle(),
       ]);
 
@@ -293,7 +332,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      await invalidateUserNotifCache(emailLower);
+      await invalidateUserNotificationCaches(emailLower);
       return NextResponse.json({ success: true, message: "All notifications marked as read." });
     } else if (notificationId) {
       const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
@@ -312,10 +351,10 @@ export async function POST(req: NextRequest) {
           .from("notifications")
           .update({ read: true })
           .eq("id", notificationId)
-          .ilike("user_email", emailLower);
+          .eq("user_email", emailLower);
       }
 
-      await invalidateUserNotifCache(emailLower);
+      await invalidateUserNotificationCaches(emailLower);
       return NextResponse.json({ success: true, message: "Notification marked as read." });
     } else {
       return NextResponse.json({ error: "Missing notificationId or all parameters" }, { status: 400 });
@@ -342,14 +381,13 @@ export async function DELETE(req: NextRequest) {
       const { error: delErr } = await supabaseAdmin
         .from("notifications")
         .delete()
-        .ilike("user_email", emailLower);
+        .eq("user_email", emailLower);
 
       if (delErr) {
         console.error("❌ Error deleting all notifications:", delErr);
-        return NextResponse.json({ error: delErr.message }, { status: 500 });
+        return NextResponse.json({ error: "Failed to delete notifications" }, { status: 500 });
       }
 
-      // Also mark active global announcements as read so they don't reappear as unread
       try {
         const { data: activeAnns } = await supabaseAdmin
           .from("global_announcements")
@@ -365,18 +403,18 @@ export async function DELETE(req: NextRequest) {
         }
       } catch {}
 
-      await invalidateUserNotifCache(emailLower);
+      await invalidateUserNotificationCaches(emailLower);
       return NextResponse.json({ success: true, message: "All notifications deleted successfully." });
     } else if (Array.isArray(notificationIds) && notificationIds.length > 0) {
       const { error: delErr } = await supabaseAdmin
         .from("notifications")
         .delete()
-        .ilike("user_email", emailLower)
+        .eq("user_email", emailLower)
         .in("id", notificationIds);
 
       if (delErr) {
         console.error("❌ Error deleting selected notifications:", delErr);
-        return NextResponse.json({ error: delErr.message }, { status: 500 });
+        return NextResponse.json({ error: "Failed to delete notifications" }, { status: 500 });
       }
 
       try {
@@ -388,7 +426,7 @@ export async function DELETE(req: NextRequest) {
           );
       } catch {}
 
-      await invalidateUserNotifCache(emailLower);
+      await invalidateUserNotificationCaches(emailLower);
       return NextResponse.json({
         success: true,
         message: `${notificationIds.length} notification(s) deleted successfully.`,

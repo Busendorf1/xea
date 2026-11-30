@@ -246,13 +246,18 @@ describe("Route Regression Guards: /api/profile & /api/feed", () => {
     expect(pagedJson.sharedAdMode).toBe(true);
     expect(pagedJson.ads).toHaveLength(0);
 
-    // 4. Valid sharedAdId outside pool renders ONLY that single ad and hydrates its publisher profile
+    // 4. Valid sharedAdId outside pool renders ONLY that single ad and hydrates its publisher profile via opaque publisher_key
     const extRes = await GET(new NextRequest("https://paayh.com/api/feed?sharedAdId=ad_shared_ext"));
     const extJson = await extRes.json();
     expect(extRes.status).toBe(200);
     expect(extJson.sharedAdMode).toBe(true);
     expect(extJson.ads).toHaveLength(1);
     expect(extJson.ads?.[0]?.id).toBe("ad_shared_ext");
-    expect(extJson.profiles?.["extpub@paayh.com"]?.business_name).toBe("External Brand Co");
+    expect(extJson.ads?.[0]?.user_email).toBeUndefined();
+    const extPubKey = extJson.ads?.[0]?.publisher_key;
+    expect(extPubKey).toMatch(/^pub_[a-f0-9]{16}$/);
+    expect(extJson.profiles?.["extpub@paayh.com"]).toBeUndefined();
+    expect(extJson.profiles?.[extPubKey]?.business_name).toBe("External Brand Co");
+    expect(extJson.profiles?.[extPubKey]?.email).toBeUndefined();
   });
 });

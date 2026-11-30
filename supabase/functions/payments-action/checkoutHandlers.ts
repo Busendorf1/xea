@@ -1,0 +1,417 @@
+import { errorResponse, jsonResponse } from "../_shared/cors.ts";
+import {
+  activatePaidResource,
+  refundWalletAtomic,
+  validatePayableResource,
+} from "../_shared/paymentActivation.ts";
+import {
+  initializePayment,
+  verifyPaymentWithProvider,
+} from "../_shared/payoutProvider.ts";
+import { validateSafeUrl } from "../_shared/urlValidation.ts";
+
+function isSafeCallbackUrl(url: unknown): string {
+  const raw = String(url || "").trim();
+  if (!raw) return "xea-auth://payment-callback";
+  if (raw.startsWith("xea-auth://") || raw.startsWith("xea://") || raw.startsWith("exp://")) {
+    return raw;
+  }
+  const checked = validateSafeUrl(raw, { allowRelativePath: false });
+  return checked.valid && checked.sanitized
+    ? checked.sanitized
+    : "xea-auth://payment-callback";
+}
+
+function preserveCheckoutMetadata(
+  payType: string,
+  cleanEmail: string,
+  metadata: Record<string, unknown>,
+): Record<string, unknown> {
+  const cleanMeta: Record<string, unknown> = {
+    type: payType,
+    user_email: cleanEmail,
+  };
+
+  const adId = metadata.ad_id ?? metadata.adId;
+  if (adId) cleanMeta.ad_id = String(adId).slice(0, 64);
+
+  const highlightId = metadata.highlight_id ?? metadata.highlightId;
+  if (highlightId) cleanMeta.highlight_id = String(highlightId).slice(0, 64);
+
+  const subscriberId = metadata.subscriber_id ?? metadata.brand_id;
+  if (subscriberId) cleanMeta.subscriber_id = String(subscriberId).slice(0, 64);
+
+  const editingId = metadata.editingId ?? metadata.editing_id;
+  if (editingId) cleanMeta.editingId = String(editingId).slice(0, 64);
+
+  const addImps =
+    metadata.additional_impressions ??
+    metadata.additionalImpressions ??
+    metadata.addImpressions ??
+    metadata.add_impressions;
+  if (addImps !== undefined && addImps !== null && addImps !== "") {
+    cleanMeta.additional_impressions = Number(addImps);
+    cleanMeta.addImpressions = Number(addImps);
+  }
+
+  const addDays =
+    metadata.additional_days ?? metadata.addDays ?? metadata.additionalDays;
+  if (addDays !== undefined && addDays !== null && addDays !== "") {
+    cleanMeta.additional_days = Number(addDays);
+    cleanMeta.addDays = Number(addDays);
+  }
+
+  const newCpi =
+    metadata.newCostPerImpression ?? metadata.new_cpi ?? metadata.cost_per_impression;
+  if (newCpi !== undefined && newCpi !== null && newCpi !== "") {
+    cleanMeta.newCostPerImpression = Number(newCpi);
+  }
+
+  const newBid = metadata.newBidPrice ?? metadata.new_bid_price;
+  if (newBid !== undefined && newBid !== null && newBid !== "") {
+    cleanMeta.newBidPrice = Number(newBid);
+  }
+
+  const freqCap = metadata.user_frequency_cap ?? metadata.userFrequencyCap;
+  if (freqCap !== undefined && freqCap !== null && freqCap !== "") {
+    cleanMeta.user_frequency_cap = Number(freqCap);
+  }
+
+  const targetingKeys = [
+    "targeting_all",
+    "targetingAll",
+    "country",
+    "state",
+    "province",
+    "gender",
+    "age_range",
+    "ageRange",
+    "employment_status",
+    "employmentStatus",
+    "industry",
+    "interest",
+    "lifestyle",
+    "behavior",
+    "personality",
+  ];
+  for (const key of targetingKeys) {
+    if (metadata[key] !== undefined && metadata[key] !== null) {
+      cleanMeta[key] = metadata[key];
+    }
+  }
+
+  return cleanMeta;
+}
+
+export async function handleInitialize(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  cleanEmail: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const metadata = (body?.metadata as Record<string, unknown>) || {};
+  const payType = String(body?.type || metadata?.type || "").toLowerCase().trim();
+  const requestedAmount = Number(body?.amount || 0);
+  const callbackUrl = isSafeCallbackUrl(body?.callbackUrl);
+
+  if (!payType || payType === "wallet_fund") {
+    return errorResponse(
+      "Direct wallet funding is disabled. Please select a campaign or subscription to pay for.",
+      400,
+    );
+  }
+
+  const validation = await validatePayableResource(supabase, {
+    payType,
+    userEmail: cleanEmail,
+    metadata,
+    requestedAmount,
+  });
+
+  if (!validation.valid) {
+    return errorResponse(
+      validation.error || "Invalid payable resource.",
+      validation.statusCode,
+      validation.capacityCapped
+        ? {
+            capacityCapped: true,
+            maxOrderableImpressions: validation.maxOrderableImpressions,
+          }
+        : {},
+    );
+  }
+
+  const finalAmount = validation.serverCost;
+  const reference = `pay_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+  const cleanMeta = preserveCheckoutMetadata(payType, cleanEmail, metadata);
+
+  const initRes = await initializePayment({
+    email: cleanEmail,
+    amount: finalAmount,
+    reference,
+    callbackUrl,
+    metadata: cleanMeta,
+    customerName: String(metadata.name || cleanEmail.split("@")[0] || "Paayh Customer").slice(0, 60),
+  });
+
+  if (!initRes.success || !initRes.authorization_url) {
+    return errorResponse(
+      initRes.error || "Could not initialize payment checkout right now.",
+      503,
+    );
+  }
+
+  const boundMeta = {
+    ...cleanMeta,
+    gateway_reference: initRes.reference,
+    kora_reference: initRes.reference,
+  };
+
+  let { error: insErr } = await supabase.from("payments").insert([
+    {
+      user_email: cleanEmail,
+      reference: initRes.reference,
+      gateway_reference: initRes.reference,
+      amount: finalAmount,
+      status: "pending",
+      type: payType,
+      description: `${initRes.provider} checkout (${payType})`,
+      metadata: boundMeta,
+    },
+  ]);
+
+  if (insErr && String(insErr.message || "").includes("gateway_reference")) {
+    const fb = await supabase.from("payments").insert([
+      {
+        user_email: cleanEmail,
+        reference: initRes.reference,
+        amount: finalAmount,
+        status: "pending",
+        type: payType,
+        description: `${initRes.provider} checkout (${payType})`,
+        metadata: boundMeta,
+      },
+    ]);
+    insErr = fb.error;
+  }
+
+  if (insErr) {
+    return errorResponse("Failed to create payment session record.", 500);
+  }
+
+  return jsonResponse({
+    success: true,
+    provider: initRes.provider,
+    authorization_url: initRes.authorization_url,
+    checkout_url: initRes.checkout_url,
+    reference: initRes.reference,
+    amount: finalAmount,
+  });
+}
+
+export async function handleVerify(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  cleanEmail: string,
+  verifiedIdentity: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const reference = String(body?.reference || body?.tx_ref || "").trim();
+  const gatewayRefParam = String(body?.gateway_reference || "").trim();
+  if (!reference) {
+    return errorResponse("Payment reference is required.", 400);
+  }
+
+  // deno-lint-ignore no-explicit-any
+  let existingPayment: any = null;
+  let lookupErr: { message?: string } | null = null;
+  for (const cand of [reference, gatewayRefParam].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i)) {
+    const { data: d1, error: e1 } = await supabase
+      .from("payments")
+      .select("*")
+      .eq("reference", cand)
+      .maybeSingle();
+    if (e1) {
+      lookupErr = e1;
+      break;
+    }
+    if (d1) {
+      existingPayment = d1;
+      break;
+    }
+    try {
+      const { data: d2, error: e2 } = await supabase
+        .from("payments")
+        .select("*")
+        .eq("gateway_reference", cand)
+        .maybeSingle();
+      if (!e2 && d2) {
+        existingPayment = d2;
+        break;
+      }
+    } catch {
+      // Optional column
+    }
+    const [{ data: d3 }, { data: d4 }] = await Promise.all([
+      supabase.from("payments").select("*").contains("metadata", { kora_reference: cand }).maybeSingle(),
+      supabase.from("payments").select("*").contains("metadata", { gateway_reference: cand }).maybeSingle(),
+    ]);
+    if (d3 || d4) {
+      existingPayment = d3 || d4;
+      break;
+    }
+  }
+
+  if (lookupErr || !existingPayment) {
+    return errorResponse("Payment record not found for this reference.", 404);
+  }
+
+  const canonicalRef = String(existingPayment.reference || reference);
+  const recordOwner = String(existingPayment.user_email || "").toLowerCase().trim();
+  if (verifiedIdentity !== "service_role" && recordOwner !== cleanEmail) {
+    return errorResponse("You do not own this payment reference.", 403);
+  }
+
+  const currentStatus = String(existingPayment.status || "").toLowerCase().trim();
+  if (currentStatus === "success" || currentStatus === "completed") {
+    return jsonResponse({
+      success: true,
+      status: "success",
+      alreadyProcessed: true,
+      reference: canonicalRef,
+      message: "Payment has already been verified and applied.",
+    });
+  }
+
+  const storedGatewayRef = String(
+    existingPayment.metadata?.gateway_reference ||
+      existingPayment.metadata?.kora_reference ||
+      existingPayment.gateway_reference ||
+      "",
+  ).trim();
+
+  if (gatewayRefParam) {
+    const allowedRefs = new Set([canonicalRef, storedGatewayRef].filter(Boolean));
+    if (!allowedRefs.has(gatewayRefParam)) {
+      return errorResponse(
+        "Gateway reference does not match the bound payment order.",
+        403,
+      );
+    }
+  }
+
+  const targetGatewayRef = storedGatewayRef || canonicalRef;
+
+  try {
+    const { data: priorSettled } = await supabase
+      .from("payments")
+      .select("reference")
+      .eq("gateway_reference", targetGatewayRef)
+      .in("status", ["success", "completed"])
+      .neq("reference", canonicalRef)
+      .maybeSingle();
+    if (priorSettled) {
+      return errorResponse(
+        "This gateway reference has already been settled for another order.",
+        409,
+      );
+    }
+  } catch {
+    // Optional column in legacy schemas
+  }
+
+  const verified = await verifyPaymentWithProvider(targetGatewayRef, "kora");
+  if (!verified.success || verified.status !== "success") {
+    if (verified.status === "pending") {
+      return jsonResponse({
+        success: false,
+        status: "pending",
+        reference: canonicalRef,
+        message: verified.error || "Payment is still confirming on gateway.",
+      });
+    }
+    return errorResponse(verified.error || "Gateway payment verification failed.", 400);
+  }
+
+  const expectedAmount = Number(existingPayment.amount || 0);
+  if (verified.currency !== "NGN" || !Number.isFinite(verified.amountPaid) || verified.amountPaid < expectedAmount - 0.5) {
+    await supabase
+      .from("payments")
+      .update({
+        status: "amount_mismatch",
+        metadata: {
+          ...(existingPayment.metadata || {}),
+          gateway_paid: verified.amountPaid,
+          gateway_currency: verified.currency,
+        },
+      })
+      .eq("reference", canonicalRef)
+      .eq("status", "pending");
+
+    return errorResponse(
+      `Paid amount (₦${verified.amountPaid}) does not match expected amount (₦${expectedAmount}).`,
+      400,
+    );
+  }
+
+  const { data: claimed, error: claimErr } = await supabase
+    .from("payments")
+    .update({
+      status: "success",
+      verified_at: new Date().toISOString(),
+    })
+    .eq("reference", canonicalRef)
+    .eq("status", "pending")
+    .select("*")
+    .maybeSingle();
+
+  if (claimErr || !claimed) {
+    return jsonResponse({
+      success: true,
+      status: "success",
+      alreadyProcessed: true,
+      reference: canonicalRef,
+      message: "Payment already claimed and processed.",
+    });
+  }
+
+  const payType = String(claimed.type || claimed.metadata?.type || "").toLowerCase().trim();
+  if (!payType || payType === "wallet_fund") {
+    return errorResponse("Unsupported payment type for activation.", 400);
+  }
+
+  const activation = await activatePaidResource(
+    supabase,
+    payType,
+    recordOwner,
+    expectedAmount,
+    { ...(claimed.metadata || {}), reference: canonicalRef },
+  );
+
+  if (!activation.success) {
+    await refundWalletAtomic(
+      supabase,
+      recordOwner,
+      expectedAmount,
+      `gateway_activation_fallback:${payType}`,
+      `fallback_${canonicalRef}`,
+    );
+    return jsonResponse({
+      success: true,
+      status: "success",
+      fallbackCredited: true,
+      reference: canonicalRef,
+      message: `Payment succeeded, but activation could not complete (${activation.error}). Funds have been safely credited to your wallet.`,
+    });
+  }
+
+  return jsonResponse({
+    success: true,
+    status: "success",
+    provider: verified.provider,
+    reference: canonicalRef,
+    amount: expectedAmount,
+    activatedId: activation.activatedId,
+    message: activation.message || "Payment verified and applied successfully.",
+  });
+}

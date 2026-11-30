@@ -49,6 +49,7 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
   const pageSize = 15;
 
   const inFlightFetchRef = useRef(false);
+  const statementEtagRef = useRef<string | null>(null);
   const controlsRef = useRef<HTMLDivElement | null>(null);
 
   const fetchData = useCallback(async (isRefresh = false, cursorParam: string | null = null) => {
@@ -60,9 +61,20 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
       const refreshQuery = isRefresh ? "&refresh=true" : "";
       const cursorQuery = cursorParam ? `&cursor=${encodeURIComponent(cursorParam)}` : "";
 
+      if (isRefresh && !cursorParam) {
+        statementEtagRef.current = null;
+      }
+
+      const historyHeaders: HeadersInit = {};
+      if (!cursorParam && !isRefresh && statementEtagRef.current) {
+        historyHeaders["If-None-Match"] = statementEtagRef.current;
+      }
+
       const [profileRes, unifiedRes] = await Promise.all([
         cursorParam ? Promise.resolve(null) : fetch("/api/profile").catch(() => null),
-        fetch(`/api/payments/history?type=all${refreshQuery}${cursorQuery}`),
+        fetch(`/api/payments/history?type=all${refreshQuery}${cursorQuery}`, {
+          headers: historyHeaders,
+        }),
       ]);
 
       let newProfile = profile || initialProfile;
@@ -77,9 +89,20 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
         }
       }
 
+      if (unifiedRes.status === 304) {
+        return;
+      }
+
       if (!unifiedRes.ok) {
         const errPayload = await unifiedRes.json().catch(() => null);
         throw new Error(errPayload?.error || `Unable to load statement (${unifiedRes.status})`);
+      }
+
+      if (!cursorParam) {
+        const nextEtag = unifiedRes.headers.get("etag");
+        if (nextEtag) {
+          statementEtagRef.current = nextEtag;
+        }
       }
 
       const unifiedData = await unifiedRes.json().catch(() => null);
@@ -122,46 +145,54 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
       setNextCursor(typeof unifiedData?.nextCursor === "string" ? unifiedData.nextCursor : null);
       setHasMoreServer(Boolean(unifiedData?.hasMore && unifiedData?.nextCursor));
 
-      // Auto-verify recent pending transactions (last 15 minutes)
-      const recentPending = (fetchedPayments || []).filter(
-        (p) =>
-          (p.status === "pending" || p.status === "processing") &&
-          Date.now() - new Date(p.created_at).getTime() < 15 * 60 * 1000
-      );
-      recentPending.forEach((rp) => {
-        fetch(`/api/payments/verify?reference=${encodeURIComponent(rp.reference)}`)
-          .then((r) => r.json().catch(() => null))
-          .then((resData) => {
-            if (resData?.success || resData?.status === "success") {
-              setPayments((prev) =>
-                prev.map((item) => (item.reference === rp.reference ? { ...item, status: "success" } : item))
-              );
-            }
-          })
-          .catch(() => {});
-      });
+      // Capped & batched auto-verification for recent pending transactions (max 5 total, batch size 2)
+      const fifteenMinsMs = 15 * 60 * 1000;
+      const isRecentPending = (tx: StatementTransaction) =>
+        (tx.status === "pending" || tx.status === "processing") &&
+        Date.now() - new Date(tx.created_at).getTime() < fifteenMinsMs;
 
-      const recentPendingWithdrawals = (fetchedWithdrawals || []).filter(
-        (w) =>
-          (w.status === "pending" || w.status === "processing") &&
-          Date.now() - new Date(w.created_at).getTime() < 15 * 60 * 1000
-      );
-      recentPendingWithdrawals.forEach((rw) => {
-        fetch(`/api/payments/verify?reference=${encodeURIComponent(rw.reference)}`)
-          .then((r) => r.json().catch(() => null))
-          .then((resData) => {
-            if (resData?.success || resData?.status === "success") {
-              setWithdrawals((prev) =>
-                prev.map((item) => (item.reference === rw.reference ? { ...item, status: "success" } : item))
-              );
-            } else if (resData?.status === "failed") {
-              setWithdrawals((prev) =>
-                prev.map((item) => (item.reference === rw.reference ? { ...item, status: "failed" } : item))
-              );
-            }
-          })
-          .catch(() => {});
-      });
+      const pendingBatch = [
+        ...(fetchedPayments || []).filter(isRecentPending).map((tx) => ({ tx, kind: "payment" as const })),
+        ...(fetchedWithdrawals || []).filter(isRecentPending).map((tx) => ({ tx, kind: "withdrawal" as const })),
+      ].slice(0, 5);
+
+      if (pendingBatch.length > 0) {
+        void (async () => {
+          let anyResolved = false;
+          for (let i = 0; i < pendingBatch.length; i += 2) {
+            const chunk = pendingBatch.slice(i, i + 2);
+            await Promise.all(
+              chunk.map(async ({ tx, kind }) => {
+                try {
+                  const r = await fetch(`/api/payments/verify?reference=${encodeURIComponent(tx.reference)}`);
+                  const resData = await r.json().catch(() => null);
+                  if (resData?.success || resData?.status === "success") {
+                    anyResolved = true;
+                    if (kind === "payment") {
+                      setPayments((prev) =>
+                        prev.map((item) => (item.reference === tx.reference ? { ...item, status: "success" } : item))
+                      );
+                    } else {
+                      setWithdrawals((prev) =>
+                        prev.map((item) => (item.reference === tx.reference ? { ...item, status: "success" } : item))
+                      );
+                    }
+                  } else if (kind === "withdrawal" && resData?.status === "failed") {
+                    anyResolved = true;
+                    setWithdrawals((prev) =>
+                      prev.map((item) => (item.reference === tx.reference ? { ...item, status: "failed" } : item))
+                    );
+                  }
+                } catch {}
+              })
+            );
+          }
+          if (anyResolved && typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("xea:wallet-updated"));
+            window.dispatchEvent(new CustomEvent("xea:notifications-updated"));
+          }
+        })();
+      }
     } catch (err: any) {
       console.error("❌ Error fetching statement data:", err);
       setErrorMessage(err?.message || "Failed to load statement records. Please try again.");
@@ -173,6 +204,14 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
     }
   }, [initialProfile, payments, profile, withdrawals]);
 
+  const hasPendingTransactions = useMemo(() => {
+    const isPendingStatus = (s?: string) => {
+      const lower = (s || "").toLowerCase();
+      return lower === "pending" || lower === "processing" || lower === "queued";
+    };
+    return payments.some((p) => isPendingStatus(p.status)) || withdrawals.some((w) => isPendingStatus(w.status));
+  }, [payments, withdrawals]);
+
   useEffect(() => {
     fetchData();
 
@@ -180,16 +219,64 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
       fetchData(true);
     };
 
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        fetchData(false);
+      }
+    };
+
     window.addEventListener("paayh:payment_verified", handleStatementRefresh);
     window.addEventListener("paayh:transfer_completed", handleStatementRefresh);
     window.addEventListener("paayh:balance_updated", handleStatementRefresh);
+    window.addEventListener("xea:wallet-updated", handleStatementRefresh);
+    window.addEventListener("xea:live-balance-sync", handleStatementRefresh);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+
     return () => {
       window.removeEventListener("paayh:payment_verified", handleStatementRefresh);
       window.removeEventListener("paayh:transfer_completed", handleStatementRefresh);
       window.removeEventListener("paayh:balance_updated", handleStatementRefresh);
+      window.removeEventListener("xea:wallet-updated", handleStatementRefresh);
+      window.removeEventListener("xea:live-balance-sync", handleStatementRefresh);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Visibility-gated conditional ETag polling (10s when pending txs exist, 25s steady-state, stopped when hidden)
+  useEffect(() => {
+    const pollMs = hasPendingTransactions ? 10_000 : 25_000;
+    let interval: ReturnType<typeof setInterval> | null = null;
+
+    const startPoll = () => {
+      if (interval) clearInterval(interval);
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      interval = setInterval(() => {
+        if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+        fetchData(false);
+      }, pollMs);
+    };
+
+    startPoll();
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        startPoll();
+      } else if (interval) {
+        clearInterval(interval);
+        interval = null;
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (interval) clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasPendingTransactions]);
 
   const handleRefresh = () => {
     if (refreshing) return;

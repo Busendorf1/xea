@@ -7,12 +7,21 @@ import {
   ADMIN_CAMPAIGNS_CACHE_PREFIX,
   CACHE_TTL_SECONDS,
   adminCampaignActionSchema,
+  normalizeAdminAdRecord,
   sanitizePostgrestSearch,
 } from "@/lib/admin/adminCampaignShared";
 import { handleAdminAdCampaignAction } from "@/lib/admin/adminCampaignAdActions";
 import { handleAdminHighlightCampaignAction } from "@/lib/admin/adminCampaignHighlightActions";
+import {
+  overlayPendingCampaignMetrics,
+  overlayPendingHighlightMetrics,
+} from "@/lib/impressionBuffer";
 
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+};
 
 function parseSafeInt(raw: string | null, fallback: number): number {
   const n = parseInt(raw || "", 10);
@@ -60,25 +69,6 @@ export async function GET(req: NextRequest) {
 
     const cacheKey = `${ADMIN_CAMPAIGNS_CACHE_PREFIX}${tab}:${page}:${limit}:${search.toLowerCase()}`;
 
-    if (!fresh && isRedisReady()) {
-      try {
-        const cached = await redisConnection.get(cacheKey);
-        if (cached) {
-          return NextResponse.json(
-            { ...JSON.parse(cached), cached: true },
-            {
-              headers: {
-                "Cache-Control": "no-store, no-cache, must-revalidate",
-                "X-Cache": "HIT",
-              },
-            }
-          );
-        }
-      } catch (err) {
-        console.warn("⚠️ Redis cache read error in /api/admin/campaigns:", err);
-      }
-    }
-
     let targetTable = "addsactive";
     let isHighlight = false;
 
@@ -93,10 +83,37 @@ export async function GET(req: NextRequest) {
       targetTable = "newsactive";
       isHighlight = true;
     } else {
-      return NextResponse.json({ error: `Invalid tab parameter: ${tab}` }, { status: 400 });
+      return NextResponse.json({ error: `Invalid tab parameter: ${tab}` }, { status: 400, headers: NO_STORE_HEADERS });
     }
 
-    const dbClient = fresh ? supabaseAdmin : supabaseReadOnly;
+    if (!fresh && isRedisReady()) {
+      try {
+        const cached = await redisConnection.get(cacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          const rawCachedRows = Array.isArray(parsed?.data) ? parsed.data : [];
+          const overlaidRows = isHighlight
+            ? await overlayPendingHighlightMetrics(rawCachedRows)
+            : (await overlayPendingCampaignMetrics(rawCachedRows)).map((row: any) =>
+                normalizeAdminAdRecord(row)
+              );
+
+          return NextResponse.json(
+            { ...parsed, data: overlaidRows, cached: true },
+            {
+              headers: {
+                ...NO_STORE_HEADERS,
+                "X-Cache": "HIT",
+              },
+            }
+          );
+        }
+      } catch (err) {
+        console.warn("⚠️ Redis cache read error in /api/admin/campaigns:", err);
+      }
+    }
+
+    const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
     let query = dbClient.from(targetTable).select("*", { count: "exact" });
 
     if (search) {
@@ -124,7 +141,7 @@ export async function GET(req: NextRequest) {
 
     if (error) {
       console.error(`❌ Error fetching admin campaigns for ${tab}:`, error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: "Failed to fetch campaigns" }, { status: 500, headers: NO_STORE_HEADERS });
     }
 
     const rawItems = data || [];
@@ -140,7 +157,7 @@ export async function GET(req: NextRequest) {
     const profilesMap: Record<string, any> = {};
 
     if (emails.length > 0) {
-      const { data: users } = await supabaseReadOnly
+      const { data: users } = await dbClient
         .from("users")
         .select('email, username, business_name, "firstName", "lastName"')
         .in("email", emails);
@@ -157,20 +174,27 @@ export async function GET(req: NextRequest) {
     }
 
     const enrichedData = rawItems.map((item: any) => {
-      const emailLower = (item.user_email || "").toLowerCase();
+      const emailLower = (item.user_email || "").toLowerCase().trim();
       const prof = profilesMap[emailLower] || null;
-      const pubName =
-        prof?.business_name ||
-        (prof?.firstName ? `${prof.firstName} ${prof.lastName || ""}`.trim() : null) ||
-        item.custom_sponsor_name ||
-        null;
-      const pubHandle = prof?.username
-        ? `@${prof.username.replace(/^@/, "")}`
+      const isPlainPost = item.post_style === "plain";
+      const customBrand = item.custom_brand_name || item.custom_sponsor_name || null;
+
+      const pubName = isPlainPost
+        ? "Plain Announcement"
+        : customBrand ||
+          prof?.business_name ||
+          (prof?.firstName ? `${prof.firstName} ${prof.lastName || ""}`.trim() : null) ||
+          null;
+
+      const pubHandle = isPlainPost
+        ? ""
         : item.custom_sponsor_handle
-          ? `@${item.custom_sponsor_handle.replace(/^@/, "")}`
-          : item.user_email
-            ? `@${item.user_email.split("@")[0]}`
-            : "@user";
+          ? `@${String(item.custom_sponsor_handle).replace(/^@/, "")}`
+          : prof?.username
+            ? `@${String(prof.username).replace(/^@/, "")}`
+            : item.user_email
+              ? `@${item.user_email.split("@")[0]}`
+              : "@user";
 
       return {
         ...item,
@@ -180,7 +204,8 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    const responseData = {
+    // Store PRE-overlay DB snapshot in Redis so cache hits overlay fresh live deltas without double-counting
+    const rawResponseSnapshot = {
       success: true,
       tab,
       data: enrichedData,
@@ -191,17 +216,27 @@ export async function GET(req: NextRequest) {
     };
 
     if (isRedisReady()) {
-      redisConnection.set(cacheKey, JSON.stringify(responseData), "EX", CACHE_TTL_SECONDS).catch(() => {});
+      redisConnection.set(cacheKey, JSON.stringify(rawResponseSnapshot), "EX", CACHE_TTL_SECONDS).catch(() => {});
     }
 
-    return NextResponse.json(responseData, {
-      headers: {
-        "Cache-Control": "no-store, no-cache, must-revalidate",
+    const overlaidData = isHighlight
+      ? await overlayPendingHighlightMetrics(enrichedData)
+      : (await overlayPendingCampaignMetrics(enrichedData)).map((row: any) =>
+          normalizeAdminAdRecord(row)
+        );
+
+    return NextResponse.json(
+      {
+        ...rawResponseSnapshot,
+        data: overlaidData,
       },
-    });
-  } catch (err: any) {
+      {
+        headers: NO_STORE_HEADERS,
+      }
+    );
+  } catch (err) {
     console.error("❌ Unexpected error in GET /api/admin/campaigns:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
 
@@ -238,8 +273,8 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({ error: "Unhandled action" }, { status: 400 });
-  } catch (err: any) {
+  } catch (err) {
     console.error("❌ Unexpected error in POST /api/admin/campaigns:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

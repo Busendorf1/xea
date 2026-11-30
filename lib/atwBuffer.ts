@@ -1,9 +1,25 @@
-import redisConnection, { isRedisReady } from "./redis";
+import redisConnection, * as redisModule from "./redis";
 import supabaseAdmin from "./utils/dbAdmin";
 import {
   snapshotUserLevelsByEmails,
   notifyUpgradedUsersFromLevelMap,
 } from "./notifications/milestoneNotifications";
+
+function isRedisAvailable(): boolean {
+  try {
+    const degradedFn = (redisModule as any).isRedisDegradedOrCooldown;
+    if (typeof degradedFn === "function" && degradedFn()) {
+      return false;
+    }
+  } catch {}
+  try {
+    const readyFn = (redisModule as any).isRedisReady;
+    if (typeof readyFn === "function") {
+      return Boolean(readyFn());
+    }
+  } catch {}
+  return Boolean(redisConnection && redisConnection.status === "ready");
+}
 
 /**
  * High-Throughput Write-Behind Aggregator for Audience Ratings & ATW Scores (100M+ Scale)
@@ -16,6 +32,63 @@ import {
  */
 
 const REDIS_KEY_ATW_BUFFER = "buffer:atw_score_deltas";
+const l1InFlightAtw = new Map<string, number>();
+
+/**
+ * Returns any un-flushed ATW score delta buffered in Redis or currently in-flight to Postgres
+ * for a single user so `/api/monetize` reflects advertiser star ratings immediately without lag.
+ */
+export async function getPendingAtwScoreDelta(userEmail: string): Promise<number> {
+  const normalizedEmail = String(userEmail || "").toLowerCase().trim();
+  if (!normalizedEmail) return 0;
+
+  let total = l1InFlightAtw.get(normalizedEmail) || 0;
+  if (isRedisAvailable() && redisConnection && typeof (redisConnection as any).hget === "function") {
+    try {
+      const raw = await redisConnection.hget(REDIS_KEY_ATW_BUFFER, normalizedEmail);
+      const parsed = raw ? parseFloat(raw) : 0;
+      if (Number.isFinite(parsed) && parsed > 0) {
+        total += parsed;
+      }
+    } catch {}
+  }
+  return Math.round(total * 10000) / 10000;
+}
+
+/**
+ * Batch-reads un-flushed ATW score deltas for a list of user emails (used by `/api/admin/users`).
+ */
+export async function getPendingAtwScoreDeltas(emails: string[]): Promise<Record<string, number>> {
+  const cleanEmails = Array.from(
+    new Set(emails.map((e) => String(e || "").toLowerCase().trim()).filter(Boolean))
+  );
+  if (cleanEmails.length === 0) return {};
+
+  const result: Record<string, number> = {};
+  for (const email of cleanEmails) {
+    const inFlight = l1InFlightAtw.get(email) || 0;
+    if (inFlight > 0) {
+      result[email] = inFlight;
+    }
+  }
+
+  if (isRedisAvailable() && redisConnection && typeof (redisConnection as any).hmget === "function") {
+    try {
+      const vals = await redisConnection.hmget(REDIS_KEY_ATW_BUFFER, ...cleanEmails);
+      if (Array.isArray(vals)) {
+        for (let i = 0; i < cleanEmails.length; i++) {
+          const parsed = vals[i] ? parseFloat(vals[i] as string) : 0;
+          if (Number.isFinite(parsed) && parsed > 0) {
+            const email = cleanEmails[i];
+            result[email] = Math.round(((result[email] || 0) + parsed) * 10000) / 10000;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return result;
+}
 
 // Two-Phase Atomic Lua Scripts for Zero Data Loss Flushes
 const LUA_RENAME_BUFFER = `
@@ -46,12 +119,36 @@ export async function bufferUserAtwIncrement(userEmail: string, delta: number): 
   const normalizedEmail = userEmail.toLowerCase().trim();
 
   try {
-    if (isRedisReady()) {
+    if (isRedisAvailable()) {
       await redisConnection.hincrbyfloat(REDIS_KEY_ATW_BUFFER, normalizedEmail, delta);
       return;
     }
   } catch (err: unknown) {
     console.warn("⚠️ Redis ATW buffer notice (fallback):", (err as Error)?.message || err);
+  }
+
+  // Direct DB fallback when Redis is unavailable or in quota cooldown
+  try {
+    const { error: rpcErr } = await supabaseAdmin.rpc("bulk_apply_atw_deltas", {
+      p_emails: [normalizedEmail],
+      p_deltas: [delta],
+    });
+    if (rpcErr) {
+      const { data: uRow } = await supabaseAdmin
+        .from("users")
+        .select("attention_worth_score")
+        .eq("email", normalizedEmail)
+        .maybeSingle();
+      if (uRow) {
+        const nextScore = Math.max(0.1, Number((Number(uRow.attention_worth_score || 0.1) + delta).toFixed(4)));
+        await supabaseAdmin
+          .from("users")
+          .update({ attention_worth_score: nextScore })
+          .eq("email", normalizedEmail);
+      }
+    }
+  } catch (dbErr: unknown) {
+    console.warn("⚠️ Direct DB ATW fallback notice:", (dbErr as Error)?.message || dbErr);
   }
 }
 
@@ -60,7 +157,7 @@ export async function bufferUserAtwIncrement(userEmail: string, delta: number): 
  */
 export async function bufferBulkUserAtwIncrements(entries: Array<{ email: string; delta: number }>): Promise<boolean> {
   if (!entries.length) return true;
-  if (!isRedisReady()) return false;
+  if (!isRedisAvailable()) return false;
 
   try {
     const pipeline = redisConnection.pipeline();
@@ -82,7 +179,7 @@ export async function bufferBulkUserAtwIncrements(entries: Array<{ email: string
  * Guarantees zero data loss via two-phase rename and rollback.
  */
 export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number; totalScoreFlushed: number }> {
-  if (!isRedisReady()) {
+  if (!isRedisAvailable()) {
     return { flushedUsers: 0, totalScoreFlushed: 0 };
   }
 
@@ -118,36 +215,48 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
       return { flushedUsers: 0, totalScoreFlushed: 0 };
     }
 
-    // Flush in chunks of 500 to keep SQL transactions fast and lock-free
-    const BATCH_SIZE = 500;
-    for (let i = 0; i < updates.length; i += BATCH_SIZE) {
-      const batch = updates.slice(i, i + BATCH_SIZE);
-      const emails = batch.map((u) => u.email);
-      const deltas = batch.map((u) => u.delta);
-      const beforeSnapshot = await snapshotUserLevelsByEmails(emails).catch(() => new Map<string, number>());
-
-      const { error: rpcErr } = await supabaseAdmin.rpc("bulk_apply_atw_deltas", {
-        p_emails: emails,
-        p_deltas: deltas,
-      });
-
-      if (rpcErr) {
-        console.error(`❌ DB flush error for batch ${i}-${i + batch.length}:`, rpcErr);
-        // Rollback uncommitted items back into Redis
-        await redisConnection.eval(LUA_RESTORE_BUFFER, 2, processingKey, REDIS_KEY_ATW_BUFFER);
-        throw rpcErr;
-      }
-
-      if (beforeSnapshot.size > 0) {
-        await notifyUpgradedUsersFromLevelMap(beforeSnapshot).catch(() => {});
-      }
+    for (const u of updates) {
+      l1InFlightAtw.set(u.email, (l1InFlightAtw.get(u.email) || 0) + u.delta);
     }
 
-    // Successfully applied to DB: cleanup processing key
-    await redisConnection.del(processingKey);
-    console.log(`⚡ [Write-Behind Flusher] Flushed ATW scores for ${updates.length} unique user(s) (Total score: +${totalScore.toFixed(4)}).`);
+    try {
+      // Flush in chunks of 500 to keep SQL transactions fast and lock-free
+      const BATCH_SIZE = 500;
+      for (let i = 0; i < updates.length; i += BATCH_SIZE) {
+        const batch = updates.slice(i, i + BATCH_SIZE);
+        const emails = batch.map((u) => u.email);
+        const deltas = batch.map((u) => u.delta);
+        const beforeSnapshot = await snapshotUserLevelsByEmails(emails).catch(() => new Map<string, number>());
 
-    return { flushedUsers: updates.length, totalScoreFlushed: totalScore };
+        const { error: rpcErr } = await supabaseAdmin.rpc("bulk_apply_atw_deltas", {
+          p_emails: emails,
+          p_deltas: deltas,
+        });
+
+        if (rpcErr) {
+          console.error(`❌ DB flush error for batch ${i}-${i + batch.length}:`, rpcErr);
+          // Rollback uncommitted items back into Redis
+          await redisConnection.eval(LUA_RESTORE_BUFFER, 2, processingKey, REDIS_KEY_ATW_BUFFER);
+          throw rpcErr;
+        }
+
+        if (beforeSnapshot.size > 0) {
+          await notifyUpgradedUsersFromLevelMap(beforeSnapshot).catch(() => {});
+        }
+      }
+
+      // Successfully applied to DB: cleanup processing key
+      await redisConnection.del(processingKey);
+      console.log(`⚡ [Write-Behind Flusher] Flushed ATW scores for ${updates.length} unique user(s) (Total score: +${totalScore.toFixed(4)}).`);
+
+      return { flushedUsers: updates.length, totalScoreFlushed: totalScore };
+    } finally {
+      for (const u of updates) {
+        const rem = (l1InFlightAtw.get(u.email) || 0) - u.delta;
+        if (rem <= 0.00001) l1InFlightAtw.delete(u.email);
+        else l1InFlightAtw.set(u.email, rem);
+      }
+    }
   } catch (err: unknown) {
     console.error("❌ Error in flushAtwScoreBufferToDB:", (err as Error)?.message || err);
     return { flushedUsers: 0, totalScoreFlushed: 0 };

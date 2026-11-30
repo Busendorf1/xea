@@ -14,7 +14,7 @@ export type AdCategory =
   | "business"
   | "government"
   | "individual"
-  | "religion"
+  | "creators_and_artist"
   | "product_sales";
 
 export type TargetingDimension =
@@ -57,7 +57,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── BUSINESS ── ₦25/view ─────────────────────────────────────────────────
+  // ── BUSINESS ── ₦33/view ─────────────────────────────────────────────────
   // Professional audience targeting: industry + career + B2B behavior signals.
   business: {
     industry: [
@@ -118,7 +118,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── PRODUCT SALES ── ₦40/view ─────────────────────────────────────────────
+  // ── PRODUCT SALES ── ₦48/view ─────────────────────────────────────────────
   // Consumer targeting: the richest dimension on the platform.
   // Every meaningful purchase-intent and consumer-lifestyle signal.
   product_sales: {
@@ -189,7 +189,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── POLITICS ── ₦1,500/view ───────────────────────────────────────────────
+  // ── POLITICS ── ₦675/view ───────────────────────────────────────────────
   // Civic and advocacy targeting: media, political engagement, leadership.
   politics: {
     industry: [
@@ -219,7 +219,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── GOVERNMENT ── ₦1,500/view ─────────────────────────────────────────────
+  // ── GOVERNMENT ── ₦599/view ─────────────────────────────────────────────
   // Public sector targeting: institutions, civic duty, public service.
   government: {
     industry: [
@@ -252,27 +252,35 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── RELIGION ── ₦1,500/view ───────────────────────────────────────────────
-  // Faith community targeting: belief, tradition, and community values.
-  religion: {
+  // ── CREATORS AND ARTIST ── ₦20/view ──────────────────────────────────────
+  // Creator, arts, music, podcasting, and independent creative audience targeting.
+  creators_and_artist: {
     industry: [
-      "Nonprofit",
-      "Religion",
+      "Arts & Culture",
+      "Creator Economy",
+      "Podcasting",
+      "Publishing",
     ],
     interest: [
-      "Religion",
-      "Spirituality",
+      "Art",
+      "Content Creation",
+      "Podcasts",
+      "Writing",
     ],
     lifestyle: [
-      "Family‑Oriented",
-      "Spiritual",
+      "Creative‑Driven",
+      "Indie Spirit",
+      "Studio Night Owl",
     ],
     behavior: [
-      "Attends Webinars",
+      "Follows Creators",
+      "Streams Live",
+      "Supports Artists",
     ],
     personality: [
-      "Kind‑Hearted",
-      "Traditional",
+      "Artistic",
+      "Expressive",
+      "Original",
     ],
   },
 };

@@ -81,6 +81,11 @@ interface DashboardProfileCardProps {
   isLoading?: boolean;
 }
 
+const stripLeadingAt = (value?: string | null): string =>
+  String(value || "")
+    .trim()
+    .replace(/^@+/, "");
+
 export default function DashboardProfileCard({
   user,
   formatCurrency,
@@ -161,9 +166,15 @@ export default function DashboardProfileCard({
 
   const clicksCount = Number(user.monetization_clicks ?? 0);
   const isExempt = isExemptFromBarriersAndInactivity(user.email, user);
+  const rawMonetized = user.monetized as unknown;
+  const dbMonetized =
+    rawMonetized === true ||
+    rawMonetized === 1 ||
+    (typeof rawMonetized === "string" &&
+      ["true", "yes", "1", "t"].includes(rawMonetized.trim().toLowerCase()));
   const isMonetized = Boolean(
     !user.has_cancelled_monetization &&
-      (isExempt || clicksCount >= 500)
+      (isExempt || dbMonetized || clicksCount >= 500)
   );
   const progressPct = Math.min(100, Math.round((clicksCount / 500) * 100));
 
@@ -214,7 +225,11 @@ export default function DashboardProfileCard({
         <div className={styles.profileImgContainer}>
           <Avatar
             src={user.profileImage}
-            name={user.business_name || `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.username}
+            name={
+              stripLeadingAt(user.business_name) ||
+              `${stripLeadingAt(user.firstName)} ${stripLeadingAt(user.lastName)}`.trim() ||
+              stripLeadingAt(user.username)
+            }
             email={user.email}
             size={70}
             alt="Profile picture"
@@ -249,10 +264,13 @@ export default function DashboardProfileCard({
           <h4 className={styles.profileName}>
             <span>
               {user.business_name && user.business_name.trim() !== ""
-                ? user.business_name
+                ? stripLeadingAt(user.business_name)
                 : user.firstName && user.lastName
-                ? `${user.firstName} ${user.lastName}`
-                : user.firstName || (user.username ? `@${user.username.replace(/^@/, "")}` : `@${(user.email || "").split("@")[0]}`)}
+                ? `${stripLeadingAt(user.firstName)} ${stripLeadingAt(user.lastName)}`.trim()
+                : stripLeadingAt(user.firstName) ||
+                  stripLeadingAt(user.username) ||
+                  stripLeadingAt((user.email || "").split("@")[0]) ||
+                  "User"}
             </span>
             {isMonetized && <VerifiedBadge size={19} title="Verified Partner" />}
             <RoleStarBadges
@@ -263,7 +281,7 @@ export default function DashboardProfileCard({
               size={17}
             />
           </h4>
-        <p className={styles.usernameText}>@{user.username ? user.username.replace(/^@/, "") : (user.email || "").split("@")[0]}</p>
+        <p className={styles.usernameText}>@{stripLeadingAt(user.username) || stripLeadingAt((user.email || "").split("@")[0]) || "user"}</p>
 
         {user.business_name && user.business_name.trim() !== "" && (
           <p className={styles.representativeBadge}>

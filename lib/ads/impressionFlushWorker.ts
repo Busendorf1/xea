@@ -1,6 +1,22 @@
-import redisConnection, { isRedisReady } from "../redis";
+import redisConnection, * as redisModule from "../redis";
 import supabaseAdmin from "../utils/dbAdmin";
 import { streamImpressionsToClickHouse } from "../clickhouse";
+
+function isRedisFlushAvailable(): boolean {
+  try {
+    const degradedFn = (redisModule as any).isRedisDegradedOrCooldown;
+    if (typeof degradedFn === "function" && degradedFn()) {
+      return false;
+    }
+  } catch {}
+  try {
+    const readyFn = (redisModule as any).isRedisReady;
+    if (typeof readyFn === "function") {
+      return Boolean(readyFn());
+    }
+  } catch {}
+  return Boolean(redisConnection && redisConnection.status === "ready");
+}
 
 // Two-Phase Atomic Lua Scripts:
 // 1. Move active buffer to a dedicated processing key atomically
@@ -30,7 +46,7 @@ async function evictExhaustedAdCaches(adId: string): Promise<void> {
     const { evictAdFromL1FeedCaches } = await import("@/lib/utils/cache");
     evictAdFromL1FeedCaches(adId);
   } catch {}
-  if (isRedisReady() && redisConnection) {
+  if (isRedisFlushAvailable() && redisConnection) {
     redisConnection
       .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1", "bids:zset:global")
       .catch(() => {});
@@ -57,7 +73,7 @@ async function archiveExhaustedFallbackAd(adId: string, delta: number): Promise<
   const isNowExhausted = !isPlatform && targetImps > 0 && newCount >= targetImps;
   const completedIso = isNowExhausted ? new Date().toISOString() : null;
 
-  const { data: updatedRow } = await supabaseAdmin
+  const { data: updatedRow, error: updErr } = await supabaseAdmin
     .from("addsactive")
     .update({
       impression_count: newCount,
@@ -66,6 +82,10 @@ async function archiveExhaustedFallbackAd(adId: string, delta: number): Promise<
     .eq("id", adId)
     .select("*")
     .maybeSingle();
+
+  if (updErr) {
+    throw updErr;
+  }
 
   await supabaseAdmin
     .from("adds")
@@ -105,7 +125,7 @@ export async function runTwoPhaseImpressionAndClickFlush(params: {
 }): Promise<{ flushedImpressions: number; flushedClicks: number }> {
   await params.drainL1().catch(() => {});
 
-  if (!redisConnection || redisConnection.status !== "ready") {
+  if (!isRedisFlushAvailable() || !redisConnection) {
     return { flushedImpressions: 0, flushedClicks: 0 };
   }
 
@@ -178,6 +198,7 @@ export async function runTwoPhaseImpressionAndClickFlush(params: {
             user_email: "batch_buffer@xea.app",
             cost_per_impression: 0,
             interaction_type: "view",
+            count_delta: u.delta,
           }))
         ).catch(() => {});
 
@@ -214,11 +235,14 @@ export async function runTwoPhaseImpressionAndClickFlush(params: {
             const chunk = clickUpdates.slice(i, i + CHUNK_SIZE);
             await Promise.all(
               chunk.map(async ({ adId, count }) => {
-                await supabaseAdmin.rpc("increment_ad_clicks_bulk", {
+                const { error: clickRpcErr } = await supabaseAdmin.rpc("increment_ad_clicks_bulk", {
                   p_ad_id: adId,
                   p_click_type: clickType,
                   p_count: count,
                 });
+                if (clickRpcErr) {
+                  throw clickRpcErr;
+                }
                 flushedClicks += count;
               })
             );
@@ -230,6 +254,7 @@ export async function runTwoPhaseImpressionAndClickFlush(params: {
               user_email: "batch_buffer@xea.app",
               cost_per_impression: 0,
               interaction_type: clickType,
+              count_delta: c.count,
             }))
           ).catch(() => {});
 

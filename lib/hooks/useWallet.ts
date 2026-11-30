@@ -32,17 +32,24 @@ export function useWallet({ initialUser, autoRefreshIntervalMs = 20000 }: UseWal
       if (pRes.ok) {
         const data = await pRes.json();
         const liveClicks = Number(data.monetization_clicks) || 0;
-        const isMonetized = data.monetized === true || data.monetized === "yes" || liveClicks >= 500;
+        const rawMon = data.monetized as unknown;
+        const dbMonetized =
+          rawMon === true ||
+          rawMon === 1 ||
+          (typeof rawMon === "string" &&
+            ["true", "yes", "1", "t"].includes(rawMon.trim().toLowerCase()));
+        const hasCancelled = Boolean(data.has_cancelled_monetization);
+        const isMonetized = !hasCancelled && (dbMonetized || liveClicks >= 500);
 
         if (data && !data.error && data.email) {
           setUser((prev) => ({
             ...data,
-            monetization_clicks: Math.max(prev.monetization_clicks || 0, liveClicks),
-            mutual_count: Math.max(prev.mutual_count || 0, Number(data.mutual_count) || 0),
-            monetized: isMonetized || prev.monetized,
+            monetization_clicks: liveClicks,
+            mutual_count: Number(data.mutual_count) || 0,
+            monetized: isMonetized,
             balance:
               typeof data.balance !== "undefined" && !isNaN(Number(data.balance))
-                ? Math.max(prev.balance || 0, Number(data.balance))
+                ? Number(data.balance)
                 : prev.balance || 0,
           }));
         }

@@ -230,8 +230,13 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
                       </td>
                       <td className={styles.td}>
                         <div>
-                          <strong>Ad Clicks:</strong> {user.totalClicksOnAds ?? 0} clicks
+                          <strong>Ad Views:</strong> {(user.totalViewsOnAds ?? user.totalClicksOnAds ?? 0).toLocaleString()}
                         </div>
+                        {typeof user.totalCtaClicksOnAds === "number" && (
+                          <div>
+                            <strong>CTA Clicks:</strong> {user.totalCtaClicksOnAds.toLocaleString()}
+                          </div>
+                        )}
                         <div>
                           <strong>Mutuals:</strong> {user.mutual_count ?? 0} / 50
                         </div>

@@ -6,6 +6,7 @@ import { invalidateCachedProfile } from "@/lib/utils/cache";
 import redisConnection from "@/lib/redis";
 import { PayoutProvider } from "@/lib/payment/payoutProvider";
 import { bridgeMobilePaymentCallbackUrl } from "../../../../../lib/payment/paymentLookup";
+import { sanitizeRedirectUrl } from "@/lib/security/redirectHelper";
 import {
   spendWalletBalanceAtomic,
   refundWalletDeductionAtomic,
@@ -83,7 +84,7 @@ export async function POST(req: NextRequest) {
       const { data: payerUser, error: payerErr } = await supabaseAdmin
         .from("users")
         .select("wallet_pin_hash, passphrase, is_banned, ad_account_status")
-        .ilike("email", cleanEmail)
+        .eq("email", cleanEmail)
         .maybeSingle();
 
       if (payerErr || !payerUser) {
@@ -209,13 +210,13 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 3. Handle Card Payment Initialization (via active gateway Kora or Paystack)
+    // 3. Handle Card Payment Initialization (via Kora)
     if (payment_method === "card") {
       try {
         const rawCallback =
           typeof callback_url === "string" && callback_url.trim()
-            ? callback_url.trim()
-            : `${process.env.NEXT_PUBLIC_BASE_URL || ""}/business/subscribe?payment=success`;
+            ? sanitizeRedirectUrl(callback_url.trim())
+            : `${process.env.NEXT_PUBLIC_BASE_URL || req.nextUrl.origin}/business/subscribe?payment=success`;
         const callback = bridgeMobilePaymentCallbackUrl(rawCallback, req.nextUrl.origin);
         const paymentMetadata = {
           type: "brand_subscription",
@@ -228,24 +229,50 @@ export async function POST(req: NextRequest) {
           provider: PayoutProvider.getActiveGateway(),
         };
 
-        const initData = await PayoutProvider.initializePayment({
-          email: cleanEmail,
-          amountInNaira: requiredAmountNgn,
-          callbackUrl: callback,
-          metadata: paymentMetadata,
-          narration: `Brand Subscription for ${subscriber.business_name} (${subscriber.domain})`,
-        });
-
-        // Insert pending payment record so /api/payments/verify and webhooks can fulfill it
-        await supabaseAdmin.from("payments").insert({
+        // Pre-insert pending payment row before initializing Kora checkout session
+        const preInitRef = `pending_sub_${uuidv4()}`;
+        const { error: preInsertErr } = await supabaseAdmin.from("payments").insert({
           user_email: cleanEmail,
-          reference: initData.reference,
+          reference: preInitRef,
           amount: requiredAmountNgn,
           status: "pending",
           type: "brand_subscription",
           description: `Non-refundable Brand Subscription for ${subscriber.business_name} (${subscriber.domain})`,
           metadata: paymentMetadata,
         });
+
+        if (preInsertErr) {
+          throw preInsertErr;
+        }
+
+        let initData: { authorization_url: string; reference: string; access_code?: string };
+        try {
+          initData = await PayoutProvider.initializePayment({
+            email: cleanEmail,
+            amountInNaira: requiredAmountNgn,
+            callbackUrl: callback,
+            metadata: paymentMetadata,
+            narration: `Brand Subscription for ${subscriber.business_name} (${subscriber.domain})`,
+          });
+        } catch (gatewayErr) {
+          await supabaseAdmin
+            .from("payments")
+            .update({ status: "failed" })
+            .eq("reference", preInitRef);
+          throw gatewayErr;
+        }
+
+        // Bind authoritative gateway reference onto the pre-inserted pending row
+        await supabaseAdmin
+          .from("payments")
+          .update({
+            reference: initData.reference,
+            metadata: {
+              ...paymentMetadata,
+              gateway_reference: initData.reference,
+            },
+          })
+          .eq("reference", preInitRef);
 
         return NextResponse.json({
           success: true,

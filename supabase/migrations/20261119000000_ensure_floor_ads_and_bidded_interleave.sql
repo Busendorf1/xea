@@ -18,6 +18,8 @@ WHERE completed_at IS NULL
   AND COALESCE(is_paused, false) = false
   AND COALESCE(is_bidded, false) = false;
 
+DROP FUNCTION IF EXISTS public.get_user_feed(TEXT, INTEGER, INTEGER);
+
 CREATE OR REPLACE FUNCTION public.get_user_feed(
   p_user_email TEXT,
   p_limit INTEGER DEFAULT 100,

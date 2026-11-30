@@ -237,9 +237,16 @@ export async function recordAdminAuditTrail(params: {
   let userAgent = "unknown";
 
   if (req) {
-    ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || 
-         req.headers.get("cf-connecting-ip") || 
-         req.headers.get("x-real-ip") || "unknown";
+    const cfConnectingIp = req.headers.get("cf-connecting-ip")?.trim();
+    const xRealIp = req.headers.get("x-real-ip")?.trim();
+    const xForwardedFor = req.headers.get("x-forwarded-for") || "";
+    const forwardedIps = xForwardedFor
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    // Use rightmost x-forwarded-for entry (appended by trusted reverse proxy), never spoofable leftmost entry
+    const rightmostForwardedIp = forwardedIps.length > 0 ? forwardedIps[forwardedIps.length - 1] : undefined;
+    ip = cfConnectingIp || xRealIp || rightmostForwardedIp || "unknown";
     userAgent = req.headers.get("user-agent") || "unknown";
   }
 

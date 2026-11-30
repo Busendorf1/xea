@@ -144,6 +144,7 @@ function createCountMockSupabase(
         const builder: any = {
           select: vi.fn(() => builder),
           or: vi.fn(() => builder),
+          eq: vi.fn(() => builder),
           ilike: vi.fn((col: string) => {
             if (col === "country") filters.hasCountry = true;
             else filters.hasStrict = true;
@@ -191,6 +192,8 @@ function createCountMockSupabase(
         ilike: vi.fn().mockReturnThis(),
         in: vi.fn().mockReturnThis(),
         is: vi.fn().mockReturnThis(),
+        delete: vi.fn().mockReturnThis(),
+        update: vi.fn().mockReturnThis(),
         limit: vi.fn(async () => ({ data: [], error: null })),
         maybeSingle: vi.fn(async () => ({ data: null, error: null })),
         upsert: vi.fn(async () => ({ error: null })),
@@ -400,7 +403,11 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     const json = await res.json();
     expect(res.status).toBe(400);
     expect(json.capacityCapped).toBe(true);
-    expect(json.maxOrderableImpressions).toBeLessThan(1_000_000);
+    expect(json.canPublish).toBe(false);
+    expect(json.availability).toBe("unavailable");
+    expect(json.maxOrderableImpressions).toBeUndefined();
+    expect(json.strictTierImpressions).toBeUndefined();
+    expect(String(json.error || "")).not.toMatch(/\d/);
   });
 
   it("extracts WebM/EBML durations (float32/float64, unknown Segment size) and enforces <= 180s + fail-closed uploads", async () => {
@@ -550,7 +557,11 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     const json = await res.json();
     expect(res.status).toBe(400);
     expect(json.capacityCapped).toBe(true);
-    expect(json.maxOrderableImpressions).toBeLessThan(1_000_000);
+    expect(json.canPublish).toBe(false);
+    expect(json.availability).toBe("unavailable");
+    expect(json.maxOrderableImpressions).toBeUndefined();
+    expect(json.strictTierImpressions).toBeUndefined();
+    expect(String(json.error || "")).not.toMatch(/\d/);
   });
 
   it("blocks over-capacity ad and publish_ad orders with capacityCapped on /api/payments/initialize", async () => {
@@ -853,9 +864,28 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     const path = await import("node:path");
     const root = process.cwd();
     const campaignsIndex = fs.readFileSync(path.join(root, "supabase/functions/campaigns-action/index.ts"), "utf8");
-    const campaignsManage = fs.readFileSync(path.join(root, "supabase/functions/campaigns-action/manage.ts"), "utf8");
-    const paymentAct = fs.readFileSync(path.join(root, "supabase/functions/_shared/paymentActivation.ts"), "utf8");
-    const paymentHandlers = fs.readFileSync(path.join(root, "supabase/functions/payments-action/handlers.ts"), "utf8");
+    const campaignsManage = [
+      "supabase/functions/campaigns-action/manage.ts",
+      "supabase/functions/campaigns-action/manageShared.ts",
+      "supabase/functions/campaigns-action/manageAds.ts",
+      "supabase/functions/campaigns-action/manageBoostPlan.ts",
+      "supabase/functions/campaigns-action/manageBoostAndList.ts",
+    ]
+      .map((rel) => fs.readFileSync(path.join(root, rel), "utf8"))
+      .join("\n");
+    const paymentAct = [
+      "supabase/functions/_shared/paymentActivation.ts",
+      "supabase/functions/_shared/paymentValidation.ts",
+    ]
+      .map((rel) => fs.readFileSync(path.join(root, rel), "utf8"))
+      .join("\n");
+    const paymentHandlers = [
+      "supabase/functions/payments-action/handlers.ts",
+      "supabase/functions/payments-action/walletHandlers.ts",
+      "supabase/functions/payments-action/checkoutHandlers.ts",
+    ]
+      .map((rel) => fs.readFileSync(path.join(root, rel), "utf8"))
+      .join("\n");
 
     expect(campaignsIndex).toContain('action === "check_capacity"');
     expect(campaignsManage).toContain("assessAdDeliveryCapacityEdge");
@@ -963,9 +993,12 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
 
     expect(res.allowed).toBe(false);
     expect(res.status).toBe("capped");
+    expect(res.canPublish).toBe(false);
+    expect(res.availability).toBe("unavailable");
     expect(res.message).not.toContain("Targeting capacity is below 500 attentions");
     expect(res.message).not.toContain("Current setup can deliver up to");
-    expect(res.message.toLowerCase()).toContain("under 100 active attentions");
+    expect(res.message).not.toMatch(/\d/);
+    expect(res.message.toLowerCase()).toContain("broaden");
     expect(res.message.toLowerCase()).toContain("frequency");
     expect(ilikeArgs.some((a) => a.col === "country" && a.pattern === "100\\%\\_test")).toBe(true);
     expect(ilikeArgs.some((a) => a.col === "state" && a.pattern === "%a\\_b\\%c\\\\d%")).toBe(true);
@@ -977,6 +1010,7 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     const root = process.cwd();
     const step2Src = fs.readFileSync(path.join(root, "components/Ad/Step2Budget.tsx"), "utf8");
     const step4Src = fs.readFileSync(path.join(root, "components/Ad/Step4Summary.tsx"), "utf8");
+    const adCssSrc = fs.readFileSync(path.join(root, "components/Ad/page.module.css"), "utf8");
     const boosterSrc = fs.readFileSync(path.join(root, "components/MyAds/CampaignBoosterModal.tsx"), "utf8");
     const scaleSql = fs.readFileSync(
       path.join(root, "supabase/migrations/20261114190000_500m_scale_ad_capacity_stats_and_indexes.sql"),
@@ -986,8 +1020,10 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     expect(step2Src).not.toContain("[500, 1000, 2500, 5000]");
     expect(step2Src).toContain('width: "fit-content"');
     expect(step2Src).toContain('display: "inline-flex"');
-    expect(step4Src).toContain('width: "fit-content"');
-    expect(step4Src).toContain('display: "inline-flex"');
+    expect(step4Src).toContain("styles.capacityStatusBox");
+    expect(step4Src).toContain("styles.capacityBadgePill");
+    expect(adCssSrc).toContain(".capacityBadgePill");
+    expect(adCssSrc).toContain("display: inline-flex");
     expect(boosterSrc).toContain('width: "fit-content"');
     expect(boosterSrc).toContain('display: "inline-flex"');
     expect(scaleSql).toContain("CREATE TABLE IF NOT EXISTS public.ad_capacity_stats");
@@ -1189,13 +1225,15 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
           return {
             select: (cols: string, opts?: { count?: string; head?: boolean }) => {
               if (opts?.head) return baseFrom(table).select(cols, opts);
-              return {
-                ilike: () => ({
-                  maybeSingle: async () => ({
-                    data: { country: "Nigeria", wallet_pin_hash: "hashed", passphrase: null },
-                    error: null,
-                  }),
+              const userLookup = {
+                maybeSingle: async () => ({
+                  data: { country: "Nigeria", wallet_pin_hash: "hashed", passphrase: null },
+                  error: null,
                 }),
+              };
+              return {
+                eq: () => userLookup,
+                ilike: () => userLookup,
               };
             },
           };
@@ -1270,8 +1308,10 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     const cappedJson = await cappedRes.json();
     expect(cappedRes.status).toBe(400);
     expect(cappedJson.capacityCapped).toBe(true);
-    expect(cappedJson.maxOrderableImpressions).toBeGreaterThanOrEqual(525);
-    expect(cappedJson.maxOrderableImpressions).toBeLessThan(1_000);
+    expect(cappedJson.canPublish).toBe(false);
+    expect(cappedJson.availability).toBe("unavailable");
+    expect(cappedJson.maxOrderableImpressions).toBeUndefined();
+    expect(String(cappedJson.error || "")).not.toMatch(/\d/);
   });
 
   it("keeps web/mobile edge CAPACITY_LADDER, frequency cap 20,000x slider / 5,000,000 manual cap, Cap-to boost helpers, and 12-arg RPC overload drop in sync", async () => {
@@ -1280,14 +1320,21 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     const root = process.cwd();
     const mobileRoot = path.resolve(root, "..", "Desktop", "xea-mobile");
 
-    const webEdgeCapacity = fs.readFileSync(
-      path.join(root, "supabase/functions/_shared/adCapacity.ts"),
-      "utf8"
-    );
-    const webManageEdge = fs.readFileSync(
-      path.join(root, "supabase/functions/campaigns-action/manage.ts"),
-      "utf8"
-    );
+    const webEdgeCapacity = [
+      "supabase/functions/_shared/adCapacity.ts",
+      "supabase/functions/_shared/adCapacityHelpers.ts",
+    ]
+      .map((rel) => fs.readFileSync(path.join(root, rel), "utf8"))
+      .join("\n");
+    const webManageEdge = [
+      "supabase/functions/campaigns-action/manageShared.ts",
+      "supabase/functions/campaigns-action/manageAds.ts",
+      "supabase/functions/campaigns-action/manageHighlights.ts",
+      "supabase/functions/campaigns-action/manageBoostPlan.ts",
+      "supabase/functions/campaigns-action/manageBoostAndList.ts",
+    ]
+      .map((rel) => fs.readFileSync(path.join(root, rel), "utf8"))
+      .join("\n");
     const webBoosterModal = fs.readFileSync(
       path.join(root, "components/MyAds/CampaignBoosterModal.tsx"),
       "utf8"
@@ -1301,10 +1348,13 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
       "utf8"
     );
 
-    const webPaymentActivation = fs.readFileSync(
-      path.join(root, "supabase/functions/_shared/paymentActivation.ts"),
-      "utf8"
-    );
+    const webPaymentActivation = [
+      "supabase/functions/_shared/paymentActivation.ts",
+      "supabase/functions/_shared/paymentValidation.ts",
+      "supabase/functions/_shared/paymentResourceActivator.ts",
+    ]
+      .map((rel) => fs.readFileSync(path.join(root, rel), "utf8"))
+      .join("\n");
     const webProcessPayment = fs.readFileSync(
       path.join(root, "lib/payment/processPayment.ts"),
       "utf8"
@@ -1333,10 +1383,9 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     expect(webMigration21).toContain("DROP FUNCTION IF EXISTS public.get_ad_capacity_counts");
 
     if (fs.existsSync(mobileRoot)) {
-      const mobileEdgeCapacity = fs.readFileSync(
-        path.join(mobileRoot, "supabase/functions/_shared/adCapacity.ts"),
-        "utf8"
-      );
+      // Duplicate mobile supabase/ directory must be deleted; canonical Edge lives in c:\Users\USER\xea\supabase
+      expect(fs.existsSync(path.join(mobileRoot, "supabase"))).toBe(false);
+
       const mobileFreqSlider = fs.readFileSync(
         path.join(mobileRoot, "components/campaigns/FrequencySlider.tsx"),
         "utf8"
@@ -1345,35 +1394,12 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
         path.join(mobileRoot, "components/campaigns/BoosterModal.tsx"),
         "utf8"
       );
-      const mobileCampaignsEdge = fs.readFileSync(
-        path.join(mobileRoot, "supabase/functions/campaigns-action/index.ts"),
-        "utf8"
-      );
-      const mobilePaymentsEdge = fs.readFileSync(
-        path.join(mobileRoot, "supabase/functions/payments-action/index.ts"),
-        "utf8"
-      );
-      const mobileMigration21 = fs.readFileSync(
-        path.join(mobileRoot, "supabase/migrations/20261114210000_drop_legacy_get_ad_capacity_counts_overload.sql"),
-        "utf8"
-      );
 
-      expect(mobileEdgeCapacity).toContain("100,");
-      expect(mobileEdgeCapacity).toContain("510,");
-      expect(mobileEdgeCapacity).toContain("525,");
-      expect(mobileEdgeCapacity).toContain("Math.min(90,");
-      expect(mobileEdgeCapacity).not.toContain("Current setup can deliver");
       expect(mobileFreqSlider).toContain("max = SLIDER_MAX_FREQUENCY_CAP");
       expect(mobileFreqSlider).toContain("APPROXIMATE DAILY VIEW");
-      expect(mobileBoosterModal).toContain("Use +");
+      expect(mobileBoosterModal).toContain("checkAdCapacityApi");
       expect(mobileBoosterModal).toContain("<FrequencySlider");
       expect(mobileBoosterModal).toContain("userFrequencyCap: parsedFreqCap");
-      expect(mobileCampaignsEdge).toContain("Number(campaign.impressions || MIN_AD_ATTENTIONS)");
-      expect(mobileCampaignsEdge).toContain("normalizedBoostFreqCap");
-      expect(mobileCampaignsEdge).toContain("MAX_AD_DURATION_DAYS");
-      expect(mobilePaymentsEdge).toContain("user_frequency_cap = Math.max");
-      expect(mobilePaymentsEdge).toContain("MAX_AD_DURATION_DAYS");
-      expect(mobileMigration21).toContain("DROP FUNCTION IF EXISTS public.get_ad_capacity_counts");
     }
     expect(webEdgeCapacity).toContain("100,");
     expect(webEdgeCapacity).toContain("Math.min(90,");
@@ -1404,7 +1430,8 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
       .map((d) => `${path.basename(d.file?.fileName || "")}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
     expect(undeclared).toEqual([]);
 
-    const loadTs = (fullPath: string, mocks: Record<string, unknown> = {}) => {
+    const loadTs = (fullPath: string, mocks: Record<string, unknown> = {}): Record<string, any> => {
+      const dir = path.dirname(fullPath);
       const src = fs.readFileSync(fullPath, "utf8");
       const out = ts.transpileModule(src, {
         compilerOptions: {
@@ -1416,6 +1443,11 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
       const mod: { exports: Record<string, any> } = { exports: {} };
       const customRequire = (id: string) => {
         if (Object.prototype.hasOwnProperty.call(mocks, id)) return mocks[id];
+        if (id.startsWith(".") && id.endsWith(".ts")) {
+          const resolved = path.resolve(dir, id);
+          if (Object.prototype.hasOwnProperty.call(mocks, resolved)) return mocks[resolved];
+          if (fs.existsSync(resolved)) return loadTs(resolved, mocks);
+        }
         throw new Error(`Unexpected require in edge test: ${id}`);
       };
       const fn = new Function("exports", "require", "module", out.outputText);
@@ -1689,14 +1721,18 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
       const zeroAddJson = await zeroAddCappedRes.json();
       expect(zeroAddCappedRes.status).toBe(400);
       expect(zeroAddJson.capacityCapped).toBe(true);
-      expect(zeroAddJson.maxOrderableImpressions).toBeLessThan(900);
+      expect(zeroAddJson.canPublish).toBe(false);
+      expect(zeroAddJson.availability).toBe("unavailable");
+      expect(zeroAddJson.maxOrderableImpressions).toBeUndefined();
+      expect(String(zeroAddJson.error || "")).not.toMatch(/\d/);
 
       // Web Edge Functions manage.ts & paymentActivation.ts also check capacity when addImp=0 & freqCap lowered
       const fs = await import("fs");
       const path = await import("path");
       const root = path.resolve(process.cwd());
       const ts = await import("typescript");
-      const loadTs = (filePath: string, mocks: Record<string, any>) => {
+      const loadTs = (filePath: string, mocks: Record<string, any>): Record<string, any> => {
+        const dir = path.dirname(filePath);
         const src = fs.readFileSync(filePath, "utf8");
         const js = ts.transpileModule(src, {
           compilerOptions: {
@@ -1708,6 +1744,11 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
         const mod = { exports: {} as any };
         const reqFn = (specifier: string) => {
           if (specifier in mocks) return mocks[specifier];
+          if (specifier.startsWith(".") && specifier.endsWith(".ts")) {
+            const resolved = path.resolve(dir, specifier);
+            if (resolved in mocks) return mocks[resolved];
+            if (fs.existsSync(resolved)) return loadTs(resolved, mocks);
+          }
           throw new Error(`Unexpected import in test: ${specifier}`);
         };
         const fn = new Function("exports", "require", "module", js);
@@ -2008,10 +2049,12 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
 
     // 6. Edge adCapacity.ts parity and small-pool SQL stats refresh migration exist
     const root = process.cwd();
-    const edgeCapacitySrc = fs.readFileSync(
-      path.join(root, "supabase/functions/_shared/adCapacity.ts"),
-      "utf8"
-    );
+    const edgeCapacitySrc = [
+      "supabase/functions/_shared/adCapacity.ts",
+      "supabase/functions/_shared/adCapacityHelpers.ts",
+    ]
+      .map((rel) => fs.readFileSync(path.join(root, rel), "utf8"))
+      .join("\n");
     expect(edgeCapacitySrc).toContain("3_750,");
     expect(edgeCapacitySrc).not.toContain("* 0.95);");
 

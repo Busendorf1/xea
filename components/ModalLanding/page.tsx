@@ -376,8 +376,7 @@ export default function ModalLandingPage() {
           <div className={styles.landingDesc}>
             {/* <p>Get paid for what AI can't do:</p>
             <p>giving your attention to who needs it.</p> */}
-            <p>Monetize your attention!</p>
-               {/* <p>Get paid for genuinely paying attention to advert</p> */}
+            <p>Monetize Your Attention</p>{/* <p>Get paid for genuinely paying attention to advert</p> */}
 
       
           </div>

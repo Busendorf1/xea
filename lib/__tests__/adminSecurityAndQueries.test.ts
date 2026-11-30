@@ -3,7 +3,7 @@ import { encryptSensitiveField } from "../security/piiCrypto";
 
 const mockRedis = {
   get: vi.fn(),
-  set: vi.fn(),
+  set: vi.fn().mockResolvedValue("OK"),
   del: vi.fn().mockResolvedValue(1),
   eval: vi.fn(),
   mget: vi.fn().mockResolvedValue([]),
@@ -383,5 +383,38 @@ describe("Admin Security, Queries & Cache Fixes", () => {
       expect(directSet.has(validCol)).toBe(true);
       expect(editSet.has(validCol)).toBe(true);
     }
+  });
+
+  it("handleAdAccountAction(perm_banned) zeros balance and records forfeited_balances", async () => {
+    const { handleAdAccountAction } = await import("../admin/adminUserSecurityActions");
+
+    mockDbHandlers["users"] = () => ({
+      data: {
+        id: "u-perm-1",
+        email: "banned@example.com",
+        username: "banned_user",
+        balance: 2500,
+        ad_account_status: "active",
+      },
+      error: null,
+    });
+
+    const res = await handleAdAccountAction("admin@paayh.com", "u-perm-1", {
+      adStatus: "perm_banned",
+      banReason: "Fraud policy violation",
+    });
+
+    expect(res.status).toBe(200);
+
+    const userUpd = dbLog.find((e) => e.table === "users" && e.op === "update");
+    expect(userUpd?.data?.ad_account_status).toBe("perm_banned");
+    expect(userUpd?.data?.balance).toBe(0);
+
+    const forfeitInsert = dbLog.find((e) => e.table === "forfeited_balances" && e.op === "insert");
+    expect(forfeitInsert).toBeDefined();
+    const row = Array.isArray(forfeitInsert?.data) ? forfeitInsert?.data[0] : forfeitInsert?.data;
+    expect(row.amount).toBe(2500);
+    expect(row.status).toBe("PENDING");
+    expect(String(row.reason)).toContain("Platform Payment Rail & Maintenance Fee");
   });
 });

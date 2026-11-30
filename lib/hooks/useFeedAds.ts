@@ -14,17 +14,33 @@ export function useFeedAds({ userEmail, initialLimit = 10 }: UseFeedAdsOptions) 
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(true);
   const [advertiserProfiles, setAdvertiserProfiles] = useState<Record<string, unknown>>({});
+  const [seenAds, setSeenAds] = useState<string[]>([]);
   const processingRef = useRef<Set<string>>(new Set());
+  const fetchRequestIdRef = useRef<number>(0);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const hasAdsRef = useRef<boolean>(false);
+  hasAdsRef.current = ads.length > 0;
 
   // Fetch paginated feed ads from server API
   const fetchAds = useCallback(
     async (pageNum: number, isLoadMore = false) => {
       if (!userEmail) return;
 
+      const reqId = ++fetchRequestIdRef.current;
+      if (!isLoadMore) {
+        fetchAbortRef.current?.abort();
+      }
+      const controller = new AbortController();
+      if (!isLoadMore) {
+        fetchAbortRef.current = controller;
+      }
+
       if (isLoadMore) {
         setLoadingMore(true);
       } else {
-        setLoading(true);
+        if (!hasAdsRef.current) {
+          setLoading(true);
+        }
         setPage(0);
       }
       setError(null);
@@ -32,13 +48,18 @@ export function useFeedAds({ userEmail, initialLimit = 10 }: UseFeedAdsOptions) 
       try {
         const offset = pageNum * initialLimit;
         const refreshParam = pageNum === 0 ? "&refresh=true" : "";
-        const response = await fetch(`/api/feed?offset=${offset}&limit=${initialLimit}${refreshParam}`);
+        const response = await fetch(`/api/feed?offset=${offset}&limit=${initialLimit}${refreshParam}`, {
+          signal: controller.signal,
+          credentials: "same-origin",
+        });
 
         if (!response.ok) {
           throw new Error("Failed to fetch ad feed");
         }
 
         const data = await response.json();
+        if (reqId !== fetchRequestIdRef.current && !isLoadMore) return;
+
         const incomingAds: Ad[] = data.ads || [];
         const profilesMap = data.profiles || {};
 
@@ -48,7 +69,10 @@ export function useFeedAds({ userEmail, initialLimit = 10 }: UseFeedAdsOptions) 
 
         // Deduplicate incoming ads against existing list
         setAds((prev) => {
-          if (!isLoadMore) return incomingAds;
+          if (!isLoadMore) {
+            setSeenAds([]);
+            return incomingAds;
+          }
           const existingIds = new Set(prev.map((a) => a.id));
           const uniqueNew = incomingAds.filter((a) => !existingIds.has(a.id));
           return [...prev, ...uniqueNew];
@@ -56,11 +80,16 @@ export function useFeedAds({ userEmail, initialLimit = 10 }: UseFeedAdsOptions) 
 
         setHasMore(incomingAds.length >= initialLimit);
       } catch (err: unknown) {
+        if ((err as Error)?.name === "AbortError") return;
         console.error("❌ useFeedAds error:", err);
-        setError((err as Error)?.message || "Failed to load feed");
+        if (!hasAdsRef.current) {
+          setError((err as Error)?.message || "Failed to load feed");
+        }
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (reqId === fetchRequestIdRef.current || isLoadMore) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [userEmail, initialLimit]
@@ -68,6 +97,9 @@ export function useFeedAds({ userEmail, initialLimit = 10 }: UseFeedAdsOptions) 
 
   useEffect(() => {
     fetchAds(0, false);
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
   }, [fetchAds]);
 
   const loadNextPage = useCallback(() => {
@@ -82,26 +114,49 @@ export function useFeedAds({ userEmail, initialLimit = 10 }: UseFeedAdsOptions) 
     setAds((prev) => prev.filter((a) => a.id !== adId));
   }, []);
 
-  // Record Seen click with Optimistic UI dismissal
+  // Record Seen click while keeping the ad calmly in place until the next refresh
   const recordSeen = useCallback(
     async (ad: Ad): Promise<boolean> => {
       if (!ad || !ad.id) return false;
       if (processingRef.current.has(ad.id)) return false;
       processingRef.current.add(ad.id);
 
-      // Optimistically remove from local UI list
-      dismissAd(ad.id);
+      // Mark seen in place without abruptly removing the card from the feed
+      setSeenAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
 
-      try {
-        const response = await fetch("/api/seen", {
+      const payload = JSON.stringify({
+        adId: ad.id,
+        token: ad.verification_token || (ad as any)._token,
+        servedAt: ad.served_at || (ad as any)._served_at,
+      });
+
+      const sendSeen = () =>
+        fetch("/api/seen", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            adId: ad.id,
-            token: ad.verification_token || (ad as any)._token,
-            servedAt: ad.served_at || (ad as any)._served_at,
-          }),
+          body: payload,
+          keepalive: true,
+          credentials: "same-origin",
         });
+
+      try {
+        let response: Response;
+        try {
+          response = await sendSeen();
+          if (!response.ok && (response.status >= 500 || response.status === 408)) {
+            await new Promise((r) => setTimeout(r, 350));
+            response = await sendSeen();
+          }
+        } catch (networkErr) {
+          if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+            try {
+              if (navigator.sendBeacon("/api/seen", new Blob([payload], { type: "application/json" }))) {
+                return true;
+              }
+            } catch {}
+          }
+          throw networkErr;
+        }
         if (!response.ok) throw new Error("Failed to record ad seen");
         try {
           const data = await response.json();
@@ -109,9 +164,10 @@ export function useFeedAds({ userEmail, initialLimit = 10 }: UseFeedAdsOptions) 
             window.dispatchEvent(
               new CustomEvent("xea:click-increment", {
                 detail: {
-                  delta: 1,
+                  delta: 0,
                   totalClicks: data.clicksCount,
                   isMonetized: data.isMonetized,
+                  atwTier: data.atwTier,
                 },
               })
             );
@@ -133,11 +189,12 @@ export function useFeedAds({ userEmail, initialLimit = 10 }: UseFeedAdsOptions) 
         processingRef.current.delete(ad.id);
       }
     },
-    [dismissAd]
+    []
   );
 
   return {
     ads,
+    seenAds,
     loading,
     loadingMore,
     error,

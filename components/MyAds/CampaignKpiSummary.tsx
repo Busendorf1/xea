@@ -10,6 +10,7 @@ interface CampaignKpiSummaryProps {
   totalImpressions: number;
   totalClicks: number;
   totalMutuals: number;
+  totalFraudIntercepted: number;
 }
 
 export default function CampaignKpiSummary({
@@ -18,6 +19,7 @@ export default function CampaignKpiSummary({
   totalImpressions,
   totalClicks,
   totalMutuals,
+  totalFraudIntercepted,
 }: CampaignKpiSummaryProps) {
   const avgCtr =
     totalImpressions > 0 ? ((totalClicks / totalImpressions) * 100).toFixed(1) : "0.0";
@@ -112,6 +114,26 @@ export default function CampaignKpiSummary({
         </div>
         <span className={styles.kpiValue}>{totalMutuals.toLocaleString()}</span>
         <span className={styles.kpiSub}>Audience connections</span>
+      </motion.div>
+
+      <motion.div
+        variants={{
+          hidden: { opacity: 0, y: 10 },
+          show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.16, 1, 0.3, 1] } },
+        }}
+        className={styles.kpiCard}
+      >
+        <div className={styles.kpiHeaderRow}>
+          <span className={styles.kpiLabel}>Fraud Intercepted</span>
+        </div>
+        <span
+          className={`${styles.kpiValue} ${
+            totalFraudIntercepted > 0 ? styles.kpiValueFraud : styles.kpiValueMuted
+          }`}
+        >
+          {totalFraudIntercepted.toLocaleString()}
+        </span>
+        <span className={styles.kpiSub}>Bot clicks &amp; earn-farming blocked</span>
       </motion.div>
     </motion.div>
   );

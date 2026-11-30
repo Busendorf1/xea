@@ -9,8 +9,13 @@ import { createRequire } from "node:module";
 const requireCjs = createRequire(import.meta.url);
 const ts = requireCjs("typescript") as typeof import("typescript");
 
-function loadDenoModuleInNode(relPathFromRoot: string) {
+function loadDenoModuleInNode(
+  relPathFromRoot: string,
+  cache: Map<string, { exports: Record<string, unknown> }> = new Map()
+): Record<string, unknown> {
   const fullPath = path.resolve(process.cwd(), relPathFromRoot);
+  if (cache.has(fullPath)) return cache.get(fullPath)!.exports;
+  const dir = path.dirname(fullPath);
   const source = fs.readFileSync(fullPath, "utf8");
   const transpiled = ts.transpileModule(source, {
     compilerOptions: {
@@ -20,8 +25,16 @@ function loadDenoModuleInNode(relPathFromRoot: string) {
     },
   });
   const mod: { exports: Record<string, unknown> } = { exports: {} };
+  cache.set(fullPath, mod);
+  const localRequire = (specifier: string) => {
+    if (specifier.startsWith(".") && specifier.endsWith(".ts")) {
+      const resolvedRel = path.relative(process.cwd(), path.resolve(dir, specifier));
+      return loadDenoModuleInNode(resolvedRel, cache);
+    }
+    return requireCjs(specifier);
+  };
   const fn = new Function("exports", "require", "module", transpiled.outputText);
-  fn(mod.exports, requireCjs, mod);
+  fn(mod.exports, localRequire, mod);
   return mod.exports;
 }
 
@@ -317,7 +330,6 @@ describe("Five User Fixes Regression Suite", () => {
 
     process.env.PAYMENT_PROVIDER = "kora";
     process.env.KORA_SECRET_KEY = "sk_test_broken_sandbox_123";
-    process.env.PAYSTACK_SECRET_KEY = "sk_test_paystack_backup_456";
     vi.doMock("@/lib/redis", () => ({ default: {} }));
     vi.doMock("@/lib/utils/dbAdmin", () => ({ default: {} }));
 
@@ -344,40 +356,31 @@ describe("Five User Fixes Regression Suite", () => {
           }),
         };
       }
-      if (target.includes("api.paystack.co/transaction/initialize")) {
-        return {
-          ok: true,
-          json: async () => ({
-            status: true,
-            data: {
-              authorization_url: "https://checkout.paystack.com/workingfallback777",
-              reference: "ref_fallback_777",
-              access_code: "acc_777",
-            },
-          }),
-        };
+      if (target.includes("api.paystack.co")) {
+        throw new Error("Paystack must never be called in Kora-only architecture");
       }
       throw new Error(`Unexpected fetch URL: ${target}`);
     });
     vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
 
     const { PayoutProvider } = await import("../payment/payoutProvider");
-    const webInit = await PayoutProvider.initializePayment({
-      email: "user@paayh.com",
-      amountInNaira: 2500,
-      callbackUrl: "https://paayh.com/logged-in?view=myads",
-      metadata: { type: "ad", ad_id: "ad_1" },
-    });
-
-    expect(webInit.authorization_url).toBe("https://checkout.paystack.com/workingfallback777");
-    expect(webInit.reference).toBe("ref_fallback_777");
+    expect(PayoutProvider.getActiveGateway()).toBe("kora");
+    await expect(
+      PayoutProvider.initializePayment({
+        email: "user@paayh.com",
+        amountInNaira: 2500,
+        callbackUrl: "https://paayh.com/logged-in?view=myads",
+        metadata: { type: "ad", ad_id: "ad_1" },
+      })
+    ).rejects.toThrow(/Korapay checkout session is currently unavailable/i);
 
     const koraCall = fetchMock.mock.calls.find(([u]) => String(u).includes("charges/initialize"));
     const koraInitReq = (koraCall as unknown[])?.[1] as { body?: string } | undefined;
     const koraBody = JSON.parse(String(koraInitReq?.body || "{}"));
     expect(koraBody.merchant_bears_cost).toBe(true);
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("paystack"))).toBe(false);
 
-    // Edge _shared/payoutProvider.ts should follow exact same failover when Deno env is configured
+    // Edge _shared/payoutProvider.ts should follow exact same Kora-only behavior (never falling back to Paystack)
     (globalThis as { Deno?: { env: { get: (k: string) => string | undefined } } }).Deno = {
       env: { get: (key: string) => process.env[key] },
     };
@@ -397,9 +400,9 @@ describe("Five User Fixes Regression Suite", () => {
       metadata: { type: "boost_ad", ad_id: "ad_1" },
     });
 
-    expect(edgeInit.success).toBe(true);
-    expect(edgeInit.provider).toBe("paystack");
-    expect(edgeInit.authorization_url).toBe("https://checkout.paystack.com/workingfallback777");
+    expect(edgeInit.success).toBe(false);
+    expect(edgeInit.provider).toBe("kora");
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("paystack"))).toBe(false);
 
     // Verify fail-open when /session returns healthy data or rejects
     vi.stubGlobal(
@@ -445,7 +448,7 @@ describe("Five User Fixes Regression Suite", () => {
       "utf8"
     );
     const edgeFeed = fs.readFileSync(
-      path.resolve(process.cwd(), "supabase/functions/campaigns-action/feed.ts"),
+      path.resolve(process.cwd(), "supabase/functions/campaigns-action/feedAds.ts"),
       "utf8"
     );
     expect(webPoolLoader).toContain('replace(/[,()*%\\\\\'"]/g, "")');

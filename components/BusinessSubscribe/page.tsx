@@ -75,7 +75,7 @@ export default function BusinessSubscribeComponent() {
       fetchStatusAndBalance(authUser.email);
       setContactEmail(authUser.email);
 
-      // Auto-verify returning payment reference (from Kora or Paystack)
+      // Auto-verify returning payment reference (from Kora)
       if (typeof window !== "undefined") {
         const urlParams = new URLSearchParams(window.location.search);
         const ref = urlParams.get("reference") || urlParams.get("trxref");

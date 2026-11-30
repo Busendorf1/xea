@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useState, useMemo } from "react";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, ShieldAlert, ShieldCheck } from "lucide-react";
 import styles from "./page.module.css";
 import FormStepProgress from "@/components/ui/FormStepProgress";
 import { categoryTargetingMap, TARGETING_DIMENSIONS, type AdCategory } from "@/lib/categoryTargetingMap";
 import { adAudienceSchema, adCreativeSchema, adCreativeProductSchema } from "@/lib/validationSchemas";
+import { validateAdCtasForCategory, validatePollPayload } from "@/lib/ads/ctaRestrictions";
 import { isAdminEmail } from "@/lib/adminHelper";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { formatCurrency as globalFormatCurrency, getLocalizedAdFloorRate } from "@/lib/utils/currency";
@@ -17,6 +18,7 @@ import {
   AdComposerInitialProfile,
   steps,
   Category,
+  normalizePrivacySafeCapacity,
 } from "./types";
 import Step0Category from "./Step0Category";
 import Step1Targeting from "./Step1Targeting";
@@ -29,6 +31,7 @@ import AdPendingLimitBanner from "./AdPendingLimitBanner";
 import { useAdFormDraftAndEdit } from "./useAdFormDraftAndEdit";
 import { useAdSubmission } from "./useAdSubmission";
 import { useAdCapacityCheck } from "@/lib/hooks/useAdCapacityCheck";
+import { fetchUserCampaignsShared } from "@/lib/campaignsClient";
 
 export type { Session, MultiStepAdFormProps };
 
@@ -131,63 +134,71 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
   }>({ restricted: false, status: "", reason: "", until: null });
 
   useEffect(() => {
+    if (!effectiveEmail) return;
+    const controller = new AbortController();
     const fetchUserProfile = async () => {
-      if (effectiveEmail) {
-        try {
-          const res = await fetch("/api/profile");
-          if (res.ok) {
-            const data = await res.json();
-            setUserProfile((prev) => ({
-              ...(prev || {}),
-              mutual_count: data.mutual_count ?? prev?.mutual_count ?? 0,
-              mutuals: data.mutuals ?? prev?.mutuals ?? [],
-              last_mutual_spent: data.last_mutual_spent ?? prev?.last_mutual_spent,
-              balance: data.balance ?? prev?.balance ?? 0,
-              country: data.country ?? prev?.country ?? null,
-              profileImage: data.profileImage ?? prev?.profileImage ?? null,
-              logo: data.logo ?? prev?.logo ?? null,
-              avatar_url: data.avatar_url ?? prev?.avatar_url ?? null,
-              firstName: data.firstName ?? prev?.firstName ?? null,
-              lastName: data.lastName ?? prev?.lastName ?? null,
-              username: data.username ?? prev?.username ?? null,
-              business_name: data.business_name ?? prev?.business_name ?? null,
-              monetized: data.monetized ?? prev?.monetized ?? false,
-              monetization_clicks: data.monetization_clicks ?? prev?.monetization_clicks,
-              has_cancelled_monetization:
-                data.has_cancelled_monetization ?? prev?.has_cancelled_monetization,
-              is_career: data.is_career ?? prev?.is_career,
-              is_affiliate: data.is_affiliate ?? prev?.is_affiliate,
-              affiliate_role: data.affiliate_role ?? prev?.affiliate_role,
-              isExemptFromBarriersAndInactivity:
-                data.isExemptFromBarriersAndInactivity ??
-                prev?.isExemptFromBarriersAndInactivity,
-              gender: data.gender ?? prev?.gender ?? null,
-              email: data.email ?? effectiveEmail ?? null,
-            }));
+      try {
+        const res = await fetch("/api/profile", {
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setUserProfile((prev) => ({
+            ...(prev || {}),
+            mutual_count: data.mutual_count ?? prev?.mutual_count ?? 0,
+            mutuals: data.mutuals ?? prev?.mutuals ?? [],
+            last_mutual_spent: data.last_mutual_spent ?? prev?.last_mutual_spent,
+            balance: data.balance ?? prev?.balance ?? 0,
+            country: data.country ?? prev?.country ?? null,
+            profileImage: data.profileImage ?? prev?.profileImage ?? null,
+            logo: data.logo ?? prev?.logo ?? null,
+            avatar_url: data.avatar_url ?? prev?.avatar_url ?? null,
+            firstName: data.firstName ?? prev?.firstName ?? null,
+            lastName: data.lastName ?? prev?.lastName ?? null,
+            username: data.username ?? prev?.username ?? null,
+            business_name: data.business_name ?? prev?.business_name ?? null,
+            monetized: data.monetized ?? prev?.monetized ?? false,
+            monetization_clicks: data.monetization_clicks ?? prev?.monetization_clicks,
+            has_cancelled_monetization:
+              data.has_cancelled_monetization ?? prev?.has_cancelled_monetization,
+            is_career: data.is_career ?? prev?.is_career,
+            is_affiliate: data.is_affiliate ?? prev?.is_affiliate,
+            affiliate_role: data.affiliate_role ?? prev?.affiliate_role,
+            isExemptFromBarriersAndInactivity:
+              data.isExemptFromBarriersAndInactivity ??
+              prev?.isExemptFromBarriersAndInactivity,
+            gender: data.gender ?? prev?.gender ?? null,
+            email: data.email ?? effectiveEmail ?? null,
+          }));
 
-            const status = data.ad_account_status;
-            const until = data.ad_ban_until;
-            const reason = data.ad_ban_reason || "";
-            const isTempBanned = status === "temp_banned" && until && new Date(until).getTime() > Date.now();
-            const isPermBanned = status === "perm_banned";
-            const isDeactivated = status === "deactivated";
+          const status = data.ad_account_status;
+          const until = data.ad_ban_until;
+          const reason = data.ad_ban_reason || "";
+          const isTempBanned = status === "temp_banned" && until && new Date(until).getTime() > Date.now();
+          const isPermBanned = status === "perm_banned";
+          const isDeactivated = status === "deactivated";
 
-            if (isTempBanned || isPermBanned || isDeactivated) {
-              setAdAccountRestriction({
-                restricted: true,
-                status: isTempBanned ? "temp_banned" : isPermBanned ? "perm_banned" : "deactivated",
-                reason,
-                until,
-              });
-            }
+          if (isTempBanned || isPermBanned || isDeactivated) {
+            setAdAccountRestriction({
+              restricted: true,
+              status: isTempBanned ? "temp_banned" : isPermBanned ? "perm_banned" : "deactivated",
+              reason,
+              until,
+            });
           }
-        } catch (e) {
-          console.error("Error fetching user profile:", e);
         }
+      } catch (e: unknown) {
+        if ((e as Error)?.name === "AbortError") return;
+        console.error("Error fetching user profile:", e);
       }
     };
-    fetchUserProfile();
-  }, [session]);
+    void fetchUserProfile();
+    return () => {
+      controller.abort();
+    };
+  }, [effectiveEmail]);
 
   const toggleSelection = (type: Category, value: string) => {
     setFormSelections((prev) => {
@@ -304,6 +315,33 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
     return Number((calculateTotalCostPerImpression() * formSelections.impressions).toFixed(2));
   };
 
+  const { capacity, checkingCapacity, retryCapacityCheck } = useAdCapacityCheck({
+    enabled: !isAdmin && (step === 1 || step === 2 || step === 4 || step === 5),
+    impressions: formSelections.impressions,
+    campaignDays: formSelections.campaignDays,
+    userFrequencyCap: formSelections.userFrequencyCap,
+    targetingAll: formSelections.targetingAll,
+    country: formSelections.country,
+    state: formSelections.state,
+    province:
+      formSelections.targetLocations && formSelections.targetLocations.length > 0
+        ? formSelections.targetLocations.join("; ")
+        : formSelections.province,
+    gender: formSelections.gender,
+    ageRange: formSelections.ageRange,
+    employmentStatus: formSelections.employmentStatus,
+    industry: formSelections.industry,
+    interest: formSelections.interest,
+    lifestyle: formSelections.lifestyle,
+    behavior: formSelections.behavior,
+    personality: formSelections.personality,
+  });
+
+  const normalizedCapacity = useMemo(
+    () => (isAdmin ? null : normalizePrivacySafeCapacity(capacity)),
+    [isAdmin, capacity]
+  );
+
   const {
     isSubmitting,
     stepError,
@@ -328,41 +366,46 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
     paymentMethod,
     userProfile,
     agreedToPolicy,
+    canPublish: isAdmin ? true : normalizedCapacity?.canPublish ?? true,
     calculateTotalCost,
     calculateTotalCostPerImpression,
     formatCurrency,
     onDraftClear: () => clearDraft(true),
   });
 
-  const { capacity, checkingCapacity, retryCapacityCheck } = useAdCapacityCheck({
-    enabled: !isAdmin && (step === 2 || step === 4 || step === 5),
-    impressions: formSelections.impressions,
-    campaignDays: formSelections.campaignDays,
-    userFrequencyCap: formSelections.userFrequencyCap,
-    targetingAll: formSelections.targetingAll,
-    country: formSelections.country,
-    state: formSelections.state,
-    province:
-      formSelections.targetLocations && formSelections.targetLocations.length > 0
-        ? formSelections.targetLocations.join("; ")
-        : formSelections.province,
-    gender: formSelections.gender,
-    ageRange: formSelections.ageRange,
-    employmentStatus: formSelections.employmentStatus,
-    industry: formSelections.industry,
-    interest: formSelections.interest,
-    lifestyle: formSelections.lifestyle,
-    behavior: formSelections.behavior,
-    personality: formSelections.personality,
-  });
+  const [fraudSummary, setFraudSummary] = useState<{
+    totalIntercepted: number;
+    campaignCount: number;
+    loaded: boolean;
+  }>({ totalIntercepted: 0, campaignCount: 0, loaded: false });
 
   useEffect(() => {
-    if (editingId) return;
-    fetch("/api/campaigns")
-      .then((res) => res.json())
+    if (!effectiveEmail) return;
+    let active = true;
+    fetchUserCampaignsShared(effectiveEmail, false)
       .then((data) => {
-        const queueList = data?.adsQueue || data?.reviewAds;
-        if (queueList && Array.isArray(queueList)) {
+        if (!active || !data) return;
+        const queueList = Array.isArray(data?.adsQueue || data?.reviewAds)
+          ? (data?.adsQueue || data?.reviewAds)
+          : [];
+        const activeList = Array.isArray(data?.adsActive) ? data.adsActive : [];
+        const seenIds = new Set<string>();
+        let totalIntercepted = 0;
+        let campaignCount = 0;
+        for (const item of [...activeList, ...queueList]) {
+          const id = String(item?.id || "");
+          if (id && seenIds.has(id)) continue;
+          if (id) seenIds.add(id);
+          campaignCount += 1;
+          totalIntercepted += Math.max(0, Number(item?.fraud_intercepted_count || 0));
+        }
+        totalIntercepted = Math.max(
+          totalIntercepted,
+          Number(data?.analyticsSummary?.totalFraudIntercepted || 0)
+        );
+        setFraudSummary({ totalIntercepted, campaignCount, loaded: true });
+
+        if (!editingId && queueList.length > 0) {
           const approvedUnpaidCount = queueList.filter((ad: any) => {
             if (ad.admin_statement?.startsWith("APPROVED:")) {
               const parts = ad.admin_statement.split("APPROVED:");
@@ -382,7 +425,10 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
         }
       })
       .catch(() => {});
-  }, [editingId, setPendingLimitReached]);
+    return () => {
+      active = false;
+    };
+  }, [effectiveEmail, editingId, setPendingLimitReached]);
 
   /** Step 2 — audience / budget validation */
   const validateStep2 = (): boolean => {
@@ -402,8 +448,11 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
       setStepError(result.error.issues[0]?.message ?? "Please fix the audience details.");
       return false;
     }
-    if (!isAdmin && capacity?.telemetryAvailable && !capacity.allowed) {
-      setStepError(capacity.message);
+    if (!isAdmin && normalizedCapacity?.telemetryAvailable && !normalizedCapacity.canPublish) {
+      setStepError(
+        normalizedCapacity.actionableGuidance ||
+          "Broaden your targeting or increase frequency per viewer to proceed."
+      );
       return false;
     }
     return true;
@@ -449,12 +498,44 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
 
     const hasPrimaryCta = Boolean(formSelections.productCtaLink?.trim()) || adType === "product_sales";
     const maxButtons = hasPrimaryCta ? 2 : 3;
-    if (formSelections.adActionButtons.length > maxButtons) {
+    const contactButtonsOnly = formSelections.adActionButtons.filter((b) => b !== "poll");
+    if (contactButtonsOnly.length > maxButtons) {
       setStepError(
         hasPrimaryCta
           ? `When a primary CTA ("${formSelections.productCtaType || "Comment"}") is active, you can select at most ${maxButtons} contact buttons to ensure clean mobile spacing.`
           : `For ${adType.replace("_", " ")} ads, you can select at most ${maxButtons} contact buttons.`
       );
+      return false;
+    }
+
+    const hasPollEnabled = formSelections.adActionButtons.includes("poll");
+    if (hasPollEnabled) {
+      const pollValidation = validatePollPayload({
+        adActionButtons: formSelections.adActionButtons,
+        pollQuestion: formSelections.pollQuestion,
+        pollOptions: formSelections.pollOptions,
+      });
+      if (!pollValidation.ok) {
+        setStepError(pollValidation.error);
+        return false;
+      }
+    }
+
+    const ctaCheck = validateAdCtasForCategory({
+      adType,
+      adActionButtons: formSelections.adActionButtons,
+      actionDetails: formSelections.actionDetails,
+      productCtaType: formSelections.productCtaType,
+      productCtaLink: formSelections.productCtaLink,
+      ...(hasPollEnabled
+        ? {
+            pollQuestion: formSelections.pollQuestion,
+            pollOptions: formSelections.pollOptions,
+          }
+        : {}),
+    });
+    if (!ctaCheck.ok) {
+      setStepError(ctaCheck.error);
       return false;
     }
 
@@ -465,6 +546,13 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
         productPrice: formSelections.productPrice,
         productCtaLink: formSelections.productCtaLink,
         actionDetails: formSelections.actionDetails,
+        adActionButtons: formSelections.adActionButtons,
+        ...(hasPollEnabled
+          ? {
+              pollQuestion: formSelections.pollQuestion,
+              pollOptions: formSelections.pollOptions,
+            }
+          : {}),
       });
       if (!result.success) {
         setStepError(result.error.issues[0]?.message ?? "Please fix the ad creative.");
@@ -472,10 +560,17 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
       }
     } else {
       const result = adCreativeSchema.safeParse({
+        adType,
         adContent: formSelections.adContent,
         adMediaType: formSelections.adMediaType,
         actionDetails: formSelections.actionDetails,
         adActionButtons: formSelections.adActionButtons,
+        ...(hasPollEnabled
+          ? {
+              pollQuestion: formSelections.pollQuestion,
+              pollOptions: formSelections.pollOptions,
+            }
+          : {}),
       });
       if (!result.success) {
         setStepError(result.error.issues[0]?.message ?? "Please fix the ad content.");
@@ -535,7 +630,32 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
             </div>
           )}
 
-          <AdPendingLimitBanner pendingLimitReached={pendingLimitReached} editingId={editingId} />
+          {/* <AdPendingLimitBanner pendingLimitReached={pendingLimitReached} editingId={editingId} />
+
+          {fraudSummary.loaded && fraudSummary.campaignCount > 0 && (
+            <div className={styles.fraudShieldBanner}>
+              <div className={styles.fraudShieldLeft}>
+                {fraudSummary.totalIntercepted > 0 ? (
+                  <ShieldAlert size={17} className={styles.fraudShieldIconWarn} />
+                ) : (
+                  <ShieldCheck size={17} className={styles.fraudShieldIconOk} />
+                )}
+                <div className={styles.fraudShieldTextGroup}>
+                  <span className={styles.fraudShieldTitle}>
+                    Fraud &amp; Bot Click Protection
+                  </span>
+                  <span className={styles.fraudShieldSub}>
+                    {fraudSummary.totalIntercepted.toLocaleString()} intercepted across{" "}
+                    {fraudSummary.campaignCount}{" "}
+                    {fraudSummary.campaignCount === 1 ? "campaign" : "campaigns"}
+                  </span>
+                </div>
+              </div>
+              <a href="/logged-in?view=myads" className={styles.fraudShieldLink}>
+                View Breakdown &rarr;
+              </a>
+            </div>
+          )} */}
 
           
 
@@ -551,6 +671,8 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
               formSelections={formSelections}
               toggleSelection={toggleSelection}
               handleTargetAll={handleTargetAll}
+              capacity={isAdmin ? null : capacity}
+              checkingCapacity={isAdmin ? false : checkingCapacity}
             />
           )}
 
@@ -589,9 +711,6 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
               bidPrice={bidPrice}
               setBidPrice={setBidPrice}
               capacity={isAdmin ? null : capacity}
-              onApplyCapacityCap={(maxCap) =>
-                setFormSelections((prev) => ({ ...prev, impressions: maxCap }))
-              }
             />
           )}
 
@@ -615,6 +734,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
               setShowPaymentConfirmModal={setShowPaymentConfirmModal}
               submitAd={submitAd}
               calculateTotalCost={calculateTotalCost}
+              capacity={isAdmin ? null : capacity}
             />
           )}
 

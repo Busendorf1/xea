@@ -1,0 +1,157 @@
+import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
+import { isAdminEmail } from "../_shared/cors.ts";
+
+function isEmailLikeEdge(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim().replace(/^@+/, "");
+  if (!trimmed) return false;
+  return trimmed.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(trimmed);
+}
+
+export async function getOpaquePublisherKeyEdge(email: string | null | undefined): Promise<string> {
+  const normalized = String(email || "").toLowerCase().trim();
+  if (!normalized) return "";
+  if (normalized.startsWith("pub_")) return normalized;
+  const bytes = new TextEncoder().encode(`paayh-pub-v1:${normalized}`);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 16);
+  return `pub_${hex}`;
+}
+
+export async function hydrateEdgePublisherProfiles(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  emails: string[],
+): Promise<Record<string, Record<string, unknown>>> {
+  const profilesMap: Record<string, Record<string, unknown>> = {};
+  const uniqueLower = Array.from(
+    new Set(emails.map((e) => String(e || "").toLowerCase().trim()).filter(Boolean)),
+  ).slice(0, 200);
+  if (uniqueLower.length === 0) return profilesMap;
+
+  const selectCols =
+    'email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized, monetization_clicks, has_cancelled_monetization, is_career, is_affiliate, affiliate_role';
+
+  const { data: exactRows } = await supabase
+    .from("users")
+    .select(selectCols)
+    .in("email", uniqueLower);
+
+  for (const p of exactRows || []) {
+    const lower = String(p.email || "").toLowerCase().trim();
+    if (!lower) continue;
+    const pubKey = await getOpaquePublisherKeyEdge(lower);
+    const firstName =
+      typeof p.firstName === "string"
+        ? (await decryptSensitiveFieldEdge(p.firstName)) || ""
+        : "";
+    const safeFirst = firstName.trim() && !isEmailLikeEdge(firstName) ? firstName.trim() : "";
+    const rawUsername = typeof p.username === "string" ? p.username.trim().replace(/^@+/, "") : "";
+    const safeUsername = rawUsername && !isEmailLikeEdge(rawUsername) ? rawUsername : "";
+    const rawBiz = typeof p.business_name === "string" ? p.business_name.trim() : "";
+    const safeBiz = rawBiz && !isEmailLikeEdge(rawBiz) ? rawBiz : "";
+    const hasCancelled = Boolean(p.has_cancelled_monetization);
+    const isExempt = Boolean(p.is_career || p.is_affiliate || isAdminEmail(lower));
+    const dbMonetized =
+      p.monetized === true ||
+      ["true", "yes", "1", "t"].includes(String(p.monetized || "").toLowerCase().trim());
+    const clicks = Number(p.monetization_clicks || 0);
+    profilesMap[pubKey] = {
+      publisher_key: pubKey,
+      username: safeUsername,
+      business_name: safeBiz,
+      firstName: safeFirst,
+      profileImage: p.profileImage || "",
+      gender: p.gender || "",
+      bio: p.bio || "",
+      location: p.location || "",
+      country: p.country || "",
+      created_at: p.created_at || "",
+      monetized: !hasCancelled && (isExempt || dbMonetized || clicks >= 500),
+      is_career: Boolean(p.is_career),
+      is_affiliate: Boolean(p.is_affiliate),
+      affiliate_role: p.affiliate_role || null,
+      isExemptFromBarriersAndInactivity: isExempt,
+    };
+  }
+
+  return profilesMap;
+}
+
+export async function sanitizeEdgePublicFeedItems<T extends Record<string, unknown>>(
+  items: T[],
+  viewerEmail?: string | null,
+  viewerMutuals?: string[] | null,
+): Promise<T[]> {
+  const viewerLower = String(viewerEmail || "").toLowerCase().trim();
+  const mutualSet = new Set(
+    (viewerMutuals || []).map((m) => String(m || "").toLowerCase().trim()).filter(Boolean),
+  );
+  return Promise.all(
+    (items || []).map(async (item) => {
+      const rawEmail = String(item?.user_email || item?.email || "").toLowerCase().trim();
+      const pubKey =
+        (typeof item?.publisher_key === "string" && item.publisher_key.trim()) ||
+        (rawEmail ? await getOpaquePublisherKeyEdge(rawEmail) : "");
+      const isOwnAd = Boolean(viewerLower && rawEmail && rawEmail === viewerLower);
+      const isPlatformPost = Boolean(
+        item?.is_admin_post ||
+          (rawEmail && isAdminEmail(rawEmail)) ||
+          item?.ad_type === "admin_broadcast",
+      );
+      const isMutual = Boolean(rawEmail && mutualSet.has(rawEmail));
+      const rawMutualTargets = Array.isArray(item?.mutual_targets) ? item.mutual_targets : [];
+      const isMutualTarget = Boolean(
+        viewerLower &&
+          rawMutualTargets.some((t: unknown) => String(t || "").toLowerCase().trim() === viewerLower),
+      );
+      const cloned: Record<string, unknown> = { ...item };
+      delete cloned.user_email;
+      delete cloned.email;
+      delete cloned.mutual_targets;
+      if (pubKey) cloned.publisher_key = pubKey;
+      cloned.is_own_ad = isOwnAd;
+      cloned.is_platform_post = isPlatformPost;
+      cloned.is_mutual = isMutual;
+      cloned.is_mutual_target = isMutualTarget;
+      if (isPlatformPost) cloned.is_admin_post = true;
+      return cloned as T;
+    }),
+  );
+}
+
+export async function signEarnTokenEdge(
+  adId: string,
+  viewerEmail: string,
+  servedAt: number,
+): Promise<string | null> {
+  const secret =
+    Deno.env.get("EARN_TOKEN_SECRET") ||
+    Deno.env.get("NEXTAUTH_SECRET") ||
+    Deno.env.get("AUTH0_SECRET") ||
+    "";
+  if (!secret || !viewerEmail || !adId) return null;
+  try {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const sig = await crypto.subtle.sign(
+      "HMAC",
+      key,
+      enc.encode(`${adId}:${viewerEmail.toLowerCase().trim()}:${servedAt}`),
+    );
+    return Array.from(new Uint8Array(sig))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return null;
+  }
+}

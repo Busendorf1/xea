@@ -29,7 +29,7 @@ async function insertDeduplicatedEdgeNotification(
     const { data: existing } = await supabase
       .from("notifications")
       .select("id")
-      .ilike("user_email", emailLower)
+      .eq("user_email", emailLower)
       .eq("title", title)
       .gte("created_at", sinceIso)
       .limit(1)

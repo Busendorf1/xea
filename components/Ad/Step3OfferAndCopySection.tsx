@@ -10,6 +10,7 @@ import {
   containsLink,
   isSubsidizedLink,
 } from "./types";
+import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
 import styles from "./page.module.css";
 
 interface Step3OfferAndCopySectionProps {
@@ -89,8 +90,10 @@ export default function Step3OfferAndCopySection({
   adType,
   isAdmin,
 }: Step3OfferAndCopySectionProps) {
+  const isWebsiteLinkAllowed = isCtaButtonAllowedForCategory(adType, "website");
   const isLongFormAllowed =
     adType !== "product_sales" &&
+    isCtaButtonAllowedForCategory(adType, "read_more") &&
     (formSelections.adMediaType === "text" ||
       formSelections.adActionButtons.includes("read_more"));
 
@@ -270,7 +273,7 @@ export default function Step3OfferAndCopySection({
             )}
           </div>
         </div>
-      ) : (
+      ) : isWebsiteLinkAllowed ? (
         <div className={styles.modernSectionCard}>
           <div className={styles.modernSectionHeader}>
             <span className={styles.modernSectionTitle}>Call to Action</span>
@@ -368,7 +371,7 @@ export default function Step3OfferAndCopySection({
             )}
           </div>
         </div>
-      )}
+      ) : null}
 
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>

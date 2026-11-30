@@ -4,6 +4,7 @@ import { useEffect, useState, useMemo, useRef, useCallback } from "react";
 import supabase from "@/lib/utils/db";
 import { Ad, AnalyticsSeriesPoint, AnalyticsSummary, Session } from "./types";
 import {
+  getAdSeenCount,
   getTotalAdClicks,
   buildFallbackAnalyticsSeries,
   computeFallbackAnalyticsSummary,
@@ -12,6 +13,7 @@ import {
   fetchUserCampaignsShared,
   clearUserCampaignsCache,
   readUserCampaignsSyncCache,
+  mergeMonotonicAdMetrics,
 } from "@/lib/campaignsClient";
 import { NoticeModalData } from "./NoticeModal";
 import { shareAdToDeviceOrClipboard } from "@/lib/utils/adShare";
@@ -73,6 +75,7 @@ export function useMyAdsDashboard(session: Session) {
   const [boosterAd, setBoosterAd] = useState<Ad | null>(null);
   const [publishingAd, setPublishingAd] = useState<Ad | null>(null);
   const [userWalletBalance, setUserWalletBalance] = useState<number>(0);
+  const [userCountry, setUserCountry] = useState<string | null>(null);
   const [noticeModal, setNoticeModal] = useState<NoticeModalData | null>(null);
   const [ratingAdId, setRatingAdId] = useState<string | null>(null);
   const [ratedAdIds, setRatedAdIds] = useState<Set<string>>(() => {
@@ -88,7 +91,10 @@ export function useMyAdsDashboard(session: Session) {
     return initialSet;
   });
 
-  const isFetchingRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const silentInFlightRef = useRef(false);
+  const lastSilentFetchAtRef = useRef(0);
+  const hasLoadedExtraPagesRef = useRef(false);
   const inFlightActionRef = useRef<Set<string>>(new Set());
 
   const toggleSpecsDrawer = useCallback((adId: string) => {
@@ -106,18 +112,25 @@ export function useMyAdsDashboard(session: Session) {
   const fetchAds = useCallback(
     async (bypassCache: boolean = false, silent: boolean = false) => {
       const email = session?.user?.email;
-      if (!email || isFetchingRef.current) return;
+      if (!email) return;
 
-      isFetchingRef.current = true;
-      if (bypassCache) {
-        if (!silent) {
-          setRefreshing(true);
-        }
-        clearUserCampaignsCache(email);
+      // Coalesce duplicate silent background polls, but NEVER drop explicit refreshes
+      if (silent && silentInFlightRef.current) return;
+      if (silent) {
+        silentInFlightRef.current = true;
+        lastSilentFetchAtRef.current = Date.now();
+      }
+
+      const seq = ++requestSeqRef.current;
+
+      if (bypassCache && !silent) {
+        setRefreshing(true);
       }
 
       try {
         const campaignsRes = await fetchUserCampaignsShared(email, bypassCache);
+        if (seq !== requestSeqRef.current) return;
+
         if (!campaignsRes) {
           throw new Error("Unable to load campaigns. Please try again.");
         }
@@ -125,10 +138,33 @@ export function useMyAdsDashboard(session: Session) {
           throw new Error(campaignsRes.error);
         }
 
-        const reviewData = campaignsRes.adsQueue || [];
-        const activeData = campaignsRes.adsActive || [];
-        setReviewAds(reviewData);
-        setActiveAds(activeData);
+        const reviewData: Ad[] = campaignsRes.adsQueue || [];
+        const activeData: Ad[] = campaignsRes.adsActive || [];
+
+        if (!silent) {
+          hasLoadedExtraPagesRef.current = false;
+        }
+
+        setReviewAds((prev) => {
+          const monotonicIncoming = mergeMonotonicAdMetrics(prev, reviewData);
+          if (silent && hasLoadedExtraPagesRef.current && prev.length > reviewData.length) {
+            const incomingIds = new Set(monotonicIncoming.map((a) => String(a.id)));
+            const tail = prev.filter((a) => !incomingIds.has(String(a.id)));
+            return [...monotonicIncoming, ...tail];
+          }
+          return monotonicIncoming;
+        });
+
+        setActiveAds((prev) => {
+          const monotonicIncoming = mergeMonotonicAdMetrics(prev, activeData);
+          if (silent && hasLoadedExtraPagesRef.current && prev.length > activeData.length) {
+            const incomingIds = new Set(monotonicIncoming.map((a) => String(a.id)));
+            const tail = prev.filter((a) => !incomingIds.has(String(a.id)));
+            return [...monotonicIncoming, ...tail];
+          }
+          return monotonicIncoming;
+        });
+
         setReportsMap(campaignsRes.reportsMap || {});
         setDismissalsMap(campaignsRes.dismissalsMap || {});
         setAdvertiserBlockCount(campaignsRes.advertiserBlockCount || 0);
@@ -145,8 +181,10 @@ export function useMyAdsDashboard(session: Session) {
             ? campaignsRes.adAnalyticsMap
             : {}
         );
-        setNextCursor(campaignsRes.adsNextCursor ?? campaignsRes.nextCursor ?? null);
-        setHasMore(Boolean(campaignsRes.adsHasMore ?? campaignsRes.hasMore));
+        if (!silent || !hasLoadedExtraPagesRef.current) {
+          setNextCursor(campaignsRes.adsNextCursor ?? campaignsRes.nextCursor ?? null);
+          setHasMore(Boolean(campaignsRes.adsHasMore ?? campaignsRes.hasMore));
+        }
 
         if (Array.isArray(campaignsRes.ratedAdIds) && campaignsRes.ratedAdIds.length > 0) {
           setRatedAdIds((prev) => {
@@ -161,16 +199,21 @@ export function useMyAdsDashboard(session: Session) {
         }
         setErrorMessage(null);
       } catch (err: any) {
+        if (seq !== requestSeqRef.current) return;
         if (!silent) {
           console.error("Error in fetchAds:", err);
           setErrorMessage(err?.message || "Unable to load campaigns. Please click Refresh.");
         }
       } finally {
-        if (!silent) {
-          setLoading(false);
-          setRefreshing(false);
+        if (silent) {
+          silentInFlightRef.current = false;
         }
-        isFetchingRef.current = false;
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+          if (!silent) {
+            setRefreshing(false);
+          }
+        }
       }
     },
     [session?.user?.email]
@@ -193,26 +236,51 @@ export function useMyAdsDashboard(session: Session) {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") {
         return;
       }
-      fetchAds(true, true);
+      void fetchAds(true, true);
     }, 30_000);
 
-    return () => clearInterval(timer);
+    const triggerVisibleSilentRefresh = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (Date.now() - lastSilentFetchAtRef.current < 5_000) return;
+      void fetchAds(true, true);
+    };
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", triggerVisibleSilentRefresh);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", triggerVisibleSilentRefresh);
+    }
+
+    return () => {
+      clearInterval(timer);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", triggerVisibleSilentRefresh);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", triggerVisibleSilentRefresh);
+      }
+    };
   }, [session?.user?.email, autoRefreshEnabled, hasOpenModal, fetchAds]);
 
   const loadMoreAds = useCallback(async () => {
     if (!hasMore || !nextCursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      const res = await fetch(`/api/campaigns?cursor=${encodeURIComponent(nextCursor)}`);
+      const res = await fetch(`/api/campaigns?cursor=${encodeURIComponent(nextCursor)}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data?.error || `Failed to load more campaigns (${res.status})`);
       }
+      hasLoadedExtraPagesRef.current = true;
       if (Array.isArray(data.adsQueue)) {
-        setReviewAds((prev) => mergeUniqueById(prev, data.adsQueue));
+        setReviewAds((prev) => mergeUniqueById(prev, mergeMonotonicAdMetrics(prev, data.adsQueue)));
       }
       if (Array.isArray(data.adsActive)) {
-        setActiveAds((prev) => mergeUniqueById(prev, data.adsActive));
+        setActiveAds((prev) => mergeUniqueById(prev, mergeMonotonicAdMetrics(prev, data.adsActive)));
       }
       setNextCursor(data.adsNextCursor ?? data.nextCursor ?? null);
       setHasMore(Boolean(data.adsHasMore ?? data.hasMore));
@@ -396,6 +464,7 @@ export function useMyAdsDashboard(session: Session) {
         if (res.ok) {
           const data = await res.json().catch(() => ({}));
           setUserWalletBalance(Number(data.balance || 0));
+          if (data.country) setUserCountry(String(data.country));
         }
       } catch {}
     };
@@ -540,9 +609,9 @@ export function useMyAdsDashboard(session: Session) {
     };
 
     const sortFn = (a: Ad, b: Ad) => {
-      if (sortBy === "views") return (b.impression_count || 0) - (a.impression_count || 0);
+      if (sortBy === "views") return getAdSeenCount(b) - getAdSeenCount(a);
       if (sortBy === "clicks") return getTotalAdClicks(b) - getTotalAdClicks(a);
-      if (sortBy === "bid") return Number(b.cost_per_impression || 25) - Number(a.cost_per_impression || 25);
+      if (sortBy === "bid") return Number(b.cost_per_impression || 15) - Number(a.cost_per_impression || 15);
       return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
     };
 
@@ -555,10 +624,15 @@ export function useMyAdsDashboard(session: Session) {
       })
       .sort(sortFn);
 
+    const isAdCompleted = (ad: Ad) => {
+      const target = Math.max(0, Number(ad.impressions ?? 0));
+      return !!ad.completed_at || (target > 0 && getAdSeenCount(ad) >= target);
+    };
+
     const filteredActiveList = activeAds
       .filter((ad) => {
         if (!matchesQuery(ad)) return false;
-        const isComp = !!ad.completed_at || (ad.impression_count ?? 0) >= (ad.impressions ?? 100);
+        const isComp = isAdCompleted(ad);
         if (activeTab === "paused") return !!ad.is_paused && !isComp;
         if (activeTab === "completed") return isComp;
         if (activeTab === "active") return !ad.is_paused && !isComp;
@@ -571,30 +645,35 @@ export function useMyAdsDashboard(session: Session) {
 
   const pausedCount = useMemo(
     () =>
-      activeAds.filter(
-        (ad) => !!ad.is_paused && !ad.completed_at && (ad.impression_count ?? 0) < (ad.impressions ?? 100)
-      ).length,
+      activeAds.filter((ad) => {
+        const target = Math.max(0, Number(ad.impressions ?? 0));
+        const isComp = !!ad.completed_at || (target > 0 && getAdSeenCount(ad) >= target);
+        return !!ad.is_paused && !isComp;
+      }).length,
     [activeAds]
   );
 
   const completedCount = useMemo(
     () =>
-      activeAds.filter(
-        (ad) => !!ad.completed_at || (ad.impression_count ?? 0) >= (ad.impressions ?? 100)
-      ).length,
+      activeAds.filter((ad) => {
+        const target = Math.max(0, Number(ad.impressions ?? 0));
+        return !!ad.completed_at || (target > 0 && getAdSeenCount(ad) >= target);
+      }).length,
     [activeAds]
   );
 
   const deliveringCount = useMemo(
     () =>
-      activeAds.filter(
-        (ad) => !ad.is_paused && !ad.completed_at && (ad.impression_count ?? 0) < (ad.impressions ?? 100)
-      ).length,
+      activeAds.filter((ad) => {
+        const target = Math.max(0, Number(ad.impressions ?? 0));
+        const isComp = !!ad.completed_at || (target > 0 && getAdSeenCount(ad) >= target);
+        return !ad.is_paused && !isComp;
+      }).length,
     [activeAds]
   );
 
   const totalImpressionsDelivered = useMemo(
-    () => activeAds.reduce((acc, a) => acc + (a.impression_count || 0), 0),
+    () => activeAds.reduce((acc, a) => acc + getAdSeenCount(a), 0),
     [activeAds]
   );
   const totalClicksCount = useMemo(
@@ -605,6 +684,17 @@ export function useMyAdsDashboard(session: Session) {
     () => activeAds.reduce((acc, a) => acc + (a.mutual_adds_count || 0), 0),
     [activeAds]
   );
+  const totalFraudIntercepted = useMemo(() => {
+    const seenIds = new Set<string>();
+    let sum = 0;
+    for (const ad of [...activeAds, ...reviewAds]) {
+      const id = String(ad.id || "");
+      if (id && seenIds.has(id)) continue;
+      if (id) seenIds.add(id);
+      sum += Math.max(0, Number(ad.fraud_intercepted_count || 0));
+    }
+    return Math.max(sum, Number(apiAnalyticsSummary?.totalFraudIntercepted || 0));
+  }, [activeAds, reviewAds, apiAnalyticsSummary?.totalFraudIntercepted]);
 
   const analyticsSeries = useMemo(
     () =>
@@ -614,10 +704,29 @@ export function useMyAdsDashboard(session: Session) {
     [apiAnalyticsSeries, activeAds, timeNow]
   );
 
-  const analyticsSummary = useMemo(
-    () => apiAnalyticsSummary || computeFallbackAnalyticsSummary(activeAds),
-    [apiAnalyticsSummary, activeAds]
-  );
+  const analyticsSummary = useMemo(() => {
+    const fallback = computeFallbackAnalyticsSummary(activeAds);
+    if (!apiAnalyticsSummary) return fallback;
+    const totalSpend = Math.max(Number(apiAnalyticsSummary.totalSpend || 0), fallback.totalSpend);
+    const totalViews = Math.max(Number(apiAnalyticsSummary.totalViews || 0), totalImpressionsDelivered);
+    const totalClicks = Math.max(Number(apiAnalyticsSummary.totalClicks || 0), totalClicksCount);
+    const avgCtr = totalViews > 0 ? Number(((totalClicks / totalViews) * 100).toFixed(2)) : 0;
+    const effectiveCpc = totalClicks > 0 ? Number((totalSpend / totalClicks).toFixed(2)) : 0;
+    const effectiveCpv = totalViews > 0 ? Number((totalSpend / totalViews).toFixed(2)) : 0;
+    return {
+      ...apiAnalyticsSummary,
+      totalSpend: Number(totalSpend.toFixed(2)),
+      totalViews,
+      totalClicks,
+      avgCtr,
+      effectiveCpc,
+      effectiveCpv,
+      totalFraudIntercepted: Math.max(
+        Number(apiAnalyticsSummary.totalFraudIntercepted || 0),
+        totalFraudIntercepted
+      ),
+    };
+  }, [apiAnalyticsSummary, activeAds, totalImpressionsDelivered, totalClicksCount, totalFraudIntercepted]);
 
   return {
     reviewAds,
@@ -650,6 +759,7 @@ export function useMyAdsDashboard(session: Session) {
     publishingAd,
     setPublishingAd,
     userWalletBalance,
+    userCountry,
     noticeModal,
     setNoticeModal,
     ratingAdId,
@@ -669,6 +779,7 @@ export function useMyAdsDashboard(session: Session) {
     totalImpressionsDelivered,
     totalClicksCount,
     totalMutualsGained,
+    totalFraudIntercepted,
     analyticsSeries,
     analyticsSummary,
     adAnalyticsMap,

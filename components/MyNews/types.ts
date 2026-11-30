@@ -19,6 +19,8 @@ export type HighlightItem = {
   is_ai_content?: boolean | null;
   is_admin_post?: boolean | null;
   impression_count?: number | null;
+  views?: number | null;
+  publisher_key?: string;
   user_email?: string | null;
   email?: string | null;
 };

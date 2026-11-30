@@ -493,11 +493,13 @@ export async function getAuthenticatedEmailWithBlockInfo(
           ...(allowedAudiences.length > 0 ? { audience: allowedAudiences } : {}),
         });
 
-        if (payload.email_verified === false) {
+        email = (payload["https://xea.app/email"] || payload.email) as string | undefined;
+        const isAppleJwt =
+          Boolean(payload.sub && String(payload.sub).startsWith("apple|")) ||
+          (typeof email === "string" && email.toLowerCase().endsWith("@privaterelay.appleid.com"));
+        if (!isAppleJwt && payload.email_verified === false) {
           return { email: null };
         }
-
-        email = (payload["https://xea.app/email"] || payload.email) as string | undefined;
         if (!email && payload.sub && String(payload.sub).startsWith("apple|")) {
           const sanitizedSub = String(payload.sub)
             .replace(/^apple\|/, "")
@@ -530,10 +532,15 @@ export async function getAuthenticatedEmailWithBlockInfo(
 
             if (res.ok) {
               const userInfo = await res.json();
-              if (userInfo?.email_verified === false) {
+              const candidateEmail = userInfo.email || userInfo["https://xea.app/email"];
+              const isAppleUserInfo =
+                Boolean(userInfo.sub && String(userInfo.sub).startsWith("apple|")) ||
+                (typeof candidateEmail === "string" &&
+                  candidateEmail.toLowerCase().endsWith("@privaterelay.appleid.com"));
+              if (!isAppleUserInfo && userInfo.email_verified === false) {
                 return { email: null };
               }
-              email = userInfo.email || userInfo["https://xea.app/email"];
+              email = candidateEmail;
               if (!email && userInfo.sub && String(userInfo.sub).startsWith("apple|")) {
                 const sanitizedSub = String(userInfo.sub)
                   .replace(/^apple\|/, "")
@@ -592,10 +599,14 @@ export async function getAuthenticatedEmailWithBlockInfo(
   try {
     const session = await auth0.getSession();
     if (session?.user?.email) {
-      if ((session.user as Record<string, unknown>)?.email_verified === false) {
+      const sessionSub = String((session.user as Record<string, unknown>)?.sub || "");
+      const candidateEmail = session.user.email.toLowerCase().trim();
+      const isAppleSession =
+        sessionSub.startsWith("apple|") || candidateEmail.endsWith("@privaterelay.appleid.com");
+      if (!isAppleSession && (session.user as Record<string, unknown>)?.email_verified === false) {
         return { email: null };
       }
-      resolvedCookieEmail = session.user.email.toLowerCase().trim();
+      resolvedCookieEmail = candidateEmail;
       const loginAt = (session.user as Record<string, unknown>)?.loginAt;
       if (typeof loginAt === "number" && Number.isFinite(loginAt)) {
         resolvedCookieLoginAt = loginAt;
@@ -609,14 +620,18 @@ export async function getAuthenticatedEmailWithBlockInfo(
         auth0 as unknown as {
           getSession: (
             r?: NextRequest
-          ) => Promise<{ user?: { email?: string; loginAt?: unknown; email_verified?: boolean } } | null>;
+          ) => Promise<{ user?: { email?: string; sub?: string; loginAt?: unknown; email_verified?: boolean } } | null>;
         }
       ).getSession(req);
       if (sessionWithReq?.user?.email) {
-        if (sessionWithReq.user.email_verified === false) {
+        const sessionSub = String(sessionWithReq.user.sub || "");
+        const candidateEmail = sessionWithReq.user.email.toLowerCase().trim();
+        const isAppleSession =
+          sessionSub.startsWith("apple|") || candidateEmail.endsWith("@privaterelay.appleid.com");
+        if (!isAppleSession && sessionWithReq.user.email_verified === false) {
           return { email: null };
         }
-        resolvedCookieEmail = sessionWithReq.user.email.toLowerCase().trim();
+        resolvedCookieEmail = candidateEmail;
         if (typeof sessionWithReq.user.loginAt === "number" && Number.isFinite(sessionWithReq.user.loginAt)) {
           resolvedCookieLoginAt = sessionWithReq.user.loginAt;
         }
@@ -632,11 +647,11 @@ export async function getAuthenticatedEmailWithBlockInfo(
     return { email: resolvedCookieEmail };
   }
 
-  // 5. Mobile client fallback using x-user-email header (ONLY when explicitly permitted in dev/test)
-  const isTestOrDev = process.env.NODE_ENV !== "production";
+  // 5. Mobile client fallback using x-user-email header (ONLY in automated test harness)
   const allowUnverifiedHeader =
     options?.allowMobileHeader === true &&
-    (isTestOrDev || process.env.ALLOW_UNVERIFIED_MOBILE_HEADER === "true");
+    process.env.NODE_ENV === "test" &&
+    process.env.ALLOW_UNVERIFIED_MOBILE_HEADER === "true";
 
   if (allowUnverifiedHeader) {
     const mobileHeader = req.headers.get("x-user-email");
@@ -673,13 +688,75 @@ import { isAdminEmail } from "./adminHelper";
 export { isAdminEmail };
 
 /**
+ * Checks whether a cookie-authenticated mutating Admin request originates from an allowed same-origin host.
+ * Bearer-token authenticated requests are exempt from browser CSRF origin checks.
+ */
+function isValidAdminMutationOrigin(req: NextRequest): boolean {
+  const authHeader = req.headers.get("Authorization") || "";
+  if (authHeader.startsWith("Bearer ") && authHeader.slice(7).trim().length > 0) {
+    return true;
+  }
+
+  const method = (req.method || "GET").toUpperCase();
+  if (!["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+    return true;
+  }
+
+  const allowedOrigins = new Set<string>(["https://paayh.com", "https://www.paayh.com"]);
+  if (req.nextUrl?.origin) {
+    allowedOrigins.add(req.nextUrl.origin);
+  }
+  const host = req.headers.get("host");
+  if (host) {
+    allowedOrigins.add(`https://${host}`);
+    if (process.env.NODE_ENV !== "production") {
+      allowedOrigins.add(`http://${host}`);
+    }
+  }
+  for (const envUrl of [process.env.APP_BASE_URL, process.env.AUTH0_BASE_URL, process.env.NEXT_PUBLIC_BASE_URL]) {
+    if (envUrl) {
+      try {
+        allowedOrigins.add(new URL(envUrl).origin);
+      } catch {}
+    }
+  }
+
+  const originOrReferer = req.headers.get("origin") || req.headers.get("referer");
+  if (!originOrReferer) {
+    return false;
+  }
+  try {
+    return allowedOrigins.has(new URL(originOrReferer).origin);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Secure helper to verify if the caller is an authenticated Admin user.
- * Strictly requires verified JWT signature, Auth0 userinfo, or web cookie session.
+ * Strictly requires verified JWT signature, Auth0 userinfo, or web cookie session,
+ * verified email status (`email_verified !== false`), and same-origin CSRF headers
+ * on cookie-authenticated mutating requests.
  * Does NOT allow unauthenticated x-user-email header fallback.
  */
 export async function verifyAdminUser(req: NextRequest): Promise<{ email: string } | null> {
+  if (!isValidAdminMutationOrigin(req)) {
+    return null;
+  }
+
   const email = await getAuthenticatedEmail(req, { allowMobileHeader: false });
   if (!email) return null;
+
+  // Explicitly require email_verified !== false for admin cookie sessions
+  const authHeader = req.headers.get("Authorization") || "";
+  if (!authHeader.startsWith("Bearer ")) {
+    try {
+      const session = await auth0.getSession();
+      if (session?.user && (session.user as Record<string, unknown>)?.email_verified === false) {
+        return null;
+      }
+    } catch {}
+  }
 
   if (!isAdminEmail(email)) {
     return null;

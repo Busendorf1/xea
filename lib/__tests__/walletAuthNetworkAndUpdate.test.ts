@@ -6,25 +6,20 @@ describe("Withdrawals, Fee Tiers & Keyset History", () => {
     vi.resetModules();
   });
 
-  it("PayoutProvider.calculateTransferFee applies Paystack and Kora 3-tier fee schedules consistently", async () => {
+  it("PayoutProvider.calculateTransferFee applies Kora-only 3-tier fee schedule consistently", async () => {
     vi.doUnmock("@/lib/payment/payoutProvider");
     vi.doMock("../payment/kora", () => ({
       KoraService: {},
     }));
-    vi.doMock("../payment/paystack", () => ({
-      PaystackService: {},
-    }));
     vi.doMock("@/lib/payment/kora", () => ({
       KoraService: {},
     }));
-    vi.doMock("@/lib/payment/paystack", () => ({
-      PaystackService: {},
-    }));
 
     const { PayoutProvider } = await import("../payment/payoutProvider");
-    expect(PayoutProvider.calculateTransferFee(5000, "paystack")).toBe(10.75);
-    expect(PayoutProvider.calculateTransferFee(25000, "paystack")).toBe(26.88);
-    expect(PayoutProvider.calculateTransferFee(100000, "paystack")).toBe(53.75);
+    expect(PayoutProvider.getActiveGateway()).toBe("kora");
+    expect(PayoutProvider.calculateTransferFee(5000)).toBe(15);
+    expect(PayoutProvider.calculateTransferFee(25000)).toBe(25);
+    expect(PayoutProvider.calculateTransferFee(100000)).toBe(35);
 
     expect(PayoutProvider.calculateTransferFee(5000, "kora")).toBe(15);
     expect(PayoutProvider.calculateTransferFee(25000, "kora")).toBe(25);
@@ -84,8 +79,8 @@ describe("Withdrawals, Fee Tiers & Keyset History", () => {
     }));
     vi.doMock("@/lib/payment/payoutProvider", () => ({
       PayoutProvider: {
-        getActiveGateway: vi.fn().mockReturnValue("paystack"),
-        calculateTransferFee: vi.fn().mockReturnValue(26.88),
+        getActiveGateway: vi.fn().mockReturnValue("kora"),
+        calculateTransferFee: vi.fn().mockReturnValue(25),
         resolveAccount: vi.fn().mockResolvedValue({
           account_number: "0123456789",
           account_name: "Bob User",
@@ -110,6 +105,7 @@ describe("Withdrawals, Fee Tiers & Keyset History", () => {
     const usersWdChain: any = {
       select: vi.fn(() => usersWdChain),
       update: vi.fn(() => usersWdChain),
+      eq: vi.fn(() => usersWdChain),
       ilike: vi.fn(() => usersWdChain),
       maybeSingle: vi.fn().mockResolvedValue({
         data: {
@@ -223,6 +219,7 @@ describe("Withdrawals, Fee Tiers & Keyset History", () => {
     };
     const payerChain: any = {
       select: vi.fn(() => payerChain),
+      eq: vi.fn(() => payerChain),
       ilike: vi.fn(() => payerChain),
       maybeSingle: vi.fn().mockResolvedValue({
         data: {

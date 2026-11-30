@@ -1,11 +1,13 @@
 import { getClickHouseClient } from "../clickhouse";
 import { flushAtwScoreBufferToDB } from "../atwBuffer";
+import { flushImpressionBuffersToDB } from "../impressionBuffer";
 import { feedWorker, flushBatch } from "./feedWorker";
 import { campaignsWorker, hlsWorker } from "./campaignHlsWorkers";
 import { adRatingWorker, paymentWorker } from "./paymentRatingWorkers";
 
 const CLICKHOUSE_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const ATW_FLUSH_INTERVAL_MS = 10 * 1000;
+const IMPRESSION_FLUSH_INTERVAL_MS = 10 * 1000;
 
 export async function pingClickHouseHeartbeat(): Promise<boolean> {
   const client = getClickHouseClient();
@@ -30,6 +32,7 @@ export async function pingClickHouseHeartbeat(): Promise<boolean> {
 
 let clickhouseHeartbeatTimer: NodeJS.Timeout | null = null;
 let atwFlushTimer: NodeJS.Timeout | null = null;
+let impressionFlushTimer: NodeJS.Timeout | null = null;
 
 if (process.env.NODE_ENV !== "test") {
   setTimeout(() => {
@@ -45,6 +48,12 @@ if (process.env.NODE_ENV !== "test") {
       console.warn("⚠️ [Write-Behind] ATW flush interval warning:", err?.message || err);
     });
   }, ATW_FLUSH_INTERVAL_MS);
+
+  impressionFlushTimer = setInterval(() => {
+    flushImpressionBuffersToDB().catch((err) => {
+      console.warn("⚠️ [Write-Behind] Impression flush interval warning:", err?.message || err);
+    });
+  }, IMPRESSION_FLUSH_INTERVAL_MS);
 }
 
 export async function shutdownWorkers(): Promise<void> {
@@ -57,7 +66,14 @@ export async function shutdownWorkers(): Promise<void> {
     clearInterval(atwFlushTimer);
     atwFlushTimer = null;
   }
-  await flushAtwScoreBufferToDB().catch(() => {});
+  if (impressionFlushTimer) {
+    clearInterval(impressionFlushTimer);
+    impressionFlushTimer = null;
+  }
+  await Promise.all([
+    flushAtwScoreBufferToDB().catch(() => {}),
+    flushImpressionBuffersToDB().catch(() => {}),
+  ]);
 
   try {
     await flushBatch();

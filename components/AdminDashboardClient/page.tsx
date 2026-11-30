@@ -101,8 +101,8 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
           activeTab={s.activeTab}
           handleTabChange={s.handleTabChange}
           stats={s.stats}
-          helpTicketsCount={s.helpTicketsCount}
-          reportedAdsCount={s.reportedAdsCount}
+          helpTicketsCount={s.helpTicketsCount || s.stats.helpTicketsCount}
+          reportedAdsCount={s.reportedAdsCount || s.stats.reportedCount}
           pendingSubscribersCount={s.pendingSubscribersCount}
           handleRefresh={s.handleRefresh}
           refreshing={s.refreshing}
@@ -113,7 +113,7 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
         <main className={styles.mainPanel}>
           {s.activeTab === "overview" && (
             <AdminOverviewTab
-              loading={s.loading}
+              loading={s.loading && !s.overviewLoaded}
               stats={s.stats}
               showAdminBalance={s.showAdminBalance}
               toggleAdminBalance={s.toggleAdminBalance}
@@ -220,16 +220,21 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
               setAdForm={s.setAdForm}
               adFormFiles={s.adFormFiles}
               setAdFormFiles={s.setAdFormFiles}
+              adLogoFile={s.adLogoFile}
+              setAdLogoFile={s.setAdLogoFile}
               highlightForm={s.highlightForm}
               setHighlightForm={s.setHighlightForm}
               highlightFormFile={s.highlightFormFile}
               setHighlightFormFile={s.setHighlightFormFile}
+              highlightLogoFile={s.highlightLogoFile}
+              setHighlightLogoFile={s.setHighlightLogoFile}
               industriesList={s.industriesList}
               interestsList={s.interestsList}
               toggleIndustryFormSelection={s.toggleIndustryFormSelection}
               toggleInterestFormSelection={s.toggleInterestFormSelection}
               handlePostAdDirect={s.handlePostAdDirect}
               handlePostHighlightDirect={s.handlePostHighlightDirect}
+              onJumpToNotifications={() => s.handleTabChange("send-notifications")}
               uploading={s.uploading}
             />
           )}

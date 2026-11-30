@@ -6,6 +6,7 @@ export interface GpsLocationResult {
   location: string;
   latitude?: number;
   longitude?: number;
+  accuracy?: number;
   rawAddress?: Record<string, unknown>;
   error?: string;
   permissionDenied?: boolean;
@@ -14,6 +15,142 @@ export interface GpsLocationResult {
 
 export const PROOF_OF_LOCATION_KEY_PREFIX = "paayh_proof_of_location_v1_";
 export const MANUAL_LOCATION_PENDING_KEY = "paayh_manual_location_pending";
+
+const GEO_FETCH_TIMEOUT_MS = 3800;
+const GPS_LOCK_TIMEOUT_MS = 4000;
+const GPS_MAX_AGE_MS = 60_000;
+const REV_GEO_CACHE_TTL_MS = 15 * 60 * 1000;
+const REV_GEO_SESSION_PREFIX = "paayh_revgeo_v1_";
+
+interface CachedReverseGeoEntry {
+  country: string;
+  state: string;
+  location: string;
+  rawAddress?: Record<string, unknown>;
+  expiresAt: number;
+}
+
+const reverseGeocodeCache = new Map<string, CachedReverseGeoEntry>();
+
+function isValidCoordinatePair(lat: number, lon: number): boolean {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return false;
+  if (Math.abs(lat) < 0.0001 && Math.abs(lon) < 0.0001) return false;
+  return true;
+}
+
+function getQuantizedCoordKey(lat: number, lon: number): string {
+  return `${lat.toFixed(2)},${lon.toFixed(2)}`;
+}
+
+function readReverseGeoCache(key: string): CachedReverseGeoEntry | null {
+  const now = Date.now();
+  const l1 = reverseGeocodeCache.get(key);
+  if (l1) {
+    if (l1.expiresAt > now) return l1;
+    reverseGeocodeCache.delete(key);
+  }
+  if (typeof window !== "undefined") {
+    try {
+      const raw = sessionStorage.getItem(`${REV_GEO_SESSION_PREFIX}${key}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as CachedReverseGeoEntry;
+        if (parsed && parsed.country && parsed.expiresAt > now) {
+          reverseGeocodeCache.set(key, parsed);
+          return parsed;
+        }
+        sessionStorage.removeItem(`${REV_GEO_SESSION_PREFIX}${key}`);
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function writeReverseGeoCache(key: string, entry: CachedReverseGeoEntry): void {
+  if (reverseGeocodeCache.size >= 100 && !reverseGeocodeCache.has(key)) {
+    const oldest = reverseGeocodeCache.keys().next().value;
+    if (oldest) reverseGeocodeCache.delete(oldest);
+  }
+  reverseGeocodeCache.set(key, entry);
+  if (typeof window !== "undefined") {
+    try {
+      sessionStorage.setItem(`${REV_GEO_SESSION_PREFIX}${key}`, JSON.stringify(entry));
+    } catch {}
+  }
+}
+
+async function fetchJsonWithTimeout(url: string, timeoutMs = GEO_FETCH_TIMEOUT_MS): Promise<any | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseBigDataCloudPayload(data: any): {
+  country: string;
+  state: string;
+  location: string;
+  rawAddress: Record<string, unknown>;
+} {
+  const rawCountry = data?.countryName || "";
+  const matchedCountry = countryList.find((c) => c.toLowerCase() === rawCountry.toLowerCase()) || rawCountry;
+  const rawState = data?.principalSubdivision || data?.localityInfo?.administrative?.[1]?.name || "";
+  const matchedState = normalizeStateName(rawState, matchedCountry);
+  const rawCity =
+    data?.city ||
+    data?.locality ||
+    data?.localityInfo?.locality?.[0]?.name ||
+    data?.localityInfo?.administrative?.[2]?.name ||
+    "";
+  const matchedCity = normalizeCityName(rawCity, matchedCountry, matchedState);
+
+  return {
+    country: matchedCountry,
+    state: matchedState,
+    location: matchedCity || matchedState,
+    rawAddress: data,
+  };
+}
+
+async function reverseGeocodeCoords(
+  lat: number,
+  lon: number
+): Promise<{ country: string; state: string; location: string; rawAddress?: Record<string, unknown> } | null> {
+  if (!isValidCoordinatePair(lat, lon)) return null;
+
+  const coordKey = getQuantizedCoordKey(lat, lon);
+  const cached = readReverseGeoCache(coordKey);
+  if (cached) {
+    return {
+      country: cached.country,
+      state: cached.state,
+      location: cached.location,
+      rawAddress: cached.rawAddress,
+    };
+  }
+
+  const data = await fetchJsonWithTimeout(
+    `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`,
+    GEO_FETCH_TIMEOUT_MS
+  );
+  if (!data) return null;
+
+  const parsed = parseBigDataCloudPayload(data);
+  if (!parsed.country) return null;
+
+  writeReverseGeoCache(coordKey, {
+    ...parsed,
+    expiresAt: Date.now() + REV_GEO_CACHE_TTL_MS,
+  });
+  return parsed;
+}
 
 export function markWebManualLocationSelected(): void {
   if (typeof window === "undefined") return;
@@ -52,64 +189,47 @@ export function recordWebGpsProofVerified(
 /**
  * Fast, permission-free IP-based geolocation fallback.
  * Uses BigDataCloud client-side IP lookup with ipwho.is secondary fallback
- * when browser GPS is blocked, denied, or unavailable.
+ * and tight 3.8s AbortController timeouts when browser GPS is blocked, denied, or slow.
  */
 export async function detectIpLocation(): Promise<GpsLocationResult> {
   // Primary IP geolocation provider: BigDataCloud
-  try {
-    const res = await fetch("https://api.bigdatacloud.net/data/reverse-geocode-client?localityLanguage=en");
-    if (res.ok) {
-      const data = await res.json();
-      const rawCountry = data.countryName || "";
-      const matchedCountry = countryList.find((c) => c.toLowerCase() === rawCountry.toLowerCase()) || rawCountry;
-      const rawState = data.principalSubdivision || data.localityInfo?.administrative?.[1]?.name || "";
-      const matchedState = normalizeStateName(rawState, matchedCountry);
-
-      const rawCity =
-        data.city ||
-        data.locality ||
-        data.localityInfo?.locality?.[0]?.name ||
-        data.localityInfo?.administrative?.[2]?.name ||
-        "";
-      const matchedCity = normalizeCityName(rawCity, matchedCountry, matchedState);
-
-      if (matchedCountry) {
-        return {
-          country: matchedCountry,
-          state: matchedState,
-          location: matchedCity || matchedState,
-          latitude: typeof data.latitude === "number" ? data.latitude : undefined,
-          longitude: typeof data.longitude === "number" ? data.longitude : undefined,
-          rawAddress: data,
-          source: "ip",
-        };
-      }
+  const data = await fetchJsonWithTimeout(
+    "https://api.bigdatacloud.net/data/reverse-geocode-client?localityLanguage=en",
+    GEO_FETCH_TIMEOUT_MS
+  );
+  if (data) {
+    const parsed = parseBigDataCloudPayload(data);
+    if (parsed.country) {
+      return {
+        country: parsed.country,
+        state: parsed.state,
+        location: parsed.location,
+        latitude: typeof data.latitude === "number" ? data.latitude : undefined,
+        longitude: typeof data.longitude === "number" ? data.longitude : undefined,
+        rawAddress: data,
+        source: "ip",
+      };
     }
-  } catch {}
+  }
 
   // Secondary IP geolocation provider fallback: ipwho.is
-  try {
-    const res2 = await fetch("https://ipwho.is/");
-    if (res2.ok) {
-      const data2 = await res2.json();
-      if (data2 && data2.success !== false && data2.country) {
-        const rawCountry = data2.country || "";
-        const matchedCountry = countryList.find((c) => c.toLowerCase() === rawCountry.toLowerCase()) || rawCountry;
-        const matchedState = normalizeStateName(data2.region || "", matchedCountry);
-        const matchedCity = normalizeCityName(data2.city || "", matchedCountry, matchedState);
+  const data2 = await fetchJsonWithTimeout("https://ipwho.is/", GEO_FETCH_TIMEOUT_MS);
+  if (data2 && data2.success !== false && data2.country) {
+    const rawCountry = data2.country || "";
+    const matchedCountry = countryList.find((c) => c.toLowerCase() === rawCountry.toLowerCase()) || rawCountry;
+    const matchedState = normalizeStateName(data2.region || "", matchedCountry);
+    const matchedCity = normalizeCityName(data2.city || "", matchedCountry, matchedState);
 
-        return {
-          country: matchedCountry,
-          state: matchedState,
-          location: matchedCity || matchedState,
-          latitude: typeof data2.latitude === "number" ? data2.latitude : undefined,
-          longitude: typeof data2.longitude === "number" ? data2.longitude : undefined,
-          rawAddress: data2,
-          source: "ip",
-        };
-      }
-    }
-  } catch {}
+    return {
+      country: matchedCountry,
+      state: matchedState,
+      location: matchedCity || matchedState,
+      latitude: typeof data2.latitude === "number" ? data2.latitude : undefined,
+      longitude: typeof data2.longitude === "number" ? data2.longitude : undefined,
+      rawAddress: data2,
+      source: "ip",
+    };
+  }
 
   return {
     country: "",
@@ -127,7 +247,6 @@ export function normalizeStateName(rawState: string, country: string): string {
   if (!rawState) return "";
   const clean = rawState.replace(/\s+(State|Province|Region|Governorate|Department|District|Territory)$/i, "").trim();
 
-  // If country is in locationData, check for case-insensitive match in predefined states
   const statesInCountry = locationData[country];
   if (statesInCountry) {
     const matched = statesInCountry.find(
@@ -156,144 +275,30 @@ export function normalizeCityName(rawCity: string, country: string, state: strin
   return clean;
 }
 
-/**
- * Request GPS location from browser, reverse geocode coordinates, and match against database options.
- * If user denies permission or browser blocks GPS, seamlessly falls back to IP geolocation.
- */
-export async function detectGpsLocation(): Promise<GpsLocationResult> {
-  if (typeof window === "undefined") {
-    return { country: "", state: "", location: "", error: "Geolocation requires browser environment." };
-  }
-
-  // If geolocation API is not supported, silently use IP geolocation
-  if (!navigator.geolocation) {
-    return detectIpLocation();
-  }
-
-  // Pre-check permission if Permissions API is available to avoid aggressive browser prompts if already denied
-  if (navigator.permissions && navigator.permissions.query) {
-    try {
-      const status = await navigator.permissions.query({ name: "geolocation" as PermissionName });
-      if (status.state === "denied") {
-        // Permission was previously denied by user; immediately fall back to IP without prompting or failing
-        const ipRes = await detectIpLocation();
-        if (ipRes.country) return ipRes;
-      }
-    } catch {}
-  }
-
-  return new Promise((resolve) => {
-    let resolved = false;
-
-    // Fast 6s timeout safety guard that falls back to IP
-    const timeoutTimer = setTimeout(async () => {
-      if (!resolved) {
-        resolved = true;
-        const ipRes = await detectIpLocation();
-        resolve(ipRes.country ? ipRes : { country: "", state: "", location: "", error: "Location request timed out. You may enter manually." });
-      }
-    }, 7000);
-
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        if (resolved) return;
-        resolved = true;
-        clearTimeout(timeoutTimer);
-
-        try {
-          const lat = position.coords.latitude;
-          const lon = position.coords.longitude;
-
-          // Free CORS-friendly reverse geocoding API
-          const res = await fetch(
-            `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`
-          );
-
-          if (!res.ok) {
-            throw new Error("Reverse geocoding server responded with error.");
-          }
-
-          const data = await res.json();
-
-          const rawCountry = data.countryName || "";
-          const matchedCountry = countryList.find((c) => c.toLowerCase() === rawCountry.toLowerCase()) || rawCountry;
-          const rawState = data.principalSubdivision || data.localityInfo?.administrative?.[1]?.name || "";
-          const matchedState = normalizeStateName(rawState, matchedCountry);
-
-          const rawCity =
-            data.city ||
-            data.locality ||
-            data.localityInfo?.locality?.[0]?.name ||
-            data.localityInfo?.administrative?.[2]?.name ||
-            "";
-          const matchedCity = normalizeCityName(rawCity, matchedCountry, matchedState);
-
-          resolve({
-            country: matchedCountry,
-            state: matchedState,
-            location: matchedCity,
-            latitude: lat,
-            longitude: lon,
-            rawAddress: data,
-            source: "gps",
-          });
-        } catch (err: unknown) {
-          console.warn("GPS reverse geocoding failed, trying IP fallback...", err);
-          const ipFallback = await detectIpLocation();
-          resolve(ipFallback.country ? ipFallback : {
-            country: "",
-            state: "",
-            location: "",
-            error: "Unable to detect exact location. You may enter it manually.",
-          });
-        }
-      },
-      async (_geoError) => {
-        if (resolved) return;
-        resolved = true;
-        clearTimeout(timeoutTimer);
-
-        // On ANY GPS denial or failure, seamlessly fall back to IP geolocation
-        const ipRes = await detectIpLocation();
-        if (ipRes.country) {
-          resolve(ipRes);
-        } else {
-          resolve({
-            country: "",
-            state: "",
-            location: "",
-            error: "Location auto-detection unavailable. Please select your region below.",
-          });
-        }
-      },
-      { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 }
-    );
-  });
-}
-
-/**
- * Location Authentication for Proof of Location Enforcement.
- * Attempts browser/hardware GPS first; if permission is denied, blocked by browser settings,
- * or unavailable on the device, seamlessly falls back to network IP geolocation so the user
- * can complete verification and continue without being locked out.
- */
-export async function authenticateStrictGpsLocation(): Promise<GpsLocationResult> {
+async function resolvePositionWithFastFallback(options: {
+  strictSourceGps: boolean;
+  timeoutErrorMsg: string;
+  deniedErrorMsg: string;
+}): Promise<GpsLocationResult> {
   if (typeof window === "undefined") {
     return { country: "", state: "", location: "", error: "Geolocation requires a browser environment." };
   }
 
-  // If browser does not support geolocation or is on an insecure origin, use IP geolocation fallback
-  if (!navigator.geolocation) {
-    const ipFallback = await detectIpLocation();
-    if (ipFallback.country) {
-      return { ...ipFallback, source: "gps" };
+  const runIpFallback = async (errMsg: string): Promise<GpsLocationResult> => {
+    const ipRes = await detectIpLocation();
+    if (ipRes.country) {
+      return options.strictSourceGps ? { ...ipRes, source: "gps" } : ipRes;
     }
     return {
       country: "",
       state: "",
       location: "",
-      error: "Unable to detect location automatically. Please check your connection and try again.",
+      error: errMsg,
     };
+  };
+
+  if (!navigator.geolocation) {
+    return runIpFallback(options.deniedErrorMsg);
   }
 
   // Fast-path: if browser permission is already explicitly set to 'denied', skip waiting and use IP fallback immediately
@@ -301,10 +306,7 @@ export async function authenticateStrictGpsLocation(): Promise<GpsLocationResult
     try {
       const status = await navigator.permissions.query({ name: "geolocation" as PermissionName });
       if (status.state === "denied") {
-        const ipFallback = await detectIpLocation();
-        if (ipFallback.country) {
-          return { ...ipFallback, source: "gps" };
-        }
+        return runIpFallback(options.deniedErrorMsg);
       }
     } catch {}
   }
@@ -312,93 +314,73 @@ export async function authenticateStrictGpsLocation(): Promise<GpsLocationResult
   return new Promise((resolve) => {
     let resolved = false;
 
-    const fallbackToIpOrError = async (fallbackErrMsg: string) => {
-      const ipRes = await detectIpLocation();
-      if (ipRes.country) {
-        resolve({
-          ...ipRes,
-          source: "gps",
-        });
-      } else {
-        resolve({
-          country: "",
-          state: "",
-          location: "",
-          error: fallbackErrMsg,
-        });
-      }
-    };
-
-    const timeoutTimer = setTimeout(() => {
+    const timeoutTimer = setTimeout(async () => {
       if (!resolved) {
         resolved = true;
-        fallbackToIpOrError(
-          "Location signal timed out. Please check your internet connection and try again."
-        );
+        resolve(await runIpFallback(options.timeoutErrorMsg));
       }
-    }, 8000);
+    }, GPS_LOCK_TIMEOUT_MS + 300);
 
+    // Fast coarse/cached position lock first (enableHighAccuracy: false, maximumAge: 60s, timeout: 4s)
     navigator.geolocation.getCurrentPosition(
       async (position) => {
         if (resolved) return;
         resolved = true;
         clearTimeout(timeoutTimer);
 
-        try {
-          const lat = position.coords.latitude;
-          const lon = position.coords.longitude;
+        const lat = position.coords.latitude;
+        const lon = position.coords.longitude;
+        const accuracy = Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : undefined;
 
-          const res = await fetch(
-            `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`
-          );
-
-          if (!res.ok) {
-            throw new Error("Reverse geocoding service unavailable.");
-          }
-
-          const data = await res.json();
-          const rawCountry = data.countryName || "";
-          const matchedCountry =
-            countryList.find((c) => c.toLowerCase() === rawCountry.toLowerCase()) || rawCountry;
-          const rawState = data.principalSubdivision || data.localityInfo?.administrative?.[1]?.name || "";
-          const matchedState = normalizeStateName(rawState, matchedCountry);
-
-          const rawCity =
-            data.city ||
-            data.locality ||
-            data.localityInfo?.locality?.[0]?.name ||
-            data.localityInfo?.administrative?.[2]?.name ||
-            "";
-          const matchedCity = normalizeCityName(rawCity, matchedCountry, matchedState);
-
-          if (!matchedCountry) {
-            await fallbackToIpOrError("Could not resolve your country from coordinates. Please try again.");
-            return;
-          }
-
+        const geo = await reverseGeocodeCoords(lat, lon);
+        if (geo && geo.country) {
           resolve({
-            country: matchedCountry,
-            state: matchedState,
-            location: matchedCity || matchedState,
+            country: geo.country,
+            state: geo.state,
+            location: geo.location,
             latitude: lat,
             longitude: lon,
-            rawAddress: data,
+            accuracy,
+            rawAddress: geo.rawAddress,
             source: "gps",
           });
-        } catch {
-          await fallbackToIpOrError("Failed to verify location coordinates. Please try again.");
+          return;
         }
+
+        resolve(await runIpFallback("Could not resolve your country from coordinates. Please try again."));
       },
       async () => {
         if (resolved) return;
         resolved = true;
         clearTimeout(timeoutTimer);
-
-        await fallbackToIpOrError(
-          "Could not verify your location. Please check your connection or browser location settings and try again."
-        );
+        resolve(await runIpFallback(options.deniedErrorMsg));
       },
-      { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 }
+      { enableHighAccuracy: false, timeout: GPS_LOCK_TIMEOUT_MS, maximumAge: GPS_MAX_AGE_MS }
     );
+  });
+}
+
+/**
+ * Request GPS location from browser, reverse geocode coordinates (with quantized cache),
+ * and fall back quickly to IP geolocation if blocked or slow.
+ */
+export async function detectGpsLocation(): Promise<GpsLocationResult> {
+  return resolvePositionWithFastFallback({
+    strictSourceGps: false,
+    timeoutErrorMsg: "Location request timed out. You may enter manually.",
+    deniedErrorMsg: "Location auto-detection unavailable. Please select your region below.",
+  });
+}
+
+/**
+ * Location Authentication for Proof of Location Enforcement.
+ * Uses fast coarse/cached GPS lock + quantized reverse-geocode cache first,
+ * seamlessly falling back to IP geolocation on denial/timeout.
+ */
+export async function authenticateStrictGpsLocation(): Promise<GpsLocationResult> {
+  return resolvePositionWithFastFallback({
+    strictSourceGps: true,
+    timeoutErrorMsg: "Location signal timed out. Please check your internet connection and try again.",
+    deniedErrorMsg: "Could not verify your location. Please check your connection or browser location settings and try again.",
   });
 }

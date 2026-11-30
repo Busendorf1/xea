@@ -1,10 +1,22 @@
 "use client";
 
 import React from "react";
-import supabase from "@/lib/utils/db";
 import { v4 as uuidv4 } from "uuid";
-import { resizeImageToMax1080p } from "@/lib/utils/mediaOptimizer";
 import type { AdminTab } from "../AdminLayoutAndCampaignTabs";
+import type { DirectHighlightFormState } from "../AdminDirectPostTab";
+import { uploadAdminMediaAsset } from "../adminDirectUploadHelper";
+
+export const DEFAULT_DIRECT_HIGHLIGHT_FORM: DirectHighlightFormState = {
+  postStyle: "branded",
+  customBrandName: "",
+  customLogoUrl: "",
+  title: "",
+  content: "",
+  interest: "Business",
+  country: "",
+  campaignDays: 3,
+  userEmail: "admin@paayh.com",
+};
 
 export interface AdminHighlightCampaignParams {
   campaignActionLoading: string | null;
@@ -15,10 +27,12 @@ export interface AdminHighlightCampaignParams {
   setActiveHighlights: React.Dispatch<React.SetStateAction<any[]>>;
   setPendingHighlightsCount: React.Dispatch<React.SetStateAction<number>>;
   setActiveHighlightsCount: React.Dispatch<React.SetStateAction<number>>;
-  highlightForm: any;
-  setHighlightForm: React.Dispatch<React.SetStateAction<any>>;
+  highlightForm: DirectHighlightFormState;
+  setHighlightForm: React.Dispatch<React.SetStateAction<DirectHighlightFormState>>;
   highlightFormFile: File | null;
   setHighlightFormFile: React.Dispatch<React.SetStateAction<File | null>>;
+  highlightLogoFile: File | null;
+  setHighlightLogoFile: React.Dispatch<React.SetStateAction<File | null>>;
   setUploading: (u: boolean) => void;
   handleRefresh: () => void;
   fetchOverviewStats: (fresh?: boolean) => void;
@@ -41,6 +55,8 @@ export function useAdminHighlightCampaignActions(params: AdminHighlightCampaignP
     setHighlightForm,
     highlightFormFile,
     setHighlightFormFile,
+    highlightLogoFile,
+    setHighlightLogoFile,
     setUploading,
     handleRefresh,
     fetchOverviewStats,
@@ -239,40 +255,57 @@ export function useAdminHighlightCampaignActions(params: AdminHighlightCampaignP
   const handlePostHighlightDirect = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!highlightFormFile) {
-      alert("Please select a cover image file to upload.");
+      await alertDialog("Please select a cover image file to upload.", "Cover Image Required");
+      return;
+    }
+    if (highlightForm.title.trim().length < 3) {
+      await alertDialog("Highlight title must be at least 3 characters.", "Validation Error");
+      return;
+    }
+    if (highlightForm.content.trim().length < 5) {
+      await alertDialog("Highlight content must be at least 5 characters.", "Validation Error");
       return;
     }
 
     setUploading(true);
     const highlightId = uuidv4();
+    const isPlain = highlightForm.postStyle === "plain";
 
     try {
-      const rawFile = highlightFormFile;
-      const file = rawFile.type.startsWith("image/") ? await resizeImageToMax1080p(rawFile) : rawFile;
-      const sanitizedFileName = rawFile.name.replace(/[^\w.-]/g, "_");
-      const uniqueFileName = `${highlightId}_${sanitizedFileName}`;
+      const coverUrl = await uploadAdminMediaAsset(
+        highlightFormFile,
+        "news",
+        highlightId
+      );
 
-      const { error: uploadError } = await supabase.storage
-        .from("news")
-        .upload(uniqueFileName, file, {
-          cacheControl: "3600",
-          upsert: false,
-        });
+      let resolvedLogoUrl: string | null = null;
+      if (!isPlain) {
+        if (highlightLogoFile) {
+          resolvedLogoUrl = await uploadAdminMediaAsset(
+            highlightLogoFile,
+            "news",
+            `${highlightId}_logo`
+          );
+        } else if (highlightForm.customLogoUrl.trim()) {
+          resolvedLogoUrl = highlightForm.customLogoUrl.trim();
+        }
+      }
 
-      if (uploadError) throw uploadError;
-
-      const { data: publicUrlData } = supabase.storage
-        .from("news")
-        .getPublicUrl(uniqueFileName);
-
-      const mediaUrl = publicUrlData?.publicUrl || "";
+      const cleanBrand = !isPlain
+        ? highlightForm.customBrandName.trim().replace(/^@+/, "").trim() || null
+        : null;
 
       const newHighlight = {
         id: highlightId,
-        title: highlightForm.title,
-        content: highlightForm.content,
-        image_url: mediaUrl,
+        post_style: highlightForm.postStyle,
+        custom_brand_name: cleanBrand,
+        custom_logo_url: resolvedLogoUrl,
+        title: highlightForm.title.trim(),
+        content: highlightForm.content.trim(),
+        image_url: coverUrl,
         interest: highlightForm.interest,
+        country: highlightForm.country.trim() || null,
+        campaign_days: Math.max(1, highlightForm.campaignDays || 3),
         user_email: highlightForm.userEmail.toLowerCase().trim(),
       };
 
@@ -282,22 +315,28 @@ export function useAdminHighlightCampaignActions(params: AdminHighlightCampaignP
         body: JSON.stringify({ action: "direct_post_highlight", payload: newHighlight }),
       });
 
+      const resData = await response.json();
       if (!response.ok) {
-        const errorData = await response.json();
-        alert(`Highlight posting failed: ${errorData.error || "Server error"}`);
+        await alertDialog(
+          `Highlight posting failed: ${resData.error || "Server error"}`,
+          "Publish Failed"
+        );
       } else {
-        alert("Business highlight published directly to active feed!");
+        await alertDialog(
+          resData.message || "Free highlight published directly to active feed!",
+          "Published Live"
+        );
         setHighlightForm({
-          title: "",
-          content: "",
-          interest: "Business",
-          userEmail: "admin@paayh.com",
+          ...DEFAULT_DIRECT_HIGHLIGHT_FORM,
+          userEmail: highlightForm.userEmail || "admin@paayh.com",
         });
         setHighlightFormFile(null);
+        setHighlightLogoFile(null);
+        fetchOverviewStats(true);
         handleTabChange("active-highlights");
       }
     } catch (e: any) {
-      alert(`Unexpected direct posting error: ${e.message}`);
+      await alertDialog(`Direct highlight posting error: ${e.message}`, "Publish Failed");
     } finally {
       setUploading(false);
     }

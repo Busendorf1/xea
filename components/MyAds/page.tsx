@@ -55,6 +55,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
     publishingAd,
     setPublishingAd,
     userWalletBalance,
+    userCountry,
     noticeModal,
     setNoticeModal,
     ratingAdId,
@@ -74,6 +75,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
     totalImpressionsDelivered,
     totalClicksCount,
     totalMutualsGained,
+    totalFraudIntercepted,
     analyticsSeries,
     analyticsSummary,
     adAnalyticsMap,
@@ -150,10 +152,12 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
             totalImpressions={totalImpressionsDelivered}
             totalClicks={totalClicksCount}
             totalMutuals={totalMutualsGained}
+            totalFraudIntercepted={totalFraudIntercepted}
           />
           <MyAdsAnalyticsPanel
             series={analyticsSeries}
             summary={analyticsSummary}
+            totalFraudIntercepted={totalFraudIntercepted}
             currencyCountry={activeAds[0]?.country || reviewAds[0]?.country || "Nigeria"}
             autoRefreshEnabled={autoRefreshEnabled}
           />
@@ -382,6 +386,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
         onClose={() => setBoosterAd(null)}
         reportsCount={boosterAd ? reportsMap[boosterAd.id] || 0 : 0}
         userBalance={userWalletBalance}
+        userCountry={userCountry}
         onSuccess={(msg) => {
           setNoticeModal({
             title: "Campaign Boosted!",
@@ -408,6 +413,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
             }
             return next;
           });
+          clearUserCampaignsCache(session?.user?.email || "");
         }}
       />
     </div>

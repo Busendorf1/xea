@@ -106,7 +106,7 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
     const { data: dbUserAfter } = await supabaseAdmin
       .from("users")
       .select("id, balance, monetization_clicks, monetized, has_cancelled_monetization, atw_tier, attention_worth_score, is_affiliate, is_career, mutuals, mutual_count")
-      .ilike("email", emailKey)
+      .eq("email", emailKey)
       .maybeSingle();
 
     const userRow = dbUserAfter || dbUserBefore;

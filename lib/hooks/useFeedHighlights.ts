@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { Ad } from "@/components/ui/AdCard";
 import type { AdvertiserProfile } from "@/types/ads";
 import {
@@ -157,15 +157,31 @@ export function useFeedHighlights(
   const [hasFetched, setHasFetched] = useState<boolean>(
     Array.isArray(initialHighlights) && initialHighlights.length > 0
   );
+  const fetchSeqRef = useRef<number>(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const fetchHighlights = useCallback(async (userInterests: string[]) => {
     if (!userInterests || userInterests.length === 0) return;
+    const seq = ++fetchSeqRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
       setHasFetched(true);
       const interestsQuery = userInterests.join(",");
-      const response = await fetch(`/api/highlights?interests=${encodeURIComponent(interestsQuery)}`);
-      if (response.ok) {
+      const response = await fetch(`/api/highlights?interests=${encodeURIComponent(interestsQuery)}`, {
+        signal: controller.signal,
+        credentials: "same-origin",
+      });
+      if (response.ok && seq === fetchSeqRef.current) {
         const rawJson = await response.json();
+        if (seq !== fetchSeqRef.current) return;
         const { items, profiles } = extractHighlightsPayload(rawJson);
         setHighlights(mapRawHighlightsToAds(items));
         if (Object.keys(profiles).length > 0) {
@@ -180,7 +196,8 @@ export function useFeedHighlights(
           } catch {}
         }
       }
-    } catch (e) {
+    } catch (e: unknown) {
+      if ((e as Error)?.name === "AbortError") return;
       console.error("❌ useFeedHighlights error:", e);
     }
   }, []);

@@ -89,23 +89,22 @@ export async function touchUserActivity(
       return { daysInactive, isDeMonetized: false };
     }
 
-    // 3. L2 Redis 24-Hour Throttling Gate
-    let isAlreadyTouched: string | null = null;
+    // 3. L2 Redis 24-Hour Throttling Gate (single atomic SET ... EX ... NX RTT)
+    let acquiredThrottleLock = false;
     if (isRedisReady()) {
       try {
-        isAlreadyTouched = await redisConnection.get(throttleKey);
-      } catch {}
+        const setRes = await redisConnection.set(throttleKey, "1", "EX", ACTIVITY_THROTTLE_TTL_SECONDS, "NX");
+        acquiredThrottleLock = Boolean(setRes);
+      } catch {
+        acquiredThrottleLock = true;
+      }
+    } else {
+      acquiredThrottleLock = true;
     }
 
     markL1ActivityTouched(emailLower);
 
-    if (!isAlreadyTouched) {
-      if (isRedisReady()) {
-        try {
-          await redisConnection.set(throttleKey, "1", "EX", ACTIVITY_THROTTLE_TTL_SECONDS);
-        } catch {}
-      }
-
+    if (acquiredThrottleLock) {
       // Async touch in PostgreSQL (fire-and-forget, non-blocking)
       (async () => {
         try {

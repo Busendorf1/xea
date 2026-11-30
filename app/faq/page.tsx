@@ -6,7 +6,7 @@ import styles from "./page.module.css";
 
 export const metadata: Metadata = {
   title: "Frequently Asked Questions | Paayh",
-  description: "Find answers to frequently asked questions about Paayh attention exchange, advertising deliverability, campaigns, and monetization.",
+  description: "See how guaranteed watch time, chosen Listener interests, 51% to 85% attention rewards, and live bot interception records work for you.",
 };
 
 export default function FAQPage() {

@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
@@ -6,15 +7,102 @@ import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { cleanupExpiredApprovedCampaigns } from "@/lib/services/cleanupService";
 import { triggerSelfHealingJobsIfDue } from "@/lib/services/cronOrchestrator";
 import {
-  overlayPendingBufferedDeltas,
+  overlayPendingCampaignMetrics,
+  overlayPendingHighlightMetrics,
   getPendingImpressionDeltas,
   getPendingClickDeltas,
-  CLICK_TYPE_TO_COLUMN,
   CanonicalClickType,
 } from "@/lib/impressionBuffer";
-import { buildCampaignAnalyticsPayload, computeAdSpendMetrics } from "@/lib/ads/campaignAnalytics";
+import { buildCampaignAnalyticsPayload } from "@/lib/ads/campaignAnalytics";
 
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+};
+
+function computeWeakEtag(payload: unknown): string {
+  const hash = crypto.createHash("sha1").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
+  return `W/"${hash}"`;
+}
+
+function normalizeAdminStatement(item: any): any {
+  if (!item || typeof item !== "object") return item;
+  const stmt = item.admin_statement;
+  if (typeof stmt === "string") {
+    const trimmed = stmt.trim();
+    if (/^status:\s*pending_review$/i.test(trimmed) || trimmed === "pending_review" || trimmed === "STATUS:pending_review") {
+      return { ...item, admin_statement: "Status: Pending review" };
+    }
+    if (trimmed.startsWith("STATUS:")) {
+      const rest = trimmed.replace(/^STATUS:\s*/i, "").trim();
+      return { ...item, admin_statement: rest === "pending_review" ? "Status: Pending review" : `Status: ${rest}` };
+    }
+  }
+  return item;
+}
+
+function stripInternalFlags<T extends Record<string, any>>(items: T[]): T[] {
+  return items.map((item) => {
+    if (!item || typeof item !== "object" || !("_pendingMetricsOverlaid" in item)) return item;
+    const { _pendingMetricsOverlaid: _ignored, ...clean } = item;
+    return clean as T;
+  });
+}
+
+async function applyLiveOverlaysAndAnalytics(base: {
+  adsQueue: any[];
+  adsActive: any[];
+  highlightsQueue: any[];
+  highlightsActive: any[];
+  ratedAdIds: string[];
+  reportsMap: Record<string, number>;
+  dismissalsMap: Record<string, number>;
+  advertiserBlockCount: number;
+  adIds: string[];
+}) {
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const [
+    overlaidAdsQueue,
+    overlaidAdsActive,
+    overlaidHighlightsQueue,
+    overlaidHighlightsActive,
+    pendingImpressionDeltas,
+    pendingClickDeltas,
+  ] = await Promise.all([
+    overlayPendingCampaignMetrics(base.adsQueue, { includeFraud: true, includeL1: true, todayUtc }),
+    overlayPendingCampaignMetrics(base.adsActive, { includeFraud: true, includeL1: true, todayUtc }),
+    overlayPendingHighlightMetrics(base.highlightsQueue),
+    overlayPendingHighlightMetrics(base.highlightsActive),
+    getPendingImpressionDeltas(base.adIds, { includeL1: true }).catch(() => ({} as Record<string, number>)),
+    getPendingClickDeltas(base.adIds, { includeL1: true }).catch(
+      () => ({} as Record<string, Partial<Record<CanonicalClickType, number>>>)
+    ),
+  ]);
+
+  const { analyticsSeries, analyticsSummary, adAnalyticsMap } = await buildCampaignAnalyticsPayload({
+    supabase: supabaseReadOnly,
+    adIds: base.adIds,
+    adsQueue: overlaidAdsQueue,
+    adsActive: overlaidAdsActive,
+    pendingImpressionDeltas,
+    pendingClickDeltas,
+  });
+
+  return {
+    adsQueue: stripInternalFlags(overlaidAdsQueue),
+    adsActive: stripInternalFlags(overlaidAdsActive),
+    highlightsQueue: overlaidHighlightsQueue,
+    highlightsActive: overlaidHighlightsActive,
+    ratedAdIds: base.ratedAdIds,
+    reportsMap: base.reportsMap,
+    dismissalsMap: base.dismissalsMap,
+    advertiserBlockCount: base.advertiserBlockCount,
+    analyticsSeries,
+    analyticsSummary,
+    adAnalyticsMap,
+  };
+}
 
 export async function GET(req: NextRequest) {
   // Edge Rate Limiting: max 60 requests/minute per IP
@@ -36,16 +124,27 @@ export async function GET(req: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
-
     const forceRefresh = url.searchParams.get("refresh") === "true";
+    const ifNoneMatch = req.headers.get("if-none-match");
 
-    // 1. Check Redis Cache for ultra-fast 1-2ms response at 100M+ traffic
+    // 1. Check Redis Cache, ALWAYS re-overlaying live un-flushed Redis/L1 counters so counts never snap back or lag
     if (!forceRefresh) {
-      const cachedData = await getCachedUserCampaigns(emailLower);
+      const cachedData: any = await getCachedUserCampaigns(emailLower);
       if (cachedData) {
-        return NextResponse.json(cachedData, {
+        const livePayload = cachedData.__rawCampaignCacheV2
+          ? await applyLiveOverlaysAndAnalytics(cachedData.base)
+          : cachedData;
+        const etag = computeWeakEtag(livePayload);
+        if (ifNoneMatch && ifNoneMatch === etag) {
+          return new NextResponse(null, {
+            status: 304,
+            headers: { ...NO_STORE_HEADERS, ETag: etag, "X-Cache": "HIT" },
+          });
+        }
+        return NextResponse.json(livePayload, {
           headers: {
-            "Cache-Control": "private, max-age=15, stale-while-revalidate=30",
+            ...NO_STORE_HEADERS,
+            ETag: etag,
             "X-Cache": "HIT",
           },
         });
@@ -72,58 +171,67 @@ export async function GET(req: NextRequest) {
       advBlockRes,
       boostPaymentsRes,
     ] = await Promise.all([
-      supabaseReadOnly.from("adds").select("*").ilike("user_email", emailLower).is("completed_at", null),
-      supabaseReadOnly.from("addsactive").select("*").ilike("user_email", emailLower),
+      supabaseReadOnly.from("adds").select("*").eq("user_email", emailLower).is("completed_at", null),
+      supabaseReadOnly.from("addsactive").select("*").eq("user_email", emailLower),
       supabaseReadOnly
         .from("completed_ads")
         .select("*")
-        .ilike("user_email", emailLower)
+        .eq("user_email", emailLower)
         .gte("completed_at", seventyTwoHoursAgo)
         .order("completed_at", { ascending: false })
         .limit(50),
-      supabaseReadOnly.from("news").select("*").ilike("user_email", emailLower),
-      supabaseReadOnly.from("newsactive").select("*").ilike("user_email", emailLower),
-      supabaseReadOnly.from("completed_ads_ratings").select("ad_id").ilike("advertiser_email", emailLower),
+      supabaseReadOnly.from("news").select("*").eq("user_email", emailLower),
+      supabaseReadOnly.from("newsactive").select("*").eq("user_email", emailLower),
+      supabaseReadOnly.from("completed_ads_ratings").select("ad_id").eq("advertiser_email", emailLower),
       supabaseReadOnly
         .from("blocked_advertisers")
         .select("id", { count: "exact", head: true })
-        .ilike("advertiser_email", emailLower),
+        .eq("advertiser_email", emailLower),
       supabaseReadOnly
         .from("payments")
         .select("amount, created_at, type, metadata")
-        .ilike("user_email", emailLower)
+        .eq("user_email", emailLower)
         .eq("status", "success")
         .in("type", ["boost_campaign", "boost_highlight", "boost"])
         .order("created_at", { ascending: false })
         .limit(200),
     ]);
 
+    // Sum all boost payments per targetId (parity with Edge manageBoostAndList.ts)
     const boostMap: Record<string, { boosted_amount: number; boosted_at: string; is_boosted: boolean }> = {};
     if (boostPaymentsRes.data) {
       for (const p of boostPaymentsRes.data) {
         const meta = typeof p.metadata === "object" && p.metadata !== null ? (p.metadata as Record<string, any>) : {};
         const targetId = String(meta.ad_id || meta.adId || meta.highlight_id || meta.highlightId || "");
-        if (targetId && !boostMap[targetId]) {
-          boostMap[targetId] = {
-            boosted_amount: Number(p.amount || 0),
-            boosted_at: p.created_at,
-            is_boosted: true,
-          };
-        }
+        if (!targetId) continue;
+        const prev = boostMap[targetId];
+        boostMap[targetId] = {
+          boosted_amount: Math.round(((prev?.boosted_amount || 0) + Number(p.amount || 0)) * 100) / 100,
+          boosted_at: prev?.boosted_at || p.created_at,
+          is_boosted: true,
+        };
       }
     }
 
-    const combinedActive = [
-      ...(adsActiveReal.data || []),
-      ...(adsCompleted.data || []),
-    ];
+    // Deduplicate active + recently completed ads by ID (preferring addsactive row)
+    const seenActiveIds = new Set<string>();
+    const combinedActive: any[] = [];
+    for (const ad of [...(adsActiveReal.data || []), ...(adsCompleted.data || [])]) {
+      const id = ad?.id ? String(ad.id) : "";
+      if (id) {
+        if (seenActiveIds.has(id)) continue;
+        seenActiveIds.add(id);
+      }
+      combinedActive.push(ad);
+    }
 
     const adIds: string[] = Array.from(
-      new Set([
-        ...(adsQueue.data || []).map((a: any) => a.id),
-        ...(adsActiveReal.data || []).map((a: any) => a.id),
-        ...(adsCompleted.data || []).map((a: any) => a.id),
-      ].filter(Boolean))
+      new Set(
+        [
+          ...(adsQueue.data || []).map((a: any) => a.id),
+          ...combinedActive.map((a: any) => a.id),
+        ].filter(Boolean)
+      )
     );
 
     const reportsMap: Record<string, number> = {};
@@ -148,108 +256,72 @@ export async function GET(req: NextRequest) {
     }
 
     const ratedAdIds = (ratingsData.data || []).map((r: { ad_id: string }) => r.ad_id);
-    const todayUtc = new Date().toISOString().slice(0, 10);
-    const [pendingRedisDeltas, pendingClickDeltas] = await Promise.all([
-      getPendingImpressionDeltas(adIds, { includeL1: false }).catch(() => ({})),
-      getPendingClickDeltas(adIds, { includeL1: false }).catch(() => ({})),
-    ]);
 
-    const sanitizeItem = (item: any) => {
+    const attachBaseBoostAndStatement = (item: any) => {
       if (!item) return item;
-      let normalized = overlayPendingBufferedDeltas(item);
-      const itemId = String(item.id || "");
-      const pendingCount = (pendingRedisDeltas as Record<string, number>)[itemId] || 0;
-      const pendingClicksForAd = (
-        pendingClickDeltas as Record<string, Partial<Record<CanonicalClickType, number>>>
-      )[itemId];
-      if (pendingCount > 0 || pendingClicksForAd) {
-        const overlaid: Record<string, any> = { ...normalized };
-        if (pendingCount > 0) {
-          overlaid.impression_count = Number(overlaid.impression_count || 0) + pendingCount;
-        }
-        if (pendingClicksForAd) {
-          for (const [ct, delta] of Object.entries(pendingClicksForAd)) {
-            if (delta && delta > 0) {
-              const col = CLICK_TYPE_TO_COLUMN[ct as CanonicalClickType];
-              if (col) {
-                overlaid[col] = Number(overlaid[col] || 0) + delta;
-              }
-            }
-          }
-        }
-        normalized = overlaid;
-      }
       const boostInfo = item.id ? boostMap[String(item.id)] : undefined;
-      if (boostInfo) {
-        normalized = {
-          ...normalized,
-          is_boosted: true,
-          boosted_amount: boostInfo.boosted_amount,
-          boosted_at: boostInfo.boosted_at,
-        };
-      }
-      // Normalize stale daily_impression_count when last_reset_date is prior to today UTC
-      if (
-        normalized.last_reset_date &&
-        String(normalized.last_reset_date).slice(0, 10) < todayUtc &&
-        Number(normalized.daily_impression_count || 0) > 0
-      ) {
-        normalized = { ...normalized, daily_impression_count: 0 };
-      }
-      const { total_spend, effective_cpc } = computeAdSpendMetrics(normalized);
-      normalized = {
-        ...normalized,
-        total_spend,
-        effective_cpc,
+      const rawStyle = String(item.post_style || "").trim().toLowerCase();
+      const postStyle = rawStyle === "plain" || rawStyle === "branded" ? rawStyle : "standard";
+      const customBrandName =
+        typeof item.custom_brand_name === "string" && item.custom_brand_name.trim()
+          ? item.custom_brand_name.trim()
+          : typeof item.custom_sponsor_name === "string" && item.custom_sponsor_name.trim()
+          ? item.custom_sponsor_name.trim()
+          : null;
+      const customLogoUrl =
+        typeof item.custom_logo_url === "string" && item.custom_logo_url.trim()
+          ? item.custom_logo_url.trim()
+          : typeof item.custom_sponsor_logo === "string" && item.custom_sponsor_logo.trim()
+          ? item.custom_sponsor_logo.trim()
+          : null;
+      const withBoost = {
+        ...item,
+        post_style: postStyle,
+        custom_brand_name: customBrandName,
+        custom_logo_url: customLogoUrl,
+        ...(boostInfo
+          ? {
+              is_boosted: true,
+              boosted_amount: boostInfo.boosted_amount,
+              boosted_at: boostInfo.boosted_at,
+            }
+          : {}),
       };
-      const stmt = normalized.admin_statement;
-      if (typeof stmt === "string") {
-        const trimmed = stmt.trim();
-        if (/^status:\s*pending_review$/i.test(trimmed) || trimmed === "pending_review" || trimmed === "STATUS:pending_review") {
-          return { ...normalized, admin_statement: "Status: Pending review" };
-        }
-        if (trimmed.startsWith("STATUS:")) {
-          const rest = trimmed.replace(/^STATUS:\s*/i, "").trim();
-          return { ...normalized, admin_statement: rest === "pending_review" ? "Status: Pending review" : `Status: ${rest}` };
-        }
-      }
-      return normalized;
+      return normalizeAdminStatement(withBoost);
     };
 
-    const sanitizedAdsQueue = (adsQueue.data || []).map(sanitizeItem);
-    const sanitizedAdsActive = combinedActive.map(sanitizeItem);
-    const { analyticsSeries, analyticsSummary, adAnalyticsMap } = await buildCampaignAnalyticsPayload({
-      supabase: supabaseReadOnly,
-      adIds,
-      adsQueue: sanitizedAdsQueue,
-      adsActive: sanitizedAdsActive,
-      pendingImpressionDeltas: pendingRedisDeltas as Record<string, number>,
-      pendingClickDeltas: pendingClickDeltas as Record<
-        string,
-        Partial<Record<CanonicalClickType, number>>
-      >,
-    });
-
-    const result = {
-      adsQueue: sanitizedAdsQueue,
-      adsActive: sanitizedAdsActive,
-      highlightsQueue: (highlightsQueue.data || []).map(sanitizeItem),
-      highlightsActive: (highlightsActive.data || []).map(sanitizeItem),
+    const baseSnapshot = {
+      adsQueue: (adsQueue.data || []).map(attachBaseBoostAndStatement),
+      adsActive: combinedActive.map(attachBaseBoostAndStatement),
+      highlightsQueue: (highlightsQueue.data || []).map(attachBaseBoostAndStatement),
+      highlightsActive: (highlightsActive.data || []).map(attachBaseBoostAndStatement),
       ratedAdIds,
       reportsMap,
       dismissalsMap,
       advertiserBlockCount,
-      analyticsSeries,
-      analyticsSummary,
-      adAnalyticsMap,
+      adIds,
     };
 
-    // 3. Cache in Redis with 30s TTL in the background
-    setCachedUserCampaigns(emailLower, result).catch(() => {});
+    const result = await applyLiveOverlaysAndAnalytics(baseSnapshot);
+
+    // 3. Cache the pre-overlay DB snapshot in Redis (30s TTL) so subsequent HITs re-overlay fresh Redis/L1 deltas
+    setCachedUserCampaigns(emailLower, {
+      __rawCampaignCacheV2: true,
+      base: baseSnapshot,
+    }).catch(() => {});
+
+    const etag = computeWeakEtag(result);
+    if (!forceRefresh && ifNoneMatch && ifNoneMatch === etag) {
+      return new NextResponse(null, {
+        status: 304,
+        headers: { ...NO_STORE_HEADERS, ETag: etag, "X-Cache": "MISS" },
+      });
+    }
 
     return NextResponse.json(result, {
       headers: {
-        "Cache-Control": "private, max-age=15, stale-while-revalidate=30",
+        ...NO_STORE_HEADERS,
+        ETag: etag,
         "X-Cache": "MISS",
       },
     });

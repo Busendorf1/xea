@@ -31,6 +31,15 @@ export default function AdminPayoutsTab() {
 
   const actionLockRef = useRef(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const hasLoadedRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const toggleShowBalance = () => {
     setShowBalance((prev) => {
@@ -66,9 +75,15 @@ export default function AdminPayoutsTab() {
     async (
       targetPage = page,
       targetStatus = statusFilter,
-      targetSearch = appliedSearch
+      targetSearch = appliedSearch,
+      forceRefresh = false
     ) => {
-      setLoading(true);
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const seq = ++requestSeqRef.current;
+
+      if (!hasLoadedRef.current) setLoading(true);
       try {
         const queryParams = new URLSearchParams({
           page: targetPage.toString(),
@@ -76,9 +91,16 @@ export default function AdminPayoutsTab() {
           status: targetStatus,
           search: targetSearch,
         });
+        if (forceRefresh) {
+          queryParams.set("refresh", "true");
+        }
 
-        const res = await fetch(`/api/admin/payouts?${queryParams.toString()}`);
+        const res = await fetch(`/api/admin/payouts?${queryParams.toString()}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         const data = await res.json().catch(() => ({}));
+        if (seq !== requestSeqRef.current) return;
 
         if (res.ok && data.success) {
           setPayouts(data.payouts || []);
@@ -89,6 +111,7 @@ export default function AdminPayoutsTab() {
           if (data.metrics) {
             setMetrics(data.metrics);
           }
+          hasLoadedRef.current = true;
         } else {
           setFeedback({
             text: data.error || `Failed to fetch payouts (${res.status})`,
@@ -96,12 +119,13 @@ export default function AdminPayoutsTab() {
           });
         }
       } catch (err: any) {
+        if (err?.name === "AbortError" || seq !== requestSeqRef.current) return;
         setFeedback({
           text: err?.message || "Network error loading payouts",
           type: "error",
         });
       } finally {
-        setLoading(false);
+        if (seq === requestSeqRef.current) setLoading(false);
       }
     },
     [page, statusFilter, appliedSearch]
@@ -168,7 +192,7 @@ export default function AdminPayoutsTab() {
           data.message || "Manual payout batch executed successfully!",
           "Batch Complete"
         );
-        fetchPayouts();
+        fetchPayouts(page, statusFilter, appliedSearch, true);
       } else if (data.canSimulate) {
         const runSimulation = await confirmDialog(
           "Kora Live Float balance is ₦0.00. Since this is for testing, would you like to execute in Test Simulation Mode (settles withdrawals for testing without live bank float)?",
@@ -243,7 +267,7 @@ export default function AdminPayoutsTab() {
         });
         await alertDialog(data.message || `Payout [${ref}] processed!`, "Payout Settled");
         setManualRef("");
-        fetchPayouts();
+        fetchPayouts(page, statusFilter, appliedSearch, true);
       } else if (data.canSimulate) {
         const runSimulation = await confirmDialog(
           "Kora Live Float is ₦0.00. Would you like to process this payout in Test Simulation Mode?",
@@ -309,7 +333,7 @@ export default function AdminPayoutsTab() {
         });
         await alertDialog(data.message || "Bulk retry completed!", "Bulk Retry Result");
         setSelectedRefs(new Set());
-        fetchPayouts();
+        fetchPayouts(page, statusFilter, appliedSearch, true);
       } else if (data.canSimulate) {
         const runSimulation = await confirmDialog(
           "Kora Live Float is ₦0.00. Would you like to process bulk retry in Test Simulation Mode?",
@@ -381,7 +405,7 @@ export default function AdminPayoutsTab() {
         setSearch={setSearch}
         onManualProcessAll={handleManualProcessAll}
         onBulkRetry={() => handleBulkRetry()}
-        onRefresh={() => fetchPayouts()}
+        onRefresh={() => fetchPayouts(page, statusFilter, appliedSearch, true)}
         onRetrySingle={(ref) => handleRetrySingle(ref)}
         onStatusFilterChange={handleStatusFilterChange}
         onSearchSubmit={handleSearchSubmit}

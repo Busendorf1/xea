@@ -33,6 +33,7 @@ interface DashboardHeaderProps {
   onToggleProfileMobile: () => void;
   onCloseAllToggles: () => void;
   notifications: any[];
+  onRefreshNotifications?: () => void;
   onMarkAsRead: (id: string) => Promise<void>;
   onMarkAllAsRead: () => Promise<void>;
   onDeleteSelectedNotifs: (ids: string[]) => Promise<void>;
@@ -86,6 +87,7 @@ export default function DashboardHeader({
   onToggleProfileMobile,
   onCloseAllToggles,
   notifications,
+  onRefreshNotifications,
   onMarkAsRead,
   onMarkAllAsRead,
   onDeleteSelectedNotifs,
@@ -165,7 +167,13 @@ export default function DashboardHeader({
         </span>
       )}
       <button
-        onClick={() => setShowNotifications(!showNotifications)}
+        onClick={() => {
+          const nextOpen = !showNotifications;
+          setShowNotifications(nextOpen);
+          if (nextOpen) {
+            onRefreshNotifications?.();
+          }
+        }}
         className={styles.notificationBell}
         title="Notifications"
         aria-label="Toggle notifications panel"

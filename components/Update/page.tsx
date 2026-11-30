@@ -15,6 +15,7 @@ import { MANUAL_LOCATION_PENDING_KEY } from "@/lib/utils/locationHelper";
 import { isAdminEmail } from "@/lib/adminHelper";
 import { getProfileEditCooldownState } from "@/lib/utils/profileCooldown";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
+import { ALL_TARGETING_OPTIONS, TargetingDimension } from "@/lib/categoryTargetingMap";
 
 import UpdatePersonalStep from "./UpdatePersonalStep";
 import UpdateDemographicsStep from "./UpdateDemographicsStep";
@@ -128,6 +129,7 @@ export default function Update({ email }: Props) {
   const [goodwillAgreed, setGoodwillAgreed] = useState<boolean>(false);
   const [termsError, setTermsError] = useState<string | null>(null);
   const [showProofOfLocationModal, setShowProofOfLocationModal] = useState<boolean>(false);
+  const [capNotice, setCapNotice] = useState<{ field: string; message: string } | null>(null);
   const router = useRouter();
 
   const toggleDropdown = (key: keyof typeof openDropdowns) => {
@@ -140,6 +142,19 @@ export default function Update({ email }: Props) {
 
     if (stepIdx === 0) {
       // Step 0: Location and username
+      const candidateUsername = String(formData.username ?? dbProfile.username ?? "").trim();
+      const cleanedCandidate = candidateUsername.toLowerCase().replace(/^@+/, "");
+      if (
+        cleanedCandidate &&
+        (cleanedCandidate.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(candidateUsername))
+      ) {
+        setStatus("Email addresses cannot be used as your username. Please choose a unique handle without '@'.");
+        return false;
+      }
+      if (cleanedCandidate && !/^[a-z0-9_-]{3,30}$/.test(cleanedCandidate)) {
+        setStatus("Username must be 3–30 characters using only letters, numbers, underscores, or hyphens (no email addresses).");
+        return false;
+      }
       const resolvedCountry = formData.country ? formData.country : dbProfile.country;
       const resolvedState = formData.state ? formData.state : dbProfile.state;
       const resolvedLocation = formData.location ? formData.location : dbProfile.location;
@@ -163,6 +178,21 @@ export default function Update({ email }: Props) {
       if (!resolvedIndustry || resolvedIndustry.length === 0) {
         setStatus("At least one Industry must be selected so we can target relevant ads for you.");
         return false;
+      }
+
+      for (const dim of Object.keys(ALL_TARGETING_OPTIONS) as TargetingDimension[]) {
+        const selected = Array.isArray((formData as any)[dim])
+          ? ((formData as any)[dim] as string[])
+          : Array.isArray((dbProfile as any)[dim])
+          ? ((dbProfile as any)[dim] as string[])
+          : [];
+        const maxAllowed = Math.floor(ALL_TARGETING_OPTIONS[dim].length * 0.8);
+        if (selected.length > maxAllowed) {
+          const msg = `Select at most ${maxAllowed} options (80% max) for ${dim}.`;
+          setStatus(msg);
+          setCapNotice({ field: dim, message: msg });
+          return false;
+        }
       }
       return true;
     }
@@ -277,9 +307,22 @@ export default function Update({ email }: Props) {
 
     if (type === "checkbox") {
       const checked = (e.target as HTMLInputElement).checked;
-      const current = (formData as any)[name] || [];
+      const current: string[] = Array.isArray((formData as any)[name]) ? (formData as any)[name] : [];
+      const dimOptions = ALL_TARGETING_OPTIONS[name as TargetingDimension];
+      const maxAllowed = dimOptions ? Math.floor(dimOptions.length * 0.8) : Infinity;
+
+      if (checked && !current.includes(value) && current.length >= maxAllowed) {
+        const msg = `You can select at most ${maxAllowed} options (80% max) for ${name}.`;
+        setCapNotice({ field: name, message: msg });
+        setStatus(msg);
+        return;
+      }
+
+      setCapNotice((prev) => (prev?.field === name ? null : prev));
       const updated = checked
-        ? [...current, value]
+        ? current.includes(value)
+          ? current
+          : [...current, value]
         : current.filter((v: string) => v !== value);
       setFormData((prev) => ({ ...prev, [name]: updated }));
     } else {
@@ -298,6 +341,22 @@ export default function Update({ email }: Props) {
       return;
     }
     if (!dbProfile) return;
+
+    const resolvedUsernameRaw = (formData.username?.trim() ? formData.username.trim() : dbProfile.username || "").trim();
+    const resolvedUsernameClean = resolvedUsernameRaw.toLowerCase().replace(/^@+/, "");
+    if (
+      resolvedUsernameClean &&
+      (resolvedUsernameClean.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(resolvedUsernameRaw))
+    ) {
+      setStatus("Email addresses cannot be used as your username. Please choose a unique handle without '@'.");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    if (resolvedUsernameClean && !/^[a-z0-9_-]{3,30}$/.test(resolvedUsernameClean)) {
+      setStatus("Username must be 3–30 characters using only letters, numbers, underscores, or hyphens (no email addresses).");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
 
     // Location is required, must be detected via GPS toggle
     const resolvedCountry = formData.country ? formData.country : dbProfile.country;
@@ -323,6 +382,22 @@ export default function Update({ email }: Props) {
       setStatus("At least one Industry must be selected so we can target relevant ads for you.");
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
+    }
+
+    for (const dim of Object.keys(ALL_TARGETING_OPTIONS) as TargetingDimension[]) {
+      const selected = Array.isArray((formData as any)[dim])
+        ? ((formData as any)[dim] as string[])
+        : Array.isArray((dbProfile as any)[dim])
+        ? ((dbProfile as any)[dim] as string[])
+        : [];
+      const maxAllowed = Math.floor(ALL_TARGETING_OPTIONS[dim].length * 0.8);
+      if (selected.length > maxAllowed) {
+        const msg = `Select at most ${maxAllowed} options (80% max) for ${dim}.`;
+        setStatus(msg);
+        setCapNotice({ field: dim, message: msg });
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
     }
 
     if (!isAdmin && timeRemaining !== null && timeRemaining > 0) {
@@ -466,11 +541,8 @@ export default function Update({ email }: Props) {
     }
   };
 
-  const handleSelectAll = (name: "industry" | "interest" | "behavior" | "lifestyle" | "personality", options: string[]) => {
-    setFormData((prev) => ({ ...prev, [name]: [...options] }));
-  };
-
   const handleClearAll = (name: "industry" | "interest" | "behavior" | "lifestyle" | "personality") => {
+    setCapNotice((prev) => (prev?.field === name ? null : prev));
     setFormData((prev) => ({ ...prev, [name]: [] }));
   };
 
@@ -587,8 +659,8 @@ export default function Update({ email }: Props) {
           handleChange={handleChange}
           openDropdowns={openDropdowns}
           toggleDropdown={toggleDropdown}
-          handleSelectAll={handleSelectAll}
           handleClearAll={handleClearAll}
+          capNotice={capNotice}
           isFormDisabled={isFormDisabled}
           timeRemaining={timeRemaining}
         />

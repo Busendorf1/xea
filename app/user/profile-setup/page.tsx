@@ -15,6 +15,7 @@ import { FormSkeleton } from "@/components/ui/PageSkeletons";
 import ProfileSetupStep1 from "./_components/ProfileSetupStep1";
 import ProfileSetupStep2 from "./_components/ProfileSetupStep2";
 import { DropdownKey, OpenDropdownsState, ProfileFormData } from "./_components/types";
+import { ALL_TARGETING_OPTIONS, TargetingDimension } from "@/lib/categoryTargetingMap";
 
 export default function ProfileSetup() {
   const { user: authUser, isLoading: authLoading } = useUser();
@@ -58,6 +59,7 @@ export default function ProfileSetup() {
   const [checkingUsername, setCheckingUsername] = useState(false);
   const [usernameAvailable, setUsernameAvailable] = useState<boolean | null>(null);
   const [usernameStatus, setUsernameStatus] = useState<string | null>(null);
+  const [capNotice, setCapNotice] = useState<{ field: string; message: string } | null>(null);
 
   // Restore saved draft state
   useEffect(() => {
@@ -89,10 +91,13 @@ export default function ProfileSetup() {
   }, [step, formData]);
 
   useEffect(() => {
-    // Pre-fill username default from auth user if empty
+    // Pre-fill username default from auth user if empty (never pre-fill an email address)
     if (authUser && !formData.username) {
-      const defaultUsername = authUser.nickname || authUser.email?.split("@")[0] || "";
-      const cleanDefault = defaultUsername.toLowerCase().replace(/[^a-z0-9_-]/g, "");
+      const rawCandidate =
+        authUser.nickname && !String(authUser.nickname).includes("@")
+          ? String(authUser.nickname)
+          : authUser.email?.split("@")[0] || "";
+      const cleanDefault = rawCandidate.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 20);
       if (cleanDefault.length >= 3) {
         setFormData((prev) => ({ ...prev, username: cleanDefault }));
       }
@@ -101,12 +106,32 @@ export default function ProfileSetup() {
 
   // Debounced real-time username availability check (100M+ scale fast lookup)
   useEffect(() => {
-    const rawUsername = formData.username || "";
-    const clean = rawUsername.trim().toLowerCase().replace(/^@/, "");
+    const rawUsername = (formData.username || "").trim();
+    const clean = rawUsername.toLowerCase().replace(/^@/, "");
 
-    if (!clean || clean.length < 3) {
+    if (!clean) {
       setUsernameAvailable(null);
       setUsernameStatus(null);
+      return;
+    }
+
+    if (clean.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(rawUsername)) {
+      setCheckingUsername(false);
+      setUsernameAvailable(false);
+      setUsernameStatus("Email addresses cannot be used as your username.");
+      return;
+    }
+
+    if (clean.length < 3) {
+      setUsernameAvailable(null);
+      setUsernameStatus(null);
+      return;
+    }
+
+    if (!/^[a-z0-9_]{3,20}$/.test(clean)) {
+      setCheckingUsername(false);
+      setUsernameAvailable(false);
+      setUsernameStatus("Use 3–20 lowercase letters, numbers, or underscores (no email addresses).");
       return;
     }
 
@@ -183,9 +208,25 @@ export default function ProfileSetup() {
   };
 
   const handleCheckboxChange = (name: string, value: string, checked: boolean) => {
+    const dimOptions = ALL_TARGETING_OPTIONS[name as TargetingDimension];
+    const maxAllowed = dimOptions ? Math.floor(dimOptions.length * 0.8) : Infinity;
+
+    const currentArr = Array.isArray(formData[name]) ? (formData[name] as string[]) : [];
+    if (checked && !currentArr.includes(value) && currentArr.length >= maxAllowed) {
+      const msg = `You can select at most ${maxAllowed} options (80% max) for ${name}.`;
+      setCapNotice({ field: name, message: msg });
+      setErrorMessage(msg);
+      return;
+    }
+
+    setCapNotice((prev) => (prev?.field === name ? null : prev));
     setFormData((prev) => {
       const arr = Array.isArray(prev[name]) ? (prev[name] as string[]) : [];
-      const updated = checked ? [...arr, value] : arr.filter((v) => v !== value);
+      const updated = checked
+        ? arr.includes(value)
+          ? arr
+          : [...arr, value]
+        : arr.filter((v) => v !== value);
       return { ...prev, [name]: updated };
     });
   };
@@ -193,10 +234,18 @@ export default function ProfileSetup() {
   const validateStep1 = () => {
     setFieldErrors({});
 
-    if (usernameAvailable === false) {
-      const msg = "This username is already taken. Please choose another unique username.";
+    const rawUsername = (formData.username || "").trim();
+    if (rawUsername.replace(/^@+/, "").includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(rawUsername)) {
+      const msg = "Email addresses cannot be used as your username. Please choose a unique handle without '@'.";
       setErrorMessage(msg);
-      setFieldErrors({ username: "Already taken" });
+      setFieldErrors({ username: msg });
+      return false;
+    }
+
+    if (usernameAvailable === false) {
+      const msg = usernameStatus || "This username is already taken. Please choose another unique username.";
+      setErrorMessage(msg);
+      setFieldErrors({ username: usernameStatus || "Already taken" });
       return false;
     }
 
@@ -249,6 +298,17 @@ export default function ProfileSetup() {
       return;
     }
 
+    for (const dim of Object.keys(ALL_TARGETING_OPTIONS) as TargetingDimension[]) {
+      const selected = Array.isArray(formData[dim]) ? (formData[dim] as string[]) : [];
+      const maxAllowed = Math.floor(ALL_TARGETING_OPTIONS[dim].length * 0.8);
+      if (selected.length > maxAllowed) {
+        const msg = `Select at most ${maxAllowed} options (80% max) for ${dim}.`;
+        setErrorMessage(msg);
+        setCapNotice({ field: dim, message: msg });
+        return;
+      }
+    }
+
     setLoading(true);
     setErrorMessage(null);
 
@@ -299,11 +359,8 @@ export default function ProfileSetup() {
     }
   };
 
-  const handleSelectAll = (name: string, options: string[]) => {
-    setFormData((prev) => ({ ...prev, [name]: [...options] }));
-  };
-
   const handleClearAll = (name: string) => {
+    setCapNotice((prev) => (prev?.field === name ? null : prev));
     setFormData((prev) => ({ ...prev, [name]: [] }));
   };
 
@@ -389,8 +446,8 @@ export default function ProfileSetup() {
                 openDropdowns={openDropdowns}
                 toggleDropdown={toggleDropdown}
                 handleCheckboxChange={handleCheckboxChange}
-                handleSelectAll={handleSelectAll}
                 handleClearAll={handleClearAll}
+                capNotice={capNotice}
                 loading={loading}
                 onLogout={() => router.push("/user/logout")}
                 onBack={() => {

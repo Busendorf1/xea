@@ -5,64 +5,51 @@ import Footer from '@/components/Footer/page';
 
 export default function AboutPage() {
   return (
-    <> 
-        <HeaderJoin />
-    <div className={styles.container}>
-      <h1 className={styles.title}>About Paayh</h1>
+    <>
+      <HeaderJoin />
+      <div className={styles.container}>
+        <h1 className={styles.title}>About</h1>
 
-      <section className={styles.section}>
-        <p className={styles.sectionText}>
-          <strong>Paayh</strong> is pioneering an equitable attention and content discovery ecosystem. Viewing content is voluntary, for fun, entertainment, and the discovery of exciting products, services, and local community offers. Earning rewards is completely voluntary: users can explore content purely for discovery, while members who choose to provide verified human focus can receive decent attention rewards. Posting promotional content is voluntary, requiring service fees for queue placement and delivery.
-        </p>
-      </section>
+        <section className={styles.section}>
+          <p className={styles.sectionText}>
+            Traditional social feeds and search ad platforms charge you for half second scrolls where uninterested people swipe away and bots drain your budget. You leave wondering if your offer failed or if nobody ever heard it.
+          </p>
+          <p className={styles.sectionText}>
+            <strong>People act when they take time to hear what you offer.</strong> You need guaranteed watch time, real human attention, and an audience that chose your category themselves.
+          </p>
+        </section>
 
-      <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>Our Mission</h2>
-        <p className={styles.sectionText}>
-          We aim to build a transparent digital ecosystem where advertisers achieve <strong>high target deliverability</strong> to verified active members, knowing their audience voluntarily receives a transparent reward for their focused attention from their promotional budget. Members voluntarily explore offers without any forced patronage, creating a genuine win-win relationship.
-        </p>
-      </section>
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>Who You Become as a Promoter</h2>
+          <p className={styles.sectionText}>
+            You stop guessing in the dark. We do not promise sales; we guarantee <strong>16 to 32 seconds of mandatory human watch time</strong>, visibility, and exposure at an affordable rate so you scale at your pace. Your offer and creative do the rest.
+          </p>
+          <p className={styles.sectionText}>
+            When you know real humans heard you out, you immediately see whether to refine your offer or your creative. Every campaign dashboard also tracks a live <strong>Fraud Intercepted</strong> record showing every bot burst and fraud farm attempt blocked before touching your spend.
+          </p>
+        </section>
 
-      <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>How It Works</h2>
-        <p className={styles.sectionText}>
-          When you voluntarily view content tailored to your preferences, you receive a dynamic share of <strong>up to 50%</strong> of net advertising revenue in the form of attention rewards. Earning is governed by a transparent two-stage countdown: an initial 16-second focus period qualifies you for a baseline 30% share, followed by a second countdown timer beside the Earn+ button (displaying clean seconds from 16s down to 0s) that directly determines your additional earnings up to the maximum 50% share if you spend double the time. Tapping early cancels the second countdown and prorates your reward to the exact seconds spent. Advertisers know their campaign spend directly rewards real human focus. We enforce strict anti-bot kinematics, pre-publication content reviews, and built-in reporting tools to ensure quality and safety. No subscriptions. No tricks. Just fair value for your time.
-        </p>
-      </section>
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>Who You Become as a Listener</h2>
+          <p className={styles.sectionText}>
+            Your attention has value. Instead of random interruptions, you choose the exact topics you want to explore, so fashion fans see fashion and fitness fans see gym offers. Ads become useful discovery, never a burden.
+          </p>
+          <p className={styles.sectionText}>
+            When you give verified focus, you earn <strong>51%</strong> of the campaign impression rate after the first 16 second countdown, scaling up to <strong>85%</strong> across the second 16 second countdown (with only a <strong>15%</strong> minimum platform fee). Your everyday attention turns into real wallet rewards and spending power you can withdraw or spend freely.
+          </p>
+        </section>
 
-      <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>Why Paayh Matters</h2>
-        <p className={styles.sectionText}>
-          In a digital landscape often dominated by automated bots and synthetic clicks, genuine human attention is truly unique. At Paayh, we believe viewers deserve tangible appreciation when engaging with content. We built Paayh so that your voluntary focus and consumer preferences are recognized through transparent promotional reward sharing, rather than treating your time as passive data.
-        </p>
-      </section>
-
-      <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>Why It Matters to Advertisers</h2>
-        <p className={styles.sectionText}>
-          On Paayh, ads are not background noise, they are the main event. Users come here to engage with ads that match their interests. No hidden placements, no bots, no skipped impressions. Just genuine attention from real people.
-        </p>
-        <p className={styles.sectionText}>
-          That means higher conversions, more impact, and nearly zero waste. Whether you are selling a product, hiring talent, promoting a course, or launching a webinar, your audience is already eager to listen. Just make your creative count.
-        </p>
-        <p className={styles.sectionText}>
-          Compared to platforms that hide ads inside content or force them on uninterested users, Paayh offers clarity and trust, and that trust is where real results begin.
-        </p>
-      </section>
-
-      <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>Looking Ahead</h2>
-        <p className={styles.sectionText}>
-          As the community grows, we continue expanding transparent promotional reward sharing and ethical advertising. Paayh is dedicated to creating a balanced content discovery marketplace where both advertisers and viewers derive genuine value. We hope to inspire a new standard of transparency across digital media.
-        </p>
-        <p className={styles.sectionText}>
-          <strong>Your data and privacy are safe with us.</strong> We never sell your information, and all data is handled with care. Review our{' '}
-          <Link href="/terms" className={styles.link}>Terms of Service</Link> and{' '}
-          <Link href="/privacy" className={styles.link}>Privacy Policy</Link>.
-        </p>
-      </section>
-    </div>
-    <Footer />
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>Built for Privacy and Real Humans</h2>
+          <p className={styles.sectionText}>
+            You control your interests, location settings, and participation. We never sell your personal data or track you across external apps. Read our{' '}
+            <Link href="/terms" className={styles.link}>Terms of Service</Link>,{' '}
+            <Link href="/privacy" className={styles.link}>Privacy Policy</Link>, and{' '}
+            <Link href="/advertiser-guidelines" className={styles.link}>Advertising Guidelines</Link>.
+          </p>
+        </section>
+      </div>
+      <Footer />
     </>
   );
 }

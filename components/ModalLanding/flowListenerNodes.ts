@@ -7,7 +7,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   root: {
     id: 'root',
     aiMessage:
-      'Paayh is an attention and content discovery platform. Viewing content is voluntary, for fun and discovery of products, services, and community updates, with a decent reward you won’t wanna miss for verified human focus. Posting promotional content is voluntary, requiring standard service charges for placement and queue delivery.',
+      'Crowded social feeds and search ad networks force random ads onto people who scroll past in half a second. Here, you stay in control: Promoters get guaranteed human watch time, and Listeners pick the topics they care about and monetize their attention.',
     referralLink: {
       label: 'Read our Platform Terms of Service',
       url: '/terms',
@@ -15,7 +15,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
     choices: [
       {
         id: 'c_root_works',
-        text: 'How Paayh works',
+        text: 'How it works for you',
         nextNodeId: 'how_works_select',
       },
       {
@@ -34,12 +34,12 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   },
 
   // ==========================================
-  // 2. THE FORK: HOW PAAYH WORKS
+  // 2. THE FORK: HOW IT WORKS FOR YOU
   // ==========================================
   how_works_select: {
     id: 'how_works_select',
     aiMessage:
-      'We connect verified community content with people who voluntarily choose to see it. Are you looking to promote your business, or are you here to discover offers and earn rewards for your attention?',
+      'People act when they actually hear your offer, and your attention has real value. Do you want guaranteed watch time for your business, or do you want to explore topics you choose and earn rewards?',
     referralLink: {
       label: 'Review Platform Terms of Service',
       url: '/terms',
@@ -71,14 +71,14 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   },
 
   // ==========================================
-  // TRACK A: LISTENER TRACK ("EARN CASH FOR ATTENTION")
+  // TRACK A: LISTENER TRACK ("DISCOVER & EARN REWARDS")
   // ==========================================
 
-  // L1. Earn Cash for Attention
+  // L1. Attention Value & Self-Chosen Interests
   listener_l1: {
     id: 'listener_l1',
     aiMessage:
-      '“We believe viewers deserve a share of the advertising revenue\ntheir attention generates. It’s a fair, human-centered economic model.”',
+      'Brands compete for your focus online every day, yet traditional feeds interrupt you and keep all the value. Here, you pick only the categories you love and turn everyday attention into real rewards and spending power.',
     referralLink: {
       label: 'Read Earning Guidelines in our FAQs',
       url: '/faq',
@@ -86,7 +86,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
     choices: [
       {
         id: 'c_l1_next',
-        text: 'How to get started?',
+        text: 'How do I get started?',
         nextNodeId: 'listener_l1_start',
       },
       {
@@ -104,11 +104,11 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
     ],
   },
 
-  // L1-Start. How to get started?
+  // L1-Start. How do I get started?
   listener_l1_start: {
     id: 'listener_l1_start',
     aiMessage:
-      'Sign up, pick your interests, and view matching content. When the 16 second countdown ends, tap the Earn button. Your earnings update immediately in your wallet.',
+      'Pick the topics you want to see, like fashion or fitness, so ads never feel like noise. When the 16 second timer finishes, confirm you are human and tap Earn+ to credit your wallet immediately.',
     referralLink: {
       label: 'Read Earning Guidelines in our FAQs',
       url: '/faq',
@@ -138,7 +138,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l2: {
     id: 'listener_l2',
     aiMessage:
-      'It gives you the mandatory time to read and view the content before you earn from it. This ensures fair value for promoters and keeps your payouts secure.',
+      'It gives you real time to hear the offer instead of racing past it. That solves skipped ads for businesses and pays you fairly: 51% baseline at 16 seconds, scaling up to 85% if you stay through the second 16 second timer.',
     referralLink: {
       label: 'Review Interaction Standards in Terms',
       url: '/terms',
@@ -168,7 +168,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l3: {
     id: 'listener_l3',
     aiMessage:
-    'You can earn a decent reward you won’t wanna miss! Rewards fluctuate with advertiser campaign budgets and verified focus, making each session rewarding and worthwhile.',
+      'You earn 51% to 85% of the campaign impression rate depending on your verified focus time and Promoter bids. Over time, your focus becomes extra cash you can withdraw or spend on offers you actually want.',
     referralLink: {
       label: 'Read Payout Rules in Terms',
       url: '/terms',
@@ -198,7 +198,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l4: {
     id: 'listener_l4',
     aiMessage:
-      'When your balance reaches the minimum threshold of 10,000 Naira (or localized currency equivalent) and before reaching your ATW holding limit, tap Request Withdrawal. Enter your bank details and verified phone number, it is that simple.',
+      'Once your wallet reaches 100 Naira or $1 USD (or local equivalent) and before hitting your ATW holding cap, tap Request Withdrawal. Enter your bank details, 4 digit Wallet PIN, and registered phone number.',
     referralLink: {
       label: 'Read Banking Settlement FAQs',
       url: '/faq',
@@ -228,7 +228,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l5: {
     id: 'listener_l5',
     aiMessage:
-      'There are zero account maintenance fees. When you initiate a withdrawal, standard statutory payment processor interbank transfer fees apply with zero platform markup, and the net payout is credited to your verified bank account.',
+      'Zero maintenance fees. Withdrawals only deduct the standard payment processor interbank transfer fee with zero platform markup, and the net payout goes straight to your bank account.',
     referralLink: {
       label: 'Read Financial Transparency Terms',
       url: '/terms',
@@ -258,7 +258,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l6: {
     id: 'listener_l6',
     aiMessage:
-      'You need at least 500 verified views to unlock full monetization. For Paayh, this shows genuine commitment and ensures our community consists of dedicated, authentic people.',
+      'Reaching 500 verified views unlocks full monetization. That milestone keeps our Listener community real and committed, so Promoters trust the attention they buy and your payouts stay protected.',
     referralLink: {
       label: 'Review Monetization Policy in Terms',
       url: '/terms',
@@ -266,7 +266,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
     choices: [
       {
         id: 'c_l6_next',
-        text: 'Why is Paayh built for humans?',
+        text: 'Why is this built strictly for humans?',
         nextNodeId: 'listener_l7',
       },
       {
@@ -284,11 +284,11 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
     ],
   },
 
-  // L7. Why is Paayh built for humans?
+  // L7. Why is this built strictly for humans?
   listener_l7: {
     id: 'listener_l7',
     aiMessage:
-      'Promoters want real human customers because AI will not buy products or use their services. We put extensive effort into preventing bots so rewards go strictly to real people.',
+      'Bots and fraud farms drain budgets on traditional ad networks without ever buying a thing. Every check blocks automated scripts so rewards go strictly to real humans like you.',
     referralLink: {
       label: 'Read Our Human First Charter on About Page',
       url: '/about',
@@ -318,7 +318,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l7_poh: {
     id: 'listener_l7_poh',
     aiMessage:
-      'When the timer ends, a simple natural touch gesture confirms you are human before crediting your wallet. This keeps your earnings secure and protects you from automated bot competition.',
+      'When the timer ends, one quick touch gesture verifies human presence before crediting your wallet. Bot bursts and click farms are intercepted and logged, keeping your rewards safe.',
     referralLink: {
       label: 'Review Interaction Standards in Terms',
       url: '/terms',
@@ -348,7 +348,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l8: {
     id: 'listener_l8',
     aiMessage:
-      'Yes. You can earn as a listener and also use your accumulated wallet earnings to promote your own content to the community.',
+      'Yes. Earn as a Listener and use your wallet balance anytime to promote your own business with guaranteed watch time.',
     referralLink: {
       label: 'Read Community Participation Rules',
       url: '/terms',
@@ -378,7 +378,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l9: {
     id: 'listener_l9',
     aiMessage:
-      'Choose Google or Apple below to create your account in seconds and begin viewing content tailored to your personal interests.',
+      'Sign in with Google or Apple below, choose the topics you care about, and start turning your attention into real rewards.',
     referralLink: {
       label: 'Review Registration Terms',
       url: '/terms',

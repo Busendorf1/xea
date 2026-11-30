@@ -1,5 +1,42 @@
 import { jsonResponse } from "../_shared/cors.ts";
 
+export async function fetchUnreadNotificationsCount(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  cleanEmail: string,
+): Promise<number> {
+  try {
+    const [{ count: unreadNotifCount }, { data: announcements }, { data: readAnn }] =
+      await Promise.all([
+        supabase
+          .from("notifications")
+          .select("id", { count: "exact", head: true })
+          .eq("user_email", cleanEmail)
+          .eq("is_read", false),
+        supabase
+          .from("announcements")
+          .select("id")
+          .eq("is_active", true)
+          .limit(20),
+        supabase
+          .from("read_announcements")
+          .select("announcement_id")
+          .eq("user_email", cleanEmail),
+      ]);
+
+    const readSet = new Set(
+      (readAnn || []).map((r: { announcement_id: string }) => String(r.announcement_id)),
+    );
+    const unreadAnnouncements = (announcements || []).filter(
+      (a: { id: string | number }) => !readSet.has(String(a.id)),
+    ).length;
+
+    return Number(unreadNotifCount || 0) + unreadAnnouncements;
+  } catch {
+    return 0;
+  }
+}
+
 export async function handleGetNotifications(
   // deno-lint-ignore no-explicit-any
   supabase: any,
@@ -10,7 +47,7 @@ export async function handleGetNotifications(
       supabase
         .from("notifications")
         .select("*")
-        .ilike("user_email", cleanEmail)
+        .eq("user_email", cleanEmail)
         .order("created_at", { ascending: false })
         .limit(60),
       supabase
@@ -22,7 +59,7 @@ export async function handleGetNotifications(
       supabase
         .from("read_announcements")
         .select("announcement_id")
-        .ilike("user_email", cleanEmail),
+        .eq("user_email", cleanEmail),
     ]);
 
   const readSet = new Set(
@@ -87,7 +124,7 @@ export async function handleMarkNotificationsRead(
     await supabase
       .from("notifications")
       .update({ is_read: true })
-      .ilike("user_email", cleanEmail);
+      .eq("user_email", cleanEmail);
   } else if (notificationId) {
     if (String(notificationId).startsWith("ann_")) {
       const rawAnnId = String(notificationId).replace(/^ann_/, "");
@@ -102,7 +139,7 @@ export async function handleMarkNotificationsRead(
         .from("notifications")
         .update({ is_read: true })
         .eq("id", notificationId)
-        .ilike("user_email", cleanEmail);
+        .eq("user_email", cleanEmail);
     }
   }
 
@@ -119,7 +156,7 @@ export async function handleDeleteNotifications(
   const all = Boolean(body?.all);
 
   if (all) {
-    await supabase.from("notifications").delete().ilike("user_email", cleanEmail);
+    await supabase.from("notifications").delete().eq("user_email", cleanEmail);
   } else if (Array.isArray(notificationIds) && notificationIds.length > 0) {
     const regularIds = notificationIds.filter(
       (id: unknown) => !String(id).startsWith("ann_"),
@@ -129,7 +166,7 @@ export async function handleDeleteNotifications(
         .from("notifications")
         .delete()
         .in("id", regularIds)
-        .ilike("user_email", cleanEmail);
+        .eq("user_email", cleanEmail);
     }
   }
 
@@ -145,13 +182,13 @@ export async function handleGetStatement(
     supabase
       .from("payments")
       .select("id, reference, amount, status, type, description, metadata, created_at")
-      .ilike("user_email", cleanEmail)
+      .eq("user_email", cleanEmail)
       .order("created_at", { ascending: false })
       .limit(200),
     supabase
       .from("withdrawals")
       .select("id, reference, amount, fee, bank_name, account_number, account_name, status, created_at")
-      .ilike("user_email", cleanEmail)
+      .eq("user_email", cleanEmail)
       .order("created_at", { ascending: false })
       .limit(100),
   ]);

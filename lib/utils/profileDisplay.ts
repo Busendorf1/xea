@@ -80,7 +80,41 @@ export function isProfileMonetizedBadgeEligible(profile?: ProfileDisplayLike | n
 }
 
 /**
+ * Returns true if a candidate display string contains an email address or '@' domain pattern
+ * so emails are never rendered publicly on feed cards or handles.
+ */
+export function isEmailLikeString(value?: string | null): boolean {
+  if (!value || typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const withoutLeadingAt = trimmed.replace(/^@+/, "");
+  return (
+    withoutLeadingAt.includes("@") ||
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(withoutLeadingAt)
+  );
+}
+
+/**
+ * Strips leading `@` characters for bold display names and returns `""`
+ * if the value is empty, encrypted, or looks like an email address.
+ */
+function sanitizeBoldPublisherCandidate(value?: string | null): string {
+  if (!value || typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith("enc:v1:") || isEmailLikeString(trimmed)) {
+    return "";
+  }
+  const withoutLeadingAt = trimmed.replace(/^@+/, "").trim();
+  if (!withoutLeadingAt || isEmailLikeString(withoutLeadingAt)) {
+    return "";
+  }
+  return withoutLeadingAt;
+}
+
+/**
  * Resolves a human-readable brand / publisher display name consistent with feed cards.
+ * Priority: custom sponsor name -> brand/business_name -> firstName ONLY -> safe non-email username -> fallback.
+ * Never exposes lastName, email addresses, or leading `@` on bold publisher names.
  */
 export function resolvePublisherDisplayName(options: {
   customName?: string | null;
@@ -88,37 +122,41 @@ export function resolvePublisherDisplayName(options: {
   email?: string | null;
   fallbackName?: string | null;
 }): string {
-  const { customName, profile, email, fallbackName } = options;
-  if (customName && customName.trim()) return customName.trim();
-  if (profile?.business_name && profile.business_name.trim()) {
-    return profile.business_name.trim();
-  }
-  const fullName = `${profile?.firstName || ""} ${profile?.lastName || ""}`.trim();
-  if (fullName) return fullName;
-  if (profile?.username && profile.username.trim()) return profile.username.trim();
-  if (fallbackName && fallbackName.trim()) return fallbackName.trim();
-
-  const resolvedEmail = (profile?.email || email || "").trim();
-  if (resolvedEmail) {
-    const local = resolvedEmail.split("@")[0];
-    if (local) return local;
+  const { customName, profile, fallbackName } = options;
+  const candidates = [
+    customName,
+    profile?.business_name,
+    profile?.firstName,
+    profile?.username,
+    fallbackName,
+  ];
+  for (const candidate of candidates) {
+    const clean = sanitizeBoldPublisherCandidate(candidate);
+    if (clean) return clean;
   }
   return "Advertiser";
 }
 
 /**
- * Resolves the formatted @handle or email identifier for feed cards & previews.
+ * Resolves the formatted @handle for feed cards & previews.
+ * Never returns an email address.
  */
 export function resolvePublisherHandle(
   customHandle?: string | null,
   profile?: ProfileDisplayLike | null,
-  email?: string | null
+  _email?: string | null
 ): string {
   if (customHandle && customHandle.trim()) {
-    return customHandle.trim();
+    const cleanCustom = customHandle.trim().replace(/^@+/, "");
+    if (cleanCustom && !isEmailLikeString(cleanCustom)) {
+      return `@${cleanCustom}`;
+    }
   }
   if (profile?.username && profile.username.trim()) {
-    return `@${profile.username.trim().replace(/^@+/, "")}`;
+    const cleanUser = profile.username.trim().replace(/^@+/, "");
+    if (cleanUser && !isEmailLikeString(cleanUser)) {
+      return `@${cleanUser}`;
+    }
   }
-  return (profile?.email || email || "").trim();
+  return "";
 }

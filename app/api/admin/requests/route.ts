@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminUser } from "@/lib/authHelper";
-import supabaseAdmin from "@/lib/utils/dbAdmin";
+import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 import redisConnection, { scanDeletePattern } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
@@ -17,7 +17,6 @@ function sanitizePostgrestSearch(raw: string): string {
   return raw.replace(/[,()*%\\]/g, " ").replace(/\s+/g, " ").trim();
 }
 
-// Helper to proactively invalidate dual auth and related reconciliation caches
 async function invalidateDualAuthCaches() {
   try {
     const keysToDelete = [
@@ -35,7 +34,7 @@ async function invalidateDualAuthCaches() {
       "admin:reconciliation:metrics_cache",
       "admin:reconciliation:treasury_and_summary",
       "admin:overview:stats",
-      "admin:overview_stats",
+      "admin:overview:stats:v2",
     ];
     await Promise.all([
       ...keysToDelete.map((k) => redisConnection.del(k).catch(() => 0)),
@@ -58,7 +57,6 @@ export async function GET(req: NextRequest) {
     const search = sanitizePostgrestSearch(searchParams.get("search")?.trim().toLowerCase() || "");
     const fresh = searchParams.get("fresh") === "true";
 
-    // 1. Dual-Auth Requests Summary (Cached in Redis for 60s)
     const summaryCacheKey = "admin:dual_auth:summary";
     let summary: { pending_count: number; approved_count: number; rejected_count: number; total_count: number } | null = null;
 
@@ -69,18 +67,19 @@ export async function GET(req: NextRequest) {
       } catch {}
     }
 
+    const dbRead = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
+
     if (!summary) {
       try {
-        const { data: rpcSum, error: rpcErr } = await supabaseAdmin.rpc("get_admin_requests_summary");
+        const { data: rpcSum, error: rpcErr } = await dbRead.rpc("get_admin_requests_summary");
         if (!rpcErr && rpcSum) {
           summary = rpcSum;
         } else {
-          // Bounded index-backed fallback (counts both APPROVED and EXECUTED as approved)
           const [{ count: pCount }, { count: aCount }, { count: rCount }, { count: tCount }] = await Promise.all([
-            supabaseAdmin.from("pending_admin_requests").select("id", { count: "exact", head: true }).eq("status", "PENDING"),
-            supabaseAdmin.from("pending_admin_requests").select("id", { count: "exact", head: true }).in("status", ["APPROVED", "EXECUTED"]),
-            supabaseAdmin.from("pending_admin_requests").select("id", { count: "exact", head: true }).eq("status", "REJECTED"),
-            supabaseAdmin.from("pending_admin_requests").select("id", { count: "exact", head: true }),
+            dbRead.from("pending_admin_requests").select("id", { count: "exact", head: true }).eq("status", "PENDING"),
+            dbRead.from("pending_admin_requests").select("id", { count: "exact", head: true }).in("status", ["APPROVED", "EXECUTED"]),
+            dbRead.from("pending_admin_requests").select("id", { count: "exact", head: true }).eq("status", "REJECTED"),
+            dbRead.from("pending_admin_requests").select("id", { count: "exact", head: true }),
           ]);
           summary = {
             pending_count: pCount || 0,
@@ -93,15 +92,15 @@ export async function GET(req: NextRequest) {
         try {
           await redisConnection.set(summaryCacheKey, JSON.stringify(summary), "EX", 60);
         } catch {}
-      } catch (sumErr) {
+      } catch {
         summary = { pending_count: 0, approved_count: 0, rejected_count: 0, total_count: 0 };
       }
     }
 
-    // 2. Paginated and Indexed Query (with 30s Redis memory cache for instant loads)
-    const pageCacheKey = (!fresh && !search && page === 1)
-      ? `admin:dual_auth:page_${status}_${limit}`
-      : null;
+    const pageCacheKey =
+      !fresh && !search && page === 1
+        ? `admin:dual_auth:page_${status}_${limit}`
+        : null;
 
     let hasCachedPage = false;
     let requests: any[] = [];
@@ -125,9 +124,12 @@ export async function GET(req: NextRequest) {
       const from = (page - 1) * limit;
       const to = from + limit - 1;
 
-      let query = supabaseAdmin
+      let query = dbRead
         .from("pending_admin_requests")
-        .select("id, action_type, requested_by, target_identifier, amount_naira, payload, reason, status, approved_by, rejected_by, rejection_reason, created_at, updated_at", { count: "exact" });
+        .select(
+          "id, action_type, requested_by, target_identifier, amount_naira, payload, reason, status, approved_by, rejected_by, rejection_reason, created_at, updated_at",
+          { count: "exact" }
+        );
 
       if (status && status !== "ALL") {
         if (status === "APPROVED" || status === "EXECUTED") {
@@ -146,7 +148,8 @@ export async function GET(req: NextRequest) {
         .range(from, to);
 
       if (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        console.error("❌ Error fetching pending admin requests:", error);
+        return NextResponse.json({ error: "Failed to fetch admin requests" }, { status: 500 });
       }
 
       requests = dbRequests || [];
@@ -155,11 +158,12 @@ export async function GET(req: NextRequest) {
 
       if (pageCacheKey) {
         try {
-          await redisConnection.set(pageCacheKey, JSON.stringify({
-            requests,
-            totalCount,
-            totalPages,
-          }), "EX", 30);
+          await redisConnection.set(
+            pageCacheKey,
+            JSON.stringify({ requests, totalCount, totalPages }),
+            "EX",
+            30
+          );
         } catch {}
       }
     }
@@ -176,8 +180,9 @@ export async function GET(req: NextRequest) {
       },
       summary,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("❌ GET /api/admin/requests error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
 
@@ -187,7 +192,7 @@ export async function POST(req: NextRequest) {
     if (!admin) {
       return NextResponse.json({ error: "Unauthorized access" }, { status: 403 });
     }
-    const adminEmail = admin.email;
+    const adminEmail = admin.email.toLowerCase().trim();
 
     const body = await req.json();
     const { action, requestId, rejectionReason } = body;
@@ -197,14 +202,66 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "approve") {
-      // Pre-read request metadata so we can reliably invalidate affected user caches even with older RPC versions
       const { data: reqMeta } = await supabaseAdmin
         .from("pending_admin_requests")
-        .select("target_identifier, payload, action_type")
+        .select("id, status, requested_by, target_identifier, payload, action_type, reason")
         .eq("id", requestId)
         .maybeSingle();
 
-      // Execute the approval RPC which strictly prevents self-approval (Four-Eyes Rule)
+      if (reqMeta?.action_type === "unpause_circuit_breaker") {
+        if (reqMeta.status !== "PENDING") {
+          return NextResponse.json({ error: `Request is already ${reqMeta.status}` }, { status: 400 });
+        }
+        if (String(reqMeta.requested_by || "").toLowerCase().trim() === adminEmail) {
+          return NextResponse.json(
+            { error: "Dual authorization violation: You cannot approve your own administrative request" },
+            { status: 403 }
+          );
+        }
+
+        const { data: execRow, error: execErr } = await supabaseAdmin
+          .from("pending_admin_requests")
+          .update({
+            status: "EXECUTED",
+            approved_by: adminEmail,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", requestId)
+          .eq("status", "PENDING")
+          .select("id")
+          .maybeSingle();
+
+        if (execErr || !execRow) {
+          return NextResponse.json(
+            { error: "Request is no longer PENDING (already executed or rejected)." },
+            { status: 409 }
+          );
+        }
+
+        try {
+          await redisConnection.set("system:transfers_paused", "false");
+        } catch (redisErr) {
+          console.warn("⚠️ Redis unpause set warning:", redisErr);
+        }
+
+        await recordAdminAuditTrail({
+          adminEmail,
+          action: "toggle_emergency_p2p_pause",
+          targetId: requestId,
+          targetType: "pending_admin_request",
+          reason: `Dual-Approved [Req by ${reqMeta.requested_by}]: ${reqMeta.reason || "Emergency P2P pause lifted"}`,
+          previousState: { transfers_paused: true, requested_by: reqMeta.requested_by },
+          newState: { transfers_paused: false, approved_by: adminEmail },
+          req,
+        });
+
+        await invalidateDualAuthCaches();
+        return NextResponse.json({
+          success: true,
+          message: "Emergency P2P transfer pause lifted after dual authorization.",
+        });
+      }
+
       const { data: result, error: rpcErr } = await supabaseAdmin.rpc("approve_admin_request", {
         p_approving_admin_email: adminEmail,
         p_request_id: requestId,
@@ -212,12 +269,11 @@ export async function POST(req: NextRequest) {
 
       if (rpcErr || !result?.success) {
         return NextResponse.json(
-          { error: result?.error || rpcErr?.message || "Failed to approve admin request" },
+          { error: result?.error || "Failed to approve admin request" },
           { status: 400 }
         );
       }
 
-      // Evict affected users' L1/L2 profile & notification caches so balance/reversal reflects immediately
       const affectedEmails = new Set<string>();
       if (Array.isArray(result?.affected_emails)) {
         result.affected_emails.forEach((em: any) => {
@@ -247,7 +303,6 @@ export async function POST(req: NextRequest) {
         req,
       });
 
-      // Invalidate caches
       await invalidateDualAuthCaches();
 
       return NextResponse.json({
@@ -255,21 +310,43 @@ export async function POST(req: NextRequest) {
         message: result.message || "Request approved and executed successfully.",
       });
     } else if (action === "reject") {
+      const { data: existingReq, error: fetchReqErr } = await supabaseAdmin
+        .from("pending_admin_requests")
+        .select("id, requested_by, status")
+        .eq("id", requestId)
+        .maybeSingle();
+
+      if (fetchReqErr) {
+        console.error("❌ Error reading pending admin request before reject:", fetchReqErr);
+        return NextResponse.json({ error: "Failed to reject request" }, { status: 500 });
+      }
+      if (!existingReq) {
+        return NextResponse.json({ error: "Request not found." }, { status: 404 });
+      }
+      if (String(existingReq.requested_by || "").toLowerCase().trim() === adminEmail) {
+        return NextResponse.json(
+          { error: "Dual authorization violation: You cannot reject your own administrative request" },
+          { status: 403 }
+        );
+      }
+
       const { data: rejectedRow, error: updateErr } = await supabaseAdmin
         .from("pending_admin_requests")
         .update({
           status: "REJECTED",
-          rejected_by: adminEmail.toLowerCase().trim(),
+          rejected_by: adminEmail,
           rejection_reason: rejectionReason || "Rejected by administrator",
           updated_at: new Date().toISOString(),
         })
         .eq("id", requestId)
         .eq("status", "PENDING")
+        .neq("requested_by", adminEmail)
         .select("id")
         .maybeSingle();
 
       if (updateErr) {
-        return NextResponse.json({ error: updateErr.message }, { status: 500 });
+        console.error("❌ Error rejecting admin request:", updateErr);
+        return NextResponse.json({ error: "Failed to reject request" }, { status: 500 });
       }
 
       if (!rejectedRow) {
@@ -288,7 +365,6 @@ export async function POST(req: NextRequest) {
         req,
       });
 
-      // Invalidate caches
       await invalidateDualAuthCaches();
 
       return NextResponse.json({
@@ -298,7 +374,8 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({ error: "Invalid action. Must be 'approve' or 'reject'" }, { status: 400 });
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("❌ POST /api/admin/requests error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

@@ -187,15 +187,28 @@ export default function ProofOfLocationModal({
             location: verifiedCity,
             source: "gps",
             proofOfLocationAgreed: true,
+            ...(typeof gpsResult.latitude === "number" && typeof gpsResult.longitude === "number"
+              ? {
+                  latitude: gpsResult.latitude,
+                  longitude: gpsResult.longitude,
+                  ...(typeof gpsResult.accuracy === "number" ? { accuracy: gpsResult.accuracy } : {}),
+                }
+              : {}),
           }),
         });
-        if (apiRes.ok) {
-          const data = await apiRes.json();
-          if (data.updated) {
-            window.dispatchEvent(
-              new CustomEvent("paayh:location_recalibrated", { detail: data })
-            );
-          }
+        const data = await apiRes.json().catch(() => null);
+        if (!apiRes.ok && apiRes.status !== 429) {
+          setErrorMsg(
+            data?.error ||
+              "Location verification was rejected by the server. Please disable any VPN/proxy and try again."
+          );
+          setAuthenticating(false);
+          return;
+        }
+        if (apiRes.ok && data?.updated) {
+          window.dispatchEvent(
+            new CustomEvent("paayh:location_recalibrated", { detail: data })
+          );
         }
       } catch (syncErr) {
         console.warn("Proof of Location backend sync warning:", syncErr);

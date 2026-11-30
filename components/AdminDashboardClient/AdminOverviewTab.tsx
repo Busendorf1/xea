@@ -8,6 +8,7 @@ import {
   Wallet,
   Activity,
   ShieldAlert,
+  ShieldCheck,
   MessageCircle,
   Pause,
   Eye,
@@ -18,14 +19,22 @@ import styles from "./page.module.css";
 export interface AdminStats {
   totalUsers: number;
   monetizedUsers: number;
+  suspendedUsers?: number;
   activeAdsCount: number;
   pendingAdsCount: number;
   activeHighlightsCount: number;
   pendingHighlightsCount: number;
   totalBalance: number;
   totalWithdrawal: number;
+  totalViews?: number;
+  totalSeen?: number;
+  totalCtaClicks?: number;
   totalClicks: number;
+  totalPollVotes?: number;
   clickRate: number;
+  ctr?: number;
+  totalFraudIntercepted?: number;
+  totalAdSpend?: number;
   totalMutuals: number;
   reportedCount: number;
   helpTicketsCount: number;
@@ -47,6 +56,13 @@ export default function AdminOverviewTab({
   toggleAdminBalance,
   formatCurrency,
 }: AdminOverviewTabProps) {
+  const totalViews = Number(stats.totalViews ?? stats.totalSeen ?? 0) || 0;
+  const totalCtaClicks = Number(stats.totalCtaClicks ?? stats.totalClicks ?? 0) || 0;
+  const totalPollVotes = Number(stats.totalPollVotes ?? 0) || 0;
+  const ctrValue = Number(stats.ctr ?? stats.clickRate ?? 0) || 0;
+  const totalFraudIntercepted = Number(stats.totalFraudIntercepted ?? 0) || 0;
+  const totalAdSpend = Number(stats.totalAdSpend ?? 0) || 0;
+
   return (
     <>
       <div>
@@ -63,8 +79,8 @@ export default function AdminOverviewTab({
               <span className={styles.statLabel}>Total Registrations</span>
               <div className={styles.statIconBox}><Users size={16} color="var(--primary)" /></div>
             </div>
-            <span className={styles.statValue}>{stats.totalUsers}</span>
-            <span className={styles.statDesc}>{stats.monetizedUsers} Monetized profiles</span>
+            <span className={styles.statValue}>{stats.totalUsers.toLocaleString()}</span>
+            <span className={styles.statDesc}>{stats.monetizedUsers.toLocaleString()} Monetized profiles</span>
           </div>
 
           <div className={styles.statCard}>
@@ -72,8 +88,8 @@ export default function AdminOverviewTab({
               <span className={styles.statLabel}>Adverts Campaigns</span>
               <div className={styles.statIconBox}><TrendingUp size={16} color="#3b82f6" /></div>
             </div>
-            <span className={styles.statValue}>{stats.activeAdsCount}</span>
-            <span className={styles.statDesc}>{stats.pendingAdsCount} awaiting admin approval</span>
+            <span className={styles.statValue}>{stats.activeAdsCount.toLocaleString()}</span>
+            <span className={styles.statDesc}>{stats.pendingAdsCount.toLocaleString()} awaiting admin approval</span>
           </div>
 
           <div className={styles.statCard}>
@@ -81,8 +97,8 @@ export default function AdminOverviewTab({
               <span className={styles.statLabel}>Daily Highlights</span>
               <div className={styles.statIconBox}><Sparkles size={16} color="#f59e0b" /></div>
             </div>
-            <span className={styles.statValue}>{stats.activeHighlightsCount}</span>
-            <span className={styles.statDesc}>{stats.pendingHighlightsCount} awaiting admin approval</span>
+            <span className={styles.statValue}>{stats.activeHighlightsCount.toLocaleString()}</span>
+            <span className={styles.statDesc}>{stats.pendingHighlightsCount.toLocaleString()} awaiting admin approval</span>
           </div>
 
           <div className={styles.statCard}>
@@ -115,11 +131,29 @@ export default function AdminOverviewTab({
 
           <div className={styles.statCard}>
             <div className={styles.statHeader}>
-              <span className={styles.statLabel}>Total Ad Views</span>
+              <span className={styles.statLabel}>Total Ad Views (Seen)</span>
               <div className={styles.statIconBox}><Activity size={16} color="#6366f1" /></div>
             </div>
-            <span className={styles.statValue}>{stats.totalClicks}</span>
-            <span className={styles.statDesc}>Clicks CTR Rate: {stats.clickRate.toFixed(2)}%</span>
+            <span className={styles.statValue}>{totalViews.toLocaleString()}</span>
+            <span className={styles.statDesc}>
+              {totalCtaClicks.toLocaleString()} CTA clicks
+              {totalPollVotes > 0 ? ` (${totalPollVotes.toLocaleString()} poll votes)` : ""} • CTR:{" "}
+              {ctrValue.toFixed(2)}%
+            </span>
+          </div>
+
+          <div className={styles.statCard}>
+            <div className={styles.statHeader}>
+              <span className={styles.statLabel}>Fraud Shield Intercepts</span>
+              <div className={styles.statIconBox}><ShieldCheck size={16} color="#10b981" /></div>
+            </div>
+            <span className={styles.statValue}>{totalFraudIntercepted.toLocaleString()}</span>
+            <span className={styles.statDesc}>
+              Blocked bot attempts
+              {totalAdSpend > 0
+                ? ` • Spend: ${showAdminBalance ? formatCurrency(totalAdSpend) : "₦••••••••"}`
+                : ""}
+            </span>
           </div>
 
           <div className={styles.statCard}>
@@ -127,7 +161,7 @@ export default function AdminOverviewTab({
               <span className={styles.statLabel}>Aggregated Mutuals</span>
               <div className={styles.statIconBox}><Users size={16} color="#06b6d4" /></div>
             </div>
-            <span className={styles.statValue}>{stats.totalMutuals}</span>
+            <span className={styles.statValue}>{stats.totalMutuals.toLocaleString()}</span>
             <span className={styles.statDesc}>Mutual bonds active across profiles</span>
           </div>
 
@@ -136,7 +170,7 @@ export default function AdminOverviewTab({
               <span className={styles.statLabel}>Ad Guard and Reports</span>
               <div className={styles.statIconBox}><ShieldAlert size={16} color="#ef4444" /></div>
             </div>
-            <span className={styles.statValue}>{stats.reportedCount}</span>
+            <span className={styles.statValue}>{stats.reportedCount.toLocaleString()}</span>
             <span className={styles.statDesc}>Reported ads, advertisers and hidden items</span>
           </div>
 
@@ -145,7 +179,7 @@ export default function AdminOverviewTab({
               <span className={styles.statLabel}>Help Center Complaints</span>
               <div className={styles.statIconBox}><MessageCircle size={16} color="#8b5cf6" /></div>
             </div>
-            <span className={styles.statValue}>{stats.helpTicketsCount}</span>
+            <span className={styles.statValue}>{stats.helpTicketsCount.toLocaleString()}</span>
             <span className={styles.statDesc}>Total user tickets and complaints filed</span>
           </div>
 
@@ -154,7 +188,7 @@ export default function AdminOverviewTab({
               <span className={styles.statLabel}>Paused Ad Campaigns</span>
               <div className={styles.statIconBox}><Pause size={16} color="#eab308" /></div>
             </div>
-            <span className={styles.statValue}>{stats.pausedAdsCount}</span>
+            <span className={styles.statValue}>{stats.pausedAdsCount.toLocaleString()}</span>
             <span className={styles.statDesc}>Campaigns currently paused</span>
           </div>
         </div>

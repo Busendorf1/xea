@@ -31,18 +31,18 @@ export const metadata: Metadata = {
   alternates: {
     canonical: "/",
   },
-  title: "Paayh | Ads For Listeners",
+  title: "Paayh | Stop Paying for Skipped Ads. Get Guaranteed Watch Time",
   description:
-    "Paayh is an attention-based digital advertising platform that fairly connects advertisers with genuine human attention. Secure ad deliverability or earn rewards for verified ad engagement.",
+    "Get guaranteed human watch time in front of Listeners who choose your category yourself, backed by live bot and fraud interception records. Monetize your attention.",
   icons: {
     icon: "/favicon.ico",
     shortcut: "/favicon.ico",
     apple: "/apple-icon.png",
   },
   openGraph: {
-    title: "Paayh | Ads For Listeners",
+    title: "Paayh | Stop Paying for Skipped Ads. Get Guaranteed Watch Time",
     description:
-      "A digital advertising platform designed to fairly connect advertisers with genuine human attention.",
+      "Get guaranteed human watch time from Listeners who choose your category, with live bot and fraud interception records on your campaign dashboard.",
     url: "https://paayh.com",
     siteName: "Paayh",
     type: "website",
@@ -51,18 +51,18 @@ export const metadata: Metadata = {
         url: "/image/og-image.png",
         width: 512,
         height: 512,
-        alt: "Paayh - Ads For Listeners",
+        alt: "Paayh",
       },
     ],
   },
   twitter: {
     card: "summary",
-    title: "Paayh | Ads For Listeners",
+    title: "Paayh | Stop Paying for Skipped Ads. Get Guaranteed Watch Time",
     description:
-      "A digital advertising platform designed to fairly connect advertisers with genuine human attention.",
+      "Get guaranteed human watch time from Listeners who choose your category, with live bot and fraud interception records on your campaign dashboard.",
     images: ["/image/og-image.png"],
   },
-  keywords: ["Paayh", "digital advertising", "attention marketplace"],
+  keywords: ["Paayh", "mandatory watch time", "digital advertising", "rewarded attention", "attention exchange"],
 };
 
 export default function RootLayout({

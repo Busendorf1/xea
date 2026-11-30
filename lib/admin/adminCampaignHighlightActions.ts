@@ -6,9 +6,25 @@ import { invalidateUserNotificationCaches } from "../notifications/notificationC
 import {
   ALLOWED_DIRECT_HIGHLIGHT_FIELDS,
   ALLOWED_HIGHLIGHT_EDIT_FIELDS,
+  hasAdminScriptInjection,
   invalidateAdminCampaignCache,
+  normalizeAdminPostStyle,
   pickAllowedFields,
+  sanitizeAdminBrandName,
+  sanitizeAdminExternalUrl,
 } from "./adminCampaignShared";
+
+const MIGRATION_NEW_HIGHLIGHT_COLUMNS = [
+  "post_style",
+  "custom_brand_name",
+  "custom_logo_url",
+] as const;
+
+function isUndefinedColumnError(err: any): boolean {
+  if (!err) return false;
+  const msg = String(err.message || err.details || "");
+  return err.code === "42703" || msg.includes("does not exist") || msg.includes("schema cache");
+}
 
 export async function handleAdminHighlightCampaignAction(
   action: string,
@@ -215,7 +231,7 @@ export async function handleAdminHighlightCampaignAction(
 
     if (delActive.error && delPending.error) {
       console.error("❌ Error deleting highlight:", delActive.error, delPending.error);
-      return NextResponse.json({ error: delActive.error.message || delPending.error.message }, { status: 500 });
+      return NextResponse.json({ error: "Failed to delete highlight" }, { status: 500 });
     }
 
     await invalidateAdminCampaignCache(adminEmail, action, id, payload?.statement || payload?.reason, payload, targetEmail);
@@ -225,19 +241,53 @@ export async function handleAdminHighlightCampaignAction(
   if (action === "save_highlight_edit") {
     if (!id || !payload) return NextResponse.json({ error: "Highlight ID and payload are required" }, { status: 400 });
 
-    const fieldsToUpdate = pickAllowedFields(payload, ALLOWED_HIGHLIGHT_EDIT_FIELDS);
+    const normalizedEdit: Record<string, any> = { ...payload };
+    if (normalizedEdit.post_style !== undefined) {
+      normalizedEdit.post_style = normalizeAdminPostStyle(normalizedEdit.post_style, "standard");
+    }
+    if (normalizedEdit.custom_brand_name !== undefined) {
+      normalizedEdit.custom_brand_name = sanitizeAdminBrandName(normalizedEdit.custom_brand_name);
+    }
+    if (normalizedEdit.custom_logo_url !== undefined) {
+      const logoRes = sanitizeAdminExternalUrl(normalizedEdit.custom_logo_url, "Custom Logo URL");
+      if (!logoRes.ok) return NextResponse.json({ error: logoRes.error }, { status: 400 });
+      normalizedEdit.custom_logo_url = logoRes.url;
+    }
+    if (normalizedEdit.image_url !== undefined) {
+      const imgRes = sanitizeAdminExternalUrl(normalizedEdit.image_url, "Cover Image URL");
+      if (!imgRes.ok) return NextResponse.json({ error: imgRes.error }, { status: 400 });
+      normalizedEdit.image_url = imgRes.url;
+    }
+    if (normalizedEdit.post_style === "plain") {
+      normalizedEdit.custom_brand_name = null;
+      normalizedEdit.custom_logo_url = null;
+    }
+
+    const fieldsToUpdate = pickAllowedFields(normalizedEdit, ALLOWED_HIGHLIGHT_EDIT_FIELDS);
     if (Object.keys(fieldsToUpdate).length === 0) {
       return NextResponse.json({ error: "No valid editable highlight fields provided" }, { status: 400 });
     }
 
-    const [activeRes, pendingRes] = await Promise.all([
+    let [activeRes, pendingRes] = await Promise.all([
       supabaseAdmin.from("newsactive").update(fieldsToUpdate).eq("id", id).select("user_email").maybeSingle(),
       supabaseAdmin.from("news").update(fieldsToUpdate).eq("id", id).select("user_email").maybeSingle(),
     ]);
 
+    if (activeRes.error && isUndefinedColumnError(activeRes.error)) {
+      const fallbackFields = { ...fieldsToUpdate };
+      for (const col of MIGRATION_NEW_HIGHLIGHT_COLUMNS) delete fallbackFields[col];
+      if (Object.keys(fallbackFields).length > 0) {
+        [activeRes, pendingRes] = await Promise.all([
+          supabaseAdmin.from("newsactive").update(fallbackFields).eq("id", id).select("user_email").maybeSingle(),
+          supabaseAdmin.from("news").update(fallbackFields).eq("id", id).select("user_email").maybeSingle(),
+        ]);
+      }
+    }
+
     if (activeRes.error && pendingRes.error) {
+      console.error("❌ Error updating highlight:", activeRes.error, pendingRes.error);
       return NextResponse.json(
-        { error: activeRes.error.message || pendingRes.error.message },
+        { error: "Failed to update highlight" },
         { status: 500 }
       );
     }
@@ -257,29 +307,128 @@ export async function handleAdminHighlightCampaignAction(
   if (action === "direct_post_highlight") {
     if (!payload) return NextResponse.json({ error: "Payload is required" }, { status: 400 });
 
-    const cleanHighlight = pickAllowedFields(payload, ALLOWED_DIRECT_HIGHLIGHT_FIELDS);
-    if (cleanHighlight.user_email) {
-      cleanHighlight.user_email = String(cleanHighlight.user_email).toLowerCase().trim();
+    const title = String(payload.title || "").trim();
+    const content = String(payload.content || "").trim();
+    if (title.length < 3 || title.length > 150) {
+      return NextResponse.json(
+        { error: "Highlight title must be between 3 and 150 characters." },
+        { status: 400 }
+      );
     }
-    const highlightRecord = {
+    if (content.length < 5 || content.length > 4000) {
+      return NextResponse.json(
+        { error: "Highlight content must be between 5 and 4,000 characters." },
+        { status: 400 }
+      );
+    }
+    if (hasAdminScriptInjection(title) || hasAdminScriptInjection(content)) {
+      return NextResponse.json(
+        { error: "Highlight title or content contains disallowed script tags." },
+        { status: 400 }
+      );
+    }
+
+    const imgRes = sanitizeAdminExternalUrl(payload.image_url, "Highlight Cover Image URL");
+    if (!imgRes.ok) return NextResponse.json({ error: imgRes.error }, { status: 400 });
+
+    const postStyle = normalizeAdminPostStyle(
+      payload.post_style ?? payload.postStyle,
+      "branded"
+    );
+
+    let customBrandName: string | null = null;
+    let customLogoUrl: string | null = null;
+    if (postStyle !== "plain") {
+      customBrandName = sanitizeAdminBrandName(
+        payload.custom_brand_name ?? payload.customBrandName
+      );
+      const logoRes = sanitizeAdminExternalUrl(
+        payload.custom_logo_url ?? payload.customLogoUrl ?? null,
+        "Highlight Custom Logo URL"
+      );
+      if (!logoRes.ok) return NextResponse.json({ error: logoRes.error }, { status: 400 });
+      customLogoUrl = logoRes.url;
+    }
+
+    const safeDays = Math.min(
+      90,
+      Math.max(1, Math.floor(Number(payload.campaign_days ?? payload.campaignDays ?? 3) || 3))
+    );
+    const nowMs = new Date(now).getTime() || Date.now();
+    const expiresAt =
+      payload.expires_at ||
+      new Date(nowMs + safeDays * 24 * 60 * 60 * 1000).toISOString();
+
+    const cleanCountryRaw = String(payload.country || "").trim();
+    const cleanCountry =
+      !cleanCountryRaw || cleanCountryRaw.toLowerCase() === "global" || cleanCountryRaw.toLowerCase() === "all"
+        ? null
+        : cleanCountryRaw;
+
+    const normalizedHighlight = {
+      ...payload,
+      title,
+      content,
+      image_url: imgRes.url,
+      interest: String(payload.interest || "Business").trim() || "Business",
+      country: cleanCountry,
+      campaign_days: safeDays,
+      scheduled_start_at: payload.scheduled_start_at || now,
+      scheduled_end_at: payload.scheduled_end_at || expiresAt,
+      expires_at: expiresAt,
+      post_style: postStyle,
+      custom_brand_name: customBrandName,
+      custom_logo_url: customLogoUrl,
+      user_email: String(payload.user_email || adminEmail).toLowerCase().trim(),
+    };
+
+    const cleanHighlight = pickAllowedFields(normalizedHighlight, ALLOWED_DIRECT_HIGHLIGHT_FIELDS);
+
+    const highlightRecord: Record<string, any> = {
       ...cleanHighlight,
       is_paused: false,
       is_admin_post: true,
+      is_bidded: false,
+      bid_price: 0,
       created_at: now,
     };
 
-    const { error: directHlErr } = await supabaseAdmin.from("newsactive").insert([highlightRecord]);
+    let { data: insertedRows, error: directHlErr } = await supabaseAdmin
+      .from("newsactive")
+      .insert([highlightRecord])
+      .select("*");
+
+    if (directHlErr && isUndefinedColumnError(directHlErr)) {
+      const legacyRecord = { ...highlightRecord };
+      for (const col of MIGRATION_NEW_HIGHLIGHT_COLUMNS) delete legacyRecord[col];
+      const retryRes = await supabaseAdmin
+        .from("newsactive")
+        .insert([legacyRecord])
+        .select("*");
+      insertedRows = retryRes.data;
+      directHlErr = retryRes.error;
+    }
+
     if (directHlErr) throw directHlErr;
+
+    const publishedHighlight = {
+      ...highlightRecord,
+      ...(insertedRows?.[0] || {}),
+    };
 
     await invalidateAdminCampaignCache(
       adminEmail,
       action,
-      cleanHighlight.id || id,
+      publishedHighlight.id || cleanHighlight.id || id,
       payload?.statement || payload?.reason,
       cleanHighlight,
       cleanHighlight.user_email
     );
-    return NextResponse.json({ success: true, message: "Highlight published directly to active feed!" });
+    return NextResponse.json({
+      success: true,
+      highlight: publishedHighlight,
+      message: "Highlight published directly to active feed!",
+    });
   }
 
   return NextResponse.json({ error: "Unhandled highlight action" }, { status: 400 });

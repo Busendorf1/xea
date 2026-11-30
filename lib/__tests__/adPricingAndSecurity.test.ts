@@ -128,27 +128,28 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
     expect(NGN_PER_USD).toBe(1500);
     expect(MIN_AD_ATTENTIONS).toBe(100);
     expect(NGN_AD_RATES).toEqual({
-      politics: 900,
-      business: 45,
-      government: 750,
-      individual: 25,
-      religion: 900,
-      product_sales: 55,
+      politics: 675,
+      business: 33,
+      government: 599,
+      individual: 15,
+      creators_and_artist: 20,
+      product_sales: 48,
     });
     expect(USD_AD_RATES).toEqual({
-      politics: 2.4,
-      business: 0.12,
-      government: 2.0,
-      individual: 0.07,
-      religion: 2.4,
-      product_sales: 0.15,
+      politics: 1.8,
+      business: 0.09,
+      government: 1.6,
+      individual: 0.04,
+      creators_and_artist: 0.05,
+      product_sales: 0.13,
     });
-    expect(getLocalizedAdFloorRate("politics", "Nigeria")).toBe(900);
-    expect(getLocalizedAdFloorRate("government", "United States")).toBe(2.0);
-    expect(getLocalizedAdFloorRate("religion", "Canada")).toBe(2.4);
+    expect(getLocalizedAdFloorRate("politics", "Nigeria")).toBe(675);
+    expect(getLocalizedAdFloorRate("government", "United States")).toBe(1.6);
+    expect(getLocalizedAdFloorRate("creators_and_artist", "Nigeria")).toBe(20);
+    expect(getLocalizedAdFloorRate("creators_and_artist", "Canada")).toBe(0.05);
     expect(getLocalizedHighlightFloorRate("Nigeria")).toBe(1000);
-    expect(applyProductSalesSubsidy(55)).toBe(38.5);
-    expect(applyProductSalesSubsidy(0.15)).toBe(0.105);
+    expect(applyProductSalesSubsidy(48)).toBe(33.6);
+    expect(applyProductSalesSubsidy(0.13)).toBe(0.091);
 
     expect(extractNormalizedHostname("https://www.Baggyt.com/product/123?a=1")).toBe("baggyt.com");
     expect(extractNormalizedHostname("https://evil.com/?ref=baggyt.com")).toBe("evil.com");
@@ -204,15 +205,16 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       return mockDb;
     }
 
-    it("rejects below-floor rates (politics at 30 or 899, government at 749, religion at 899)", async () => {
+    it("rejects below-floor rates (politics at 30 or 674, government at 598, creators_and_artist at 19) and legacy religion category", async () => {
       mockSubmitDeps({ userCountry: "Nigeria" });
       const { POST } = await import("../../app/api/campaigns/submit/route");
 
       for (const [adType, badRate] of [
         ["politics", 30],
-        ["politics", 899],
-        ["government", 749],
-        ["religion", 899],
+        ["politics", 674],
+        ["government", 598],
+        ["creators_and_artist", 19],
+        ["religion", 675],
       ] as const) {
         const res = await POST(
           makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
@@ -374,7 +376,7 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       );
       expect(crossCurrencySpoof.status).toBe(400);
 
-      // Legitimate US advertiser pays USD floor ($2.40 politics, $0.105 subsidized product_sales)
+      // Legitimate US advertiser pays USD floor ($1.80 politics, $0.091 subsidized product_sales)
       vi.resetModules();
       mockSubmitDeps({
         userCountry: "United States",
@@ -387,8 +389,8 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
           adData: {
             adType: "politics",
             impressions: 500,
-            costPerImpression: 2.4,
-            totalCost: 1200,
+            costPerImpression: 1.8,
+            totalCost: 900,
             adContent: "US politics",
           },
         })
@@ -400,8 +402,8 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
           adData: {
             adType: "politics",
             impressions: 500,
-            costPerImpression: 2.39,
-            totalCost: 1195,
+            costPerImpression: 1.79,
+            totalCost: 895,
             adContent: "Below USD floor",
           },
         })
@@ -413,8 +415,8 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
           adData: {
             adType: "product_sales",
             impressions: 500,
-            costPerImpression: 0.105,
-            totalCost: 52.5,
+            costPerImpression: 0.091,
+            totalCost: 45.5,
             productCtaType: "Buy Now",
             productCtaLink: "https://baggyt.com/us",
             adContent: "US subsidized product",
@@ -608,7 +610,7 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       expect(res.status).toBe(400);
     });
 
-    it("market-rates overrides stale DB RPC 1500/2000 values with authoritative floors (900/750/900)", async () => {
+    it("market-rates overrides stale DB RPC 1500/2000 values with authoritative floors (675/599/20) and omits religion", async () => {
       const mockDb = createSupabaseMock({
         rpcRates: [
           { industry_name: "politics", floor_price: 1500, highest_bid: 1500, total_active_bids: 0 },
@@ -626,13 +628,14 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       const res = await GET(makeJsonReq("http://localhost/api/bidding/market-rates", "GET"));
       expect(res.status).toBe(200);
       const body = await res.json();
-      expect(body.marketRates.politics.floorPrice).toBe(900);
-      expect(body.marketRates.politics.highestBid).toBe(900);
-      expect(body.marketRates.government.floorPrice).toBe(750);
-      expect(body.marketRates.religion.floorPrice).toBe(900);
-      expect(body.marketRates.business.floorPrice).toBe(45);
-      expect(body.marketRates.individual.floorPrice).toBe(25);
-      expect(body.marketRates.product_sales.floorPrice).toBe(55);
+      expect(body.marketRates.politics.floorPrice).toBe(675);
+      expect(body.marketRates.politics.highestBid).toBe(675);
+      expect(body.marketRates.government.floorPrice).toBe(599);
+      expect(body.marketRates.religion).toBeUndefined();
+      expect(body.marketRates.creators_and_artist.floorPrice).toBe(20);
+      expect(body.marketRates.business.floorPrice).toBe(33);
+      expect(body.marketRates.individual.floorPrice).toBe(15);
+      expect(body.marketRates.product_sales.floorPrice).toBe(48);
     });
 
     it("persists is_bidded & bid_price on /api/campaigns/submit and syncs bidded_ads on wallet-pay publish_ad", async () => {
@@ -682,8 +685,8 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
           adData: {
             adType: "business",
             impressions: 500,
-            costPerImpression: 45,
-            totalCost: 22500,
+            costPerImpression: 33,
+            totalCost: 16500,
             isBidded: false,
             adContent: "Standard floor business campaign",
           },

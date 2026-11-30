@@ -29,10 +29,11 @@ function markQuotaExceeded(errMessage: string) {
 }
 
 function isQuotaError(msg: string): boolean {
+  const lower = msg.toLowerCase();
   return (
-    msg.includes("max requests limit exceeded") ||
-    msg.includes("max daily request limit exceeded") ||
-    msg.includes("NOPERM")
+    lower.includes("max requests limit exceeded") ||
+    lower.includes("max daily request limit exceeded") ||
+    lower.includes("quota exceeded")
   );
 }
 
@@ -45,7 +46,7 @@ const redisOptions: RedisOptions = {
   keepAlive: 15000,      // Keep TCP socket alive over NAT firewalls and idle connections
   autoResubscribe: true,
   enableOfflineQueue: false, // Handled via safe proxy below so offline calls fail fast without queuing
-  lazyConnect: false,    // Connect immediately on boot so it's ready when requests arrive
+  lazyConnect: !process.env.RENDER, // Eager on persistent Render workers, lazy on serverless functions
   retryStrategy(times: number) {
     // Continual exponential backoff with max 3s delay - NEVER stop reconnecting
     return Math.min(times * 250, 3000);
@@ -211,9 +212,11 @@ function createSafeRedisProxy(client: Redis): Redis {
                     msg.includes("Command timed out") ||
                     msg.includes("enableOfflineQueue")
                   ) {
-                    if (target.status === "close" || target.status === "end") {
+                  if (target.status === "wait" || target.status === "close" || target.status === "end") {
+                    if (Date.now() >= quotaExceededUntil) {
                       try { target.connect().catch(() => {}); } catch {}
                     }
+                  }
                     return [];
                   }
                   throw err;
@@ -229,11 +232,13 @@ function createSafeRedisProxy(client: Redis): Redis {
           const status = target.status;
           const isReady = status === "ready" && Date.now() >= quotaExceededUntil;
 
-          // If client was closed or ended, automatically initiate reconnection
-          if (status === "close" || status === "end") {
-            try {
-              target.connect().catch(() => {});
-            } catch {}
+          // If client was uninitialized/closed/ended, automatically initiate reconnection
+          if (status === "wait" || status === "close" || status === "end") {
+            if (Date.now() >= quotaExceededUntil) {
+              try {
+                target.connect().catch(() => {});
+              } catch {}
+            }
           }
 
           // Helper for safe offline/error return values — CRITICAL: SET NX MUST fail closed (null), never "OK"!
@@ -331,6 +336,10 @@ export const redisConnection: Redis = createSafeRedisProxy(rawClient);
 
 export const isRedisReady = (): boolean => {
   return !!rawClient && rawClient.status === "ready" && Date.now() >= quotaExceededUntil;
+};
+
+export const isRedisDegradedOrCooldown = (): boolean => {
+  return Date.now() < quotaExceededUntil || !rawClient || rawClient.status !== "ready";
 };
 
 /**

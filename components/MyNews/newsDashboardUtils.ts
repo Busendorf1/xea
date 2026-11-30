@@ -9,6 +9,11 @@ export function exportHighlightToCsv(item: HighlightItem, isInReview: boolean, t
   const isBidded = !!item.is_bidded || Number(item.bid_price || 0) > 1000;
   const dailyRate = isBidded ? Number(item.bid_price || 1500) : 1000;
   const scheduleInfo = getHighlightScheduleInfo(item, timeNow);
+  const impressionCount = Math.max(
+    0,
+    Number(item.impression_count ?? 0),
+    Number(item.views ?? 0)
+  );
 
   const headers = [
     "Highlight ID",
@@ -17,6 +22,7 @@ export function exportHighlightToCsv(item: HighlightItem, isInReview: boolean, t
     "Category",
     "Approval Status",
     "Delivery State",
+    "Impressions",
     "Is Bidded",
     "Daily Rate",
     "Scheduled Days",
@@ -44,6 +50,7 @@ export function exportHighlightToCsv(item: HighlightItem, isInReview: boolean, t
     `"${item.interest || "General"}"`,
     `"${approvalStatus}"`,
     `"${deliveryState}"`,
+    impressionCount,
     `"${isBidded ? "Yes" : "No"}"`,
     dailyRate,
     scheduleInfo.scheduledDays,

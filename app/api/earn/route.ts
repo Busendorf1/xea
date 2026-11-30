@@ -171,20 +171,27 @@ export async function POST(request: NextRequest) {
     const isExemptFinal = isExemptFromBarriersAndInactivity(emailKey);
     const finalTier = computeAtwTierDetails(liveClicks, undefined, isExemptFinal, attentionWorthScore);
 
-    return NextResponse.json({
-      success: true,
-      result: earnedRateNumber,
-      amount: earnedRateNumber,
-      balance: updatedBalance,
-      clicks: liveClicks,
-      atwTier: finalTier.tierCode,
-      holdingCap: finalTier.isUnlimited ? null : finalTier.holdingCap,
-      views: atomicViews,
-      cap: atomicCap,
-      milestoneNotified,
-      monetizationUnlocked,
-      atwUpgraded,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        result: earnedRateNumber,
+        amount: earnedRateNumber,
+        balance: updatedBalance,
+        clicks: liveClicks,
+        clicksCount: liveClicks,
+        atwTier: finalTier.tierCode,
+        atwLevel: finalTier.level,
+        holdingCap: finalTier.isUnlimited ? null : finalTier.holdingCap,
+        views: atomicViews,
+        cap: atomicCap,
+        milestoneNotified,
+        monetizationUnlocked,
+        atwUpgraded,
+      },
+      {
+        headers: { "Cache-Control": "no-store, max-age=0" },
+      }
+    );
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/earn:", err);
     return NextResponse.json({ error: "Try again later" }, { status: 500 });

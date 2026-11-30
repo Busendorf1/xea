@@ -2,10 +2,11 @@
 
 import React from "react";
 import dynamic from "next/dynamic";
-import { AlertCircle, Info } from "lucide-react";
+import { AlertCircle, CheckCircle2, Info } from "lucide-react";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { computeAudienceDailyViewSummary } from "@/lib/ads/frequencyCap";
-import { AdFormSelections } from "./types";
+import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
+import { AdFormSelections, normalizePrivacySafeCapacity } from "./types";
 import styles from "./page.module.css";
 
 const AttentionMarketTicker = dynamic(() => import("./AttentionMarketTicker"), { ssr: false });
@@ -28,7 +29,6 @@ interface Step4SummaryProps {
   bidPrice: number;
   setBidPrice: (val: number) => void;
   capacity?: AdCapacityAssessment | null;
-  onApplyCapacityCap?: (maxCap: number) => void;
 }
 
 export default function Step4Summary({
@@ -44,7 +44,6 @@ export default function Step4Summary({
   bidPrice,
   setBidPrice,
   capacity,
-  onApplyCapacityCap,
 }: Step4SummaryProps) {
   const effectiveTargetAttentions =
     formSelections.displayMutualButton && userProfile && userProfile.mutual_count > 0
@@ -188,6 +187,7 @@ export default function Step4Summary({
               </div>
             </>
           ) : (
+            isCtaButtonAllowedForCategory(adType, "website") &&
             formSelections.productCtaLink && (
               <>
                 <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>Call to Action</h3>
@@ -205,6 +205,28 @@ export default function Step4Summary({
                 </div>
               </>
             )
+          )}
+
+          {formSelections.adActionButtons.includes("poll") && (
+            <>
+              <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>Interactive Poll CTA</h3>
+              <div className={styles.detailsList}>
+                <div className={styles.detailsRow}>
+                  <span className={styles.detailsKey}>Question</span>
+                  <span className={styles.detailsVal}>{formSelections.pollQuestion || "—"}</span>
+                </div>
+                {(formSelections.pollOptions || [])
+                  .map((o) => o.trim())
+                  .filter(Boolean)
+                  .slice(0, 5)
+                  .map((opt, idx) => (
+                    <div key={`summary-poll-opt-${idx}`} className={styles.detailsRow}>
+                      <span className={styles.detailsKey}>Option {idx + 1}</span>
+                      <span className={styles.detailsVal}>{opt}</span>
+                    </div>
+                  ))}
+              </div>
+            </>
           )}
         </div>
 
@@ -250,69 +272,49 @@ export default function Step4Summary({
             <span className={styles.totalAmount}>{formatCurrency(calculateTotalCost())}</span>
           </div>
 
-          {capacity && ((capacity.telemetryAvailable && capacity.status !== "optimal") || capacity.status === "unavailable") && (() => {
-            const isUnavailable = !capacity.telemetryAvailable || capacity.status === "unavailable";
+          {(() => {
+            const safeCap = normalizePrivacySafeCapacity(capacity);
+            if (!safeCap) return null;
+            const boxVariant = !safeCap.telemetryAvailable
+              ? ""
+              : safeCap.availability === "unavailable"
+              ? styles.capacityStatusUnavailable
+              : safeCap.availability === "tight"
+              ? styles.capacityStatusTight
+              : styles.capacityStatusAvailable;
+            const badgeVariant =
+              safeCap.availability === "unavailable"
+                ? styles.capacityBadgeUnavailable
+                : safeCap.availability === "tight"
+                ? styles.capacityBadgeTight
+                : styles.capacityBadgeAvailable;
+
             return (
-            <div
-              style={{
-                marginTop: 12,
-                padding: "9px 11px",
-                borderRadius: 8,
-                border: `1px solid ${
-                  isUnavailable
-                    ? "var(--card-border, rgba(148, 163, 184, 0.35))"
-                    : capacity.status === "capped"
-                    ? "rgba(239, 68, 68, 0.35)"
-                    : "rgba(245, 158, 11, 0.35)"
-                }`,
-                background:
-                  isUnavailable
-                    ? "rgba(148, 163, 184, 0.08)"
-                    : capacity.status === "capped"
-                    ? "rgba(239, 68, 68, 0.08)"
-                    : "rgba(245, 158, 11, 0.08)",
-                fontSize: "0.78rem",
-                color: isUnavailable ? "var(--text-muted)" : undefined,
-                display: "inline-flex",
-                width: "fit-content",
-                maxWidth: "100%",
-                alignSelf: "flex-start",
-                flexDirection: "column",
-                gap: 6,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "flex-start", gap: 7 }}>
-                {isUnavailable ? (
-                  <Info size={15} color="var(--text-muted, #94a3b8)" style={{ flexShrink: 0, marginTop: 1 }} />
-                ) : capacity.status === "capped" ? (
-                  <AlertCircle size={15} color="#ef4444" style={{ flexShrink: 0, marginTop: 1 }} />
-                ) : (
-                  <Info size={15} color="#f59e0b" style={{ flexShrink: 0, marginTop: 1 }} />
+              <div
+                className={`${styles.capacityStatusBox} ${boxVariant}`}
+                style={{ marginTop: 12 }}
+                role="status"
+                aria-live="polite"
+              >
+                {safeCap.telemetryAvailable && (
+                  <div className={styles.capacityStatusHeaderRow}>
+                    <span className={`${styles.capacityBadgePill} ${badgeVariant}`}>
+                      {safeCap.availability === "unavailable" ? (
+                        <AlertCircle size={12} />
+                      ) : safeCap.availability === "tight" ? (
+                        <Info size={12} />
+                      ) : (
+                        <CheckCircle2 size={12} />
+                      )}
+                      <span>{safeCap.badgeLabel}</span>
+                    </span>
+                  </div>
                 )}
-                <span>{capacity.message}</span>
+                <span>{safeCap.message}</span>
+                {safeCap.actionableGuidance && (
+                  <p className={styles.capacityGuidanceText}>{safeCap.actionableGuidance}</p>
+                )}
               </div>
-              {capacity.status === "capped" &&
-                capacity.maxOrderableImpressions >= 100 &&
-                onApplyCapacityCap && (
-                  <button
-                    type="button"
-                    onClick={() => onApplyCapacityCap(capacity.maxOrderableImpressions)}
-                    style={{
-                      alignSelf: "flex-start",
-                      padding: "4px 10px",
-                      borderRadius: 6,
-                      border: "1px solid var(--card-border)",
-                      background: "var(--card-bg)",
-                      color: "var(--foreground)",
-                      fontSize: "0.75rem",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                    }}
-                  >
-                    Use {capacity.maxOrderableImpressions.toLocaleString()}
-                  </button>
-                )}
-            </div>
             );
           })()}
         </div>

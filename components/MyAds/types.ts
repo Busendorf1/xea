@@ -14,7 +14,10 @@ export type Ad = {
   ad_action_buttons?: string[];
   created_at: string | null;
   impression_count: number | null;
+  seen?: number | null;
   impressions: number;
+  remaining_impressions?: number | null;
+  progress_percent?: number | null;
   campaign_days: number;
   scheduled_start_at?: string | null;
   completed_at: string | null;
@@ -40,10 +43,21 @@ export type Ad = {
   clicks_android?: number | null;
   clicks_watch_now?: number | null;
   clicks_read_more?: number | null;
+  clicks_poll?: number | null;
+  poll_question?: string | null;
+  poll_options?: string[] | string | null;
+  poll_vote_counts?: number[] | string | null;
+  poll_total_votes?: number | null;
+  post_style?: string | null;
+  custom_brand_name?: string | null;
+  custom_logo_url?: string | null;
+  total_clicks?: number | null;
+  ctr?: number | null;
   daily_impression_count?: number | null;
   last_reset_date?: string | null;
   is_paused?: boolean;
   cost_per_impression?: number;
+  bid_price?: number | null;
   total_cost?: number;
   boosted_amount?: number | null;
   total_spend?: number | null;
@@ -64,6 +78,7 @@ export type Ad = {
   user_email?: string | null;
   email?: string | null;
   is_ai_content?: boolean | null;
+  fraud_intercepted_count?: number | null;
 };
 
 export interface AnalyticsSeriesPoint {
@@ -80,6 +95,7 @@ export interface AnalyticsSummary {
   avgCtr: number;
   effectiveCpc: number;
   effectiveCpv: number;
+  totalFraudIntercepted?: number;
 }
 
 export interface Session {
@@ -132,4 +148,64 @@ export function formatAgeRange(val: any): string {
     return trimmed;
   }
   return "18 - 65 yrs";
+}
+
+export interface MyAdPollOptionStat {
+  label: string;
+  count: number;
+  percent: number;
+}
+
+export interface MyAdPollBreakdown {
+  question: string;
+  totalVotes: number;
+  options: MyAdPollOptionStat[];
+}
+
+export function parseMyAdPollBreakdown(ad: Ad): MyAdPollBreakdown | null {
+  let rawOptions: unknown[] = [];
+  if (Array.isArray(ad.poll_options)) {
+    rawOptions = ad.poll_options;
+  } else if (typeof ad.poll_options === "string" && ad.poll_options.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(ad.poll_options);
+      if (Array.isArray(parsed)) rawOptions = parsed;
+    } catch {}
+  }
+
+  const labels = rawOptions
+    .map((o) => String(o ?? "").trim())
+    .filter((o) => o.length > 0)
+    .slice(0, 5);
+
+  if (labels.length < 2) return null;
+
+  let rawCounts: unknown[] = [];
+  if (Array.isArray(ad.poll_vote_counts)) {
+    rawCounts = ad.poll_vote_counts;
+  } else if (typeof ad.poll_vote_counts === "string" && ad.poll_vote_counts.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(ad.poll_vote_counts);
+      if (Array.isArray(parsed)) rawCounts = parsed;
+    } catch {}
+  }
+
+  const counts = labels.map((_, idx) => {
+    const n = Number(rawCounts[idx] ?? 0);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  });
+  const countSum = counts.reduce((acc, v) => acc + v, 0);
+  const totalVotes = Math.max(countSum, Math.max(0, Math.floor(Number(ad.poll_total_votes ?? 0))));
+
+  const options: MyAdPollOptionStat[] = labels.map((label, idx) => {
+    const count = counts[idx] || 0;
+    const percent = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+    return { label, count, percent };
+  });
+
+  return {
+    question: String(ad.poll_question || "").trim() || "Poll",
+    totalVotes,
+    options,
+  };
 }

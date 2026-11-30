@@ -18,10 +18,20 @@ import {
   clearMonetizationUnlockDedup,
   parseNumericAtwLevel,
 } from "@/lib/notifications/milestoneNotifications";
+import { getPendingAtwScoreDelta } from "@/lib/atwBuffer";
+import { recordCoalescedAdSeen } from "@/lib/impressionBuffer";
 
 export const dynamic = "force-dynamic";
 
 const MONETIZE_STATUS_TTL_SECONDS = 15;
+const MONETIZE_NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+};
+
+function computeMonetizeWeakEtag(payload: unknown): string {
+  const hash = crypto.createHash("sha1").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
+  return `W/"${hash}"`;
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -32,6 +42,8 @@ export async function GET(req: NextRequest) {
 
     const emailLower = email.toLowerCase().trim();
     const cacheKey = `monetize:status:v2:${emailLower}`;
+    const ifNoneMatch = req.headers.get("if-none-match");
+    const pendingAtwDelta = await getPendingAtwScoreDelta(emailLower).catch(() => 0);
 
     if (isRedisReady()) {
       try {
@@ -43,15 +55,22 @@ export async function GET(req: NextRequest) {
           const parsed = JSON.parse(cached);
           const liveVal = liveClicksStr ? Number(liveClicksStr) || 0 : 0;
           const isExempt = isExemptFromBarriersAndInactivity(emailLower) || Boolean(parsed.isUnlimited);
-          const effectiveClicks = Math.max(Number(parsed.clicksCount || 0), liveVal);
-          const score =
+          const liveClicks = Math.max(Number(parsed.clicksCount || 0), liveVal);
+          const baseScore =
             parsed.attentionWorthScore !== undefined
               ? Number(parsed.attentionWorthScore)
               : DEFAULT_ATTENTION_WORTH_SCORE;
-          const tierDetails = computeAtwTierDetails(effectiveClicks, parsed.atwTier, isExempt, score);
-          parsed.clicksCount = effectiveClicks;
+          const score = Math.round((baseScore + pendingAtwDelta) * 10000) / 10000;
+          const tierDetails = computeAtwTierDetails(liveClicks, parsed.atwTier, isExempt, score);
+          parsed.clicksCount = liveClicks;
+          parsed.clicks = liveClicks;
+          parsed.effectiveClicks = tierDetails.effectiveClicks;
           parsed.clicksRemaining = tierDetails.clicksRemaining;
           parsed.targetClicks = tierDetails.currentMilestoneTarget;
+          parsed.requiredClicks = 500;
+          parsed.clicksPercent = tierDetails.clicksPercent;
+          parsed.progressPercent = tierDetails.clicksPercent;
+          parsed.nextTierClicks = tierDetails.isMaxTier || tierDetails.isUnlimited ? null : tierDetails.currentMilestoneTarget;
           parsed.atwTier = tierDetails.tierCode;
           parsed.atwLevel = tierDetails.level;
           parsed.isUnlimited = tierDetails.isUnlimited;
@@ -60,11 +79,19 @@ export async function GET(req: NextRequest) {
           parsed.ratingBonusClicks = tierDetails.ratingBonusClicks;
           if (parsed.hasCancelled) {
             parsed.isMonetized = false;
-          } else if (effectiveClicks >= 500 || isExempt) {
+          } else if (tierDetails.effectiveClicks >= 500 || isExempt) {
             parsed.isMonetized = true;
           }
+          parsed.monetized = Boolean(parsed.isMonetized);
+          const etag = computeMonetizeWeakEtag(parsed);
+          if (ifNoneMatch && ifNoneMatch === etag) {
+            return new NextResponse(null, {
+              status: 304,
+              headers: { ...MONETIZE_NO_STORE_HEADERS, ETag: etag },
+            });
+          }
           return NextResponse.json(parsed, {
-            headers: { "Cache-Control": "no-store, max-age=0" },
+            headers: { ...MONETIZE_NO_STORE_HEADERS, ETag: etag },
           });
         }
       } catch (e: any) {
@@ -84,7 +111,7 @@ export async function GET(req: NextRequest) {
         .select(
           "id, balance, monetized, monetized_at, monetization_clicks, referral_code, atw_tier, attention_worth_score, last_active_at, created_at, is_affiliate, is_career, has_cancelled_monetization"
         )
-        .ilike("email", emailLower)
+        .eq("email", emailLower)
         .maybeSingle(),
       isRedisReady()
         ? redisConnection.get(`user:live_clicks:v2:${emailLower}`).catch(() => null)
@@ -98,33 +125,41 @@ export async function GET(req: NextRequest) {
       const { data: fbUser } = await supabaseReadOnly
         .from("users")
         .select("id, balance, monetized, monetization_clicks, referral_code, atw_tier, created_at, has_cancelled_monetization")
-        .ilike("email", emailLower)
+        .eq("email", emailLower)
         .maybeSingle();
 
       const rClicks = Number(fbUser?.monetization_clicks ?? 0);
       const isExempt = isExemptFromBarriersAndInactivity(emailLower);
       const clicksCount = Math.max(rClicks, liveClicksDelta);
       const hasCancelled = Boolean(fbUser?.has_cancelled_monetization);
-      const isMonetized = !hasCancelled && Boolean(isExempt || clicksCount >= 500);
+      const score = Math.round((DEFAULT_ATTENTION_WORTH_SCORE + pendingAtwDelta) * 10000) / 10000;
 
       const tierDetails = computeAtwTierDetails(
         clicksCount,
         fbUser?.atw_tier,
         isExempt,
-        DEFAULT_ATTENTION_WORTH_SCORE
+        score
       );
+      const isMonetized = !hasCancelled && Boolean(isExempt || tierDetails.effectiveClicks >= 500);
       payload = {
         success: true,
         isMonetized,
+        monetized: isMonetized,
         hasCancelled,
         clicksCount,
+        clicks: clicksCount,
+        effectiveClicks: tierDetails.effectiveClicks,
         clicksRemaining: tierDetails.clicksRemaining,
         targetClicks: tierDetails.currentMilestoneTarget,
+        requiredClicks: 500,
+        clicksPercent: tierDetails.clicksPercent,
+        progressPercent: tierDetails.clicksPercent,
+        nextTierClicks: tierDetails.isMaxTier || tierDetails.isUnlimited ? null : tierDetails.currentMilestoneTarget,
         atwTier: tierDetails.tierCode,
         atwLevel: tierDetails.level,
         isUnlimited: tierDetails.isUnlimited,
         holdingCap: tierDetails.isUnlimited ? null : tierDetails.holdingCap,
-        attentionWorthScore: DEFAULT_ATTENTION_WORTH_SCORE,
+        attentionWorthScore: score,
         ratingBonusClicks: tierDetails.ratingBonusClicks,
         balance: Number(fbUser?.balance ?? 0),
         daysInactive: 0,
@@ -137,7 +172,12 @@ export async function GET(req: NextRequest) {
       const dbClicks = Number(uData.monetization_clicks || 0);
       const clicks = Math.max(dbClicks, liveClicksDelta);
       const hasCancelled = Boolean(uData.has_cancelled_monetization);
-      const isMonetized = !hasCancelled && Boolean(isExempt || clicks >= 500);
+      const dbIsMonetized =
+        uData.monetized === "true" ||
+        uData.monetized === "yes" ||
+        uData.monetized === "1" ||
+        uData.monetized === "t" ||
+        uData.monetized === true;
 
       let daysInactive = 0;
       if (!isExempt && uData.last_active_at) {
@@ -145,9 +185,12 @@ export async function GET(req: NextRequest) {
         daysInactive = Math.max(0, Math.floor((Date.now() - lastActive) / (1000 * 60 * 60 * 24)));
       }
 
-      let effectiveMonetized = isMonetized;
       let effectiveClicks = clicks;
-      let effectiveScore = Number(uData.attention_worth_score ?? DEFAULT_ATTENTION_WORTH_SCORE);
+      const baseDbScore = Number(uData.attention_worth_score ?? DEFAULT_ATTENTION_WORTH_SCORE);
+      let effectiveScore = Math.round((baseDbScore + pendingAtwDelta) * 10000) / 10000;
+      const preResetTier = computeAtwTierDetails(effectiveClicks, uData.atw_tier, isExempt, effectiveScore);
+      const isMonetized = !hasCancelled && Boolean(isExempt || dbIsMonetized || preResetTier.effectiveClicks >= 500);
+      let effectiveMonetized = isMonetized;
 
       if (!isExempt && daysInactive >= 7 && (isMonetized || clicks > 0)) {
         try {
@@ -179,13 +222,6 @@ export async function GET(req: NextRequest) {
       );
       const effectiveAtwTier = tierDetails.tierCode;
 
-      const dbIsMonetized =
-        uData.monetized === "true" ||
-        uData.monetized === "yes" ||
-        uData.monetized === "1" ||
-        uData.monetized === "t" ||
-        uData.monetized === true;
-
       const needsDbSync =
         effectiveClicks > dbClicks ||
         effectiveAtwTier !== uData.atw_tier ||
@@ -204,11 +240,11 @@ export async function GET(req: NextRequest) {
         }
         const updateQuery = uData.id
           ? supabaseAdmin.from("users").update(syncPayload).eq("id", uData.id)
-          : supabaseAdmin.from("users").update(syncPayload).ilike("email", emailLower);
+          : supabaseAdmin.from("users").update(syncPayload).eq("email", emailLower);
         await Promise.resolve(updateQuery).catch(() => {});
       }
 
-      if (!isExempt && !hasCancelled && effectiveMonetized && effectiveClicks >= 500) {
+      if (!isExempt && !hasCancelled && effectiveMonetized && tierDetails.effectiveClicks >= 500) {
         const monetizedAtMs = uData.monetized_at ? new Date(uData.monetized_at).getTime() : 0;
         const unlockedRecently =
           monetizedAtMs > 0 && Date.now() - monetizedAtMs <= 7 * 86400_000;
@@ -245,10 +281,17 @@ export async function GET(req: NextRequest) {
       payload = {
         success: true,
         isMonetized: effectiveMonetized,
+        monetized: effectiveMonetized,
         hasCancelled,
         clicksCount: effectiveClicks,
+        clicks: effectiveClicks,
+        effectiveClicks: tierDetails.effectiveClicks,
         clicksRemaining: tierDetails.clicksRemaining,
         targetClicks: tierDetails.currentMilestoneTarget,
+        requiredClicks: 500,
+        clicksPercent: tierDetails.clicksPercent,
+        progressPercent: tierDetails.clicksPercent,
+        nextTierClicks: tierDetails.isMaxTier || tierDetails.isUnlimited ? null : tierDetails.currentMilestoneTarget,
         atwTier: effectiveAtwTier,
         atwLevel: tierDetails.level,
         isUnlimited: tierDetails.isUnlimited,
@@ -268,11 +311,27 @@ export async function GET(req: NextRequest) {
     }
 
     if (isRedisReady()) {
-      redisConnection.set(cacheKey, JSON.stringify(payload), "EX", MONETIZE_STATUS_TTL_SECONDS).catch(() => {});
+      // Cache DB base score (without pendingAtwDelta) so cache HIT re-overlays pendingAtwDelta cleanly without double-adding
+      const cachePayload = {
+        ...payload,
+        attentionWorthScore: Math.max(
+          DEFAULT_ATTENTION_WORTH_SCORE,
+          Math.round((Number(payload.attentionWorthScore || DEFAULT_ATTENTION_WORTH_SCORE) - pendingAtwDelta) * 10000) / 10000
+        ),
+      };
+      redisConnection.set(cacheKey, JSON.stringify(cachePayload), "EX", MONETIZE_STATUS_TTL_SECONDS).catch(() => {});
+    }
+
+    const etag = computeMonetizeWeakEtag(payload);
+    if (ifNoneMatch && ifNoneMatch === etag) {
+      return new NextResponse(null, {
+        status: 304,
+        headers: { ...MONETIZE_NO_STORE_HEADERS, ETag: etag },
+      });
     }
 
     return NextResponse.json(payload, {
-      headers: { "Cache-Control": "private, max-age=5, stale-while-revalidate=30" },
+      headers: { ...MONETIZE_NO_STORE_HEADERS, ETag: etag },
     });
   } catch (err: any) {
     console.error("❌ Error in GET /api/monetize:", err);
@@ -301,29 +360,60 @@ export async function POST(req: NextRequest) {
 
     // Read-only status query when no adId is supplied
     if (!body?.adId) {
-      const { data: uRow } = await supabaseReadOnly
-        .from("users")
-        .select("monetized, monetization_clicks, has_cancelled_monetization, atw_tier, attention_worth_score, is_affiliate, is_career")
-        .ilike("email", emailLower)
-        .maybeSingle();
-      const currentClicks = Number(uRow?.monetization_clicks || 0);
+      const [{ data: uRow }, rawLiveClicks, pendingAtwDelta] = await Promise.all([
+        supabaseReadOnly
+          .from("users")
+          .select("monetized, monetization_clicks, has_cancelled_monetization, atw_tier, attention_worth_score, is_affiliate, is_career")
+          .eq("email", emailLower)
+          .maybeSingle(),
+        isRedisReady()
+          ? redisConnection.get(`user:live_clicks:v2:${emailLower}`).catch(() => null)
+          : Promise.resolve(null),
+        getPendingAtwScoreDelta(emailLower).catch(() => 0),
+      ]);
+      const liveClicksDelta = rawLiveClicks ? Number(rawLiveClicks) || 0 : 0;
+      const currentClicks = Math.max(Number(uRow?.monetization_clicks || 0), liveClicksDelta);
       const hasCancelled = Boolean(uRow?.has_cancelled_monetization);
       const isExempt = isExemptFromBarriersAndInactivity(emailLower, uRow as any);
+      const effectiveScore =
+        Math.round((Number(uRow?.attention_worth_score ?? DEFAULT_ATTENTION_WORTH_SCORE) + pendingAtwDelta) * 10000) /
+        10000;
       const tier = computeAtwTierDetails(
         currentClicks,
         uRow?.atw_tier,
         isExempt,
-        uRow?.attention_worth_score
+        effectiveScore
       );
-      return NextResponse.json({
-        success: true,
-        clicksCount: currentClicks,
-        hasCancelled,
-        clicksRemaining: tier.clicksRemaining,
-        targetClicks: tier.currentMilestoneTarget,
-        atwTier: tier.tierCode,
-        isMonetized: !hasCancelled && !!(uRow?.monetized === "true" || uRow?.monetized === "yes" || uRow?.monetized === true || currentClicks >= 500 || isExempt),
-      });
+      const isMonetized =
+        !hasCancelled &&
+        !!(
+          uRow?.monetized === "true" ||
+          uRow?.monetized === "yes" ||
+          uRow?.monetized === true ||
+          tier.effectiveClicks >= 500 ||
+          isExempt
+        );
+      return NextResponse.json(
+        {
+          success: true,
+          clicksCount: currentClicks,
+          clicks: currentClicks,
+          effectiveClicks: tier.effectiveClicks,
+          ratingBonusClicks: tier.ratingBonusClicks,
+          attentionWorthScore: effectiveScore,
+          hasCancelled,
+          clicksRemaining: tier.clicksRemaining,
+          targetClicks: tier.currentMilestoneTarget,
+          requiredClicks: 500,
+          clicksPercent: tier.clicksPercent,
+          progressPercent: tier.clicksPercent,
+          atwTier: tier.tierCode,
+          atwLevel: tier.level,
+          isMonetized,
+          monetized: isMonetized,
+        },
+        { headers: MONETIZE_NO_STORE_HEADERS }
+      );
     }
 
     const { adId, token, servedAt } = body;
@@ -380,19 +470,19 @@ export async function POST(req: NextRequest) {
     const [{ data: adRow }, { data: impRow }, { data: uBefore }] = await Promise.all([
       supabaseReadOnly
         .from("addsactive")
-        .select("id, user_email, user_frequency_cap, is_paused, completed_at")
+        .select("id, user_email, user_frequency_cap, is_paused, completed_at, is_admin_post, impressions, impression_count")
         .eq("id", adId)
         .maybeSingle(),
       supabaseReadOnly
         .from("ad_impressions")
         .select("id, view_count")
         .eq("ad_id", adId)
-        .ilike("user_email", emailLower)
+        .eq("user_email", emailLower)
         .maybeSingle(),
       supabaseReadOnly
         .from("users")
         .select("id, monetized, monetization_clicks, has_cancelled_monetization, atw_tier, attention_worth_score, is_affiliate, is_career")
-        .ilike("email", emailLower)
+        .eq("email", emailLower)
         .maybeSingle(),
     ]);
 
@@ -412,20 +502,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Record view in ad_impressions BEFORE crediting progress
-    if (impRow?.id) {
-      await supabaseAdmin
-        .from("ad_impressions")
-        .update({ view_count: currentViews + 1, last_viewed_at: new Date().toISOString() })
-        .eq("id", impRow.id);
-    } else {
-      await supabaseAdmin.from("ad_impressions").insert({
-        ad_id: adId,
-        user_email: emailLower,
-        view_count: 1,
-        last_viewed_at: new Date().toISOString(),
-      });
-    }
+    // Record view in BOTH ad_impressions AND addsactive.impression_count BEFORE crediting progress
+    await recordCoalescedAdSeen(String(adId), emailLower, {
+      userCap,
+      isPlatformPost: Boolean(adRow.is_admin_post),
+      adOwnerEmail: adRow.user_email || null,
+      dbImpressionsTarget: Number(adRow.impressions || 0),
+      dbImpressionCount: Number(adRow.impression_count || 0),
+    }).catch(() => {});
 
     const { data, error } = await supabaseAdmin.rpc("increment_user_click_progress", {
       p_email: emailLower,
@@ -464,7 +548,7 @@ export async function POST(req: NextRequest) {
       };
       const upd = uBefore?.id
         ? supabaseAdmin.from("users").update(syncPayload).eq("id", uBefore.id)
-        : supabaseAdmin.from("users").update(syncPayload).ilike("email", emailLower);
+        : supabaseAdmin.from("users").update(syncPayload).eq("email", emailLower);
       await Promise.resolve(upd).catch(() => {});
     }
 
@@ -500,18 +584,29 @@ export async function POST(req: NextRequest) {
       ]);
     }
 
-    return NextResponse.json({
-      success: true,
-      clicksCount: nextClicks,
-      clicksRemaining: tierDetails.clicksRemaining,
-      targetClicks: tierDetails.currentMilestoneTarget,
-      atwTier: tierDetails.tierCode,
-      hasCancelled,
-      isMonetized: nextMonetized,
-      milestoneNotified,
-      monetizationUnlocked,
-      atwUpgraded,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        clicksCount: nextClicks,
+        clicks: nextClicks,
+        effectiveClicks: tierDetails.effectiveClicks,
+        ratingBonusClicks: tierDetails.ratingBonusClicks,
+        clicksRemaining: tierDetails.clicksRemaining,
+        targetClicks: tierDetails.currentMilestoneTarget,
+        requiredClicks: 500,
+        clicksPercent: tierDetails.clicksPercent,
+        progressPercent: tierDetails.clicksPercent,
+        atwTier: tierDetails.tierCode,
+        atwLevel: tierDetails.level,
+        hasCancelled,
+        isMonetized: nextMonetized,
+        monetized: nextMonetized,
+        milestoneNotified,
+        monetizationUnlocked,
+        atwUpgraded,
+      },
+      { headers: MONETIZE_NO_STORE_HEADERS }
+    );
   } catch (err: any) {
     console.error("❌ Error in POST /api/monetize:", err);
     return NextResponse.json({ error: "Try again later" }, { status: 500 });

@@ -150,19 +150,21 @@
 }
 
 .barEarner {
-  width: 50%;
+  width: 85%;
   background: linear-gradient(90deg, #10b981, #059669);
   transition: width 0.3s ease;
 }
 
 .barAffiliate {
-  width: 10%;
+  width: 1.5%;
+  min-width: 6px;
   background: linear-gradient(90deg, #fbbf24, #f59e0b);
   transition: width 0.3s ease;
 }
 
 .barPlatform {
-  width: 40%;
+  width: 13.5%;
+  flex: 1;
   background: linear-gradient(90deg, #6366f1, #4f46e5);
   transition: width 0.3s ease;
 }

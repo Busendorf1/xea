@@ -12,6 +12,12 @@ export default function DynamicLogoutPage() {
       } catch (err) {
         console.error("Supabase signOut error:", err);
       }
+      try {
+        localStorage.clear();
+      } catch {}
+      try {
+        sessionStorage.clear();
+      } catch {}
       // Redirect to Auth0 logout endpoint immediately
       window.location.href = "/auth/logout";
     };

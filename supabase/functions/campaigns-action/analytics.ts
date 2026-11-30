@@ -24,6 +24,7 @@ const CLICK_COLUMNS = [
   "clicks_android",
   "clicks_watch_now",
   "clicks_read_more",
+  "clicks_poll",
 ] as const;
 
 export function getTotalAdClicksEdge(item: Record<string, unknown> | null | undefined): number {
@@ -39,13 +40,16 @@ export function computeAdSpendMetricsEdge(item: Record<string, unknown> | null |
   total_spend: number;
   effective_cpc: number | null;
   total_clicks: number;
+  ctr: number;
 } {
   if (!item) {
-    return { total_spend: 0, effective_cpc: null, total_clicks: 0 };
+    return { total_spend: 0, effective_cpc: null, total_clicks: 0, ctr: 0 };
   }
   const totalClicks = getTotalAdClicksEdge(item);
+  const views = Math.max(0, Number(item.impression_count ?? item.seen ?? 0));
+  const ctr = views > 0 ? Number(((totalClicks / views) * 100).toFixed(2)) : 0;
   if (item.is_admin_post) {
-    return { total_spend: 0, effective_cpc: null, total_clicks: totalClicks };
+    return { total_spend: 0, effective_cpc: null, total_clicks: totalClicks, ctr };
   }
   const baseCost = Math.max(0, Number(item.total_cost || 0));
   const boostedCost = Math.max(0, Number(item.boosted_amount || 0));
@@ -56,6 +60,7 @@ export function computeAdSpendMetricsEdge(item: Record<string, unknown> | null |
     total_spend: totalSpend,
     effective_cpc: effectiveCpc,
     total_clicks: totalClicks,
+    ctr,
   };
 }
 
@@ -172,14 +177,26 @@ export async function buildEdgeCampaignAnalyticsPayload(params: {
     }
   }
 
-  const allCampaigns = [...params.adsActive, ...params.adsQueue];
+  // Deduplicate campaigns by id (preferring adsActive over adsQueue so active ads mirrored in `adds` are never double-counted)
+  const dedupedCampaigns: Array<Record<string, unknown>> = [];
+  const seenCampaignIds = new Set<string>();
+  for (const ad of [...params.adsActive, ...params.adsQueue]) {
+    if (!ad) continue;
+    const adId = ad.id ? String(ad.id) : "";
+    if (adId) {
+      if (seenCampaignIds.has(adId)) continue;
+      seenCampaignIds.add(adId);
+    }
+    dedupedCampaigns.push(ad);
+  }
+
   let totalSpend = 0;
   let totalViews = 0;
   let totalClicks = 0;
   let todayActiveDailyViews = 0;
   const adAnalyticsMap: Record<string, EdgeAnalyticsPoint[]> = {};
 
-  for (const ad of allCampaigns) {
+  for (const ad of dedupedCampaigns) {
     if (!ad) continue;
     const adId = ad.id ? String(ad.id) : "";
     const { total_spend, total_clicks } = computeAdSpendMetricsEdge(ad);

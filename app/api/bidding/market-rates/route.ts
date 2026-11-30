@@ -48,7 +48,10 @@ export async function GET(_req: NextRequest) {
     } else {
       dbRates.forEach((row: any) => {
         const indKey = (row.industry_name || "").toLowerCase();
-        const authoritativeFloor = INDUSTRY_FLOOR_RATES[indKey] ?? Number(row.floor_price || 45);
+        if (!Object.prototype.hasOwnProperty.call(INDUSTRY_FLOOR_RATES, indKey)) {
+          return;
+        }
+        const authoritativeFloor = INDUSTRY_FLOOR_RATES[indKey];
         const totalBids = Number(row.total_active_bids || 0);
         const rawHighest = Number(row.highest_bid || authoritativeFloor);
         result[indKey] = {

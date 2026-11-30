@@ -28,11 +28,13 @@ const RESERVED_USERNAMES = new Set([
 import { getProfileEditCooldownState } from "@/lib/utils/profileCooldown";
 import {
   encryptSensitiveField,
+  decryptSensitiveField,
   hashPassphraseOneWay,
   blindHashPII,
   coarsenDobToBirthYear,
 } from "@/lib/security/piiCrypto";
 import { validateProfileImageUrl } from "@/lib/security/profileUrlValidator";
+import { ALL_TARGETING_OPTIONS, TargetingDimension } from "@/lib/categoryTargetingMap";
 
 function legacyPhoneSha256(digits: string): string {
   return crypto.createHash("sha256").update(`xea-phone-v1:${digits}`).digest("hex");
@@ -90,7 +92,7 @@ export async function POST(req: NextRequest) {
       const { error: avatarErr } = await supabaseAdmin
         .from("users")
         .update({ profileImage: validatedProfileImage ?? "" })
-        .ilike("email", emailLower);
+        .eq("email", emailLower);
       if (avatarErr) {
         return NextResponse.json({ error: "Could not update profile photo." }, { status: 500 });
       }
@@ -102,7 +104,7 @@ export async function POST(req: NextRequest) {
     const { data: existingUser } = await supabaseAdmin
       .from("users")
       .select('id, "lastUpdated", has_updated_profile, "firstName", "lastName", phone')
-      .ilike("email", emailLower)
+      .eq("email", emailLower)
       .maybeSingle();
 
     const cooldownState = getProfileEditCooldownState({
@@ -122,7 +124,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Check phone uniqueness against both encrypted `phone_hash` blind indexes and legacy plaintext `phone`
+    // 2. Check phone uniqueness via indexed `phone_hash` blind indexes (HMAC + legacy SHA-256 fallback)
     const phone = data.phone;
     if (phone !== undefined && phone !== null && String(phone).trim() !== "") {
       const trimmedPhone = String(phone).trim();
@@ -141,7 +143,7 @@ export async function POST(req: NextRequest) {
           .from("users")
           .select("id")
           .in("phone_hash", candidateHashes)
-          .not("email", "ilike", emailLower)
+          .neq("email", emailLower)
           .limit(1)
           .maybeSingle();
 
@@ -154,37 +156,32 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      if (!phoneOwnerFound) {
-        const { data: plainMatch, error: plainErr } = await supabaseAdmin
-          .from("users")
-          .select("id")
-          .eq("phone", trimmedPhone)
-          .not("email", "ilike", emailLower)
-          .limit(1)
-          .maybeSingle();
-
-        if (plainErr) {
-          console.error("❌ Phone uniqueness check error:", plainErr);
-          return NextResponse.json({ error: "Try again later" }, { status: 500 });
-        }
-        if (plainMatch) {
-          phoneOwnerFound = true;
-        }
-      }
-
       if (phoneOwnerFound) {
         return NextResponse.json({ error: "This phone number is already in use by another user." }, { status: 400 });
       }
     }
 
-    // 3. Check username validity, reserved blocklist & uniqueness if username is provided in update
+    // 3. Check username validity, email ban, reserved blocklist & uniqueness if username is provided in update
     const usernameInput = data.username;
     let cleanUsername: string | null = null;
-    if (usernameInput) {
-      cleanUsername = String(usernameInput).trim().toLowerCase().replace(/^@/, "");
+    if (usernameInput !== undefined && usernameInput !== null && String(usernameInput).trim() !== "") {
+      const rawUsernameStr = String(usernameInput).trim();
+      cleanUsername = rawUsernameStr.toLowerCase().replace(/^@/, "");
+      if (cleanUsername.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(rawUsernameStr)) {
+        return NextResponse.json(
+          { error: "Email addresses cannot be used as your username. Please choose a unique handle without '@'." },
+          { status: 400 }
+        );
+      }
       if (cleanUsername.length < 3 || cleanUsername.length > 30) {
         return NextResponse.json(
           { error: "Username must be between 3 and 30 characters." },
+          { status: 400 }
+        );
+      }
+      if (!/^[a-z0-9_-]{3,30}$/.test(cleanUsername)) {
+        return NextResponse.json(
+          { error: "Username can only contain letters, numbers, underscores, and hyphens (no email addresses)." },
           { status: 400 }
         );
       }
@@ -199,7 +196,7 @@ export async function POST(req: NextRequest) {
         .from("users")
         .select("id")
         .in("username", handlesToCheck)
-        .not("email", "ilike", emailLower)
+        .neq("email", emailLower)
         .limit(1)
         .maybeSingle();
 
@@ -270,10 +267,27 @@ export async function POST(req: NextRequest) {
       updateData.business_name = data.businessName;
     }
 
-    // Cap psychographic trait arrays at 5 items on the server
-    for (const arrField of ["behavior", "lifestyle", "personality"] as const) {
-      if (Array.isArray(updateData[arrField]) && updateData[arrField].length > 5) {
-        updateData[arrField] = updateData[arrField].slice(0, 5);
+    // Enforce <= 80% viewer profile targeting cap per parameter group
+    for (const arrField of ["industry", "interest", "behavior", "lifestyle", "personality"] as TargetingDimension[]) {
+      const rawVal = updateData[arrField];
+      if (rawVal === undefined || rawVal === null) continue;
+      const items = Array.isArray(rawVal)
+        ? rawVal.map((v: unknown) => String(v || "").trim()).filter(Boolean)
+        : typeof rawVal === "string"
+        ? rawVal.split(",").map((v) => v.trim()).filter(Boolean)
+        : [];
+      const deduped = Array.from(new Set(items));
+      const maxAllowed = Math.floor((ALL_TARGETING_OPTIONS[arrField]?.length || 0) * 0.8);
+      if (maxAllowed > 0 && deduped.length > maxAllowed) {
+        return NextResponse.json(
+          {
+            error: `You can select at most ${maxAllowed} options (80% max) for ${arrField}.`,
+          },
+          { status: 400 }
+        );
+      }
+      if (Array.isArray(rawVal)) {
+        updateData[arrField] = deduped;
       }
     }
 
@@ -305,8 +319,26 @@ export async function POST(req: NextRequest) {
     const piiPatch: Record<string, any> = {
       email_hash: blindHashPII(emailLower),
     };
+    let phoneChangedHoldUntil: string | null = null;
     if (updateData.phone) {
-      piiPatch.phone_hash = blindHashPII(String(updateData.phone).replace(/\D/g, ""));
+      const newPhoneDigits = String(updateData.phone).replace(/\D/g, "");
+      piiPatch.phone_hash = blindHashPII(newPhoneDigits);
+      const existingPhoneDecrypted = existingUser?.phone
+        ? (decryptSensitiveField(existingUser.phone) ?? existingUser.phone)
+        : "";
+      const existingPhoneDigits =
+        existingPhoneDecrypted && !String(existingPhoneDecrypted).startsWith("PLACEHOLDER")
+          ? String(existingPhoneDecrypted).replace(/\D/g, "")
+          : "";
+      const isPhoneChanged = Boolean(
+        newPhoneDigits &&
+          ((existingPhoneDigits && newPhoneDigits !== existingPhoneDigits) ||
+            (existingUser?.has_updated_profile && newPhoneDigits !== existingPhoneDigits))
+      );
+      if (isPhoneChanged) {
+        phoneChangedHoldUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+        piiPatch.security_hold_until = phoneChangedHoldUntil;
+      }
     }
     const rawFirst = updateData.firstName !== undefined ? updateData.firstName : existingUser?.firstName;
     if (rawFirst && typeof rawFirst === "string" && rawFirst.trim() !== "" && !rawFirst.startsWith("enc:v1:")) {
@@ -383,7 +415,7 @@ export async function POST(req: NextRequest) {
       const { error: directErr } = await supabaseAdmin
         .from("users")
         .update(directPayload)
-        .ilike("email", emailLower);
+        .eq("email", emailLower);
 
       if (directErr) {
         console.error("❌ Direct service-role update failed:", directErr.message);
@@ -394,12 +426,35 @@ export async function POST(req: NextRequest) {
       const { error: piiErr } = await supabaseAdmin
         .from("users")
         .update(piiPatch)
-        .ilike("email", emailLower);
+        .eq("email", emailLower);
 
       if (piiErr) {
         console.error("❌ Failed to persist encrypted name / PII blind indexes:", piiErr.message);
         return NextResponse.json({ error: "Could not save profile details. Please try again." }, { status: 500 });
       }
+    }
+
+    // Apply 24h Redis security hold & in-app security notification when phone changes
+    if (phoneChangedHoldUntil) {
+      try {
+        const redis = (await import("@/lib/redis")).default;
+        const { isRedisReady } = await import("@/lib/redis");
+        if (isRedisReady()) {
+          await redis.set(`security:hold:${emailLower}`, phoneChangedHoldUntil, "EX", 86400).catch(() => {});
+        }
+      } catch {}
+      try {
+        const notifRow = {
+          user_email: emailLower,
+          title: "Security Alert: Phone Number Updated",
+          message:
+            "Your phone number was updated. For your protection, withdrawals and P2P transfers are temporarily placed on a 24-hour security hold.",
+          created_at: new Date().toISOString(),
+        };
+        await supabaseAdmin.from("notifications").insert(notifRow);
+        const { dispatchNotificationWebhook } = await import("@/lib/webhookDispatcher");
+        dispatchNotificationWebhook(notifRow).catch(() => {});
+      } catch {}
     }
 
     // Invalidate cached profile and feed targeting caches in L1 & L2 Redis

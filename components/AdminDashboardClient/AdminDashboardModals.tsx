@@ -1,18 +1,27 @@
 "use client";
 
 import React from "react";
-import { XCircle, Megaphone, ShieldAlert, User, Wallet, Shield, Users, Edit2, Check, RefreshCw, AlertTriangle, Download, ExternalLink, Sparkles, Globe } from "lucide-react";
+import { XCircle, Megaphone, ShieldAlert } from "lucide-react";
 import styles from "./page.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
-import MultimediaCarousel from "@/components/MyAds/MultimediaCarousel";
-import { useAdminDialog } from "@/components/ui/AdminDialog";
-import RoleStarBadges from "@/components/ui/RoleStarBadges";
 
 const formatCurrency = (amount: number | string, country?: string | null) =>
   globalFormatCurrency(amount, country);
 
 import { AdminAdMediaBox } from "./AdminAdMediaBox";
 import { AdminUserOperationsSuiteModal } from "./AdminUserOperationsSuiteModal";
+import { AdminPollResultsBox } from "./AdminPollResultsBox";
+import {
+  getAdSeenCount,
+  getAdTargetImpressions,
+  getAdTotalClicks,
+  getAdClickBreakdown,
+  getAdCtr,
+  getAdFraudIntercepted,
+  getAdTotalSpend,
+  getAdPollSummary,
+  getAdPostStyleLabel,
+} from "./adminMetricsHelpers";
 export { AdminAdMediaBox, AdminUserOperationsSuiteModal };
 
 export interface AdminDashboardModalsProps {
@@ -154,6 +163,53 @@ export const AdminDashboardModals: React.FC<AdminDashboardModalsProps> = React.m
 
             <form onSubmit={handleSaveAdEdit}>
               <div className={styles.modalBody}>
+                {editAdData.is_admin_post && (
+                  <div className={styles.formGroup}>
+                    <label className={styles.formLabel}>Admin Post Style</label>
+                    <select
+                      value={editAdData.post_style || "branded"}
+                      onChange={(e) =>
+                        setEditAdData({ ...editAdData, post_style: e.target.value })
+                      }
+                      className={styles.selectField}
+                    >
+                      <option value="branded">Branded Platform Ad (Custom Brand + Logo + CTAs/Polls)</option>
+                      <option value="plain">Plain Announcement (No CTA / No Brand / No Earn)</option>
+                    </select>
+                  </div>
+                )}
+
+                {editAdData.is_admin_post && editAdData.post_style !== "plain" && (
+                  <div className={styles.gridTwoCol}>
+                    <div className={styles.formGroup}>
+                      <label className={styles.formLabel}>Custom Brand Name</label>
+                      <input
+                        type="text"
+                        maxLength={60}
+                        placeholder="e.g. Paayh Official"
+                        value={editAdData.custom_brand_name || editAdData.custom_sponsor_name || ""}
+                        onChange={(e) =>
+                          setEditAdData({ ...editAdData, custom_brand_name: e.target.value })
+                        }
+                        className={styles.inputField}
+                      />
+                    </div>
+
+                    <div className={styles.formGroup}>
+                      <label className={styles.formLabel}>Custom Logo URL</label>
+                      <input
+                        type="text"
+                        placeholder="https://..."
+                        value={editAdData.custom_logo_url || editAdData.custom_sponsor_logo || ""}
+                        onChange={(e) =>
+                          setEditAdData({ ...editAdData, custom_logo_url: e.target.value })
+                        }
+                        className={styles.inputField}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <div className={styles.formGroup}>
                   <label className={styles.formLabel}>Target Impressions</label>
                   <input
@@ -199,49 +255,55 @@ export const AdminDashboardModals: React.FC<AdminDashboardModalsProps> = React.m
                   />
                 </div>
 
-                <div className={styles.gridTwoCol}>
-                  <div className={styles.formGroup}>
-                    <label className={styles.formLabel}>Action Phone Link</label>
-                    <input
-                      type="text"
-                      value={editAdData.action_phone || ""}
-                      onChange={(e) => setEditAdData({ ...editAdData, action_phone: e.target.value })}
-                      className={styles.inputField}
-                    />
-                  </div>
+                {editAdData.post_style !== "plain" && (
+                  <>
+                    <div className={styles.gridTwoCol}>
+                      <div className={styles.formGroup}>
+                        <label className={styles.formLabel}>Action Phone Link</label>
+                        <input
+                          type="text"
+                          value={editAdData.action_phone || ""}
+                          onChange={(e) => setEditAdData({ ...editAdData, action_phone: e.target.value })}
+                          className={styles.inputField}
+                        />
+                      </div>
 
-                  <div className={styles.formGroup}>
-                    <label className={styles.formLabel}>Action Whatsapp Link</label>
-                    <input
-                      type="text"
-                      value={editAdData.action_whatsapp || ""}
-                      onChange={(e) => setEditAdData({ ...editAdData, action_whatsapp: e.target.value })}
-                      className={styles.inputField}
-                    />
-                  </div>
-                </div>
+                      <div className={styles.formGroup}>
+                        <label className={styles.formLabel}>Action Whatsapp Link</label>
+                        <input
+                          type="text"
+                          value={editAdData.action_whatsapp || ""}
+                          onChange={(e) => setEditAdData({ ...editAdData, action_whatsapp: e.target.value })}
+                          className={styles.inputField}
+                        />
+                      </div>
+                    </div>
 
-                <div className={styles.gridTwoCol}>
-                  <div className={styles.formGroup}>
-                    <label className={styles.formLabel}>Action Website Link</label>
-                    <input
-                      type="text"
-                      value={editAdData.action_website || ""}
-                      onChange={(e) => setEditAdData({ ...editAdData, action_website: e.target.value })}
-                      className={styles.inputField}
-                    />
-                  </div>
+                    <div className={styles.gridTwoCol}>
+                      <div className={styles.formGroup}>
+                        <label className={styles.formLabel}>Action Website Link</label>
+                        <input
+                          type="text"
+                          value={editAdData.action_website || ""}
+                          onChange={(e) => setEditAdData({ ...editAdData, action_website: e.target.value })}
+                          className={styles.inputField}
+                        />
+                      </div>
 
-                  <div className={styles.formGroup}>
-                    <label className={styles.formLabel}>Action Email Link</label>
-                    <input
-                      type="email"
-                      value={editAdData.action_email || ""}
-                      onChange={(e) => setEditAdData({ ...editAdData, action_email: e.target.value })}
-                      className={styles.inputField}
-                    />
-                  </div>
-                </div>
+                      <div className={styles.formGroup}>
+                        <label className={styles.formLabel}>Action Email Link</label>
+                        <input
+                          type="email"
+                          value={editAdData.action_email || ""}
+                          onChange={(e) => setEditAdData({ ...editAdData, action_email: e.target.value })}
+                          className={styles.inputField}
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <AdminPollResultsBox ad={editAdData} compact />
               </div>
 
               <div className={styles.modalFooter}>
@@ -270,6 +332,52 @@ export const AdminDashboardModals: React.FC<AdminDashboardModalsProps> = React.m
 
             <form onSubmit={handleSaveHighlightEdit}>
               <div className={styles.modalBody}>
+                {editHighlightData.is_admin_post && (
+                  <div className={styles.formGroup}>
+                    <label className={styles.formLabel}>Highlight Post Style</label>
+                    <select
+                      value={editHighlightData.post_style || "branded"}
+                      onChange={(e) =>
+                        setEditHighlightData({ ...editHighlightData, post_style: e.target.value })
+                      }
+                      className={styles.selectField}
+                    >
+                      <option value="branded">Branded Highlight (Custom Brand / Logo)</option>
+                      <option value="plain">Plain Highlight (No Brand / Logo)</option>
+                    </select>
+                  </div>
+                )}
+
+                {editHighlightData.is_admin_post && editHighlightData.post_style !== "plain" && (
+                  <div className={styles.gridTwoCol}>
+                    <div className={styles.formGroup}>
+                      <label className={styles.formLabel}>Custom Brand Name</label>
+                      <input
+                        type="text"
+                        maxLength={60}
+                        placeholder="e.g. Paayh Newsroom"
+                        value={editHighlightData.custom_brand_name || ""}
+                        onChange={(e) =>
+                          setEditHighlightData({ ...editHighlightData, custom_brand_name: e.target.value })
+                        }
+                        className={styles.inputField}
+                      />
+                    </div>
+                    <div className={styles.formGroup}>
+                      <label className={styles.formLabel}>Custom Logo URL</label>
+                      <input
+                        type="text"
+                        placeholder="https://..."
+                        value={editHighlightData.custom_logo_url || ""}
+                        onChange={(e) =>
+                          setEditHighlightData({ ...editHighlightData, custom_logo_url: e.target.value })
+                        }
+                        className={styles.inputField}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <div className={styles.formGroup}>
                   <label className={styles.formLabel}>Highlight Title</label>
                   <input
@@ -375,58 +483,116 @@ export const AdminDashboardModals: React.FC<AdminDashboardModalsProps> = React.m
       )}
 
       {/* MODAL: INSPECT AD DETAILS */}
-      {inspectingAd && (
-        <div role="presentation" className={styles.modalOverlay} onClick={() => setInspectingAd(null)}>
-          <div className={`${styles.modalContent} ${styles.adminCls_159}`} onClick={(e) => e.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <div className={styles.adminCls_172}>
-                <Megaphone size={20} color="var(--primary)" />
-                <h3 className={styles.modalTitle}>Ad Details Inspector</h3>
-              </div>
-              <button className={styles.btnClose} onClick={() => setInspectingAd(null)}>
-                <XCircle size={24} />
-              </button>
-            </div>
-
-            <div className={styles.modalBody}>
-              <AdminAdMediaBox adMedia={inspectingAd.ad_media || inspectingAd.ad_media_url || ""} adMediaType={inspectingAd.ad_media_type} />
-
-              <div className={styles.adminCls_173}>
-                <div><strong>Ad ID:</strong> <code className={styles.breakAll}>{inspectingAd.id}</code></div>
-                <div><strong>Ad Type:</strong> <span className={styles.adminCls_174}>{inspectingAd.ad_type}</span></div>
-                <div><strong>Advertiser Email:</strong> <code className={styles.breakAll}>{inspectingAd.user_email || inspectingAd.email}</code></div>
-                <div><strong>Status:</strong> <span style={{ fontWeight: "700", color: inspectingAd.is_paused ? "#ef4444" : "#10b981" }}>{inspectingAd.is_paused ? "Paused / Deactivated" : "Active"}</span></div>
-                <div><strong>Impressions:</strong> <span>{inspectingAd.impression_count || 0} / {inspectingAd.impressions || 0}</span></div>
-                <div><strong>Mutual Attention:</strong> <span>{inspectingAd.mutual_adds_count || 0}</span></div>
-                <div><strong>Bid / Cost:</strong> <span>₦{inspectingAd.cost_per_impression || 25} / attention</span></div>
-                <div><strong>Created:</strong> <span>{inspectingAd.created_at ? new Date(inspectingAd.created_at).toLocaleString() : "N/A"}</span></div>
-              </div>
-
-              {inspectingAd.ad_content && (
-                <div className={styles.adminCls_175}>
-                  <strong className={styles.adminCls_85}>Ad Headline / Content:</strong>
-                  <p className={styles.adminCls_176}>{inspectingAd.ad_content}</p>
+      {inspectingAd && (() => {
+        const inspectPoll = getAdPollSummary(inspectingAd);
+        const inspectStyle = getAdPostStyleLabel(inspectingAd);
+        return (
+          <div role="presentation" className={styles.modalOverlay} onClick={() => setInspectingAd(null)}>
+            <div className={`${styles.modalContent} ${styles.adminCls_159}`} onClick={(e) => e.stopPropagation()}>
+              <div className={styles.modalHeader}>
+                <div className={styles.adminCls_172}>
+                  <Megaphone size={20} color="var(--primary)" />
+                  <h3 className={styles.modalTitle}>Ad Details Inspector</h3>
                 </div>
-              )}
-            </div>
+                <button className={styles.btnClose} onClick={() => setInspectingAd(null)}>
+                  <XCircle size={24} />
+                </button>
+              </div>
 
-            <div className={styles.modalFooter}>
-              <button
-                onClick={() => {
-                  setInspectingAd(null);
-                  handleDeactivateReportedAd(inspectingAd.id, "");
-                }}
-                className={`${styles.btnAction} ${styles.btnDanger}`}
-              >
-                Deactivate Ad Campaign
-              </button>
-              <button onClick={() => setInspectingAd(null)} className={`${styles.btnAction} ${styles.adminCls_177}`}>
-                Close Inspector
-              </button>
+              <div className={styles.modalBody}>
+                <AdminAdMediaBox adMedia={inspectingAd.ad_media || inspectingAd.ad_media_url || ""} adMediaType={inspectingAd.ad_media_type} />
+
+                <div className={styles.adminCls_173}>
+                  <div><strong>Ad ID:</strong> <code className={styles.breakAll}>{inspectingAd.id}</code></div>
+                  <div><strong>Ad Type:</strong> <span className={styles.adminCls_174}>{inspectingAd.ad_type}</span></div>
+                  <div><strong>Advertiser Email:</strong> <code className={styles.breakAll}>{inspectingAd.user_email || inspectingAd.email}</code></div>
+                  <div>
+                    <strong>Post Style:</strong>{" "}
+                    <span>
+                      {inspectStyle.postStyle === "plain"
+                        ? "Plain Announcement (Free)"
+                        : inspectStyle.postStyle === "branded"
+                          ? `Branded Platform (${inspectStyle.brandName || "Custom Brand"})`
+                          : inspectStyle.isAdminPost
+                            ? "Admin Free Post"
+                            : "Standard Paid"}
+                    </span>
+                  </div>
+                  <div><strong>Status:</strong> <span style={{ fontWeight: "700", color: inspectingAd.is_paused ? "#ef4444" : "#10b981" }}>{inspectingAd.is_paused ? "Paused / Deactivated" : "Active"}</span></div>
+                  <div>
+                    <strong>Seen / Impressions:</strong>{" "}
+                    <span>
+                      {getAdSeenCount(inspectingAd).toLocaleString()} /{" "}
+                      {getAdTargetImpressions(inspectingAd) > 0 ? getAdTargetImpressions(inspectingAd).toLocaleString() : "∞"}
+                    </span>
+                  </div>
+                  <div>
+                    <strong>CTA Clicks / CTR:</strong>{" "}
+                    <span>
+                      {getAdTotalClicks(inspectingAd).toLocaleString()} ({getAdCtr(inspectingAd).toFixed(2)}%)
+                    </span>
+                  </div>
+                  {inspectPoll && (
+                    <div>
+                      <strong>Poll Votes (`clicks_poll`):</strong>{" "}
+                      <span>
+                        {inspectPoll.totalVotes.toLocaleString()} votes ({Math.max(0, Number(inspectingAd.clicks_poll || 0)).toLocaleString()} clicks)
+                      </span>
+                    </div>
+                  )}
+                  {getAdClickBreakdown(inspectingAd).length > 0 && (
+                    <div>
+                      <strong>Click Channels:</strong>{" "}
+                      <span>
+                        {getAdClickBreakdown(inspectingAd)
+                          .map((c) => `${c.label}: ${c.count.toLocaleString()}`)
+                          .join(" • ")}
+                      </span>
+                    </div>
+                  )}
+                  <div>
+                    <strong>Fraud Intercepted:</strong>{" "}
+                    <span style={{ color: getAdFraudIntercepted(inspectingAd) > 0 ? "#10b981" : undefined }}>
+                      {getAdFraudIntercepted(inspectingAd).toLocaleString()} blocked
+                    </span>
+                  </div>
+                  <div>
+                    <strong>Total Spend / Budget:</strong>{" "}
+                    <span>{inspectStyle.isAdminPost ? "₦0 (Free Admin)" : formatCurrency(getAdTotalSpend(inspectingAd))}</span>
+                  </div>
+                  <div><strong>Mutual Attention:</strong> <span>{(inspectingAd.mutual_adds_count || 0).toLocaleString()}</span></div>
+                  <div><strong>Bid / Cost:</strong> <span>{inspectStyle.isAdminPost ? "₦0 / attention" : `₦${inspectingAd.cost_per_impression || 25} / attention`}</span></div>
+                  <div><strong>Created:</strong> <span>{inspectingAd.created_at ? new Date(inspectingAd.created_at).toLocaleString() : "N/A"}</span></div>
+                </div>
+
+                <AdminPollResultsBox ad={inspectingAd} />
+
+                {inspectingAd.ad_content && (
+                  <div className={styles.adminCls_175}>
+                    <strong className={styles.adminCls_85}>Ad Headline / Content:</strong>
+                    <p className={styles.adminCls_176}>{inspectingAd.ad_content}</p>
+                  </div>
+                )}
+              </div>
+
+              <div className={styles.modalFooter}>
+                <button
+                  onClick={() => {
+                    setInspectingAd(null);
+                    handleDeactivateReportedAd(inspectingAd.id, "");
+                  }}
+                  className={`${styles.btnAction} ${styles.btnDanger}`}
+                >
+                  Deactivate Ad Campaign
+                </button>
+                <button onClick={() => setInspectingAd(null)} className={`${styles.btnAction} ${styles.adminCls_177}`}>
+                  Close Inspector
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL: ADVERTISER BAN & DEACTIVATION MANAGEMENT */}
       {banModalUser && (
@@ -512,4 +678,3 @@ export const AdminDashboardModals: React.FC<AdminDashboardModalsProps> = React.m
     </>
   );
 });
-

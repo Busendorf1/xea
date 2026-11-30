@@ -1,6 +1,11 @@
 export interface Ad {
   id: string;
-  user_email: string;
+  user_email?: string;
+  publisher_key?: string;
+  is_own_ad?: boolean;
+  is_platform_post?: boolean;
+  is_mutual?: boolean;
+  is_mutual_target?: boolean;
   ad_content: string;
   ad_media: string | null;
   hls_url?: string | null;
@@ -58,6 +63,14 @@ export interface Ad {
   province?: string | null;
   targeting_all?: boolean;
 
+  // Interactive Poll CTA
+  poll_question?: string | null;
+  poll_options?: string[] | null;
+  poll_vote_counts?: number[] | null;
+  poll_total_votes?: number | null;
+  user_poll_vote?: number | null;
+  clicks_poll?: number | null;
+
   // Verification & Timestamps
   verification_token?: string;
   served_at?: number;
@@ -65,6 +78,9 @@ export interface Ad {
   is_highlight?: boolean;
   title?: string;
   is_admin_post?: boolean;
+  post_style?: "standard" | "plain" | "branded" | string | null;
+  custom_brand_name?: string | null;
+  custom_logo_url?: string | null;
   custom_sponsor_name?: string;
   custom_sponsor_handle?: string;
   custom_sponsor_logo?: string;
@@ -72,6 +88,7 @@ export interface Ad {
 }
 
 export interface AdvertiserProfile {
+  publisher_key?: string;
   email?: string;
   business_name?: string;
   firstName?: string;

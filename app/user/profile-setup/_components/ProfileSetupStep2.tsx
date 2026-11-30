@@ -19,8 +19,8 @@ interface ProfileSetupStep2Props {
   openDropdowns: OpenDropdownsState;
   toggleDropdown: (key: DropdownKey) => void;
   handleCheckboxChange: (name: string, value: string, checked: boolean) => void;
-  handleSelectAll: (name: string, options: string[]) => void;
   handleClearAll: (name: string) => void;
+  capNotice?: { field: string; message: string } | null;
   loading: boolean;
   onLogout: () => void;
   onBack: () => void;
@@ -32,15 +32,16 @@ export default function ProfileSetupStep2({
   openDropdowns,
   toggleDropdown,
   handleCheckboxChange,
-  handleSelectAll,
   handleClearAll,
+  capNotice,
   loading,
   onLogout,
   onBack,
 }: ProfileSetupStep2Props) {
   const renderMultiSelect = (label: string, name: DropdownKey, options: string[]) => {
     const selectedArr = (formData[name] as string[]) || [];
-    const isAllSelected = options.length > 0 && selectedArr.length === options.length;
+    const maxAllowed = Math.floor(options.length * 0.8);
+    const isAtCap = maxAllowed > 0 && selectedArr.length >= maxAllowed;
     return (
       <div className={styles.dropdownContainer}>
         <label className={styles.inputLabel}>{label}</label>
@@ -58,7 +59,11 @@ export default function ProfileSetupStep2({
             }
           }}
         >
-          <span>{selectedArr.length > 0 ? `${selectedArr.length} selected` : `Select ${label}`}</span>
+          <span>
+            {selectedArr.length > 0
+              ? `${selectedArr.length} / ${maxAllowed} selected (80% max)`
+              : `Select ${label} (max ${maxAllowed})`}
+          </span>
           <span>{openDropdowns[name] ? "▲" : "▼"}</span>
         </div>
         <AnimatePresence>
@@ -71,20 +76,9 @@ export default function ProfileSetupStep2({
               className={styles.checkboxGroup}
             >
               <div className={styles.dropdownActionsBar}>
-                <button
-                  type="button"
-                  className={styles.quickActionBtn}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (isAllSelected) {
-                      handleClearAll(name);
-                    } else {
-                      handleSelectAll(name, options);
-                    }
-                  }}
-                >
-                  {isAllSelected ? "Deselect All" : "Select All"}
-                </button>
+                <span className={styles.capIndicator}>
+                  {selectedArr.length} / {maxAllowed} (80% max)
+                </span>
                 {selectedArr.length > 0 && (
                   <button
                     type="button"
@@ -98,21 +92,33 @@ export default function ProfileSetupStep2({
                   </button>
                 )}
               </div>
-              {options.map((opt, i) => (
-                <motion.label
-                  key={i}
-                  className={styles.checkboxLabel}
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedArr.includes(opt)}
-                    onChange={(e) => handleCheckboxChange(name, opt, e.target.checked)}
-                  />
-                  <span>{opt}</span>
-                </motion.label>
-              ))}
+              {(isAtCap || capNotice?.field === name) && (
+                <div className={styles.capLimitNotice} role="status">
+                  {capNotice?.field === name
+                    ? capNotice.message
+                    : `Maximum ${maxAllowed} selections (80% cap) reached for ${label}.`}
+                </div>
+              )}
+              {options.map((opt, i) => {
+                const isSelected = selectedArr.includes(opt);
+                const isDisabled = !isSelected && isAtCap;
+                return (
+                  <motion.label
+                    key={i}
+                    className={`${styles.checkboxLabel} ${isDisabled ? styles.checkboxLabelDisabled : ""}`}
+                    whileHover={isDisabled ? undefined : { x: 2 }}
+                    whileTap={isDisabled ? undefined : { scale: 0.98 }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      disabled={isDisabled}
+                      onChange={(e) => handleCheckboxChange(name, opt, e.target.checked)}
+                    />
+                    <span>{opt}</span>
+                  </motion.label>
+                );
+              })}
             </motion.div>
           )}
         </AnimatePresence>

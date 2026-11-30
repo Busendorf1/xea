@@ -2,15 +2,17 @@
 
 import React from "react";
 import { motion } from "framer-motion";
-import { Info, AlertTriangle } from "lucide-react";
-import { formatCurrency } from "@/lib/utils/currency";
-import { Ad, AnalyticsSeriesPoint, parseTargetingList, formatAgeRange } from "./types";
+import { Info, AlertTriangle, BarChart2 } from "lucide-react";
+import { formatCurrency, NGN_AD_RATES } from "@/lib/utils/currency";
+import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
+import { Ad, AnalyticsSeriesPoint, parseTargetingList, formatAgeRange, parseMyAdPollBreakdown } from "./types";
 import {
   formatAdTimestamp,
   getCampaignDaysInfo,
   getDeletionCountdown,
   getAdminCustomNote,
   parseApprovedCountdown,
+  getAdSeenCount,
   getTotalAdClicks,
   getCampaignSpend,
   getCampaignEffectiveCpc,
@@ -74,7 +76,7 @@ function MyAdCard({
   const mediaType = isVideoMedia ? "video" : "image";
 
   const actionButtons = ["action_phone", "action_whatsapp", "action_email", "action_website"].filter(
-    (key) => ad[key as keyof Ad]
+    (key) => isCtaButtonAllowedForCategory(ad.ad_type, key.replace("action_", "")) && ad[key as keyof Ad]
   ) as string[];
 
   const daysInfo = getCampaignDaysInfo(ad, timeNow);
@@ -84,7 +86,7 @@ function MyAdCard({
   const rejectionFeedback = isRejected ? ad.admin_statement?.replace("REJECTED:", "").trim() : null;
   const adminCustomNote = getAdminCustomNote(ad.admin_statement);
 
-  const seenCount = ad.impression_count ?? 0;
+  const seenCount = getAdSeenCount(ad);
   const phoneClicks = ad.clicks_phone ?? 0;
   const whatsappClicks = ad.clicks_whatsapp ?? 0;
   const websiteClicks = ad.clicks_website ?? 0;
@@ -94,6 +96,8 @@ function MyAdCard({
   const androidClicks = ad.clicks_android ?? 0;
   const watchNowClicks = ad.clicks_watch_now ?? 0;
   const readMoreClicks = ad.clicks_read_more ?? 0;
+  const pollClicks = ad.clicks_poll ?? 0;
+  const pollBreakdown = parseMyAdPollBreakdown(ad);
   const clicksCount = getTotalAdClicks(ad);
   const ctr = seenCount > 0 ? ((clicksCount / seenCount) * 100).toFixed(1) : "0.0";
   const totalSpend = getCampaignSpend(ad);
@@ -116,11 +120,12 @@ function MyAdCard({
     personalityList.length +
     employmentList.length;
 
-  const targetImpressions = ad.impressions ?? 100;
-  const remainingImpressions = Math.max(0, targetImpressions - seenCount);
-  const deliveryPercent = Math.min(100, Math.round((seenCount / targetImpressions) * 100));
+  const targetImpressions = Math.max(0, Number(ad.impressions ?? 0));
+  const remainingImpressions = targetImpressions > 0 ? Math.max(0, targetImpressions - seenCount) : 0;
+  const deliveryPercent =
+    targetImpressions > 0 ? Math.min(100, Math.round((seenCount / targetImpressions) * 100)) : 0;
 
-  const isCompleted = !!ad.completed_at || seenCount >= targetImpressions;
+  const isCompleted = !!ad.completed_at || (targetImpressions > 0 && seenCount >= targetImpressions);
   const deletionCountdown = ad.completed_at ? getDeletionCountdown(ad.completed_at, timeNow) : null;
   if (isCompleted && ad.completed_at && deletionCountdown === null) {
     return null;
@@ -135,15 +140,16 @@ function MyAdCard({
   const boostedAmount = Number((ad as any).boosted_amount || 0);
   const boostedAt = (ad as any).boosted_at as string | undefined;
   const isBoosted = Boolean((ad as any).is_boosted || boostedAmount > 0 || boostedAt);
-  const isBiddedOrBoosted = isBoosted || !!ad.is_bidded || Number(ad.cost_per_impression || 25) > 25;
+  const categoryFloorNgn = NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 15;
+  const isBiddedOrBoosted = isBoosted || !!ad.is_bidded || Number(ad.cost_per_impression || categoryFloorNgn) > categoryFloorNgn;
+  const fraudInterceptedCount = Math.max(0, Number(ad.fraud_intercepted_count ?? 0));
 
   return (
     <motion.div
       key={ad.id}
-      layout
-      initial={{ opacity: 0, y: 8 }}
+      initial={false}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.22 }}
+      transition={{ duration: 0.18 }}
       className={styles.card}
     >
       <div className={styles.rowBody}>
@@ -203,6 +209,10 @@ function MyAdCard({
 
             {ad.display_mutual_button && (
               <span className={`${styles.tagPill} ${styles.tagPillIcon}`}>Mutual+</span>
+            )}
+
+            {pollBreakdown && (
+              <span className={`${styles.tagPill} ${styles.tagPillIcon}`}>Poll</span>
             )}
 
             {(ad.is_ai_content || (ad as any).isAiContent) && (
@@ -275,26 +285,34 @@ function MyAdCard({
             <div className={styles.deliveryProgressTrack}>
               <motion.div
                 className={styles.deliveryProgressFill}
-                initial={{ width: 0 }}
+                initial={false}
                 animate={{ width: `${deliveryPercent}%` }}
-                transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
               />
             </div>
           </div>
 
           <div className={styles.ctaClickRow}>
-            <span className={styles.ctaClickItem}>
-              Phone: <strong>{phoneClicks}</strong>
-            </span>
-            <span className={styles.ctaClickItem}>
-              WhatsApp: <strong>{whatsappClicks}</strong>
-            </span>
-            <span className={styles.ctaClickItem}>
-              Website: <strong>{websiteClicks}</strong>
-            </span>
-            <span className={styles.ctaClickItem}>
-              Email: <strong>{emailClicks}</strong>
-            </span>
+            {isCtaButtonAllowedForCategory(ad.ad_type, "phone") && (
+              <span className={styles.ctaClickItem}>
+                Phone: <strong>{phoneClicks}</strong>
+              </span>
+            )}
+            {isCtaButtonAllowedForCategory(ad.ad_type, "whatsapp") && (
+              <span className={styles.ctaClickItem}>
+                WhatsApp: <strong>{whatsappClicks}</strong>
+              </span>
+            )}
+            {(isCtaButtonAllowedForCategory(ad.ad_type, "website") || websiteClicks > 0) && (
+              <span className={styles.ctaClickItem}>
+                Website: <strong>{websiteClicks}</strong>
+              </span>
+            )}
+            {(isCtaButtonAllowedForCategory(ad.ad_type, "email") || emailClicks > 0) && (
+              <span className={styles.ctaClickItem}>
+                Email: <strong>{emailClicks}</strong>
+              </span>
+            )}
             {productCtaClicks > 0 && (
               <span className={styles.ctaClickItem}>
                 Product: <strong>{productCtaClicks}</strong>
@@ -320,7 +338,43 @@ function MyAdCard({
                 Read More: <strong>{readMoreClicks}</strong>
               </span>
             )}
+            {(pollBreakdown !== null || pollClicks > 0) && (
+              <span className={styles.ctaClickItem}>
+                Poll Votes: <strong>{Math.max(pollClicks, pollBreakdown?.totalVotes ?? 0)}</strong>
+              </span>
+            )}
           </div>
+
+          {pollBreakdown && (
+            <div className={styles.pollResultsBox}>
+              <div className={styles.pollResultsHeader}>
+                <span className={styles.pollResultsTitle}>
+                  <BarChart2 size={13} /> Poll Results
+                </span>
+                <span className={styles.pollResultsTotalBadge}>
+                  {pollBreakdown.totalVotes.toLocaleString()}{" "}
+                  {pollBreakdown.totalVotes === 1 ? "vote" : "votes"}
+                </span>
+              </div>
+              <p className={styles.pollResultsQuestion}>{pollBreakdown.question}</p>
+              <div className={styles.pollResultsList}>
+                {pollBreakdown.options.map((opt, idx) => (
+                  <div key={`myad-poll-${ad.id}-${idx}`} className={styles.pollResultsRow}>
+                    <div
+                      className={styles.pollResultsFill}
+                      style={{ width: `${opt.percent}%` }}
+                    />
+                    <div className={styles.pollResultsRowContent}>
+                      <span className={styles.pollResultsOptionLabel}>{opt.label}</span>
+                      <span className={styles.pollResultsStat}>
+                        {opt.count.toLocaleString()} ({opt.percent}%)
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className={styles.metricsCol}>
@@ -359,6 +413,17 @@ function MyAdCard({
             ) : (
               <span className={`${styles.metricVal} ${styles.metricValRed}`}>{reportsCount} Flags</span>
             )}
+          </div>
+          <div className={styles.metricCell}>
+            <span className={styles.metricTitle}>Fraud Intercepted</span>
+            <span
+              className={`${styles.metricVal} ${
+                fraudInterceptedCount > 0 ? styles.metricValAmber : styles.metricValGreen
+              }`}
+              title="Blocked bot clicks and automated earn-farming attempts"
+            >
+              {fraudInterceptedCount.toLocaleString()}
+            </span>
           </div>
         </div>
       </div>

@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
+import { computeWeakEtag, isIfNoneMatchHit } from "@/lib/notifications/notificationCache";
 import {
   normalizeReceiptTransaction,
   encodeStatementCursor as encodeCursor,
@@ -13,6 +14,30 @@ export const dynamic = "force-dynamic";
 
 const DEFAULT_PAGE_LIMIT = 250;
 const MAX_PAGE_LIMIT = 500;
+
+function buildHistoryResponse(
+  req: NextRequest,
+  bodyOut: unknown,
+  ver: string,
+  cacheState: "HIT" | "MISS",
+  nextCursor: string | null,
+  hasMore: boolean
+): NextResponse {
+  const etag = computeWeakEtag({ ver, body: bodyOut });
+  const headers: Record<string, string> = {
+    ETag: etag,
+    "Cache-Control": "private, no-cache, must-revalidate",
+    "X-Cache": cacheState,
+    ...(nextCursor ? { "X-Next-Cursor": String(nextCursor) } : {}),
+    "X-Has-More": String(Boolean(hasMore)),
+  };
+
+  if (isIfNoneMatchHit(req.headers.get("if-none-match"), etag)) {
+    return new NextResponse(null, { status: 304, headers });
+  }
+
+  return NextResponse.json(bodyOut, { headers });
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -43,8 +68,7 @@ export async function GET(req: NextRequest) {
 
     const versionKey = `statement:ver:${emailLower}`;
     if (forceRefresh) {
-      await Promise.all([
-        redisConnection.incr(versionKey).catch(() => {}),
+      const ops: Promise<unknown>[] = [
         redisConnection
           .del(
             `statement:${typeParam}:${emailLower}`,
@@ -53,14 +77,18 @@ export async function GET(req: NextRequest) {
             `statement:withdrawals:${emailLower}`
           )
           .catch(() => {}),
-      ]);
+      ];
+      if (typeof (redisConnection as any).incr === "function") {
+        ops.push(redisConnection.incr(versionKey).catch(() => {}));
+      }
+      await Promise.all(ops);
     }
 
     const ver = (await redisConnection.get(versionKey).catch(() => null)) || "0";
     const cursorTag = cursorParam ? cursorParam.slice(0, 32) : "first";
     const cacheKey = `statement:v2:${emailLower}:v${ver}:${typeParam}:${pageLimit}:${cursorTag}`;
 
-    // 1. Redis Cache Read Path (<3ms response time)
+    // 1. Redis Cache Read Path (<3ms response time) with ETag / 304 support
     if (!forceRefresh) {
       try {
         const cached = await redisConnection.get(cacheKey);
@@ -70,14 +98,14 @@ export async function GET(req: NextRequest) {
             typeParam !== "all" && !isEnvelopeRequested && Array.isArray(parsedCached?.items)
               ? parsedCached.items
               : parsedCached;
-          return NextResponse.json(bodyOut, {
-            headers: {
-              "Cache-Control": "private, max-age=5, stale-while-revalidate=30",
-              "X-Cache": "HIT",
-              ...(parsedCached?.nextCursor ? { "X-Next-Cursor": String(parsedCached.nextCursor) } : {}),
-              "X-Has-More": String(Boolean(parsedCached?.hasMore)),
-            },
-          });
+          return buildHistoryResponse(
+            req,
+            bodyOut,
+            ver,
+            "HIT",
+            parsedCached?.nextCursor || null,
+            Boolean(parsedCached?.hasMore)
+          );
         }
       } catch (redisErr) {
         console.warn("⚠️ Redis read warning in payments history:", redisErr);
@@ -88,7 +116,7 @@ export async function GET(req: NextRequest) {
     let query = supabaseReadOnly
       .from("payments")
       .select("id, reference, amount, status, type, description, metadata, created_at")
-      .ilike("user_email", emailLower);
+      .eq("user_email", emailLower);
 
     if (typeParam === "withdrawals") {
       query = query.eq("type", "withdrawal");
@@ -132,28 +160,14 @@ export async function GET(req: NextRequest) {
 
       redisConnection.set(cacheKey, JSON.stringify(payload), "EX", 60).catch(() => {});
 
-      return NextResponse.json(payload, {
-        headers: {
-          "Cache-Control": "private, max-age=5, stale-while-revalidate=30",
-          "X-Cache": "MISS",
-          ...(nextCursor ? { "X-Next-Cursor": nextCursor } : {}),
-          "X-Has-More": String(hasMore),
-        },
-      });
+      return buildHistoryResponse(req, payload, ver, "MISS", nextCursor, hasMore);
     }
 
     const cachePayload = { items: rows, nextCursor, hasMore, limit: pageLimit };
     redisConnection.set(cacheKey, JSON.stringify(cachePayload), "EX", 60).catch(() => {});
 
     const responseBody = isEnvelopeRequested ? cachePayload : rows;
-    return NextResponse.json(responseBody, {
-      headers: {
-        "Cache-Control": "private, max-age=5, stale-while-revalidate=30",
-        "X-Cache": "MISS",
-        ...(nextCursor ? { "X-Next-Cursor": nextCursor } : {}),
-        "X-Has-More": String(hasMore),
-      },
-    });
+    return buildHistoryResponse(req, responseBody, ver, "MISS", nextCursor, hasMore);
   } catch (err: any) {
     console.error("❌ Unexpected error in GET /api/payments/history:", err);
     return NextResponse.json({ error: "Try again later" }, { status: 500 });

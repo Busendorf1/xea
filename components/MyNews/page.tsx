@@ -52,6 +52,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
     boosterHighlight,
     setBoosterHighlight,
     userWalletBalance,
+    userCountry,
     fetchNews,
     handleTogglePause,
     handleDeleteHighlight,
@@ -60,6 +61,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
     pausedCount,
     biddedCount,
     totalScheduleDays,
+    totalImpressions,
     filteredReview,
     filteredActive,
   } = useMyNewsDashboard(session);
@@ -135,6 +137,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
           approvedTotalCount={activeNews.length}
           biddedCount={biddedCount}
           totalScheduleDays={totalScheduleDays}
+          totalImpressions={totalImpressions}
         />
       )}
 
@@ -339,6 +342,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
         item={boosterHighlight}
         onClose={() => setBoosterHighlight(null)}
         userBalance={userWalletBalance}
+        userCountry={userCountry}
         onSuccess={(msg) => {
           setBoosterHighlight(null);
           setNoticeModal({

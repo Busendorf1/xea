@@ -16,7 +16,7 @@ import { invalidateCachedProfile, getCachedProfile, setCachedProfile, getCachedH
 import { isDefaultProviderAvatar } from "@/lib/utils/avatar";
 import { signAdImpressionToken, evaluateAdTargeting } from "@/lib/targetingEngine";
 import { isHighlightCurrentlyActive, sortHighlightsByBidAndRecency } from "@/lib/highlights/highlightLifecycle";
-import { hydratePublisherProfiles } from "./feed/publisherProfiles";
+import { hydratePublisherProfiles, sanitizePublicFeedItems } from "./feed/publisherProfiles";
 import { decryptProfilePII, encryptSensitiveField } from "@/lib/security/piiCrypto";
 
 export interface DashboardProfileResult {
@@ -235,11 +235,11 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        // Query users table with case-insensitive ilike and priority on established profiles (non-null/non-placeholder country)
+        // Query users table with exact B-tree indexed email equality and priority on established profiles
         const res = await supabaseAdmin
           .from("users")
           .select(PROFILE_COLUMNS)
-          .ilike("email", email)
+          .eq("email", email)
           .order("has_updated_profile", { ascending: false, nullsFirst: false })
           .limit(2);
 
@@ -247,7 +247,7 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
           const fallback = await supabaseAdmin
             .from("users")
             .select(BASELINE_COLUMNS)
-            .ilike("email", email)
+            .eq("email", email)
             .limit(2);
 
           if (fallback.data && fallback.data.length > 0) {
@@ -430,7 +430,7 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
           const { data: existingUser } = await supabaseAdmin
             .from("users")
             .select(BASELINE_COLUMNS)
-            .ilike("email", email)
+            .eq("email", email)
             .maybeSingle();
 
           if (existingUser) {
@@ -470,7 +470,35 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
       const daysInactive = Math.max(0, Math.floor((Date.now() - lastActiveMs) / (1000 * 60 * 60 * 24)));
       if (daysInactive >= 60 && Number(user.balance || 0) > 0) {
         try {
-          await supabaseAdmin.rpc("forfeit_dormant_user_balances_60_days");
+          const { error: singleForfeitErr } = await supabaseAdmin.rpc(
+            "forfeit_single_dormant_user_60_days",
+            { p_email: email }
+          );
+          if (singleForfeitErr) {
+            const bal = Number(user.balance || 0);
+            const nowIso = new Date().toISOString();
+            await supabaseAdmin
+              .from("forfeited_balances")
+              .insert({
+                user_email: email,
+                username: user.username || null,
+                amount: bal,
+                currency: "NGN",
+                reason: "60-day dormant inactivity forfeiture",
+                status: "PENDING",
+                created_at: nowIso,
+              })
+              .then(() => {}, () => {});
+            await supabaseAdmin
+              .from("users")
+              .update({
+                balance: 0,
+                monetized: "false",
+                monetization_clicks: 0,
+                atw_tier: "ATW1",
+              })
+              .eq("email", email);
+          }
           user.balance = 0;
           user.monetized = false;
           user.monetization_clicks = 0;
@@ -603,6 +631,25 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
             initialProfiles = JSON.parse(prefetchedProfilesStr);
           } catch {}
         }
+
+        if (Array.isArray(initialAds) && initialAds.length > 0 && typeof hydratePublisherProfiles === "function") {
+          const missingAdPubEmails = Array.from(
+            new Set(
+              initialAds
+                .map((ad: any) => (typeof ad?.user_email === "string" ? ad.user_email.trim() : ""))
+                .filter((em: string) => Boolean(em) && !initialProfiles?.[em.toLowerCase()])
+            )
+          );
+          if (missingAdPubEmails.length > 0) {
+            const hydratedMap: Record<string, AdvertiserProfile> = { ...(initialProfiles || {}) };
+            try {
+              await hydratePublisherProfiles(missingAdPubEmails, hydratedMap);
+              if (Object.keys(hydratedMap).length > 0) {
+                initialProfiles = hydratedMap;
+              }
+            } catch {}
+          }
+        }
       } else {
         const cachedHighlights = await highlightsPromise;
         initialHighlights = filterAndSortInitialHighlights(cachedHighlights);
@@ -653,6 +700,23 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
     is_affiliate: specialRole.isAffiliate,
     affiliate_role: specialRole.affiliateRole,
   };
+
+  const viewerMutuals = Array.isArray((user as any)?.mutuals) ? ((user as any).mutuals as string[]) : null;
+  if (Array.isArray(initialAds) && initialAds.length > 0) {
+    const sanitizedInitAds = sanitizePublicFeedItems(initialAds, initialProfiles || {}, {
+      viewerEmail: email,
+      viewerMutuals,
+    });
+    initialAds = sanitizedInitAds.items;
+    initialProfiles = sanitizedInitAds.profiles;
+  }
+  if (Array.isArray(initialHighlights) && initialHighlights.length > 0) {
+    const sanitizedInitHl = sanitizePublicFeedItems(initialHighlights, initialHighlightProfiles || {}, {
+      viewerEmail: email,
+    });
+    initialHighlights = sanitizedInitHl.items;
+    initialHighlightProfiles = sanitizedInitHl.profiles;
+  }
 
   return {
     user: sanitizedUser as UserProfile,

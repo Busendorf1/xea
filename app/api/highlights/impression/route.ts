@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
-import redisConnection from "@/lib/redis";
+import redisConnection, { isRedisReady } from "@/lib/redis";
+import { bufferHighlightImpression, getPendingHighlightImpressionDeltas } from "@/lib/impressionBuffer";
+import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 
 export const dynamic = "force-dynamic";
+
+const l1HighlightImpLocks = new Map<string, number>();
 
 export async function POST(req: NextRequest) {
   try {
@@ -12,26 +16,88 @@ export async function POST(req: NextRequest) {
     }
 
     const { highlightId } = await req.json();
-    if (!highlightId) {
+    const cleanHighlightId = String(highlightId || "").trim();
+    if (!cleanHighlightId) {
       return NextResponse.json({ error: "Missing highlightId" }, { status: 400 });
     }
 
-    const dateStr = new Date().toISOString().split("T")[0];
+    const now = Date.now();
+    const dateStr = new Date(now).toISOString().split("T")[0];
     const emailKey = email.toLowerCase().trim();
     const redisKey = `hl:views:${emailKey}:${dateStr}`;
+    const dedupKey = `lock:hl:imp:${emailKey}:${cleanHighlightId}`;
 
-    let newCount = 1;
-    try {
-      // Atomically increment render count for this highlight for this user today
-      newCount = (await redisConnection.hincrby(redisKey, String(highlightId), 1)) || 1;
-      
-      // Set 24-hour TTL (86400s) on key so tracking expires naturally
-      await redisConnection.expire(redisKey, 86400).catch(() => {});
-    } catch (redisErr: any) {
-      console.warn("⚠️ Redis highlight view tracking bypassed:", redisErr?.message || redisErr);
+    // 15s deduplication lock per (user, highlightId) so strict-mode double renders never double-count
+    let isDuplicate = false;
+    const l1Expiry = l1HighlightImpLocks.get(dedupKey);
+    if (l1Expiry && l1Expiry > now) {
+      isDuplicate = true;
+    } else {
+      l1HighlightImpLocks.set(dedupKey, now + 15_000);
+      if (l1HighlightImpLocks.size > 5000) {
+        for (const [k, exp] of l1HighlightImpLocks) {
+          if (exp <= now) l1HighlightImpLocks.delete(k);
+        }
+      }
+      if (isRedisReady()) {
+        try {
+          const acquired = await redisConnection.set(dedupKey, "1", "EX", 15, "NX");
+          if (!acquired) isDuplicate = true;
+        } catch {}
+      }
     }
 
-    return NextResponse.json({ success: true, highlightId, count: newCount });
+    let newCount = 1;
+    let impressionCount: number | undefined;
+
+    if (!isDuplicate) {
+      await Promise.all([
+        (async () => {
+          try {
+            if (isRedisReady()) {
+              newCount = (await redisConnection.hincrby(redisKey, cleanHighlightId, 1)) || 1;
+              await redisConnection.expire(redisKey, 86400).catch(() => {});
+            }
+          } catch (redisErr: any) {
+            console.warn("⚠️ Redis highlight view tracking bypassed:", redisErr?.message || redisErr);
+          }
+        })(),
+        bufferHighlightImpression(cleanHighlightId, 1).catch(() => {}),
+      ]);
+    } else if (isRedisReady()) {
+      const existing = await redisConnection.hget(redisKey, cleanHighlightId).catch(() => null);
+      if (existing) newCount = Math.max(1, parseInt(existing, 10) || 1);
+    }
+
+    try {
+      const [{ data: hlRow }, pendingMap] = await Promise.all([
+        supabaseReadOnly
+          .from("newsactive")
+          .select("impression_count")
+          .eq("id", cleanHighlightId)
+          .maybeSingle(),
+        getPendingHighlightImpressionDeltas([cleanHighlightId]).catch(() => ({} as Record<string, number>)),
+      ]);
+      const base = Math.max(0, Number((hlRow as any)?.impression_count || 0));
+      const pending = Math.max(0, Number(pendingMap[cleanHighlightId] || 0));
+      if (base > 0 || pending > 0) {
+        impressionCount = base + pending;
+      }
+    } catch {}
+
+    return NextResponse.json(
+      {
+        success: true,
+        duplicate: isDuplicate || undefined,
+        highlightId: cleanHighlightId,
+        count: newCount,
+        impressionCount,
+        views: impressionCount,
+      },
+      {
+        headers: { "Cache-Control": "no-store, max-age=0" },
+      }
+    );
   } catch (err: any) {
     console.error("❌ Error in POST /api/highlights/impression:", err);
     return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });

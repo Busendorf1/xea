@@ -6,6 +6,7 @@ import { getUserProfileForDashboard } from "@/lib/getUserProfileForDashboard";
 import { isAdminEmail } from "@/lib/authHelper";
 import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
 import { resolveSharedAdForFeed } from "@/lib/feed/sharedAdResolver";
+import { sanitizePublicFeedItems } from "@/lib/feed/publisherProfiles";
 import { signAdImpressionToken } from "@/lib/targetingEngine";
 import { transformMediaUrlsToCdn } from "@/lib/utils/cdnUrl";
 
@@ -121,7 +122,7 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
       );
       const token = signAdImpressionToken(String(rawAd.id), email, servedAt);
       resolvedSharedAdId = String(rawAd.id);
-      resolvedSharedAd = {
+      const signedSharedAd = {
         ...rawAd,
         ad_media: transformMediaUrlsToCdn(rawAd.ad_media, "https://paayh.com"),
         is_admin_post: isPlatformPost,
@@ -132,7 +133,14 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
         verification_token: token,
         served_at: servedAt,
       };
-      resolvedSharedAdProfiles = sharedResult.profilesMap || {};
+      const sanitizedShared = sanitizePublicFeedItems([signedSharedAd], sharedResult.profilesMap || {}, {
+        viewerEmail: email,
+        viewerMutuals: Array.isArray((profileResult.user as any)?.mutuals)
+          ? ((profileResult.user as any).mutuals as string[])
+          : null,
+      });
+      resolvedSharedAd = sanitizedShared.items[0] || null;
+      resolvedSharedAdProfiles = sanitizedShared.profiles || {};
     }
   }
 
@@ -140,9 +148,15 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
   const initialAtwTier = profileResult.user.atw_tier || "ATW1";
   const isExemptAccount = isAdmin || Boolean(profileResult.user.is_career || profileResult.user.is_affiliate);
   const initialHasCancelled = Boolean(profileResult.user.has_cancelled_monetization);
+  const rawMonetized = profileResult.user.monetized as unknown;
+  const dbMonetized =
+    rawMonetized === true ||
+    rawMonetized === 1 ||
+    (typeof rawMonetized === "string" &&
+      ["true", "yes", "1", "t"].includes(rawMonetized.trim().toLowerCase()));
   const initialMonetized = Boolean(
     !initialHasCancelled &&
-    (isExemptAccount || clicks >= 500)
+    (isExemptAccount || dbMonetized || clicks >= 500)
   );
 
   return (

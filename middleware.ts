@@ -88,7 +88,6 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/cdn/storage") ||
     pathname === "/api/health" ||
     pathname.startsWith("/api/highlights") ||
-    pathname.startsWith("/api/payments/webhook") ||
     pathname.startsWith("/api/payments/kora-webhook") ||
     pathname.startsWith("/api/payments/mobile-callback") ||
     pathname.startsWith("/api/webhooks") ||
@@ -132,13 +131,23 @@ export async function middleware(request: NextRequest) {
       );
     }
 
-    const isProtectedUiRoute =
-      pathname.startsWith("/admin") ||
-      pathname.startsWith("/logged-in") ||
-      pathname.startsWith("/user");
+    const protectedPrefixes = [
+      "/logged-in",
+      "/admin",
+      "/user",
+      "/profile",
+      "/statement",
+      "/myads",
+      "/monetize",
+      "/adPage",
+      "/news",
+    ];
+    const isProtectedUiRoute = protectedPrefixes.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    );
 
     if (isProtectedUiRoute) {
-      return hideServerFingerprintHeaders(NextResponse.redirect(new URL("/", request.url)));
+      return hideServerFingerprintHeaders(NextResponse.redirect(new URL("/login", request.url)));
     }
 
     return hideServerFingerprintHeaders(NextResponse.next());

@@ -12,7 +12,10 @@ import {
   isProfileMonetizedBadgeEligible,
   resolvePublisherDisplayName,
   resolvePublisherHandle,
+  isEmailLikeString,
 } from "../../lib/utils/profileDisplay";
+
+const inFlightHighlightImpressions = new Set<string>();
 
 interface HighlightCardProps {
   ad: Ad;
@@ -29,27 +32,27 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
   advertiserProfile,
   advertiserProfiles,
 }) => {
+  const pubKey = typeof ad.publisher_key === "string" ? ad.publisher_key.trim() : "";
   const normalizedEmail = typeof ad.user_email === "string" ? ad.user_email.toLowerCase().trim() : "";
   const resolvedProfile =
-    advertiserProfile || (normalizedEmail ? advertiserProfiles?.[normalizedEmail] : null) || null;
+    advertiserProfile ||
+    (pubKey ? advertiserProfiles?.[pubKey] : null) ||
+    (normalizedEmail ? advertiserProfiles?.[normalizedEmail] : null) ||
+    null;
   const publisherLogo = resolveUserLogoUrl(ad.custom_sponsor_logo, resolvedProfile);
   const publisherName = resolvePublisherDisplayName({
     customName: ad.custom_sponsor_name,
     profile: resolvedProfile,
-    email: ad.user_email,
     fallbackName: ad.title || "Highlight",
   });
-  const rawHandle = resolvePublisherHandle(ad.custom_sponsor_handle, resolvedProfile, ad.user_email);
+  const rawHandle = resolvePublisherHandle(ad.custom_sponsor_handle, resolvedProfile);
   const cleanHandle = rawHandle.replace(/^@+/, "").trim();
   const displayHandle =
     cleanHandle &&
-    cleanHandle.toLowerCase() !== publisherName.replace(/^@+/, "").trim().toLowerCase() &&
-    !cleanHandle.includes("@")
+    !isEmailLikeString(cleanHandle) &&
+    cleanHandle.toLowerCase() !== publisherName.replace(/^@+/, "").trim().toLowerCase()
       ? `@${cleanHandle}`
-      : rawHandle.startsWith("@") &&
-          cleanHandle.toLowerCase() !== publisherName.replace(/^@+/, "").trim().toLowerCase()
-        ? rawHandle
-        : "";
+      : "";
   const isMonetized = isProfileMonetizedBadgeEligible(
     resolvedProfile
       ? { ...resolvedProfile, email: resolvedProfile.email || ad.user_email }
@@ -61,21 +64,105 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
   const [isTextExpanded, setIsTextExpanded] = useState(false);
   const [swipeOffsetY, setSwipeOffsetY] = useState(0);
   const touchStartYRef = React.useRef<number | null>(null);
+  const cardRef = React.useRef<HTMLDivElement | null>(null);
+  const [isHighlightInView, setIsHighlightInView] = useState<boolean>(
+    () => typeof IntersectionObserver === "undefined"
+  );
   const isVideoMedia = Boolean(ad.ad_media && /\.(mp4|webm|mov|m3u8)(\?|#|$)/i.test(ad.ad_media));
 
   useEffect(() => {
-    if (ad.is_highlight && ad.id) {
-      const recordedKey = `hl_impression_${ad.id}`;
-      if (typeof window !== "undefined" && !sessionStorage.getItem(recordedKey)) {
-        sessionStorage.setItem(recordedKey, "1");
-        fetch("/api/highlights/impression", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ highlightId: ad.id }),
-        }).catch((err) => console.error("Failed to record highlight impression:", err));
-      }
+    if (!ad.is_highlight || !ad.id) return;
+    if (typeof window === "undefined" || typeof IntersectionObserver === "undefined") {
+      setIsHighlightInView(true);
+      return;
     }
+    const el = cardRef.current;
+    if (!el) return;
+
+    const candidateRoot = el.closest("main") || null;
+    const isScrollable = Boolean(
+      candidateRoot &&
+        window.getComputedStyle(candidateRoot).overflowY.match(/(auto|scroll)/i) &&
+        candidateRoot.scrollHeight > candidateRoot.clientHeight
+    );
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (
+            entry.isIntersecting &&
+            (entry.intersectionRatio >= 0.2 || entry.intersectionRect.height >= 120)
+          ) {
+            setIsHighlightInView(true);
+            observer.disconnect();
+            break;
+          }
+        }
+      },
+      { root: isScrollable ? candidateRoot : null, threshold: [0, 0.2, 0.5] }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [ad.is_highlight, ad.id]);
+
+  useEffect(() => {
+    if (!ad.is_highlight || !ad.id || !isHighlightInView || typeof window === "undefined") return;
+    const recordedKey = `hl_impression_${ad.id}`;
+    try {
+      if (sessionStorage.getItem(recordedKey)) return;
+    } catch {}
+    if (inFlightHighlightImpressions.has(ad.id)) return;
+
+    inFlightHighlightImpressions.add(ad.id);
+    const payload = JSON.stringify({ highlightId: ad.id });
+    const sendImpression = () =>
+      fetch("/api/highlights/impression", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+        keepalive: true,
+        credentials: "same-origin",
+      });
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        let res = await sendImpression();
+        if (!res.ok && (res.status >= 500 || res.status === 408)) {
+          await new Promise((r) => setTimeout(r, 400));
+          if (!cancelled) {
+            res = await sendImpression();
+          }
+        }
+        if (res.ok) {
+          try {
+            sessionStorage.setItem(recordedKey, "1");
+          } catch {}
+        }
+      } catch (err) {
+        if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+          try {
+            const sent = navigator.sendBeacon(
+              "/api/highlights/impression",
+              new Blob([payload], { type: "application/json" })
+            );
+            if (sent) {
+              try {
+                sessionStorage.setItem(recordedKey, "1");
+              } catch {}
+              return;
+            }
+          } catch {}
+        }
+        console.error("Failed to record highlight impression:", err);
+      } finally {
+        inFlightHighlightImpressions.delete(ad.id);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ad.is_highlight, ad.id, isHighlightInView]);
 
   useEffect(() => {
     if (!isLightboxOpen || typeof window === "undefined") return;
@@ -131,7 +218,7 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
   }, [ad.ad_media]);
 
   return (
-    <div key={`hl-${ad.id}`} className={styles.card} style={style}>
+    <div ref={cardRef} key={`hl-${ad.id}`} className={styles.card} style={style}>
       {/* Left Column: Publisher Logo / Avatar */}
       <div className={styles.avatarCol}>
         <AdvertiserHoverCard

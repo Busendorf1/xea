@@ -35,18 +35,42 @@ export const paymentWorker = new Worker<PaymentJobData>(
     try {
       if (type === "p2p_transfer" || type === "transfer-settlement") {
         const [{ data: senderUser }, { data: recipientUser }] = await Promise.all([
-          supabaseAdmin.from("users").select("balance, username").ilike("email", senderEmail).maybeSingle(),
-          supabaseAdmin.from("users").select("balance, username").ilike("email", recipientEmail).maybeSingle(),
+          supabaseAdmin.from("users").select("balance, username").eq("email", senderEmail.toLowerCase().trim()).maybeSingle(),
+          supabaseAdmin.from("users").select("balance, username").eq("email", recipientEmail.toLowerCase().trim()).maybeSingle(),
         ]);
 
         if (!job.data.settledImmediately && senderUser && recipientUser) {
-          const newSenderBal = Math.max(0, parseFloat(senderUser.balance || "0") - amount);
-          const newRecipientBal = parseFloat(recipientUser.balance || "0") + amount;
+          const cleanSender = senderEmail.toLowerCase().trim();
+          const cleanRecipient = recipientEmail.toLowerCase().trim();
+          const { data: deductRes, error: deductErr } = await supabaseAdmin.rpc("deduct_wallet_atomic", {
+            p_user_email: cleanSender,
+            p_amount: amount,
+            p_reason: "p2p_transfer",
+            p_reference: transferRef,
+          });
+          if (deductErr || !deductRes?.success) {
+            throw new Error(deductErr?.message || deductRes?.error || "Atomic wallet deduction failed");
+          }
 
-          await Promise.all([
-            supabaseAdmin.from("users").update({ balance: newSenderBal }).ilike("email", senderEmail),
-            supabaseAdmin.from("users").update({ balance: newRecipientBal }).ilike("email", recipientEmail),
-          ]);
+          if (!deductRes.already_processed) {
+            const { data: creditRes, error: creditErr } = await supabaseAdmin.rpc("refund_wallet_atomic", {
+              p_user_email: cleanRecipient,
+              p_amount: amount,
+              p_reason: "p2p_transfer_credit",
+              p_reference: `${transferRef}_rcv`,
+            });
+            if (creditErr || !creditRes?.success) {
+              await Promise.resolve(
+                supabaseAdmin.rpc("refund_wallet_atomic", {
+                  p_user_email: cleanSender,
+                  p_amount: amount,
+                  p_reason: "p2p_transfer_rollback",
+                  p_reference: `${transferRef}_rollback`,
+                })
+              ).catch(() => {});
+              throw new Error(creditErr?.message || creditRes?.error || "Atomic recipient credit failed");
+            }
+          }
         }
 
         const senderRef = transferRef;

@@ -76,7 +76,7 @@ export default function FairAttentionModal({ onAccept }: Props) {
             </div>
 
             <p className={styles.subtitle}>
-              View ads genuinely in good faith and never use automation or scripts so advertisers receive real attention and payouts stay fair.
+              Give genuine human focus to topics you chose. Automated scripts are blocked and logged so Promoters get real attention and your rewards stay fair.
             </p>
 
             <div className={styles.actionRow}>

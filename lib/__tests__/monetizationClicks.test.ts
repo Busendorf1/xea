@@ -1,72 +1,70 @@
 import { describe, it, expect } from "vitest";
+import {
+  MONETIZATION_REQUIRED_CLICKS,
+  CLICKS_PER_ATW_STEP,
+  MAX_ATW_LEVEL,
+  DEFAULT_ATTENTION_WORTH_SCORE,
+  computeAtwTierDetails,
+  computeRatingBonusClicks,
+  getAtwBalanceLimit,
+} from "../attentionTierEngine";
+import { isExemptFromBarriersAndInactivity } from "../adminHelper";
 
-describe("Monetization Click Progress & Free Monetization Thresholds", () => {
-  it("should accurately calculate clicksRemaining and isMonetized status", () => {
-    const target = 500;
-    
-    // Initial state
-    const initialClicks = 0;
-    expect(Math.max(0, target - initialClicks)).toBe(500);
-    expect(initialClicks >= target).toBe(false);
+describe("Monetization Click Progress & Real ATW Engine Integration", () => {
+  it("computes real monetization thresholds and ATW tier progression from attentionTierEngine", () => {
+    expect(MONETIZATION_REQUIRED_CLICKS).toBe(500);
+    expect(CLICKS_PER_ATW_STEP).toBe(500);
+    expect(MAX_ATW_LEVEL).toBe(14);
 
-    // Intermediate state (e.g. 181 clicks)
-    const currentClicks = 181;
-    expect(Math.max(0, target - currentClicks)).toBe(319);
-    expect(currentClicks >= target).toBe(false);
+    const zero = computeAtwTierDetails(0, null, false, DEFAULT_ATTENTION_WORTH_SCORE);
+    expect(zero.clicksRemaining).toBe(500);
+    expect(zero.tierCode).toBe("ATW1");
+    expect(zero.holdingCap).toBe(30000);
 
-    // Incrementing by 1
-    const nextClicks = currentClicks + 1;
-    expect(nextClicks).toBe(182);
-    expect(Math.max(0, target - nextClicks)).toBe(318);
+    const mid = computeAtwTierDetails(181, null, false, DEFAULT_ATTENTION_WORTH_SCORE);
+    expect(mid.clicksRemaining).toBe(319);
+    expect(mid.effectiveClicks).toBe(181);
 
-    // Threshold reach at 500
-    const thresholdClicks = 500;
-    expect(Math.max(0, target - thresholdClicks)).toBe(0);
-    expect(thresholdClicks >= target).toBe(true);
+    const threshold = computeAtwTierDetails(500, null, false, DEFAULT_ATTENTION_WORTH_SCORE);
+    expect(threshold.tierCode).toBe("ATW1");
+    expect(threshold.holdingCap).toBe(30000);
+    expect(threshold.effectiveClicks).toBe(500);
 
-    // Beyond threshold
-    const overClicks = 550;
-    expect(Math.max(0, target - overClicks)).toBe(0);
-    expect(overClicks >= target).toBe(true);
+    const tier2 = computeAtwTierDetails(1000, "ATW1", false, DEFAULT_ATTENTION_WORTH_SCORE);
+    expect(tier2.tierCode).toBe("ATW2");
+    expect(tier2.holdingCap).toBe(60000);
   });
 
-  it("should distinguish paid ads from unpaid platform posts for monetization progress", () => {
-    const isPlatformPost = (ad: {
-      is_admin_post?: boolean;
-      cost_per_impression?: number | string | null;
-      impressions?: number | string | null;
-    }) => {
-      return Boolean(
-        ad.is_admin_post ||
-        !ad.cost_per_impression ||
-        Number(ad.cost_per_impression) <= 0 ||
-        !ad.impressions ||
-        Number(ad.impressions) <= 0
-      );
-    };
+  it("incorporates verified attention-worth star rating bonus clicks and caps at ATW14", () => {
+    expect(computeRatingBonusClicks(DEFAULT_ATTENTION_WORTH_SCORE)).toBe(0);
+    const highScoreBonus = computeRatingBonusClicks(0.95);
+    expect(highScoreBonus).toBeGreaterThan(0);
 
-    // Paid sponsored ad: should earn click progress
-    const sponsoredAd = {
-      is_admin_post: false,
-      cost_per_impression: 25,
-      impressions: 1000,
-    };
-    expect(isPlatformPost(sponsoredAd)).toBe(false);
+    const boosted = computeAtwTierDetails(500, null, false, 0.95);
+    expect(boosted.effectiveClicks).toBe(500 + highScoreBonus);
+    expect(boosted.ratingBonusClicks).toBe(highScoreBonus);
 
-    // Platform administrative broadcast: should NOT earn click progress
-    const adminAd = {
-      is_admin_post: true,
-      cost_per_impression: 0,
-      impressions: 1000,
-    };
-    expect(isPlatformPost(adminAd)).toBe(true);
+    const capped = computeAtwTierDetails(50_000, "ATW14", false, 1.0);
+    expect(capped.tierCode).toBe("ATW14");
+    expect(capped.isMaxTier).toBe(true);
+    expect(capped.holdingCap).toBe(420000);
+    expect(getAtwBalanceLimit("ATW14", false)).toBe(420000);
+    expect(getAtwBalanceLimit("ATW1", true)).toBe(Infinity);
+  });
 
-    // Zero-budget ad
-    const zeroBudgetAd = {
-      is_admin_post: false,
-      cost_per_impression: 0,
-      impressions: 0,
-    };
-    expect(isPlatformPost(zeroBudgetAd)).toBe(true);
+  it("recognizes exempt accounts cleanly without bypassing normal viewers", () => {
+    const prevAdmins = process.env.ADMIN_EMAILS;
+    process.env.ADMIN_EMAILS = "ops@paayh.com";
+    try {
+      expect(isExemptFromBarriersAndInactivity("ops@paayh.com", null)).toBe(true);
+      expect(isExemptFromBarriersAndInactivity("viewer@example.com", { is_career: false })).toBe(false);
+
+      const exemptTier = computeAtwTierDetails(0, null, true, DEFAULT_ATTENTION_WORTH_SCORE);
+      expect(exemptTier.isUnlimited).toBe(true);
+      expect(exemptTier.holdingCap).toBe(Infinity);
+    } finally {
+      if (prevAdmins === undefined) delete process.env.ADMIN_EMAILS;
+      else process.env.ADMIN_EMAILS = prevAdmins;
+    }
   });
 });

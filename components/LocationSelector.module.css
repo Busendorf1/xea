@@ -508,3 +508,28 @@
 :global([data-theme='light']) .appleSwitchTrack {
   background-color: #e5e5ea;
 }
+
+[data-theme='white'] .selectStyled,
+[data-theme='light'] .selectStyled,
+:global([data-theme='white']) .selectStyled,
+:global([data-theme='light']) .selectStyled {
+  background-color: #ffffff;
+  border-color: #d8d7d2;
+  color: #000000;
+}
+
+[data-theme='white'] .manualFallbackBtn,
+[data-theme='light'] .manualFallbackBtn,
+:global([data-theme='white']) .manualFallbackBtn,
+:global([data-theme='light']) .manualFallbackBtn {
+  border-color: #d8d7d2;
+  color: #52524e;
+}
+
+[data-theme='white'] .manualFallbackBtn:hover,
+[data-theme='light'] .manualFallbackBtn:hover,
+:global([data-theme='white']) .manualFallbackBtn:hover,
+:global([data-theme='light']) .manualFallbackBtn:hover {
+  color: #000000;
+  background: #f4f4f2;
+}

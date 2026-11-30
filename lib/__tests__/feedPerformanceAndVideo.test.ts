@@ -969,6 +969,7 @@ describe("Feed Smoothness, Video Startup & Fetch Performance (Web)", () => {
       isEmailPermanentlyBanned: vi.fn().mockResolvedValue(false),
     }));
     vi.doMock("@/lib/adminHelper", () => ({
+      isAdminEmail: vi.fn().mockReturnValue(false),
       getSpecialRoleProfile: vi.fn().mockReturnValue({ isCareer: false, isAffiliate: false, affiliateRole: null }),
       isExemptFromBarriersAndInactivity: vi.fn().mockReturnValue(false),
     }));

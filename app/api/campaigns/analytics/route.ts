@@ -2,46 +2,86 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getCachedUserCampaignAnalytics, setCachedUserCampaignAnalytics } from "@/lib/utils/cache";
+import { getPendingFraudInterceptedDeltas } from "@/lib/security/fraudTelemetry";
 
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, max-age=0",
+};
 
 export async function GET(req: NextRequest) {
   const reportsMap: Record<string, number> = {};
   const dismissalsMap: Record<string, number> = {};
+  const fraudInterceptedMap: Record<string, number> = {};
   let advertiserBlockCount = 0;
 
   try {
-    const email = await getAuthenticatedEmail(req);
+    const email = await getAuthenticatedEmail(req, { allowMobileHeader: true });
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const emailLower = email.toLowerCase().trim();
+    const url = new URL(req.url);
+    const forceRefresh = url.searchParams.get("refresh") === "true";
 
-    // 1. Check Redis Cache for 1-2ms response time
-    const cachedAnalytics = await getCachedUserCampaignAnalytics(emailLower);
-    if (cachedAnalytics) {
-      return NextResponse.json(cachedAnalytics, {
-        headers: {
-          "Cache-Control": "private, max-age=30, stale-while-revalidate=60",
-          "X-Cache": "HIT",
-        },
-      });
+    // 1. Check Redis Cache unless force-refreshed, overlaying live pending fraud deltas
+    if (!forceRefresh) {
+      const cachedAnalytics: any = await getCachedUserCampaignAnalytics(emailLower);
+      if (cachedAnalytics) {
+        const cachedIds = Object.keys(cachedAnalytics.fraudInterceptedMap || {});
+        if (cachedIds.length > 0) {
+          const pendingFraud = await getPendingFraudInterceptedDeltas(cachedIds).catch(
+            () => ({} as Record<string, number>)
+          );
+          const mergedFraud: Record<string, number> = { ...cachedAnalytics.fraudInterceptedMap };
+          for (const [id, delta] of Object.entries(pendingFraud)) {
+            if (delta > 0) mergedFraud[id] = (mergedFraud[id] || 0) + delta;
+          }
+          return NextResponse.json(
+            { ...cachedAnalytics, fraudInterceptedMap: mergedFraud },
+            { headers: { ...NO_STORE_HEADERS, "X-Cache": "HIT" } }
+          );
+        }
+        return NextResponse.json(cachedAnalytics, {
+          headers: { ...NO_STORE_HEADERS, "X-Cache": "HIT" },
+        });
+      }
     }
 
-    // 2. Fetch all user ad IDs across both review queue and active campaigns in parallel
-    const [pendingAdsRes, activeAdsRes] = await Promise.all([
-      supabaseAdmin.from("adds").select("id").eq("user_email", emailLower),
-      supabaseAdmin.from("addsactive").select("id").eq("user_email", emailLower),
+    const seventyTwoHoursAgo = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
+
+    // 2. Fetch all user ad IDs across review queue, active, and recently completed campaigns in parallel
+    const [pendingAdsRes, activeAdsRes, completedAdsRes] = await Promise.all([
+      supabaseAdmin.from("adds").select("id, fraud_intercepted_count").eq("user_email", emailLower),
+      supabaseAdmin.from("addsactive").select("id, fraud_intercepted_count").eq("user_email", emailLower),
+      supabaseAdmin
+        .from("completed_ads")
+        .select("id, fraud_intercepted_count")
+        .eq("user_email", emailLower)
+        .gte("completed_at", seventyTwoHoursAgo)
+        .limit(100),
     ]);
 
-    const adIds: string[] = [
-      ...(pendingAdsRes.data || []).map((a) => a.id),
-      ...(activeAdsRes.data || []).map((a) => a.id),
-    ];
+    const adIdSet = new Set<string>();
+    for (const row of [
+      ...(activeAdsRes.data || []),
+      ...(completedAdsRes.data || []),
+      ...(pendingAdsRes.data || []),
+    ]) {
+      if (!row?.id) continue;
+      const id = String(row.id);
+      adIdSet.add(id);
+      fraudInterceptedMap[id] = Math.max(
+        fraudInterceptedMap[id] || 0,
+        Math.max(0, Number((row as any).fraud_intercepted_count || 0))
+      );
+    }
+    const adIds = Array.from(adIdSet);
 
-    // 3. Query reports, dismissals, and advertiser blocks in parallel
-    const [reportsRes, blockedAdsRes, advBlockRes] = await Promise.all([
+    // 3. Query reports, dismissals, advertiser blocks, and pending fraud deltas in parallel
+    const [reportsRes, blockedAdsRes, advBlockRes, pendingFraudDeltas] = await Promise.all([
       adIds.length > 0
         ? supabaseAdmin.from("ad_reports").select("ad_id").in("ad_id", adIds).limit(5000)
         : Promise.resolve({ data: null, error: null }),
@@ -52,6 +92,9 @@ export async function GET(req: NextRequest) {
         .from("blocked_advertisers")
         .select("id", { count: "exact", head: true })
         .eq("advertiser_email", emailLower),
+      adIds.length > 0
+        ? getPendingFraudInterceptedDeltas(adIds).catch(() => ({} as Record<string, number>))
+        : Promise.resolve({} as Record<string, number>),
     ]);
 
     if (reportsRes.data) {
@@ -74,30 +117,48 @@ export async function GET(req: NextRequest) {
       advertiserBlockCount = advBlockRes.count;
     }
 
-    const payload = {
+    const basePayload = {
       success: true,
       reportsMap,
       dismissalsMap,
       advertiserBlockCount,
+      fraudInterceptedMap: { ...fraudInterceptedMap },
     };
 
-    // 4. Save to Redis Cache in background (60s TTL)
-    setCachedUserCampaignAnalytics(emailLower, payload).catch(() => {});
+    // Overlay live pending fraud deltas for response (cache stores DB-only base)
+    for (const [id, delta] of Object.entries(pendingFraudDeltas)) {
+      if (delta > 0) {
+        fraudInterceptedMap[id] = (fraudInterceptedMap[id] || 0) + delta;
+      }
+    }
 
-    return NextResponse.json(payload, {
-      headers: {
-        "Cache-Control": "private, max-age=30, stale-while-revalidate=60",
-        "X-Cache": "MISS",
+    // 4. Save DB base snapshot to Redis Cache in background (60s TTL)
+    setCachedUserCampaignAnalytics(emailLower, basePayload).catch(() => {});
+
+    return NextResponse.json(
+      {
+        ...basePayload,
+        fraudInterceptedMap,
       },
-    });
+      {
+        headers: {
+          ...NO_STORE_HEADERS,
+          "X-Cache": "MISS",
+        },
+      }
+    );
   } catch (err: any) {
     console.error("❌ Exception in GET /api/campaigns/analytics:", err?.message || err);
-    return NextResponse.json({
-      success: true,
-      reportsMap,
-      dismissalsMap,
-      advertiserBlockCount,
-      warning: err?.message || "Analytics temporarily unavailable",
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        reportsMap,
+        dismissalsMap,
+        advertiserBlockCount,
+        fraudInterceptedMap,
+        warning: err?.message || "Analytics temporarily unavailable",
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 }

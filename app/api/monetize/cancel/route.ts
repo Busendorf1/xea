@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
         const { data: u } = await supabaseAdmin
           .from("users")
           .select("username")
-          .ilike("email", cleanUserEmail)
+          .eq("email", cleanUserEmail)
           .maybeSingle();
         if (u?.username && cleanConfirm === u.username.toLowerCase().trim().replace(/^@/, "")) {
           isConfirmed = true;
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
         monetization_clicks: 0,
         has_cancelled_monetization: true,
       })
-      .ilike("email", cleanUserEmail);
+      .eq("email", cleanUserEmail);
 
     if (updateErr) {
       console.error("❌ Error cancelling monetization:", updateErr);
@@ -72,10 +72,13 @@ export async function POST(req: NextRequest) {
       redisConnection.del(`user:live_clicks:v2:${cleanUserEmail}`).catch(() => {}),
     ]).catch((err) => console.warn("⚠️ Redis cache invalidation error:", err));
 
-    return NextResponse.json({
-      success: true,
-      message: "Monetization cancelled successfully. Your wallet balance is preserved and remains available for withdrawal.",
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        message: "Monetization cancelled successfully. Your wallet balance is preserved and remains available for withdrawal.",
+      },
+      { headers: { "Cache-Control": "no-store, max-age=0" } }
+    );
   } catch (err: any) {
     console.error("❌ Error in POST /api/monetize/cancel:", err);
     return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });

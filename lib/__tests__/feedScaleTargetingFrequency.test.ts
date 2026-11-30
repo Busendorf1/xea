@@ -408,21 +408,23 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
 
       mocks.supabaseFrom.mockImplementation((table: string) => {
         if (table === "users") {
+          const userMatch = {
+            maybeSingle: async () => ({
+              data: {
+                email: "viewer@example.com",
+                country: "Nigeria",
+                state: "Lagos",
+                gender: "female",
+                dob: "1996-01-01",
+                interest: ["Tech"],
+              },
+              error: null,
+            }),
+          };
           return {
             select: () => ({
-              ilike: () => ({
-                maybeSingle: async () => ({
-                  data: {
-                    email: "viewer@example.com",
-                    country: "Nigeria",
-                    state: "Lagos",
-                    gender: "female",
-                    dob: "1996-01-01",
-                    interest: ["Tech"],
-                  },
-                  error: null,
-                }),
-              }),
+              eq: () => userMatch,
+              ilike: () => userMatch,
             }),
           };
         }
@@ -465,21 +467,23 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
 
       mocks.supabaseFrom.mockImplementation((table: string) => {
         if (table === "users") {
+          const heavyMatch = {
+            maybeSingle: async () => ({
+              data: {
+                email: "heavyviewer@example.com",
+                country: "Nigeria",
+                state: "Lagos",
+                gender: "female",
+                dob: "1996-01-01",
+                interest: ["Tech"],
+              },
+              error: null,
+            }),
+          };
           return {
             select: () => ({
-              ilike: () => ({
-                maybeSingle: async () => ({
-                  data: {
-                    email: "heavyviewer@example.com",
-                    country: "Nigeria",
-                    state: "Lagos",
-                    gender: "female",
-                    dob: "1996-01-01",
-                    interest: ["Tech"],
-                  },
-                  error: null,
-                }),
-              }),
+              eq: () => heavyMatch,
+              ilike: () => heavyMatch,
               in: async () => ({ data: [], error: null }),
             }),
           };
@@ -683,17 +687,27 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
       const path = await import("node:path");
       const ts = await import("typescript");
 
-      const targetingSrc = fs.readFileSync(
-        path.resolve(__dirname, "../../supabase/functions/_shared/targeting.ts"),
-        "utf8"
+      const loadEdgeTs = (fullPath: string): Record<string, any> => {
+        const src = fs.readFileSync(fullPath, "utf8");
+        const dir = path.dirname(fullPath);
+        const transpiled = ts.transpileModule(src, {
+          compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+        });
+        const m: any = { exports: {} };
+        const localReq = (spec: string) => {
+          if (spec.startsWith(".") && spec.endsWith(".ts")) {
+            return loadEdgeTs(path.resolve(dir, spec));
+          }
+          throw new Error(`Unexpected require: ${spec}`);
+        };
+        new Function("exports", "require", "module", transpiled.outputText)(m.exports, localReq, m);
+        return m.exports;
+      };
+      const modExports = loadEdgeTs(
+        path.resolve(__dirname, "../../supabase/functions/_shared/targeting.ts")
       );
-      const transpiled = ts.transpileModule(targetingSrc, {
-        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-      });
-      const mod: any = { exports: {} };
-      new Function("exports", "module", transpiled.outputText)(mod.exports, mod);
 
-      const interleaved = mod.exports.interleaveBiddedAndStandardAds([
+      const interleaved = modExports.interleaveBiddedAndStandardAds([
         { id: "b1", user_email: "a@x.com", is_bidded: true, bid_price: 200, cost_per_impression: 200 },
         { id: "b2", user_email: "b@x.com", is_bidded: true, bid_price: 150, cost_per_impression: 150 },
         { id: "b3", user_email: "c@x.com", is_bidded: true, bid_price: 120, cost_per_impression: 120 },

@@ -3,6 +3,7 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import { assessAdDeliveryCapacity } from "../../../lib/ads/capacityEstimator";
 import { validateAndComputeAdPricing } from "../../../lib/ads/pricingEnforcement";
+import { validateAdCtasForCategory } from "../../../lib/ads/ctaRestrictions";
 
 export async function POST(request: NextRequest) {
   try {
@@ -92,6 +93,24 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: pricing.error }, { status: pricing.status });
     }
 
+    const ctaValidation = validateAdCtasForCategory({
+      adType: pricing.adCategory,
+      adActionButtons: body?.adActionButtons ?? body?.ad_action_buttons,
+      actionPhone: body?.actionPhone ?? body?.action_phone,
+      actionWhatsapp: body?.actionWhatsapp ?? body?.action_whatsapp,
+      actionWebsite: body?.actionWebsite ?? body?.action_website,
+      actionEmail: body?.actionEmail ?? body?.action_email,
+      actionIos: body?.actionIos ?? body?.action_ios,
+      actionAndroid: body?.actionAndroid ?? body?.action_android,
+      actionWatchNow: body?.actionWatchNow ?? body?.action_watch_now,
+      productCtaLink,
+      productCtaType: body?.productCtaType ?? body?.product_cta_type,
+      actionDetails: body?.actionDetails,
+    });
+    if (!ctaValidation.ok) {
+      return NextResponse.json({ error: ctaValidation.error }, { status: ctaValidation.status });
+    }
+
     if (!pricing.isAdminFreePost) {
       const capacity = await assessAdDeliveryCapacity(supabaseAdmin, {
         requestedImpressions: pricing.impressionsCount,
@@ -153,10 +172,10 @@ export async function POST(request: NextRequest) {
         province,
         gender,
         employment_status: employmentStatus,
-        cost_per_impression: pricing.effectiveRate,
-        cost: pricing.computedTotalCost,
+        cost_per_impression: pricing.canonicalRateNgn,
+        cost: pricing.canonicalTotalCostNgn,
         is_bidded: pricing.isBidded,
-        bid_price: pricing.isBidded ? pricing.effectiveRate : null,
+        bid_price: pricing.isBidded ? pricing.canonicalRateNgn : null,
         ad_content: adContent || "",
         ad_media: adMedia || null,
         hls_url: hlsUrl || null,

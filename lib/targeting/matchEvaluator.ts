@@ -69,9 +69,26 @@ export function evaluateAdTargeting(
   const viewerCityNorm = viewer.location ? normalizeLocationToken(viewer.location) : "";
 
   if (!isTargetingAll && hasMultiLocations && rawProvinceStr) {
+    const adCountries = normalizeStringArray(ad.country);
     const locationEntries = rawProvinceStr.split(";").map((s) => s.trim()).filter(Boolean);
+    const entriesHaveExplicitCountries = locationEntries.some((entry) => entry.includes(","));
+
+    if (!entriesHaveExplicitCountries && !isUnrestrictedTarget(adCountries)) {
+      if (viewerCountryNorm && viewerCountryNorm !== "placeholder") {
+        const countryMatched = adCountries.some((c) => c === viewerCountryNorm);
+        if (!countryMatched) {
+          if (stage === 2 && plan.impressionRatio < 0.5) {
+            matchedDimensions.push("global_broadened");
+            relevanceScore += 5;
+          } else {
+            return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "country_mismatch" };
+          }
+        }
+      }
+    }
+
     let matchedAnyMultiLoc = false;
-    let matchedCountryInMultiLoc = false;
+    let matchedCountryInMultiLoc = !entriesHaveExplicitCountries && !isUnrestrictedTarget(adCountries);
 
     for (const entry of locationEntries) {
       const parts = entry.split(",").map((p) => p.trim()).filter(Boolean);

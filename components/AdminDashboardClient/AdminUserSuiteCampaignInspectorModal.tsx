@@ -4,6 +4,22 @@ import React from "react";
 import { XCircle, Megaphone, Sparkles, Globe, ExternalLink } from "lucide-react";
 import styles from "./page.module.css";
 import { AdminAdMediaBox } from "./AdminAdMediaBox";
+import { AdminPollResultsBox } from "./AdminPollResultsBox";
+import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
+import {
+  getAdSeenCount,
+  getAdTargetImpressions,
+  getAdTotalClicks,
+  getAdClickBreakdown,
+  getAdCtr,
+  getAdFraudIntercepted,
+  getAdTotalSpend,
+  getAdPollSummary,
+  getAdPostStyleLabel,
+  getHighlightViewsCount,
+  getHighlightClicksCount,
+  getHighlightTotalSpend,
+} from "./adminMetricsHelpers";
 
 interface AdminUserSuiteCampaignInspectorModalProps {
   inspectingCampaignItem: { item: any; type: "ad" | "highlight" } | null;
@@ -17,7 +33,21 @@ export function AdminUserSuiteCampaignInspectorModal({
   if (!inspectingCampaignItem) return null;
 
   const { item, type } = inspectingCampaignItem;
+  const adSeen = getAdSeenCount(item);
+  const adTarget = getAdTargetImpressions(item);
+  const adClicks = getAdTotalClicks(item);
+  const adClickBreakdown = getAdClickBreakdown(item);
+  const adCtr = getAdCtr(item);
+  const adFraud = getAdFraudIntercepted(item);
+  const adSpend = getAdTotalSpend(item);
+  const pollSummary = type === "ad" ? getAdPollSummary(item) : null;
+  const styleInfo = getAdPostStyleLabel(item);
+  const hlViews = getHighlightViewsCount(item);
+  const hlClicks = getHighlightClicksCount(item);
+  const hlSpend = getHighlightTotalSpend(item);
   const targetUrl =
+    item.action_website ||
+    item.product_cta_link ||
     item.destination_url ||
     item.link_url ||
     item.target_url ||
@@ -82,7 +112,7 @@ export function AdminUserSuiteCampaignInspectorModal({
             </span>
             <h4 style={{ margin: "4px 0 0", fontSize: "1.15rem", fontWeight: 700, color: "var(--foreground)" }}>
               {type === "ad"
-                ? item.product_name || item.title || "Ad Campaign"
+                ? styleInfo.brandName || item.product_name || item.title || "Ad Campaign"
                 : item.title || "Business Highlight"}
             </h4>
           </div>
@@ -91,28 +121,62 @@ export function AdminUserSuiteCampaignInspectorModal({
             <div><strong>ID:</strong> <code className={styles.breakAll}>{item.id}</code></div>
             <div><strong>Status:</strong> <span style={{ fontWeight: 700, color: item.is_paused ? "#ef4444" : "#10b981" }}>{item.is_paused ? "Paused" : "Live / Active"}</span></div>
             <div><strong>Creator / Email:</strong> <code className={styles.breakAll}>{item.user_email}</code></div>
+            <div>
+              <strong>Post Style:</strong>{" "}
+              <span>
+                {styleInfo.postStyle === "plain"
+                  ? "Plain Announcement (Free)"
+                  : styleInfo.postStyle === "branded"
+                    ? `Branded Platform (${styleInfo.brandName || "Custom Brand"})`
+                    : styleInfo.isAdminPost
+                      ? "Admin Free Post"
+                      : "Standard Paid"}
+              </span>
+            </div>
             {type === "ad" ? (
               <>
                 <div><strong>Ad Type:</strong> <span className={styles.adminCls_174}>{item.ad_type || "Standard"}</span></div>
-                <div><strong>Views Delivered:</strong> <span>{item.impression_count || 0} / {item.impressions || "∞"}</span></div>
-                <div><strong>Mutual Attention:</strong> <span>{item.mutual_adds_count || 0}</span></div>
-                <div><strong>Bid / Cost:</strong> <span>₦{item.cost_per_impression || 25} / view</span></div>
+                <div><strong>Seen / Delivered:</strong> <span>{adSeen.toLocaleString()} / {adTarget > 0 ? adTarget.toLocaleString() : "∞"}</span></div>
+                <div><strong>CTA Clicks / CTR:</strong> <span>{adClicks.toLocaleString()} ({adCtr.toFixed(2)}%)</span></div>
+                {pollSummary && (
+                  <div>
+                    <strong>Poll Votes (`clicks_poll`):</strong>{" "}
+                    <span>
+                      {pollSummary.totalVotes.toLocaleString()} votes ({Math.max(0, Number(item.clicks_poll || 0)).toLocaleString()} clicks)
+                    </span>
+                  </div>
+                )}
+                {adClickBreakdown.length > 0 && (
+                  <div>
+                    <strong>Click Channels:</strong>{" "}
+                    <span>{adClickBreakdown.map((c) => `${c.label}: ${c.count.toLocaleString()}`).join(" • ")}</span>
+                  </div>
+                )}
+                <div><strong>Fraud Intercepted:</strong> <span style={{ color: adFraud > 0 ? "#10b981" : undefined }}>{adFraud.toLocaleString()} blocked</span></div>
+                <div><strong>Total Spend / Budget:</strong> <span>{styleInfo.isAdminPost ? "₦0 (Free Admin)" : globalFormatCurrency(adSpend)}</span></div>
+                <div><strong>Mutual Attention:</strong> <span>{(item.mutual_adds_count || 0).toLocaleString()}</span></div>
+                <div><strong>Bid / Cost:</strong> <span>{styleInfo.isAdminPost ? "₦0 / view" : `₦${item.cost_per_impression || 25} / view`}</span></div>
                 <div><strong>Duration:</strong> <span>{item.campaign_days || 5} Days</span></div>
                 <div><strong>Frequency Cap:</strong> <span>{item.user_frequency_cap || 1} view(s)/user</span></div>
               </>
             ) : (
               <>
                 <div><strong>Category / Interest:</strong> <span className={styles.adminCls_174}>{item.interest || "General"}</span></div>
-                <div><strong>Publisher Handle:</strong> <span>{item.publisher_handle || (item.user_email ? `@${item.user_email.split("@")[0]}` : "@user")}</span></div>
+                <div><strong>Views / Seen:</strong> <span>{hlViews.toLocaleString()}</span></div>
+                <div><strong>Clicks:</strong> <span>{hlClicks.toLocaleString()}</span></div>
+                <div><strong>Total Spend / Budget:</strong> <span>{styleInfo.isAdminPost ? "₦0 (Free Admin)" : globalFormatCurrency(hlSpend)}</span></div>
+                <div><strong>Publisher Handle:</strong> <span>{styleInfo.postStyle === "plain" ? "Plain Highlight" : styleInfo.brandName || item.publisher_handle || (item.user_email ? `@${item.user_email.split("@")[0]}` : "@user")}</span></div>
                 {item.publisher_name && (
                   <div><strong>Publisher Name:</strong> <span>{item.publisher_name}</span></div>
                 )}
                 <div><strong>Target Region:</strong> <span>{item.country || "Global"}{item.state ? ` (${item.state})` : ""}</span></div>
-                <div><strong>Daily Rate:</strong> <span>₦{item.bid_price || 1500}/day</span></div>
+                <div><strong>Daily Rate:</strong> <span>{styleInfo.isAdminPost ? "₦0/day" : `₦${item.bid_price || 1500}/day`}</span></div>
               </>
             )}
             <div><strong>Created:</strong> <span>{item.created_at ? new Date(item.created_at).toLocaleString() : "N/A"}</span></div>
           </div>
+
+          {type === "ad" && <AdminPollResultsBox ad={item} />}
 
           {(item.content || item.ad_content) && (
             <div className={styles.adminCls_175}>

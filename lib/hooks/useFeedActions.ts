@@ -6,6 +6,24 @@ import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import { shareAdToDeviceOrClipboard } from "@/lib/utils/adShare";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
+import { NGN_AD_RATES } from "@/lib/utils/currency";
+
+export type EarnOutcomeCode =
+  | "POH_RETRY"
+  | "FRAUD_INTERCEPTED"
+  | "ALREADY_EARNED"
+  | "COOLDOWN_ACTIVE"
+  | "USER_SUSPENDED"
+  | "POLL_REQUIRED"
+  | "ERROR";
+
+export interface EarnOutcome {
+  ok: boolean;
+  code?: EarnOutcomeCode;
+  message?: string;
+  retryAttempt?: number;
+  maxRetries?: number;
+}
 
 export interface InteractionData {
   telemetry?: KinematicVector[];
@@ -14,6 +32,7 @@ export interface InteractionData {
   focusDurationSeconds?: number;
   viewStartedAt?: number;
   viewToken?: string;
+  onEarnOutcome?: (outcome: EarnOutcome) => void;
 }
 
 interface UseFeedActionsProps {
@@ -26,6 +45,7 @@ interface UseFeedActionsProps {
   suspendAccount: (hours?: number) => void;
   onEarnSuccess?: (earnedAmount?: number, newBalance?: number, newClicks?: number) => void;
   onMutualSuccess?: () => void;
+  onAdInteracted?: (ad: Ad, kind: "seen" | "earn" | "mutual") => void;
 }
 
 export function useFeedActions({
@@ -38,19 +58,66 @@ export function useFeedActions({
   suspendAccount,
   onEarnSuccess,
   onMutualSuccess,
+  onAdInteracted,
 }: UseFeedActionsProps) {
   const [seenAds, setSeenAds] = useState<string[]>([]);
+  const [earnedAds, setEarnedAds] = useState<string[]>([]);
   const [processingAds, setProcessingAds] = useState<string[]>([]);
   const processingRef = useRef<Set<string>>(new Set());
+  const seenIdsRef = useRef<Set<string>>(new Set());
 
-  // Record Seen click
+  const setSeenAdsSynced = useCallback<React.Dispatch<React.SetStateAction<string[]>>>((updater) => {
+    setSeenAds((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      seenIdsRef.current = new Set(next);
+      return next;
+    });
+  }, []);
+
+  const persistMonotonicMonetizeCache = useCallback(
+    (clicksCount: number, isMonetized: boolean, atwTier?: string) => {
+      if (typeof window === "undefined") return;
+      try {
+        const existing = localStorage.getItem("paayh_monetize_cache_v2");
+        const parsed = existing ? JSON.parse(existing) : {};
+        const normalizedEmail = userEmail ? userEmail.toLowerCase().trim() : parsed.email;
+        const sameUser = !parsed.email || !normalizedEmail || parsed.email === normalizedEmail;
+        const monotonicClicks = sameUser
+          ? Math.max(Number(parsed.clicksCount || 0), clicksCount)
+          : clicksCount;
+        const isExempt = isExemptFromBarriersAndInactivity(userEmail);
+        const hasCancelled = sameUser ? Boolean(parsed.hasCancelled) : false;
+        const details = computeAtwTierDetails(
+          monotonicClicks,
+          atwTier || (sameUser ? parsed.atwTier : undefined),
+          isExempt,
+          sameUser ? parsed.attentionScore : undefined
+        );
+        const updatedCache = {
+          ...(sameUser ? parsed : {}),
+          email: normalizedEmail,
+          clicksCount: monotonicClicks,
+          clicksRemaining: details.clicksRemaining,
+          isMonetized: hasCancelled ? false : Boolean(isMonetized || isExempt || (sameUser && parsed.isMonetized)),
+          atwTier: details.tierCode,
+        };
+        const serialized = JSON.stringify(updatedCache);
+        localStorage.setItem("paayh_monetize_cache_v2", serialized);
+        sessionStorage.setItem("paayh_monetize_cache_v2", serialized);
+      } catch {}
+    },
+    [userEmail]
+  );
+
+  // Record Seen click (keepalive + single transient retry + sendBeacon fallback)
   const handleAdSeen = useCallback(
     async (ad: Ad): Promise<boolean> => {
       if (!ad || !ad.id) return false;
-      if (processingRef.current.has(ad.id)) return false;
+      if (processingRef.current.has(ad.id) || seenIdsRef.current.has(ad.id)) return false;
       processingRef.current.add(ad.id);
-      setProcessingAds((prev) => [...prev, ad.id]);
-      setSeenAds((prev) => [...prev, ad.id]);
+      seenIdsRef.current.add(ad.id);
+      setProcessingAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
+      setSeenAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
       const isPlatform = Boolean(
         ad.is_admin_post ||
         !ad.cost_per_impression ||
@@ -62,19 +129,81 @@ export function useFeedActions({
         incrementClicks?.(1);
       }
 
-      try {
-        const response = await fetch("/api/seen", {
+      const payload = JSON.stringify({
+        adId: ad.id,
+        token: ad.verification_token || (ad as any)._token,
+        servedAt: ad.served_at || (ad as any)._served_at,
+      });
+
+      const sendSeenRequest = () =>
+        fetch("/api/seen", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            adId: ad.id,
-            token: ad.verification_token || (ad as any)._token,
-            servedAt: ad.served_at || (ad as any)._served_at,
-          }),
+          body: payload,
+          keepalive: true,
+          credentials: "same-origin",
         });
+
+      try {
+        let response: Response;
+        try {
+          response = await sendSeenRequest();
+          if (!response.ok && (response.status >= 500 || response.status === 408)) {
+            await new Promise((r) => setTimeout(r, 350));
+            response = await sendSeenRequest();
+          }
+        } catch (networkErr) {
+          await new Promise((r) => setTimeout(r, 350));
+          try {
+            response = await sendSeenRequest();
+          } catch {
+            if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+              try {
+                const queued = navigator.sendBeacon(
+                  "/api/seen",
+                  new Blob([payload], { type: "application/json" })
+                );
+                if (queued) return true;
+              } catch {}
+            }
+            throw networkErr;
+          }
+        }
+
         if (!response.ok) {
-          if (response.status === 401 || response.status === 429) {
+          if (response.status === 429) {
+            const errData = await response.json().catch(() => ({}));
+            if (errData?.code === "COOLDOWN_ACTIVE") {
+              seenIdsRef.current.delete(ad.id);
+              setSeenAds((prev) => prev.filter((id) => id !== ad.id));
+              if (!isPlatform) incrementClicks?.(-1);
+              if (setViewerProfile) {
+                setViewerProfile((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        cooldown_until: errData.cooldownUntil || prev.cooldown_until,
+                        cooldown_type: errData.cooldownType || "pacing_15m",
+                      }
+                    : null
+                );
+              }
+              return false;
+            }
             return true;
+          }
+          if (response.status === 401) {
+            seenIdsRef.current.delete(ad.id);
+            setSeenAds((prev) => prev.filter((id) => id !== ad.id));
+            if (!isPlatform) incrementClicks?.(-1);
+            return false;
+          }
+          if (response.status >= 500 || response.status === 408) {
+            seenIdsRef.current.delete(ad.id);
+            setSeenAds((prev) => prev.filter((id) => id !== ad.id));
+            if (!isPlatform) incrementClicks?.(-1);
+            console.warn("⚠️ Transient status recording ad seen:", response.status);
+            return false;
           }
           console.warn("⚠️ Non-critical status recording ad seen:", response.status);
           return true;
@@ -82,6 +211,13 @@ export function useFeedActions({
 
         try {
           const data = await response.json();
+          if (data && typeof data.impressionCount === "number" && typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("xea:ad-metrics-updated", {
+                detail: { adId: ad.id, impressionCount: data.impressionCount },
+              })
+            );
+          }
           if (data && typeof data.clicksCount === "number") {
             const isNowMonetized = Boolean(data.isMonetized || data.clicksCount >= 500);
 
@@ -90,30 +226,14 @@ export function useFeedActions({
                 prev
                   ? {
                       ...prev,
-                      monetization_clicks: data.clicksCount,
+                      monetization_clicks: Math.max(Number(prev.monetization_clicks || 0), data.clicksCount),
                       monetized: isNowMonetized || prev.monetized,
                     }
                   : null
               );
             }
 
-            try {
-              const existing = localStorage.getItem("paayh_monetize_cache_v2");
-              const parsed = existing ? JSON.parse(existing) : {};
-              const isExempt = isExemptFromBarriersAndInactivity(userEmail);
-              const details = computeAtwTierDetails(data.clicksCount, data.atwTier || parsed.atwTier, isExempt);
-              const updatedCache = {
-                ...parsed,
-                email: userEmail ? userEmail.toLowerCase() : parsed.email,
-                clicksCount: data.clicksCount,
-                clicksRemaining: details.clicksRemaining,
-                isMonetized: isNowMonetized || isExempt,
-                atwTier: details.tierCode,
-              };
-              const serialized = JSON.stringify(updatedCache);
-              localStorage.setItem("paayh_monetize_cache_v2", serialized);
-              sessionStorage.setItem("paayh_monetize_cache_v2", serialized);
-            } catch {}
+            persistMonotonicMonetizeCache(data.clicksCount, isNowMonetized, data.atwTier);
 
             if (typeof window !== "undefined") {
               const isExempt = isExemptFromBarriersAndInactivity(userEmail);
@@ -121,7 +241,7 @@ export function useFeedActions({
               window.dispatchEvent(
                 new CustomEvent("xea:click-increment", {
                   detail: {
-                    delta: 1,
+                    delta: 0,
                     totalClicks: data.clicksCount,
                     isMonetized: isNowMonetized || isExempt,
                     atwTier: details.tierCode,
@@ -140,16 +260,20 @@ export function useFeedActions({
           }
         } catch {}
 
+        onAdInteracted?.(ad, "seen");
         return true;
       } catch (e) {
-        console.warn("⚠️ Non-critical error recording ad seen:", e);
-        return true;
+        seenIdsRef.current.delete(ad.id);
+        setSeenAds((prev) => prev.filter((id) => id !== ad.id));
+        if (!isPlatform) incrementClicks?.(-1);
+        console.warn("⚠️ Error recording ad seen:", e);
+        return false;
       } finally {
         processingRef.current.delete(ad.id);
         setProcessingAds((prev) => prev.filter((id) => id !== ad.id));
       }
     },
-    [incrementClicks, setViewerProfile]
+    [incrementClicks, setViewerProfile, userEmail, persistMonotonicMonetizeCache, onAdInteracted]
   );
 
   // Claim Earn reward
@@ -158,29 +282,53 @@ export function useFeedActions({
       if (!ad || !ad.id) return false;
       if (processingRef.current.has(ad.id)) return false;
       processingRef.current.add(ad.id);
-      setProcessingAds((prev) => [...prev, ad.id]);
+      setProcessingAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
 
-      const rawCpi = ad.cost_per_impression && Number(ad.cost_per_impression) > 0 ? Number(ad.cost_per_impression) : 25;
+      const categoryFloor =
+        NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 15;
+      const rawCpi =
+        ad.cost_per_impression && Number(ad.cost_per_impression) > 0
+          ? Number(ad.cost_per_impression)
+          : categoryFloor;
       const bonusSecs = Math.min(16, Math.max(0, interactionData?.bonusSeconds ?? 0));
-      const shareRate = 0.30 + (bonusSecs / 16.0) * 0.20;
+      const shareRate = 0.51 + (bonusSecs / 16.0) * 0.34;
       const expectedRate = Math.round(rawCpi * shareRate * 100) / 100;
 
       // 1. INSTANT OPTIMISTIC UI: Only monetized users receive balance increment
       const isExempt = isExemptFromBarriersAndInactivity(userEmail);
       const isMonetized = Boolean(isExempt || viewerProfile?.monetized === true || (viewerProfile?.monetization_clicks || 0) >= 500);
       const effectiveRate = isMonetized ? expectedRate : 0;
+      const hadAlreadySeen = seenIdsRef.current.has(ad.id);
 
       if (effectiveRate > 0) {
         updateBalance(effectiveRate);
         onEarnSuccess?.(effectiveRate);
       }
-      incrementClicks?.(1);
-      setSeenAds((prev) => [...prev, ad.id]);
+      if (!hadAlreadySeen) {
+        incrementClicks?.(1);
+      }
+      seenIdsRef.current.add(ad.id);
+      setSeenAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
+
+      const rollbackOptimisticEarn = (keepSeen = false) => {
+        if (effectiveRate > 0) {
+          updateBalance(-effectiveRate);
+          onEarnSuccess?.(-effectiveRate);
+        }
+        if (!hadAlreadySeen) {
+          incrementClicks?.(-1);
+        }
+        if (!keepSeen && !hadAlreadySeen) {
+          seenIdsRef.current.delete(ad.id);
+          setSeenAds((prev) => prev.filter((id) => id !== ad.id));
+        }
+      };
 
       try {
         const response = await fetch("/api/earn", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
           body: JSON.stringify({
             adId: ad.id,
             token: ad.verification_token || (ad as any)._token,
@@ -198,16 +346,39 @@ export function useFeedActions({
         if (!response.ok) {
           const errData = await response.json().catch(() => ({}));
           console.error("❌ Earn API rejected claim:", response.status, errData);
-          if (effectiveRate > 0) {
-            updateBalance(-effectiveRate);
-            onEarnSuccess?.(-effectiveRate);
+          if (errData?.code === "POLL_REQUIRED") {
+            rollbackOptimisticEarn(false);
+            const pollMsg = errData?.error || "Vote to earn";
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(
+                new CustomEvent("xea:toast", {
+                  detail: {
+                    message: pollMsg,
+                    type: "warning",
+                  },
+                })
+              );
+            }
+            interactionData?.onEarnOutcome?.({
+              ok: false,
+              code: "POLL_REQUIRED",
+              message: pollMsg,
+            });
+            return false;
           }
           if (errData?.code === "ALREADY_EARNED" || (errData?.error && String(errData.error).includes("already been claimed"))) {
+            rollbackOptimisticEarn(true);
+            seenIdsRef.current.add(ad.id);
             setSeenAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
+            interactionData?.onEarnOutcome?.({
+              ok: false,
+              code: "ALREADY_EARNED",
+              message: errData?.error || "Reward already claimed for this ad.",
+            });
             return false;
           }
           if (errData?.code === "COOLDOWN_ACTIVE" || errData?.code === "USER_SUSPENDED") {
-            setSeenAds((prev) => prev.filter((id) => id !== ad.id));
+            rollbackOptimisticEarn(false);
             if (setViewerProfile) {
               const fallbackUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString();
               setViewerProfile((prev) =>
@@ -220,34 +391,97 @@ export function useFeedActions({
                   : null
               );
             }
+            interactionData?.onEarnOutcome?.({
+              ok: false,
+              code: errData.code,
+              message: errData?.error,
+            });
             return false;
           }
-          if (errData?.code === "POH_RETRY") {
-            setSeenAds((prev) => prev.filter((id) => id !== ad.id));
+          if (errData?.code === "FRAUD_INTERCEPTED" || (response.status === 403 && errData?.intercepted)) {
+            rollbackOptimisticEarn(false);
+            const blockedMsg =
+              errData?.error || "Earn blocked: automated or invalid interaction detected.";
             if (typeof window !== "undefined") {
               window.dispatchEvent(
                 new CustomEvent("xea:toast", {
                   detail: {
-                    message: "Verification incomplete. Please retry or listen again.",
-                    type: "warning",
+                    message: blockedMsg,
+                    type: "error",
+                  },
+                })
+              );
+              window.dispatchEvent(
+                new CustomEvent("xea:ad-earn-status", {
+                  detail: {
+                    adId: ad.id,
+                    code: "FRAUD_INTERCEPTED",
+                    message: blockedMsg,
+                    retryAttempt: errData?.retryAttempt,
+                    maxRetries: errData?.maxRetries ?? 2,
                   },
                 })
               );
             }
+            interactionData?.onEarnOutcome?.({
+              ok: false,
+              code: "FRAUD_INTERCEPTED",
+              message: blockedMsg,
+              retryAttempt: typeof errData?.retryAttempt === "number" ? errData.retryAttempt : undefined,
+              maxRetries: typeof errData?.maxRetries === "number" ? errData.maxRetries : 2,
+            });
             return false;
           }
-          setSeenAds((prev) => prev.filter((id) => id !== ad.id));
+          if (errData?.code === "POH_RETRY") {
+            rollbackOptimisticEarn(false);
+            const retryAttempt = typeof errData?.retryAttempt === "number" ? errData.retryAttempt : 1;
+            const maxRetries = typeof errData?.maxRetries === "number" ? errData.maxRetries : 2;
+            const retryMsg =
+              errData?.error ||
+              `Please interact again to refresh verification (${retryAttempt}/${maxRetries}).`;
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(
+                new CustomEvent("xea:toast", {
+                  detail: {
+                    message: retryMsg,
+                    type: "warning",
+                  },
+                })
+              );
+              window.dispatchEvent(
+                new CustomEvent("xea:ad-earn-status", {
+                  detail: {
+                    adId: ad.id,
+                    code: "POH_RETRY",
+                    message: retryMsg,
+                    retryAttempt,
+                    maxRetries,
+                  },
+                })
+              );
+            }
+            interactionData?.onEarnOutcome?.({
+              ok: false,
+              code: "POH_RETRY",
+              message: retryMsg,
+              retryAttempt,
+              maxRetries,
+            });
+            return false;
+          }
+          rollbackOptimisticEarn(false);
+          interactionData?.onEarnOutcome?.({
+            ok: false,
+            code: "ERROR",
+            message: errData?.error || "Verification could not be completed.",
+          });
           return false;
         }
 
         const resData = await response.json();
 
         if (resData.code === "COOLDOWN_ACTIVE") {
-          setSeenAds((prev) => prev.filter((id) => id !== ad.id));
-          if (effectiveRate > 0) {
-            updateBalance(-effectiveRate);
-            onEarnSuccess?.(-effectiveRate);
-          }
+          rollbackOptimisticEarn(false);
           if (setViewerProfile) {
             setViewerProfile((prev) =>
               prev
@@ -268,12 +502,17 @@ export function useFeedActions({
             : expectedRate;
 
         if (rate === -1 || rate === -2) {
-          if (effectiveRate > 0) {
-            updateBalance(-effectiveRate);
-            onEarnSuccess?.(-effectiveRate);
-          }
+          rollbackOptimisticEarn(false);
           suspendAccount(2);
           return false;
+        }
+
+        if (typeof resData.impressionCount === "number" && typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("xea:ad-metrics-updated", {
+              detail: { adId: ad.id, impressionCount: resData.impressionCount },
+            })
+          );
         }
 
         if (rate !== expectedRate) {
@@ -294,47 +533,25 @@ export function useFeedActions({
                 ? {
                     ...prev,
                     balance: authBal,
-                    monetization_clicks: typeof authClicks === "number" ? authClicks : prev.monetization_clicks,
+                    monetization_clicks:
+                      typeof authClicks === "number"
+                        ? Math.max(Number(prev.monetization_clicks || 0), authClicks)
+                        : prev.monetization_clicks,
                     monetized: (typeof authClicks === "number" && authClicks >= 500) || prev.monetized,
                   }
                 : null
             );
           }
 
-          // Authoritative sync to DashboardClient user state and live balance listeners
-          onEarnSuccess?.(undefined, authBal, authClicks);
-          if (typeof window !== "undefined") {
-            window.dispatchEvent(
-              new CustomEvent("xea:live-balance-sync", {
-                detail: { newBalance: authBal, clicks: authClicks },
-              })
-            );
-          }
-
           if (typeof window !== "undefined") {
             if (typeof authClicks === "number") {
-              const isExempt = isExemptFromBarriersAndInactivity(userEmail);
               const details = computeAtwTierDetails(authClicks, resData.atwTier, isExempt);
-              try {
-                const existing = localStorage.getItem("paayh_monetize_cache_v2");
-                const parsed = existing ? JSON.parse(existing) : {};
-                const updatedCache = {
-                  ...parsed,
-                  email: userEmail ? userEmail.toLowerCase() : parsed.email,
-                  clicksCount: authClicks,
-                  clicksRemaining: details.clicksRemaining,
-                  isMonetized: isExempt || authClicks >= 500 || Boolean(parsed.isMonetized),
-                  atwTier: details.tierCode,
-                };
-                const serialized = JSON.stringify(updatedCache);
-                localStorage.setItem("paayh_monetize_cache_v2", serialized);
-                sessionStorage.setItem("paayh_monetize_cache_v2", serialized);
-              } catch {}
+              persistMonotonicMonetizeCache(authClicks, isExempt || authClicks >= 500, resData.atwTier);
 
               window.dispatchEvent(
                 new CustomEvent("xea:click-increment", {
                   detail: {
-                    delta: 1,
+                    delta: 0,
                     totalClicks: authClicks,
                     isMonetized: isExempt || authClicks >= 500,
                     atwTier: details.tierCode,
@@ -361,12 +578,17 @@ export function useFeedActions({
           onEarnSuccess?.(rate, authBal, authClicks);
         }
 
+        setEarnedAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
+        onAdInteracted?.(ad, "earn");
+        interactionData?.onEarnOutcome?.({ ok: true });
         return true;
       } catch (e: unknown) {
-        if (expectedRate > 0) {
-          updateBalance(-expectedRate);
-          onEarnSuccess?.(-expectedRate);
-        }
+        rollbackOptimisticEarn(false);
+        interactionData?.onEarnOutcome?.({
+          ok: false,
+          code: "ERROR",
+          message: "Network error while verifying reward.",
+        });
         console.error("❌ Unexpected error in handleAdEarn:", e);
         return false;
       } finally {
@@ -374,7 +596,7 @@ export function useFeedActions({
         setProcessingAds((prev) => prev.filter((id) => id !== ad.id));
       }
     },
-    [updateBalance, incrementClicks, suspendAccount, onEarnSuccess, setViewerProfile]
+    [userEmail, viewerProfile, updateBalance, incrementClicks, suspendAccount, onEarnSuccess, setViewerProfile, persistMonotonicMonetizeCache, onAdInteracted]
   );
 
   // Add Mutual (Real-time optimistic addition + server sync)
@@ -391,19 +613,33 @@ export function useFeedActions({
       }
       if (processingRef.current.has(ad.id)) return false;
       processingRef.current.add(ad.id);
-      setProcessingAds((prev) => [...prev, ad.id]);
+      setProcessingAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
+
+      const hadAlreadySeen = seenIdsRef.current.has(ad.id);
 
       // Optimistic 0ms mutual + click increment
       if (publisherEmail) {
         addMutual(publisherEmail);
       }
-      incrementClicks?.(1);
-      setSeenAds((prev) => [...prev, ad.id]);
+      if (!hadAlreadySeen) {
+        incrementClicks?.(1);
+      }
+      seenIdsRef.current.add(ad.id);
+      setSeenAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
+
+      const rollbackOptimisticMutual = () => {
+        if (!hadAlreadySeen) {
+          incrementClicks?.(-1);
+          seenIdsRef.current.delete(ad.id);
+          setSeenAds((prev) => prev.filter((id) => id !== ad.id));
+        }
+      };
 
       try {
         const response = await fetch("/api/earn", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
           body: JSON.stringify({
             adId: ad.id,
             token: ad.verification_token || (ad as any)._token,
@@ -414,6 +650,7 @@ export function useFeedActions({
         });
 
         if (!response.ok) {
+          rollbackOptimisticMutual();
           const errData = await response.json().catch(() => ({}));
           if (response.status === 401) {
             console.warn("⚠️ Session expired or unauthorized in handleAdMutual");
@@ -435,6 +672,7 @@ export function useFeedActions({
 
         const resData = await response.json();
         if (resData.code === "COOLDOWN_ACTIVE") {
+          rollbackOptimisticMutual();
           if (setViewerProfile) {
             setViewerProfile((prev) =>
               prev
@@ -451,6 +689,7 @@ export function useFeedActions({
         const mutualResult = resData.result !== undefined ? resData.result : 1;
 
         if (mutualResult === -1 || mutualResult === -2) {
+          rollbackOptimisticMutual();
           if (typeof window !== "undefined") {
             window.dispatchEvent(new CustomEvent("xea:toast", { detail: { message: "Clicking suspended: Rate limit reached" } }));
           }
@@ -458,30 +697,24 @@ export function useFeedActions({
           return false;
         }
 
+        if (typeof resData.impressionCount === "number" && typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("xea:ad-metrics-updated", {
+              detail: { adId: ad.id, impressionCount: resData.impressionCount },
+            })
+          );
+        }
+
         if (typeof resData.clicks === "number" && typeof window !== "undefined") {
           const authClicks = resData.clicks;
           const isExempt = isExemptFromBarriersAndInactivity(userEmail);
           const details = computeAtwTierDetails(authClicks, resData.atwTier, isExempt);
-          try {
-            const existing = localStorage.getItem("paayh_monetize_cache_v2");
-            const parsed = existing ? JSON.parse(existing) : {};
-            const updatedCache = {
-              ...parsed,
-              email: userEmail ? userEmail.toLowerCase() : parsed.email,
-              clicksCount: authClicks,
-              clicksRemaining: details.clicksRemaining,
-              isMonetized: isExempt || authClicks >= 500 || Boolean(parsed.isMonetized),
-              atwTier: details.tierCode,
-            };
-            const serialized = JSON.stringify(updatedCache);
-            localStorage.setItem("paayh_monetize_cache_v2", serialized);
-            sessionStorage.setItem("paayh_monetize_cache_v2", serialized);
-          } catch {}
+          persistMonotonicMonetizeCache(authClicks, isExempt || authClicks >= 500, resData.atwTier);
 
           window.dispatchEvent(
             new CustomEvent("xea:click-increment", {
               detail: {
-                delta: 1,
+                delta: 0,
                 totalClicks: authClicks,
                 isMonetized: isExempt || authClicks >= 500,
                 atwTier: details.tierCode,
@@ -498,9 +731,11 @@ export function useFeedActions({
           }
         }
 
+        onAdInteracted?.(ad, "mutual");
         onMutualSuccess?.();
         return true;
       } catch (e: unknown) {
+        rollbackOptimisticMutual();
         console.error("❌ Unexpected error in handleAdMutual:", e);
         if (typeof window !== "undefined") {
           window.dispatchEvent(
@@ -515,7 +750,7 @@ export function useFeedActions({
         setProcessingAds((prev) => prev.filter((id) => id !== ad.id));
       }
     },
-    [viewerProfile, addMutual, incrementClicks, suspendAccount, onMutualSuccess, setViewerProfile]
+    [userEmail, viewerProfile, addMutual, incrementClicks, suspendAccount, onMutualSuccess, setViewerProfile, persistMonotonicMonetizeCache, onAdInteracted]
   );
 
   // Ad Sharing
@@ -529,7 +764,9 @@ export function useFeedActions({
 
   return {
     seenAds,
-    setSeenAds,
+    setSeenAds: setSeenAdsSynced,
+    earnedAds,
+    setEarnedAds,
     processingAds,
     handleAdSeen,
     handleAdEarn,

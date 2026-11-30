@@ -78,49 +78,53 @@ export function evaluateKinematics(
 
   // Task-specific evaluation
   if (mode === "hold") {
-    // A. PRESS & HOLD TASK (Target: ~1.2s to 2s continuous hold)
-    if (durationMs < 400) {
-      score += 75;
-      reasons.push("Sub-human hold duration (<400ms for hold challenge)");
-    } else if (durationMs < 700) {
-      score += 30;
-      reasons.push("Abnormally brief hold duration (<700ms)");
+    // A. PRESS & HOLD TASK (Human-friendly touch, mouse & keyboard accessibility)
+    if (durationMs < 200) {
+      score += 70;
+      reasons.push("Sub-human hold duration (<200ms for hold challenge)");
+    } else if (durationMs < 350) {
+      score += 25;
+      reasons.push("Abnormally brief hold duration (<350ms)");
     }
 
-    if (sampleCount < 4) {
-      score += 40;
-      reasons.push("Insufficient hold sampling (<4 interval ticks)");
+    if (sampleCount < 2) {
+      score += 45;
+      reasons.push("Insufficient hold sampling (<2 interval ticks)");
+    } else if (sampleCount < 3) {
+      score += 15;
     }
 
-    // In a hold, fingers are stationary, so low Y-delta is completely normal and expected.
+    // In a hold, fingers/pointers are stationary, so low Y-delta is completely normal and expected.
   } else if (mode === "tap") {
-    // B. TAP 3 TIMES TASK (Target: 3 distinct sequential taps)
-    if (sampleCount < 3) {
-      score += 50;
-      reasons.push("Fewer than 3 taps recorded");
+    // B. TAP TASK (Supports 3-tap challenge and genuine isTrusted accessibility single-taps)
+    if (sampleCount < 2) {
+      score += 30;
+      reasons.push("Single-tap interaction recorded");
     }
 
-    if (durationMs < 120) {
-      score += 80;
-      reasons.push("Superhuman tap cadence (<120ms total for 3 taps)");
-    } else if (durationMs < 250) {
-      score += 30;
-      reasons.push("Rapid robotic tap cadence (<250ms)");
+    if (sampleCount >= 3 && durationMs < 90) {
+      score += 70;
+      reasons.push("Superhuman tap cadence (<90ms total for 3 taps)");
+    } else if (sampleCount >= 3 && durationMs < 180) {
+      score += 20;
+      reasons.push("Rapid tap cadence (<180ms)");
     }
   } else {
-    // C. SWIPE TASK (Target: horizontal drag along track)
-    const minSamples = options.minSamples ?? 3;
+    // C. SWIPE TASK (Target: horizontal drag along track; accommodates low-Hz touch & desktop mice)
+    const minSamples = options.minSamples ?? 2;
     if (sampleCount < minSamples) {
       score += 65;
-      reasons.push("Instantaneous swipe bypass (<3 samples)");
+      reasons.push("Instantaneous swipe bypass (<2 samples)");
+    } else if (sampleCount === 2) {
+      score += 20;
     }
 
-    if (durationMs < 60) {
-      score += 85;
-      reasons.push("Sub-human swipe velocity (<60ms)");
-    } else if (durationMs < 100) {
-      score += 25;
-      reasons.push("Rapid swipe gesture (<100ms)");
+    if (durationMs < 40) {
+      score += 75;
+      reasons.push("Sub-human swipe velocity (<40ms)");
+    } else if (durationMs < 80) {
+      score += 20;
+      reasons.push("Rapid swipe gesture (<80ms)");
     }
 
     // Horizontal displacement
@@ -129,9 +133,9 @@ export function evaluateKinematics(
     const maxX = Math.max(...xCoordinates);
     const xDelta = maxX - minX;
 
-    if (xDelta < 15 && sampleCount > 5) {
-      score += 40;
-      reasons.push("Inadequate horizontal swipe displacement (<15px)");
+    if (xDelta < 12 && sampleCount > 5) {
+      score += 35;
+      reasons.push("Inadequate horizontal swipe displacement (<12px)");
     }
   }
 
@@ -178,7 +182,7 @@ export function evaluateKinematics(
   const jitterStdDev = Math.sqrt(varianceJ);
 
   // 4. Synthetic Trajectory & Macro Cadence Entropy Checks
-  if (mode === "swipe" && sampleCount >= 6) {
+  if (mode === "swipe" && sampleCount >= 5) {
     // Perfectly linear horizontal interpolation with zero velocity & zero vertical variance
     if (velocityStdDev < 0.001 && jitterStdDev < 0.001 && yDelta === 0) {
       score += 70;

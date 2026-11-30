@@ -7,6 +7,7 @@ try {
 } catch {}
 
 const nextConfig = {
+  ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
   poweredByHeader: false,
   serverExternalPackages: ["ioredis", "bullmq", "@clickhouse/client"],
   compress: true,
@@ -38,15 +39,21 @@ const nextConfig = {
     ];
   },
   async headers() {
+    const isProd = process.env.NODE_ENV === "production";
+    const scriptSrc = isProd
+      ? "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://cdn.auth0.com;"
+      : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com https://cdn.auth0.com;";
+
     const cspHeader = `
       default-src 'self';
-      script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com https://cdn.auth0.com;
+      ${scriptSrc}
       style-src 'self' 'unsafe-inline';
       img-src 'self' data: blob: https:;
       media-src 'self' blob: data: https:;
       font-src 'self' data:;
       connect-src 'self' https: wss:;
-      frame-src 'self' https://challenges.cloudflare.com https://checkout.paystack.com https://checkout.korapay.com https://test-checkout.korapay.com;
+      frame-src 'self' https://challenges.cloudflare.com https://checkout.korapay.com https://test-checkout.korapay.com;
+      frame-ancestors 'none';
       worker-src 'self' blob:;
       object-src 'none';
       base-uri 'self';

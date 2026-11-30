@@ -2,6 +2,7 @@
 
 import React from "react";
 import type { AdminTab } from "./AdminLayoutAndCampaignTabs";
+import type { DirectAdFormState, DirectHighlightFormState } from "./AdminDirectPostTab";
 import { useAdminDialog } from "@/components/ui/AdminDialog";
 import { useAdminUserManagementActions } from "./actions/useAdminUserManagementActions";
 import { useAdminUserNetworkActions } from "./actions/useAdminUserNetworkActions";
@@ -27,14 +28,18 @@ export function useAdminCampaignAndUserActions(params: {
   setActiveHighlights: React.Dispatch<React.SetStateAction<any[]>>;
   setPendingHighlightsCount: React.Dispatch<React.SetStateAction<number>>;
   setActiveHighlightsCount: React.Dispatch<React.SetStateAction<number>>;
-  adForm: any;
-  setAdForm: React.Dispatch<React.SetStateAction<any>>;
+  adForm: DirectAdFormState;
+  setAdForm: React.Dispatch<React.SetStateAction<DirectAdFormState>>;
   adFormFiles: File[];
   setAdFormFiles: React.Dispatch<React.SetStateAction<File[]>>;
-  highlightForm: any;
-  setHighlightForm: React.Dispatch<React.SetStateAction<any>>;
+  adLogoFile: File | null;
+  setAdLogoFile: React.Dispatch<React.SetStateAction<File | null>>;
+  highlightForm: DirectHighlightFormState;
+  setHighlightForm: React.Dispatch<React.SetStateAction<DirectHighlightFormState>>;
   highlightFormFile: File | null;
   setHighlightFormFile: React.Dispatch<React.SetStateAction<File | null>>;
+  highlightLogoFile: File | null;
+  setHighlightLogoFile: React.Dispatch<React.SetStateAction<File | null>>;
   setUploading: (u: boolean) => void;
   handleRefresh: () => void;
   fetchOverviewStats: (fresh?: boolean) => void;
@@ -78,6 +83,8 @@ export function useAdminCampaignAndUserActions(params: {
     setAdForm: params.setAdForm,
     adFormFiles: params.adFormFiles,
     setAdFormFiles: params.setAdFormFiles,
+    adLogoFile: params.adLogoFile,
+    setAdLogoFile: params.setAdLogoFile,
     setUploading: params.setUploading,
     handleRefresh: params.handleRefresh,
     fetchOverviewStats: params.fetchOverviewStats,
@@ -99,6 +106,8 @@ export function useAdminCampaignAndUserActions(params: {
     setHighlightForm: params.setHighlightForm,
     highlightFormFile: params.highlightFormFile,
     setHighlightFormFile: params.setHighlightFormFile,
+    highlightLogoFile: params.highlightLogoFile,
+    setHighlightLogoFile: params.setHighlightLogoFile,
     setUploading: params.setUploading,
     handleRefresh: params.handleRefresh,
     fetchOverviewStats: params.fetchOverviewStats,

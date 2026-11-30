@@ -18,6 +18,9 @@ vi.mock("../utils/dbAdmin", () => ({
   default: {
     from: vi.fn().mockReturnValue({
       select: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({
+          maybeSingle: vi.fn().mockResolvedValue({ data: { balance: 1000000 }, error: null }),
+        }),
         ilike: vi.fn().mockReturnValue({
           maybeSingle: vi.fn().mockResolvedValue({ data: { balance: 1000000 }, error: null }),
         }),

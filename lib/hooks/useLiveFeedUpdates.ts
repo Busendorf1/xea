@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import supabase from "@/lib/supabaseClient";
 import { Ad, AdvertiserProfile } from "@/types/ads";
+
+const LIVE_FEED_POLL_INTERVAL_MS = 120_000;
 
 export interface UseLiveFeedUpdatesOptions {
   userInterests?: string[] | string | null;
@@ -131,8 +132,8 @@ function matchesViewerOnClient(
 }
 
 /**
- * High-Scale Live Feed Updates Hook (Webhook SSE + Supabase Realtime `addsactive`)
- * - Receives real-time webhook-dropped ads via `/api/feed/stream` and `addsactive` inserts
+ * High-Scale Feed Updates Hook (Visibility-Gated 120s Polling Fallback)
+ * - Polls `/api/feed` at a 120s interval only while the browser tab is visible
  * - Filters strictly by the scrolling user's full targeting profile
  * - Stages matching new ads in `pendingAds` without jumping the active scroll position
  */
@@ -208,53 +209,58 @@ export function useLiveFeedUpdates({
   );
 
   useEffect(() => {
+    if (typeof document === "undefined") return;
+
+    let cancelled = false;
+    let activeController: AbortController | null = null;
+
+    isTabVisibleRef.current = document.visibilityState === "visible";
+
     const handleVisibilityChange = () => {
       isTabVisibleRef.current = document.visibilityState === "visible";
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
-    // 1. Connect to Multiplexed Webhook SSE Stream (`/api/feed/stream`)
-    let eventSource: EventSource | null = null;
-    try {
-      eventSource = new EventSource("/api/feed/stream");
-      eventSource.onmessage = (event) => {
-        if (!event.data) return;
-        try {
-          const payload = JSON.parse(event.data);
-          if (payload?.type === "ad.dropped" && payload.ad) {
-            handleIncomingAdDrop(payload.ad, payload.publisherProfile || null);
-          }
-        } catch {}
-      };
-      eventSource.onerror = () => {
-        // Browser EventSource automatically reconnects with backoff
-      };
-    } catch {}
+    const pollLatestAds = async () => {
+      if (cancelled || document.visibilityState !== "visible") return;
+      const email = userEmailRef.current?.trim();
+      if (!email || existingIdsRef.current.size === 0) return;
 
-    // 2. Redundant Realtime Subscription on `addsactive` (active approved ads table)
-    const channel = supabase
-      .channel("realtime-feed-addsactive")
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "addsactive",
-        },
-        (payload) => {
-          if (isTabVisibleRef.current && payload.new) {
-            handleIncomingAdDrop(payload.new, null);
-          }
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+
+      try {
+        const res = await fetch("/api/feed?offset=0&limit=5", {
+          headers: { "x-user-email": email },
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => null);
+        const ads: Ad[] = Array.isArray(data?.ads) ? data.ads : [];
+        const profiles: Record<string, AdvertiserProfile> = data?.profiles || {};
+
+        for (const ad of ads) {
+          const ownerEmail = String(ad?.user_email || "").toLowerCase().trim();
+          const profile = ownerEmail ? profiles[ownerEmail] || null : null;
+          handleIncomingAdDrop(ad, profile);
         }
-      )
-      .subscribe();
+      } catch {
+        // Quietly ignore aborted or transient polling failures
+      }
+    };
+
+    const intervalId = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      void pollLatestAds();
+    }, LIVE_FEED_POLL_INTERVAL_MS);
 
     return () => {
+      cancelled = true;
+      activeController?.abort();
+      clearInterval(intervalId);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      if (eventSource) {
-        eventSource.close();
-      }
-      supabase.removeChannel(channel);
     };
   }, [handleIncomingAdDrop]);
 

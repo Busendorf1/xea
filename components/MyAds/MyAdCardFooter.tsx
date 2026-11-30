@@ -87,7 +87,7 @@ export default function MyAdCardFooter({
           </span>
         )}
 
-        {(ad.is_paused || isCompleted) &&
+        {status === "active" && (ad.is_paused || isCompleted) &&
           (ratedAdIds.has(ad.id) ? (
             <span className={styles.rateBtnDone}>
               <CheckCircle2 size={13} color="var(--primary)" /> Audience Rated

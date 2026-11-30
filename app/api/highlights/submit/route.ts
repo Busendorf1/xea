@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
     const { data: userProfile } = await supabaseAdmin
       .from("users")
       .select("ad_account_status, ad_ban_until, ad_ban_reason")
-      .ilike("email", emailLower)
+      .eq("email", emailLower)
       .maybeSingle();
 
     if (userProfile) {
@@ -45,11 +45,40 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { highlightData, editingId } = body;
+    const highlightData = body?.highlightData || body;
+    const editingId =
+      body?.editingId || body?.editing_id || highlightData?.editingId || highlightData?.editing_id || null;
 
-    if (!highlightData) {
+    if (!highlightData || typeof highlightData !== "object") {
       return NextResponse.json({ error: "Missing highlight data." }, { status: 400 });
     }
+
+    const rawHlTargetLocations = Array.isArray(
+      highlightData.targetLocations ?? highlightData.target_locations
+    )
+      ? (highlightData.targetLocations ?? highlightData.target_locations)
+          .map((loc: unknown) => String(loc ?? "").trim())
+          .filter(Boolean)
+      : [];
+    const resolvedInterest = String(
+      highlightData.interest ?? highlightData.category ?? ""
+    ).trim() || "General";
+    const resolvedCountry =
+      typeof highlightData.country === "string" && highlightData.country.trim()
+        ? highlightData.country.trim()
+        : null;
+    const resolvedState =
+      typeof highlightData.state === "string" && highlightData.state.trim()
+        ? highlightData.state.trim()
+        : null;
+    const rawHlProvince =
+      typeof highlightData.province === "string" && highlightData.province.trim()
+        ? highlightData.province.trim()
+        : typeof highlightData.location === "string" && highlightData.location.trim()
+          ? highlightData.location.trim()
+          : "";
+    const resolvedProvince =
+      rawHlProvince || (rawHlTargetLocations.length > 0 ? rawHlTargetLocations.join("; ") : null);
 
     // Enforce 2-Campaign Approved Payment Limit
     // Count highlights approved by admin for payment, excluding newly submitted highlights still awaiting review
@@ -88,10 +117,19 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const isBidded = !!highlightData.isBidded;
-    const bidPrice = highlightData.bidPrice ? parseFloat(highlightData.bidPrice) : null;
-    const campaignDays = Math.max(1, Math.min(90, Number(highlightData.campaignDays || 1)));
+    const isBidded = !!(highlightData.isBidded ?? highlightData.is_bidded);
+    const rawBidPrice = highlightData.bidPrice ?? highlightData.bid_price;
+    const bidPrice = rawBidPrice ? parseFloat(String(rawBidPrice)) : null;
+    const campaignDays = Math.max(
+      1,
+      Math.min(90, Number(highlightData.campaignDays ?? highlightData.campaign_days ?? 1))
+    );
     const finalImageUrl = highlightData.image_url || highlightData.imageUrl;
+    const resolvedIsAiContent = !!(highlightData.isAiContent ?? highlightData.is_ai_content);
+    const resolvedSponsorName =
+      highlightData.customSponsorName || highlightData.custom_sponsor_name || null;
+    const resolvedSponsorHandle =
+      highlightData.customSponsorHandle || highlightData.custom_sponsor_handle || null;
 
     const rawScheduledStart = highlightData.scheduledStartAt || highlightData.scheduled_start_at || null;
     let parsedScheduledStart: string | null = null;
@@ -152,15 +190,15 @@ export async function POST(req: NextRequest) {
         title: highlightData.title,
         content: highlightData.content,
         image_url: finalImageUrl,
-        interest: highlightData.interest,
-        country: highlightData.country || null,
-        state: highlightData.state || null,
-        province: highlightData.province || null,
+        interest: resolvedInterest,
+        country: resolvedCountry,
+        state: resolvedState,
+        province: resolvedProvince,
         campaign_days: campaignDays,
         is_bidded: isBidded,
         bid_price: bidPrice,
-        custom_sponsor_name: highlightData.customSponsorName || null,
-        custom_sponsor_handle: highlightData.customSponsorHandle || null,
+        custom_sponsor_name: resolvedSponsorName,
+        custom_sponsor_handle: resolvedSponsorHandle,
         admin_statement: "Status: Pending review",
         user_email: ownerEmailForUpdate,
         is_admin_post: isAdmin,
@@ -172,7 +210,7 @@ export async function POST(req: NextRequest) {
           .from("news")
           .update({
             ...baseHighlightRow,
-            is_ai_content: !!highlightData.isAiContent,
+            is_ai_content: resolvedIsAiContent,
             status: "pending_review",
             approved_at: null,
             payment_status: isDeliveringActive && !isBudgetIncreased ? "paid" : "unpaid",
@@ -192,7 +230,7 @@ export async function POST(req: NextRequest) {
       } else {
         const { error: insErr } = await supabaseAdmin.from("news").insert({
           ...baseHighlightRow,
-          is_ai_content: !!highlightData.isAiContent,
+          is_ai_content: resolvedIsAiContent,
           status: "pending_review",
           approved_at: null,
           payment_status: isDeliveringActive && !isBudgetIncreased ? "paid" : "unpaid",
@@ -233,18 +271,18 @@ export async function POST(req: NextRequest) {
       title: highlightData.title,
       content: highlightData.content,
       image_url: finalImageUrl,
-      interest: highlightData.interest,
-      country: highlightData.country || null,
-      state: highlightData.state || null,
-      province: highlightData.province || null,
+      interest: resolvedInterest,
+      country: resolvedCountry,
+      state: resolvedState,
+      province: resolvedProvince,
       campaign_days: campaignDays,
       is_bidded: isBidded,
       bid_price: bidPrice,
-      custom_sponsor_name: highlightData.customSponsorName || null,
-      custom_sponsor_handle: highlightData.customSponsorHandle || null,
+      custom_sponsor_name: resolvedSponsorName,
+      custom_sponsor_handle: resolvedSponsorHandle,
       user_email: emailLower,
       is_admin_post: false,
-      is_ai_content: !!highlightData.isAiContent,
+      is_ai_content: resolvedIsAiContent,
       admin_statement: "Status: Pending review",
       is_paused: false,
     };

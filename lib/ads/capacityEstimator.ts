@@ -22,16 +22,73 @@ export interface AdCapacityInput {
 }
 
 export type AdCapacityStatus = "optimal" | "broadened_needed" | "capped" | "unavailable";
+export type PublicCapacityAvailability = "available" | "tight" | "unavailable";
+
+export interface PublicAdCapacityResponse {
+  telemetryAvailable: boolean;
+  allowed: boolean;
+  canPublish: boolean;
+  availability: PublicCapacityAvailability;
+  status: PublicCapacityAvailability;
+  suggestBroadenTarget: boolean;
+  suggestIncreaseFrequency: boolean;
+  message: string;
+}
 
 export interface AdCapacityAssessment {
   telemetryAvailable: boolean;
   allowed: boolean;
+  canPublish: boolean;
+  availability: PublicCapacityAvailability;
   status: AdCapacityStatus;
   requestedImpressions: number;
   maxOrderableImpressions: number;
   strictTierImpressions: number;
   broadeningApplied: boolean;
+  suggestBroadenTarget: boolean;
+  suggestIncreaseFrequency: boolean;
   message: string;
+}
+
+/**
+ * Strips all internal numeric capacity estimates so non-admin API responses
+ * NEVER leak database user counts, niche segment sizes, or deliverable ceilings.
+ */
+export function toPublicAdCapacityResponse(
+  assessment: AdCapacityAssessment
+): PublicAdCapacityResponse {
+  const canPublish = Boolean(assessment.canPublish ?? assessment.allowed);
+  const availability: PublicCapacityAvailability =
+    assessment.availability ??
+    (!assessment.telemetryAvailable
+      ? "available"
+      : !canPublish
+      ? "unavailable"
+      : assessment.status === "broadened_needed" || assessment.broadeningApplied
+      ? "tight"
+      : "available");
+
+  const safeMessage =
+    typeof assessment.message === "string" && !/\d/.test(assessment.message)
+      ? assessment.message
+      : !canPublish
+      ? "Requested reach exceeds current availability for this target. Broaden your targeting or increase frequency per viewer to proceed."
+      : availability === "tight"
+      ? "Audience is tight for this target. Rollover will help deliver your campaign, or you can broaden targeting or increase frequency."
+      : "Audience available — ready to publish.";
+
+  return {
+    telemetryAvailable: Boolean(assessment.telemetryAvailable),
+    allowed: canPublish,
+    canPublish,
+    availability,
+    status: availability,
+    suggestBroadenTarget: Boolean(assessment.suggestBroadenTarget),
+    suggestIncreaseFrequency: Boolean(
+      assessment.suggestIncreaseFrequency ?? (!canPublish || availability === "tight")
+    ),
+    message: safeMessage,
+  };
 }
 
 export const CAPACITY_LADDER: readonly number[] = [
@@ -508,12 +565,16 @@ export async function assessAdDeliveryCapacity(
       return {
         telemetryAvailable: false,
         allowed: true,
+        canPublish: true,
+        availability: "available",
         status: "unavailable",
         requestedImpressions: requested,
         maxOrderableImpressions: 5_000_000,
         strictTierImpressions: 5_000_000,
         broadeningApplied: false,
-        message: "Capacity check unavailable.",
+        suggestBroadenTarget: false,
+        suggestIncreaseFrequency: false,
+        message: "Audience availability check temporarily unavailable.",
       };
     }
 
@@ -621,18 +682,24 @@ export async function assessAdDeliveryCapacity(
   const maxOrderable = quantizeDeliverableCapacity(broadenedRaw, reserveFactor);
 
   if (requested <= 0) {
+    const canPublish = maxOrderable >= 100;
     return {
       telemetryAvailable: true,
-      allowed: maxOrderable >= 100,
-      status: maxOrderable >= 100 ? "optimal" : "capped",
+      allowed: canPublish,
+      canPublish,
+      availability: canPublish ? "available" : "unavailable",
+      status: canPublish ? "optimal" : "capped",
       requestedImpressions: requested,
       maxOrderableImpressions: maxOrderable,
       strictTierImpressions: strictTier,
       broadeningApplied: strictTier < maxOrderable,
-      message:
-        maxOrderable >= 100
-          ? `Up to ${maxOrderable.toLocaleString()} active attentions available.`
-          : "Under 100 active attentions available. Adjust filters, days, or frequency.",
+      suggestBroadenTarget: !canPublish && hasNarrowFilters,
+      suggestIncreaseFrequency: !canPublish,
+      message: canPublish
+        ? "Audience available — ready to publish."
+        : hasNarrowFilters
+        ? "Requested reach exceeds current availability for this target. Broaden your targeting or increase frequency per viewer to proceed."
+        : "Requested reach exceeds current availability. Increase campaign duration or frequency per viewer to proceed.",
     };
   }
 
@@ -640,17 +707,18 @@ export async function assessAdDeliveryCapacity(
     return {
       telemetryAvailable: true,
       allowed: false,
+      canPublish: false,
+      availability: "unavailable",
       status: "capped",
       requestedImpressions: requested,
       maxOrderableImpressions: maxOrderable,
       strictTierImpressions: strictTier,
       broadeningApplied: false,
-      message:
-        maxOrderable < 100
-          ? hasNarrowFilters
-            ? "Under 100 active attentions for these filters. Broaden targeting, days, or frequency."
-            : "Under 100 active attentions available. Increase days or frequency."
-          : `Max ${maxOrderable.toLocaleString()} active attentions available. Increase days or frequency.`,
+      suggestBroadenTarget: hasNarrowFilters,
+      suggestIncreaseFrequency: true,
+      message: hasNarrowFilters
+        ? "Requested reach exceeds current availability for this target. Broaden your targeting or increase frequency per viewer to proceed."
+        : "Requested reach exceeds current availability. Increase campaign duration or frequency per viewer to proceed.",
     };
   }
 
@@ -658,25 +726,33 @@ export async function assessAdDeliveryCapacity(
     return {
       telemetryAvailable: true,
       allowed: true,
+      canPublish: true,
+      availability: "tight",
       status: "broadened_needed",
       requestedImpressions: requested,
       maxOrderableImpressions: maxOrderable,
       strictTierImpressions: strictTier,
       broadeningApplied: true,
+      suggestBroadenTarget: hasNarrowFilters,
+      suggestIncreaseFrequency: true,
       message: hasNarrowFilters
-        ? `~${strictTier.toLocaleString()} active attentions here; Rollover covers up to ${maxOrderable.toLocaleString()}.`
-        : `~${strictTier.toLocaleString()} active attentions at current pace; Rollover covers up to ${maxOrderable.toLocaleString()}.`,
+        ? "Audience is tight for this target. Rollover will help deliver your campaign, or you can broaden targeting or increase frequency."
+        : "Audience is tight at current pacing. Rollover will help deliver your campaign, or you can increase duration or frequency.",
     };
   }
 
   return {
     telemetryAvailable: true,
     allowed: true,
+    canPublish: true,
+    availability: "available",
     status: "optimal",
     requestedImpressions: requested,
     maxOrderableImpressions: maxOrderable,
     strictTierImpressions: strictTier,
     broadeningApplied: false,
-    message: `${requested.toLocaleString()} active attentions`,
+    suggestBroadenTarget: false,
+    suggestIncreaseFrequency: false,
+    message: "Audience available — ready to publish.",
   };
 }

@@ -4,7 +4,11 @@ import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import { cleanupExpiredApprovedCampaigns } from "@/lib/services/cleanupService";
 import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 import { validateAndComputeAdPricing } from "../../../../lib/ads/pricingEnforcement";
-import { assessAdDeliveryCapacity } from "../../../../lib/ads/capacityEstimator";
+import { validateAdCtasForCategory, validatePollPayload } from "../../../../lib/ads/ctaRestrictions";
+import {
+  assessAdDeliveryCapacity,
+  toPublicAdCapacityResponse,
+} from "../../../../lib/ads/capacityEstimator";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +30,7 @@ export async function POST(req: NextRequest) {
     const { data: userProfile } = await supabaseAdmin
       .from("users")
       .select("ad_account_status, ad_ban_until, ad_ban_reason, country")
-      .ilike("email", emailLower)
+      .eq("email", emailLower)
       .maybeSingle();
 
     if (userProfile) {
@@ -49,11 +53,86 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { adData, editingId } = body;
+    const adData = body?.adData || body;
+    const editingId = body?.editingId || body?.editing_id || adData?.editingId || adData?.editing_id || null;
 
-    if (!adData) {
+    if (!adData || typeof adData !== "object") {
       return NextResponse.json({ error: "Missing campaign data." }, { status: 400 });
     }
+
+    const normalizeTargetingList = (val: unknown): string[] => {
+      if (Array.isArray(val)) {
+        return Array.from(
+          new Set(val.map((v) => String(v ?? "").trim()).filter(Boolean))
+        );
+      }
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (!trimmed) return [];
+        if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (Array.isArray(parsed)) {
+              return Array.from(
+                new Set(parsed.map((v) => String(v ?? "").trim()).filter(Boolean))
+              );
+            }
+          } catch {}
+        }
+        return Array.from(
+          new Set(
+            trimmed
+              .split(",")
+              .map((v) => v.trim())
+              .filter(Boolean)
+          )
+        );
+      }
+      return [];
+    };
+
+    const rawAdType = adData.adType ?? adData.ad_type ?? adData.category;
+    const rawTargetLocations = Array.isArray(adData.targetLocations ?? adData.target_locations)
+      ? (adData.targetLocations ?? adData.target_locations)
+          .map((loc: unknown) => String(loc ?? "").trim())
+          .filter(Boolean)
+      : [];
+    const resolvedCountry =
+      typeof adData.country === "string" && adData.country.trim() ? adData.country.trim() : null;
+    const resolvedState =
+      typeof adData.state === "string" && adData.state.trim() ? adData.state.trim() : null;
+    const rawProvince =
+      typeof adData.province === "string" && adData.province.trim()
+        ? adData.province.trim()
+        : typeof adData.location === "string" && adData.location.trim()
+          ? adData.location.trim()
+          : "";
+    const resolvedProvince =
+      rawProvince || (rawTargetLocations.length > 0 ? rawTargetLocations.join("; ") : null);
+    const resolvedGender =
+      typeof adData.gender === "string" && adData.gender.trim() ? adData.gender.trim() : null;
+    const rawEmployment = adData.employmentStatus ?? adData.employment_status ?? null;
+    const resolvedEmploymentStatus = Array.isArray(rawEmployment)
+      ? rawEmployment.map((e: unknown) => String(e ?? "").trim()).filter(Boolean).join(", ") || null
+      : typeof rawEmployment === "string" && rawEmployment.trim()
+        ? rawEmployment.trim()
+        : null;
+    const resolvedIndustry = normalizeTargetingList(adData.industry);
+    const resolvedInterest = normalizeTargetingList(adData.interest);
+    const resolvedLifestyle = normalizeTargetingList(adData.lifestyle);
+    const resolvedBehavior = normalizeTargetingList(adData.behavior);
+    const resolvedPersonality = normalizeTargetingList(adData.personality);
+    const rawAgeRange = adData.ageRange ?? adData.age_range;
+    const resolvedAgeRange =
+      Array.isArray(rawAgeRange) && rawAgeRange.length >= 2 ? rawAgeRange : [18, 65];
+    const resolvedTargetingAll = Boolean(adData.targetingAll ?? adData.targeting_all ?? false);
+    const resolvedFreqCap = Math.max(
+      1,
+      Math.min(
+        5_000_000,
+        Math.floor(Number(adData.userFrequencyCap ?? adData.user_frequency_cap ?? 1) || 1)
+      )
+    );
 
     // 3. Enforce 2-Campaign Approved Payment Limit
     // Count campaigns approved by admin for payment, excluding newly submitted campaigns still awaiting review
@@ -102,12 +181,12 @@ export async function POST(req: NextRequest) {
         : adData.productCtaLink || null;
 
     const pricing = await validateAndComputeAdPricing(supabaseAdmin, {
-      adType: adData.adType,
+      adType: rawAdType,
       impressions: adData.impressions,
-      costPerImpression: adData.costPerImpression,
-      isBidded: adData.isBidded,
-      bidPrice: adData.bidPrice,
-      clientTotalCost: adData.totalCost,
+      costPerImpression: adData.costPerImpression ?? adData.cost_per_impression,
+      isBidded: adData.isBidded ?? adData.is_bidded,
+      bidPrice: adData.bidPrice ?? adData.bid_price,
+      clientTotalCost: adData.totalCost ?? adData.total_cost,
       productCtaLink: resolvedProductCtaLink,
       userCountry: userProfile?.country,
       isAdmin,
@@ -117,7 +196,52 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: pricing.error }, { status: pricing.status });
     }
 
-    const campaignDaysNum = Number(adData.campaignDays ?? 1);
+    const rawButtons = Array.isArray(adData.adActionButtons ?? adData.ad_action_buttons)
+      ? (adData.adActionButtons ?? adData.ad_action_buttons)
+      : [];
+
+    const pollValidation = validatePollPayload({
+      adActionButtons: rawButtons,
+      pollQuestion: adData.pollQuestion ?? adData.poll_question,
+      pollOptions: adData.pollOptions ?? adData.poll_options,
+    });
+    if (!pollValidation.ok) {
+      return NextResponse.json(
+        { error: pollValidation.error, field: pollValidation.field },
+        { status: pollValidation.status }
+      );
+    }
+
+    const ctaValidation = validateAdCtasForCategory({
+      adType: pricing.adCategory,
+      adActionButtons: rawButtons,
+      actionPhone: adData.actionPhone,
+      actionWhatsapp: adData.actionWhatsapp,
+      actionWebsite: adData.actionWebsite,
+      actionEmail: adData.actionEmail,
+      actionIos: adData.actionIos,
+      actionAndroid: adData.actionAndroid,
+      actionWatchNow: adData.actionWatchNow,
+      productCtaLink: resolvedProductCtaLink,
+      productCtaType: adData.productCtaType,
+      actionDetails: adData.actionDetails,
+    });
+    if (!ctaValidation.ok) {
+      return NextResponse.json({ error: ctaValidation.error }, { status: ctaValidation.status });
+    }
+
+    const normalizedActionButtons = Array.from(
+      new Set(
+        [
+          ...rawButtons
+            .map((b: unknown) => String(b || "").trim().toLowerCase())
+            .filter((b: string) => Boolean(b) && (pollValidation.hasPoll || b !== "poll")),
+          ...(pollValidation.hasPoll ? ["poll"] : []),
+        ]
+      )
+    );
+
+    const campaignDaysNum = Number(adData.campaignDays ?? adData.campaign_days ?? 1);
     if (!Number.isFinite(campaignDaysNum) || campaignDaysNum < 1 || campaignDaysNum > 90) {
       return NextResponse.json(
         { error: "Campaign duration must be between 1 and 90 days." },
@@ -129,29 +253,33 @@ export async function POST(req: NextRequest) {
     if (!pricing.isAdminFreePost) {
       const capacity = await assessAdDeliveryCapacity(supabaseAdmin, {
         requestedImpressions: pricing.impressionsCount,
-        userFrequencyCap: adData.userFrequencyCap || 1,
+        userFrequencyCap: resolvedFreqCap,
         campaignDays: normalizedCampaignDays,
-        targetingAll: adData.targetingAll ?? false,
-        country: adData.country || null,
-        state: adData.state || null,
-        province: adData.province || null,
-        gender: adData.gender || null,
-        ageRange: adData.ageRange || [18, 65],
-        employmentStatus: adData.employmentStatus || null,
-        industry: adData.industry || [],
-        interest: adData.interest || [],
-        lifestyle: adData.lifestyle || [],
-        behavior: adData.behavior || [],
-        personality: adData.personality || [],
+        targetingAll: resolvedTargetingAll,
+        country: resolvedCountry,
+        state: resolvedState,
+        province: resolvedProvince,
+        gender: resolvedGender,
+        ageRange: resolvedAgeRange,
+        employmentStatus: resolvedEmploymentStatus,
+        industry: resolvedIndustry,
+        interest: resolvedInterest,
+        lifestyle: resolvedLifestyle,
+        behavior: resolvedBehavior,
+        personality: resolvedPersonality,
         advertiserEmail: emailLower,
       });
 
       if (capacity.telemetryAvailable && !capacity.allowed) {
+        const publicCap = toPublicAdCapacityResponse(capacity);
         return NextResponse.json(
           {
-            error: capacity.message,
+            error: publicCap.message,
             capacityCapped: true,
-            maxOrderableImpressions: capacity.maxOrderableImpressions,
+            canPublish: false,
+            availability: "unavailable",
+            suggestBroadenTarget: publicCap.suggestBroadenTarget,
+            suggestIncreaseFrequency: publicCap.suggestIncreaseFrequency,
           },
           { status: 400 }
         );
@@ -211,48 +339,50 @@ export async function POST(req: NextRequest) {
     // 4. Submit directly to 'adds' table (Pending Moderation Queue) — never auto-insert into addsactive!
     const baseAdRow: Record<string, any> = {
       id: adId,
-      ad_type: adData.adType || "business",
-      industry: adData.industry || [],
-      interest: adData.interest || [],
-      lifestyle: adData.lifestyle || [],
-      behavior: adData.behavior || [],
-      personality: adData.personality || [],
-      age_range: adData.ageRange || [18, 65],
-      targeting_all: adData.targetingAll ?? false,
+      ad_type: adCategory,
+      industry: resolvedIndustry,
+      interest: resolvedInterest,
+      lifestyle: resolvedLifestyle,
+      behavior: resolvedBehavior,
+      personality: resolvedPersonality,
+      age_range: resolvedAgeRange,
+      targeting_all: resolvedTargetingAll,
       impressions: impressionsCount,
       campaign_days: normalizedCampaignDays,
-      user_frequency_cap: adData.userFrequencyCap || 1,
-      country: adData.country || null,
-      state: adData.state || null,
-      province: adData.province || null,
-      gender: adData.gender || null,
-      employment_status: adData.employmentStatus || null,
-      ad_media_type: adData.adMediaType || "image",
-      ad_content: adData.adContent || "",
-      ad_action_buttons: adData.adActionButtons || [],
-      action_phone: adData.actionPhone || null,
-      action_whatsapp: adData.actionWhatsapp || null,
-      action_website: adData.actionWebsite || null,
-      action_email: adData.actionEmail || null,
+      user_frequency_cap: resolvedFreqCap,
+      country: resolvedCountry,
+      state: resolvedState,
+      province: resolvedProvince,
+      gender: resolvedGender,
+      employment_status: resolvedEmploymentStatus,
+      ad_media_type: adData.adMediaType || adData.ad_media_type || "image",
+      ad_content: adData.adContent || adData.ad_content || "",
+      ad_action_buttons: normalizedActionButtons,
+      action_phone: adData.actionPhone || adData.action_phone || null,
+      action_whatsapp: adData.actionWhatsapp || adData.action_whatsapp || null,
+      action_website: adData.actionWebsite || adData.action_website || null,
+      action_email: adData.actionEmail || adData.action_email || null,
       cost_per_impression: effectiveRate,
       total_cost: computedTotalCost,
       is_bidded: isBidded,
       bid_price: bidPrice,
       user_email: emailLower,
       ad_media: adData.adMedia || adData.ad_media || null,
-      display_mutual_button: adData.displayMutualButton ?? true,
-      product_price: adData.productPrice || null,
-      product_name: adData.productName || null,
+      display_mutual_button: adData.displayMutualButton ?? adData.display_mutual_button ?? true,
+      product_price: adData.productPrice ?? adData.product_price ?? null,
+      product_name: adData.productName ?? adData.product_name ?? null,
       product_cta_type: (() => {
-        const raw = typeof adData.productCtaType === "string" ? adData.productCtaType.trim() : "";
+        const raw = typeof (adData.productCtaType ?? adData.product_cta_type) === "string"
+          ? String(adData.productCtaType ?? adData.product_cta_type).trim()
+          : "";
         if (!raw || raw.toLowerCase() === "none") return null;
         const knownLongCtas = new Set(["Learn More", "Visit Website"]);
         return knownLongCtas.has(raw) ? raw : raw.slice(0, 10);
       })(),
       product_cta_link: resolvedProductCtaLink,
-      action_ios: adData.actionIos || null,
-      action_android: adData.actionAndroid || null,
-      action_watch_now: adData.actionWatchNow || null,
+      action_ios: adData.actionIos || adData.action_ios || null,
+      action_android: adData.actionAndroid || adData.action_android || null,
+      action_watch_now: adData.actionWatchNow || adData.action_watch_now || null,
       admin_statement: "Status: Pending review",
       is_paused: false,
       is_admin_post: pricing.isAdminFreePost,
@@ -267,17 +397,35 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const pollDbFields = pollValidation.hasPoll
+      ? {
+          poll_question: pollValidation.pollQuestion,
+          poll_options: pollValidation.pollOptions,
+          poll_vote_counts: pollValidation.pollOptions.map(() => 0),
+          poll_total_votes: 0,
+        }
+      : {
+          poll_question: null,
+          poll_options: [],
+          poll_vote_counts: [],
+          poll_total_votes: 0,
+        };
+
     const { error: upsertErr } = await supabaseAdmin.from("adds").upsert({
       ...baseAdRow,
+      ...pollDbFields,
       status: "pending_review",
       approved_at: null,
       payment_status: isDeliveringActive && !isBudgetIncreased ? "paid" : "unpaid",
-      is_ai_content: !!adData.isAiContent,
+      is_ai_content: !!(adData.isAiContent ?? adData.is_ai_content),
       ...(parsedScheduledStart ? { scheduled_start_at: parsedScheduledStart } : {}),
     });
 
     if (upsertErr) {
-      const { error: fallbackErr } = await supabaseAdmin.from("adds").upsert(baseAdRow);
+      const { error: fallbackErr } = await supabaseAdmin.from("adds").upsert({
+        ...baseAdRow,
+        ...(pollValidation.hasPoll ? pollDbFields : {}),
+      });
       if (fallbackErr) {
         console.error("❌ Direct insert to adds failed:", fallbackErr);
         return NextResponse.json(

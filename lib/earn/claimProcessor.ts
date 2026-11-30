@@ -1,17 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import { isAdminEmail } from "@/lib/authHelper";
-import { isExemptFromBarriersAndInactivity } from "../adminHelper";
 import * as cacheUtils from "@/lib/utils/cache";
 import { atomicCheckAndAcquireEarnLock } from "@/lib/utils/cache";
 import { creditAffiliatePlatformShare } from "@/lib/affiliateEngine";
 import * as impressionBuffer from "@/lib/impressionBuffer";
 import { bufferAdImpression } from "@/lib/impressionBuffer";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
+import { isExemptFromBarriersAndInactivity } from "../adminHelper";
 import { syncPostEarnCaches, publishEarnSideEffects } from "./redisSync";
 import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
-import { computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
+import { runEarnClaimFallback } from "./claimFallback";
 
 const LEGIT_REJECTION_CODES = new Set([
   "ALREADY_EARNED",
@@ -25,6 +24,7 @@ const LEGIT_REJECTION_CODES = new Set([
   "SELF_EARN_FORBIDDEN",
   "PLATFORM_POST",
   "USER_NOT_FOUND",
+  "POLL_REQUIRED",
 ]);
 
 export interface EarnClaimInput {
@@ -72,7 +72,7 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
 
   let earnedRateNumber = Math.round(rawCpi * attentionSharePercent * 100) / 100;
   if (earnedRateNumber <= 0) {
-    earnedRateNumber = Math.round(25.0 * attentionSharePercent * 100) / 100;
+    earnedRateNumber = Math.round(15.0 * attentionSharePercent * 100) / 100;
   }
 
   let adIdToUnlock: string | null = null;
@@ -197,411 +197,41 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
       atomicErr?.message || atomicResult?.error || "RPC unavailable"
     );
 
-    const [{ data: dbUser, error: userFetchErr }, { data: deactivatedRow }] = await Promise.all([
-      supabaseAdmin
-        .from("users")
-        .select(
-          "id, balance, monetization_clicks, monetized, has_cancelled_monetization, referral_downloads_count, suspended_until, atw_tier, attention_worth_score, is_affiliate, is_career"
-        )
-        .ilike("email", emailKey)
-        .maybeSingle(),
-      supabaseAdmin.from("deactivated_users").select("email").ilike("email", emailKey).maybeSingle(),
-    ]);
+    const fb = await runEarnClaimFallback({
+      adId,
+      emailKey,
+      adIdToUnlock,
+      rawCpi,
+      bonusSeconds,
+      now,
+      evictExhaustedAdCaches,
+    });
 
-    if (userFetchErr) {
-      console.error("❌ DB fallback error fetching user:", userFetchErr);
-    }
-
-    if (!dbUser) {
+    if (fb.errorResponse) {
       return {
-        errorResponse: NextResponse.json(
-          { success: false, code: "USER_NOT_FOUND", error: "User account not found." },
-          { status: 404 }
-        ),
+        errorResponse: fb.errorResponse,
         adIdToUnlock,
         earnedRateNumber: 0,
         updatedBalance: null,
         liveClicks: 0,
-        atomicViews: 1,
-        atomicCap: 1,
+        atomicViews: fb.atomicViews,
+        atomicCap: fb.atomicCap,
+        maxCap: fb.maxCap,
       };
     }
 
-    if (deactivatedRow) {
-      return {
-        errorResponse: NextResponse.json(
-          { success: false, code: "ACCOUNT_DEACTIVATED", error: "Account is deactivated." },
-          { status: 403 }
-        ),
-        adIdToUnlock,
-        earnedRateNumber: 0,
-        updatedBalance: null,
-        liveClicks: 0,
-        atomicViews: 1,
-        atomicCap: 1,
-      };
-    }
-
-    const isExemptDbUser = isExemptFromBarriersAndInactivity(emailKey, dbUser as any);
-
-    if (!isExemptDbUser && dbUser.suspended_until && new Date(dbUser.suspended_until).getTime() > now) {
-      return {
-        errorResponse: NextResponse.json(
-          { success: false, code: "USER_SUSPENDED", error: "Account is currently suspended." },
-          { status: 403 }
-        ),
-        adIdToUnlock,
-        earnedRateNumber: 0,
-        updatedBalance: null,
-        liveClicks: 0,
-        atomicViews: 1,
-        atomicCap: 1,
-      };
-    }
-
-    // Fallback NEVER queries unapproved `adds` and NEVER pays when `!adRow`
-    let { data: adRow, error: adFetchErr } = await supabaseAdmin
-      .from("addsactive")
-      .select(
-        "cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at"
-      )
-      .eq("id", adId)
-      .maybeSingle();
-
-    if (adFetchErr) {
-      const fbAd = await supabaseAdmin
-        .from("addsactive")
-        .select(
-          "cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, campaign_days, created_at, approved_at"
-        )
-        .eq("id", adId)
-        .maybeSingle();
-      adRow = fbAd.data as any;
-      adFetchErr = fbAd.error;
-    }
-
-    if (adFetchErr || !adRow) {
-      return {
-        errorResponse: NextResponse.json(
-          {
-            success: false,
-            code: "CAMPAIGN_NOT_FOUND",
-            error: "Active advertisement not found or already completed.",
-          },
-          { status: 404 }
-        ),
-        adIdToUnlock,
-        earnedRateNumber: 0,
-        updatedBalance: null,
-        liveClicks: 0,
-        atomicViews: 1,
-        atomicCap: 1,
-      };
-    }
-
-    const adOwnerEmail: string | null = adRow.user_email || null;
-    const isPlatformDb = Boolean(
-      isAdminEmail(adRow.user_email) ||
-        adRow.is_admin_post ||
-        !adRow.cost_per_impression ||
-        Number(adRow.cost_per_impression) <= 0 ||
-        !adRow.impressions ||
-        Number(adRow.impressions) <= 0
-    );
-
-    if (isPlatformDb) {
-      return {
-        errorResponse: NextResponse.json(
-          {
-            success: false,
-            code: "PLATFORM_POST",
-            error: "This is a platform post without an earning budget. Users cannot earn from platform posts.",
-          },
-          { status: 400 }
-        ),
-        adIdToUnlock,
-        earnedRateNumber: 0,
-        updatedBalance: null,
-        liveClicks: 0,
-        atomicViews: 1,
-        atomicCap: 1,
-      };
-    }
-
-    if (adOwnerEmail && adOwnerEmail.toLowerCase().trim() === emailKey) {
-      return {
-        errorResponse: NextResponse.json(
-          {
-            success: false,
-            code: "SELF_EARN_FORBIDDEN",
-            error: "You cannot earn from your own advertisement.",
-          },
-          { status: 400 }
-        ),
-        adIdToUnlock,
-        earnedRateNumber: 0,
-        updatedBalance: null,
-        liveClicks: 0,
-        atomicViews: 1,
-        atomicCap: 1,
-      };
-    }
-
-    const adCpi = Number(adRow.cost_per_impression) || 0;
-    const plan = computeCampaignBroadeningPlan(adRow as any);
-    const userFreqCap = plan.effectiveUserCap;
-    maxCap = plan.maxPossibleUserCap ?? userFreqCap;
-    const impressionsTarget = Number(adRow.impressions || 0);
-    const impressionCount = Number(adRow.impression_count || 0);
-    const adCompleted =
-      Boolean(adRow.completed_at) ||
-      Boolean((adRow as any).is_paused === true) ||
-      plan.isScheduledFuture ||
-      plan.isExpiredPlatformPost ||
-      (impressionsTarget > 0 && impressionCount >= impressionsTarget);
-
-    if (adCompleted) {
-      return {
-        errorResponse: NextResponse.json(
-          {
-            success: false,
-            code: "CAMPAIGN_COMPLETED",
-            error: "This ad campaign has completed its impression budget.",
-          },
-          { status: 400 }
-        ),
-        adIdToUnlock,
-        earnedRateNumber: 0,
-        updatedBalance: null,
-        liveClicks: 0,
-        atomicViews: 1,
-        atomicCap: userFreqCap,
-        maxCap,
-      };
-    }
-
-    // Enforce rollover-aware per-user frequency cap in fallback
-    const { data: existingImp } = await supabaseAdmin
-      .from("ad_impressions")
-      .select("id, view_count, today_view_count, last_viewed_at")
-      .eq("ad_id", adId)
-      .ilike("user_email", emailKey)
-      .maybeSingle();
-
-    const existingViews = existingImp ? Number(existingImp.view_count || 0) : 0;
-    if (existingViews >= userFreqCap) {
-      if (isRedisReady() && existingViews >= maxCap) {
-        await redisConnection.sadd(earnedSetKey, adId).catch(() => {});
-      }
-      return {
-        errorResponse: NextResponse.json(
-          {
-            success: false,
-            code: "FREQUENCY_CAP_REACHED",
-            error: "Frequency cap reached for this campaign.",
-            views: existingViews,
-            cap: userFreqCap,
-          },
-          { status: 400 }
-        ),
-        adIdToUnlock,
-        earnedRateNumber: 0,
-        updatedBalance: null,
-        liveClicks: 0,
-        atomicViews: existingViews,
-        atomicCap: userFreqCap,
-        maxCap,
-      };
-    }
-
-    atomicViews = existingViews + 1;
-    atomicCap = userFreqCap;
-
-    const currentBal = Number(dbUser.balance) || 0;
-    const currentClicks = Number(dbUser.monetization_clicks) || 0;
-    const hasCancelled = Boolean((dbUser as any).has_cancelled_monetization);
-    const isMonetized = Boolean(
-      !hasCancelled &&
-        (isExemptDbUser ||
-          dbUser.monetized === true ||
-          dbUser.monetized === "true" ||
-          dbUser.monetized === "yes" ||
-          dbUser.monetized === "1" ||
-          dbUser.monetized === "t" ||
-          currentClicks >= 500)
-    );
-    isEarnerNowMonetized = isMonetized;
-    attentionWorthScore = (dbUser as any).attention_worth_score;
-
-    liveClicks = currentClicks + 1;
-    const tierDetails = computeAtwTierDetails(
-      liveClicks,
-      dbUser.atw_tier,
-      isExemptDbUser,
-      attentionWorthScore
-    );
-    const holdingCap = tierDetails.isUnlimited ? Infinity : tierDetails.holdingCap;
-    const dynamicFallbackShare = 0.3 + (bonusSeconds / 16.0) * 0.2;
-    const uncappedEarn = isMonetized ? Math.round(adCpi * dynamicFallbackShare * 100) / 100 : 0;
-    const remainingCapRoom = holdingCap === Infinity ? Infinity : Math.max(0, Math.round((holdingCap - currentBal) * 100) / 100);
-    const netCredited =
-      isMonetized && currentBal < holdingCap ? Math.min(uncappedEarn, remainingCapRoom) : 0;
-
-    updatedBalance = isMonetized
-      ? Math.min(holdingCap, Math.round((currentBal + netCredited) * 100) / 100)
-      : currentBal;
-    earnedRateNumber = netCredited;
-    rawCpi = adCpi;
-
-    const nowIso = new Date().toISOString();
-    const todayUtc = nowIso.slice(0, 10);
-
-    if (existingImp) {
-      const impLastDate = existingImp.last_viewed_at
-        ? String(existingImp.last_viewed_at).slice(0, 10)
-        : "";
-      const nextTodayViews =
-        impLastDate === todayUtc ? Number((existingImp as any).today_view_count || 0) + 1 : 1;
-      await supabaseAdmin
-        .from("ad_impressions")
-        .update({
-          view_count: atomicViews,
-          today_view_count: nextTodayViews,
-          last_viewed_at: nowIso,
-        })
-        .eq("id", existingImp.id);
-    } else {
-      await supabaseAdmin.from("ad_impressions").insert({
-        ad_id: adId,
-        user_email: emailKey,
-        view_count: 1,
-        today_view_count: 1,
-        last_viewed_at: nowIso,
-      });
-    }
-
-    const isNowExhausted = impressionsTarget > 0 && impressionCount + 1 >= impressionsTarget;
-    const completedIso = isNowExhausted ? nowIso : null;
-    let updatedAdRow: any = null;
-
-    if (isRedisReady()) {
-      bufferAdImpression(adId).catch(() => {});
-    } else {
-      const adLastReset = (adRow as any).last_reset_date
-        ? String((adRow as any).last_reset_date).slice(0, 10)
-        : "";
-      const nextDailyImpCount =
-        adLastReset === todayUtc ? Number((adRow as any).daily_impression_count || 0) + 1 : 1;
-
-      const adUpdateRes = await supabaseAdmin
-        .from("addsactive")
-        .update({
-          impression_count: impressionCount + 1,
-          daily_impression_count: nextDailyImpCount,
-          last_reset_date: todayUtc,
-          completed_at: completedIso,
-        })
-        .eq("id", adId)
-        .select("*")
-        .maybeSingle();
-      updatedAdRow = adUpdateRes.data;
-
-      await supabaseAdmin
-        .from("adds")
-        .update({
-          impression_count: impressionCount + 1,
-          daily_impression_count: nextDailyImpCount,
-          last_reset_date: todayUtc,
-        })
-        .eq("id", adId);
-
-      if (isNowExhausted) {
-        try {
-          if (updatedAdRow) {
-            await supabaseAdmin.from("completed_ads").upsert([updatedAdRow], { onConflict: "id" });
-            await supabaseAdmin
-              .from("addscompleted")
-              .upsert([updatedAdRow], { onConflict: "id" })
-              .then(() => {}, () => {});
-          }
-          await supabaseAdmin.from("addsactive").delete().eq("id", adId);
-          await supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId).then(() => {}, () => {});
-          await supabaseAdmin
-            .from("adds")
-            .update({ completed_at: completedIso, impression_count: impressionCount + 1 })
-            .eq("id", adId);
-          await evictExhaustedAdCaches(adId);
-        } catch {}
-      }
-    }
-
-    const adOwnerToInvalidate = updatedAdRow?.user_email || adOwnerEmail;
-    if (adOwnerToInvalidate) {
-      const { invalidateCachedUserCampaigns } = await import("@/lib/utils/cache");
-      invalidateCachedUserCampaigns(adOwnerToInvalidate).catch(() => {});
-    }
-
-    const nextMonetizedFallback = !hasCancelled && (isMonetized || liveClicks >= 500 || isExemptDbUser);
-    const prevMonetizedFallback = Boolean(
-      !hasCancelled &&
-        (dbUser.monetized === true ||
-          dbUser.monetized === "true" ||
-          dbUser.monetized === "yes" ||
-          dbUser.monetized === "1" ||
-          dbUser.monetized === "t" ||
-          currentClicks >= 500)
-    );
-
-    const { error: userUpdateErr } = await supabaseAdmin
-      .from("users")
-      .update({
-        balance: updatedBalance,
-        monetization_clicks: liveClicks,
-        atw_tier: tierDetails.tierCode,
-        monetized: nextMonetizedFallback ? "true" : "false",
-        ...(nextMonetizedFallback && !prevMonetizedFallback ? { monetized_at: new Date().toISOString() } : {}),
-        last_active_at: new Date().toISOString(),
-      })
-      .ilike("email", emailKey);
-
-    if (earnedRateNumber > 0) {
-      try {
-        await supabaseAdmin.from("wallet_transactions").insert({
-          user_email: emailKey,
-          type: "earn",
-          amount: earnedRateNumber,
-          description: `Earned ${Math.round(dynamicFallbackShare * 100)}% share (₦${earnedRateNumber}) from ad interaction`,
-          reference: `EARN_${adId}_${Date.now()}`,
-          status: "completed",
-        });
-      } catch {}
-    }
-
-    if (userUpdateErr) {
-      console.error("❌ DB fallback error updating user balance:", userUpdateErr);
-    } else {
-      const fallbackMilestoneRes = await checkAndNotifyClickAndAtwMilestones({
-        email: emailKey,
-        prevClicks: currentClicks,
-        prevMonetized: prevMonetizedFallback,
-        prevAtwTier: dbUser.atw_tier,
-        nextClicks: liveClicks,
-        nextMonetized: nextMonetizedFallback,
-        nextAtwTier: tierDetails.tierCode,
-        attentionWorthScore,
-        isExempt: isExemptDbUser,
-        hasCancelled,
-      }).catch(() => null);
-      if (fallbackMilestoneRes) {
-        monetizationUnlocked = Boolean(fallbackMilestoneRes.monetizationNotified);
-        atwUpgraded = Boolean(fallbackMilestoneRes.atwNotified);
-        milestoneNotified = monetizationUnlocked || atwUpgraded;
-      }
-    }
-
-    if (isMonetized && earnedRateNumber > 0) {
-      await creditAffiliatePlatformShare(adCpi, adId, emailKey).catch(() => {});
-    }
+    rawCpi = fb.rawCpi;
+    earnedRateNumber = fb.earnedRateNumber;
+    updatedBalance = fb.updatedBalance;
+    liveClicks = fb.liveClicks;
+    atomicViews = fb.atomicViews;
+    atomicCap = fb.atomicCap;
+    maxCap = fb.maxCap;
+    attentionWorthScore = fb.attentionWorthScore;
+    isEarnerNowMonetized = fb.isEarnerNowMonetized;
+    milestoneNotified = fb.milestoneNotified;
+    monetizationUnlocked = fb.monetizationUnlocked;
+    atwUpgraded = fb.atwUpgraded;
   } else if (atomicResult && !atomicResult.success) {
     console.warn("⚠️ [POST /api/earn] Atomic DB claim rejected:", atomicResult);
     if (atomicResult.code === "ALREADY_EARNED" && isRedisReady()) {
@@ -656,7 +286,8 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     if (atomicResult.is_exhausted || atomicResult.completed) {
       await evictExhaustedAdCaches(adId);
     }
-    if (isRedisReady()) {
+    // Only buffer impression in Redis when SQL skipped incrementing addsactive.impression_count
+    if (budgetReservedInRedis && isRedisReady()) {
       bufferAdImpression(adId).catch(() => {});
     }
     if (!atomicResult.affiliate_credited && isEarnerNowMonetized && earnedRateNumber > 0) {
@@ -712,6 +343,13 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
       : null;
 
   // 4. Sync Redis caches, statement/monetize invalidation & live broadcasts
+  try {
+    if (typeof impressionBuffer.recordL1UserAdImpression === "function") {
+      impressionBuffer.recordL1UserAdImpression(emailKey, adId, {
+        absoluteViewCount: atomicViews,
+      });
+    }
+  } catch {}
   await syncPostEarnCaches({
     emailKey,
     adId,

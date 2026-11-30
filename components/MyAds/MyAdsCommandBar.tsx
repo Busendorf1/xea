@@ -37,6 +37,9 @@ export default function MyAdsCommandBar({
   autoRefreshEnabled = false,
   onToggleAutoRefresh,
 }: MyAdsCommandBarProps) {
+  const pendingReviewCount = reviewAds.filter(
+    (a) => !(a.admin_statement && a.admin_statement.startsWith("APPROVED:"))
+  ).length;
   const approvedCount =
     activeAds.length + reviewAds.filter((a) => a.admin_statement?.startsWith("APPROVED:")).length;
 
@@ -68,7 +71,7 @@ export default function MyAdsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "review" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("review")}
         >
-          Pending <span className={styles.tabCount}>{reviewAds.length}</span>
+          Pending <span className={styles.tabCount}>{pendingReviewCount}</span>
         </button>
         <button
           type="button"

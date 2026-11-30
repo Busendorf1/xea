@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { getLocalizedAdFloorRate } from "@/lib/utils/currency";
+import { getAdCategoryLabel, getLocalizedAdFloorRate } from "@/lib/utils/currency";
 import { adRates } from "./types";
 import styles from "./page.module.css";
 
@@ -18,8 +18,7 @@ export default function Step0Category({
   formatCurrency,
   country,
 }: Step0CategoryProps) {
-  const selectedName =
-    adType === "product_sales" ? "Product Sales" : adType.charAt(0).toUpperCase() + adType.slice(1);
+  const selectedName = getAdCategoryLabel(adType);
   const selectedRate = getLocalizedAdFloorRate(adType, country);
 
   return (
@@ -35,8 +34,7 @@ export default function Step0Category({
           {Object.keys(adRates).map((key) => {
             const isSelected = adType === key;
             const rate = getLocalizedAdFloorRate(key, country);
-            const displayName =
-              key === "product_sales" ? "Product Sales" : key.charAt(0).toUpperCase() + key.slice(1);
+            const displayName = getAdCategoryLabel(key);
             return (
               <div
                 key={key}

@@ -42,21 +42,29 @@ export function getCanonicalHighlightFloorRateNgnEdge(country?: string | null): 
 }
 
 export const NGN_AD_RATES: Record<string, number> = {
-  politics: 900,
-  business: 45,
-  government: 750,
-  individual: 25,
-  religion: 900,
-  product_sales: 55,
+  individual: 15,
+  creators_and_artist: 20,
+  business: 33,
+  product_sales: 48,
+  government: 599,
+  politics: 675,
 };
 
 export const USD_AD_RATES: Record<string, number> = {
-  politics: 2.40,
-  business: 0.12,
-  government: 2.00,
-  individual: 0.07,
-  religion: 2.40,
-  product_sales: 0.15,
+  individual: 0.04,
+  creators_and_artist: 0.05,
+  business: 0.09,
+  product_sales: 0.13,
+  government: 1.60,
+  politics: 1.80,
+};
+
+export const LEGACY_NGN_AD_RATES_EDGE: Record<string, number> = {
+  religion: 675,
+};
+
+export const LEGACY_USD_AD_RATES_EDGE: Record<string, number> = {
+  religion: 1.80,
 };
 
 export function getUserCurrencyEdge(country?: string | null): PlatformCurrency {
@@ -82,9 +90,236 @@ export function isValidAdCategoryEdge(category: string): boolean {
 export function getLocalizedAdFloorRateEdge(category: string, country?: string | null): number {
   const cat = category.trim().toLowerCase();
   if (getUserCurrencyEdge(country) === "USD") {
-    return USD_AD_RATES[cat] ?? 0.07;
+    return USD_AD_RATES[cat] ?? LEGACY_USD_AD_RATES_EDGE[cat] ?? 0.04;
   }
-  return NGN_AD_RATES[cat] ?? 25;
+  return NGN_AD_RATES[cat] ?? LEGACY_NGN_AD_RATES_EDGE[cat] ?? 15;
+}
+
+const EDGE_CATEGORY_ALLOWED_BUTTONS: Partial<Record<string, readonly string[]>> = {
+  individual: ["phone", "whatsapp", "poll"],
+  creators_and_artist: ["phone", "whatsapp", "email", "poll"],
+};
+
+const EDGE_EXTERNAL_URL_RE = /(https?:\/\/|www\.|[a-z0-9-]+\.(com|net|org|io|co|ng|app|dev|xyz|me)\b)/i;
+const EDGE_EMAIL_LINK_SMUGGLE_RE = /(https?:\/\/|www\.|\/|\s)/i;
+const EDGE_BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EDGE_INJECTION_RE = /<script|<iframe|<body|<html|javascript:|data:|file:/i;
+
+export const MIN_POLL_QUESTION_LENGTH_EDGE = 3;
+export const MAX_POLL_QUESTION_LENGTH_EDGE = 180;
+export const MIN_POLL_OPTIONS_EDGE = 2;
+export const MAX_POLL_OPTIONS_EDGE = 5;
+export const MAX_POLL_OPTION_LENGTH_EDGE = 80;
+
+export function validatePollPayloadEdge(input: {
+  adActionButtons?: unknown;
+  pollQuestion?: unknown;
+  pollOptions?: unknown;
+}):
+  | { ok: true; hasPoll: boolean; pollQuestion: string | null; pollOptions: string[] }
+  | { ok: false; status: 400; error: string } {
+  const buttonsIncludePoll =
+    Array.isArray(input.adActionButtons) &&
+    input.adActionButtons.some((b) => String(b || "").trim().toLowerCase() === "poll");
+
+  const rawQuestion =
+    input.pollQuestion !== undefined && input.pollQuestion !== null
+      ? String(input.pollQuestion).trim()
+      : "";
+
+  const hasOptionsInput = Array.isArray(input.pollOptions) && input.pollOptions.length > 0;
+
+  if (!buttonsIncludePoll && !rawQuestion && !hasOptionsInput) {
+    return { ok: true, hasPoll: false, pollQuestion: null, pollOptions: [] };
+  }
+
+  if (rawQuestion.length < MIN_POLL_QUESTION_LENGTH_EDGE) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Poll question must be between ${MIN_POLL_QUESTION_LENGTH_EDGE} and ${MAX_POLL_QUESTION_LENGTH_EDGE} characters.`,
+    };
+  }
+  if (rawQuestion.length > MAX_POLL_QUESTION_LENGTH_EDGE) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Poll question must be ${MAX_POLL_QUESTION_LENGTH_EDGE} characters or fewer.`,
+    };
+  }
+  if (EDGE_EXTERNAL_URL_RE.test(rawQuestion) || EDGE_INJECTION_RE.test(rawQuestion)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Poll question cannot contain links or disallowed content.",
+    };
+  }
+
+  if (!Array.isArray(input.pollOptions)) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Poll must include between ${MIN_POLL_OPTIONS_EDGE} and ${MAX_POLL_OPTIONS_EDGE} options.`,
+    };
+  }
+  if (input.pollOptions.length > MAX_POLL_OPTIONS_EDGE) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Poll cannot exceed ${MAX_POLL_OPTIONS_EDGE} options.`,
+    };
+  }
+  if (input.pollOptions.length < MIN_POLL_OPTIONS_EDGE) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Poll must include at least ${MIN_POLL_OPTIONS_EDGE} options.`,
+    };
+  }
+
+  const trimmedOptions: string[] = [];
+  for (let i = 0; i < input.pollOptions.length; i++) {
+    const opt = String(input.pollOptions[i] ?? "").trim();
+    if (!opt) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Poll option ${i + 1} cannot be empty.`,
+      };
+    }
+    if (opt.length > MAX_POLL_OPTION_LENGTH_EDGE) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Each poll option must be ${MAX_POLL_OPTION_LENGTH_EDGE} characters or fewer.`,
+      };
+    }
+    if (EDGE_EXTERNAL_URL_RE.test(opt) || EDGE_INJECTION_RE.test(opt)) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Poll options cannot contain links or disallowed content.",
+      };
+    }
+    trimmedOptions.push(opt);
+  }
+
+  return { ok: true, hasPoll: true, pollQuestion: rawQuestion, pollOptions: trimmedOptions };
+}
+
+export function isCtaButtonAllowedForCategoryEdge(
+  adType: string | null | undefined,
+  button: string,
+): boolean {
+  const cleanButton = String(button || "").trim().toLowerCase();
+  if (!cleanButton) return true;
+  if (cleanButton === "poll" || cleanButton === "poll_vote") return true;
+  const cat = String(adType || "").trim().toLowerCase();
+  const allowed = EDGE_CATEGORY_ALLOWED_BUTTONS[cat];
+  if (!allowed) return true;
+  if (cleanButton === "product_cta") return false;
+  return allowed.includes(cleanButton);
+}
+
+export function validateAdCtasForCategoryEdge(input: {
+  adType?: string | null;
+  adActionButtons?: unknown;
+  actionPhone?: unknown;
+  actionWhatsapp?: unknown;
+  actionWebsite?: unknown;
+  actionEmail?: unknown;
+  actionIos?: unknown;
+  actionAndroid?: unknown;
+  actionWatchNow?: unknown;
+  productCtaLink?: unknown;
+  productCtaType?: unknown;
+  actionDetails?: Record<string, unknown> | null;
+  pollQuestion?: unknown;
+  pollOptions?: unknown;
+}): { ok: true } | { ok: false; status: 400; error: string } {
+  if (input.pollQuestion !== undefined || input.pollOptions !== undefined) {
+    const pollCheck = validatePollPayloadEdge({
+      adActionButtons: input.adActionButtons,
+      pollQuestion: input.pollQuestion,
+      pollOptions: input.pollOptions,
+    });
+    if (!pollCheck.ok) {
+      return { ok: false, status: 400, error: pollCheck.error };
+    }
+  }
+  const cat = String(input.adType || "").trim().toLowerCase();
+  const allowed = EDGE_CATEGORY_ALLOWED_BUTTONS[cat];
+  if (!allowed) return { ok: true };
+
+  const allowedSet = new Set(allowed);
+  const violations: string[] = [];
+
+  if (Array.isArray(input.adActionButtons)) {
+    for (const rawBtn of input.adActionButtons) {
+      const btn = String(rawBtn || "").trim().toLowerCase();
+      if (btn && !allowedSet.has(btn)) {
+        violations.push(btn);
+      }
+    }
+  }
+
+  const details = input.actionDetails && typeof input.actionDetails === "object" ? input.actionDetails : {};
+  const fieldValues: Record<string, unknown> = {
+    phone: input.actionPhone ?? details.phone,
+    whatsapp: input.actionWhatsapp ?? details.whatsapp,
+    website: input.actionWebsite ?? details.website,
+    email: input.actionEmail ?? details.email,
+    ios: input.actionIos ?? details.ios,
+    android: input.actionAndroid ?? details.android,
+    watch_now: input.actionWatchNow ?? details.watch_now,
+  };
+
+  for (const [field, val] of Object.entries(fieldValues)) {
+    if (!allowedSet.has(field) && val !== undefined && val !== null && String(val).trim() !== "") {
+      violations.push(field);
+    }
+  }
+
+  if (input.productCtaLink !== undefined && input.productCtaLink !== null && String(input.productCtaLink).trim() !== "") {
+    violations.push("product_cta_link");
+  }
+  const prodType = String(input.productCtaType || "").trim().toLowerCase();
+  if (prodType && prodType !== "none") {
+    violations.push("product_cta_type");
+  }
+
+  for (const permitted of allowed) {
+    if (permitted === "poll") continue;
+    const val = fieldValues[permitted];
+    if (val === undefined || val === null) continue;
+    const strVal = String(val).trim();
+    if (!strVal) continue;
+    if (permitted === "email") {
+      if (EDGE_EMAIL_LINK_SMUGGLE_RE.test(strVal) || !EDGE_BASIC_EMAIL_RE.test(strVal)) {
+        violations.push("email_external_url");
+      }
+    } else if (EDGE_EXTERNAL_URL_RE.test(strVal)) {
+      violations.push(`${permitted}_external_url`);
+    }
+  }
+
+  if (violations.length === 0) return { ok: true };
+
+  if (cat === "individual") {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        "Individual ads only allow Phone, WhatsApp, and Poll CTAs. Website, email, app store, video, read-more, and external links are forbidden.",
+    };
+  }
+
+  return {
+    ok: false,
+    status: 400,
+    error:
+      "Creators and Artist ads only allow Phone, WhatsApp, Email, and Poll CTAs. Website and external links are forbidden.",
+  };
 }
 
 export function extractNormalizedHostnameEdge(rawUrl?: string | null): string | null {
@@ -151,7 +386,7 @@ export async function resolveUserPricingCountryEdge(
     const { data } = await supabase
       .from("users")
       .select("country")
-      .ilike("email", email.trim().toLowerCase())
+      .eq("email", email.trim().toLowerCase())
       .maybeSingle();
     return data?.country ? String(data.country) : null;
   } catch {

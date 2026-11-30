@@ -1,7 +1,31 @@
 import supabaseAdmin from "@/lib/utils/dbAdmin";
+import redisConnection, { isRedisReady } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
+import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
 
 export type WithdrawalOutcome = "success" | "failed" | "reversed";
+
+async function invalidateWalletAndNotificationCaches(userEmail: string): Promise<void> {
+  const cleanEmail = String(userEmail || "").toLowerCase().trim();
+  if (!cleanEmail) return;
+  const ops: Promise<unknown>[] = [
+    invalidateCachedProfile(cleanEmail).catch(() => {}),
+    invalidateUserNotificationCaches(cleanEmail).catch(() => {}),
+  ];
+  if (isRedisReady()) {
+    if (typeof (redisConnection as any).incr === "function") {
+      ops.push(redisConnection.incr(`statement:ver:${cleanEmail}`).catch(() => {}));
+    }
+    if (typeof (redisConnection as any).del === "function") {
+      ops.push(
+        redisConnection
+          .del(`statement:withdrawals:${cleanEmail}`, `statement:all:${cleanEmail}`)
+          .catch(() => {})
+      );
+    }
+  }
+  await Promise.all(ops);
+}
 
 export interface SettlementResult {
   success: boolean;
@@ -30,6 +54,15 @@ export async function settleWithdrawalByReference(
       alreadySettled: false,
       status: "invalid",
       error: "Missing withdrawal reference",
+    };
+  }
+
+  if (outcome !== "success" && outcome !== "failed" && outcome !== "reversed") {
+    return {
+      success: false,
+      alreadySettled: false,
+      status: "invalid",
+      error: "Invalid withdrawal settlement outcome",
     };
   }
 
@@ -67,8 +100,8 @@ export async function settleWithdrawalByReference(
           .eq("reference", reference);
       }
 
-      await invalidateCachedProfile(userEmail);
       await sendSettlementNotification(userEmail, grossAmount, outcome);
+      await invalidateWalletAndNotificationCaches(userEmail);
     }
 
     return {
@@ -170,8 +203,8 @@ export async function settleWithdrawalByReference(
     }
   }
 
-  await invalidateCachedProfile(userEmail);
   await sendSettlementNotification(userEmail, grossAmount, outcome);
+  await invalidateWalletAndNotificationCaches(userEmail);
 
   return {
     success: true,
@@ -257,7 +290,7 @@ export async function spendWalletBalanceAtomic(
   const { data: user, error: userErr } = await supabaseAdmin
     .from("users")
     .select("id, balance")
-    .ilike("email", cleanEmail)
+    .eq("email", cleanEmail)
     .maybeSingle();
 
   if (userErr || !user) {
@@ -322,7 +355,7 @@ export async function refundWalletDeductionAtomic(
   const { data: user } = await supabaseAdmin
     .from("users")
     .select("id, balance")
-    .ilike("email", cleanEmail)
+    .eq("email", cleanEmail)
     .maybeSingle();
 
   if (user) {

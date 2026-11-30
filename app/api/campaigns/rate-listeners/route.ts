@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { adRatingQueue } from "@/lib/queue";
-import { getScoreIncrementForStars } from "@/lib/attentionTierEngine";
+import { computeAtwTierDetails, getScoreIncrementForStars } from "@/lib/attentionTierEngine";
+import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 import {
   snapshotUserLevelsByEmails,
   notifyUpgradedUsersFromLevelMap,
@@ -61,12 +62,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Check if advertiser has already rated this ad
+    // 1. Check if advertiser has already rated this ad (uses B-tree UNIQUE (ad_id, advertiser_email))
     const { data: existingRating } = await supabaseAdmin
       .from("completed_ads_ratings")
       .select("id, star_rating")
       .eq("ad_id", ad_id)
-      .ilike("advertiser_email", emailLower)
+      .eq("advertiser_email", emailLower)
       .maybeSingle();
 
     if (existingRating) {
@@ -78,10 +79,11 @@ export async function POST(req: NextRequest) {
 
     const scoreIncrement = getScoreIncrementForStars(stars);
 
-    // 2. Enqueue BullMQ chunked ATW update (worker upserts completed_ads_ratings on chunked path,
-    // or apply_ad_rating_to_listeners RPC inserts it atomically on legacy/fallback path).
+    // 2. Enqueue BullMQ chunked ATW update if Redis/BullMQ is live; if queue returns null or throws,
+    // immediately run the direct RPC + DB fallback so ratings are never silently dropped.
+    let queued = false;
     try {
-      await adRatingQueue.add(
+      const job = await adRatingQueue.add(
         "rate-listeners-job",
         {
           adId: ad_id,
@@ -93,16 +95,29 @@ export async function POST(req: NextRequest) {
           removeOnComplete: true,
         }
       );
+      if (job) {
+        queued = true;
+      }
     } catch (queueErr) {
       console.warn("⚠️ BullMQ unavailable, executing direct RPC fallback:", queueErr);
+    }
+
+    if (!queued) {
       const { data: impRows } = await supabaseAdmin
         .from("ad_impressions")
         .select("user_email")
         .eq("ad_id", ad_id)
         .limit(500);
+      const listenerEmails = Array.from(
+        new Set(
+          (impRows || [])
+            .map((r: any) => String(r?.user_email || "").toLowerCase().trim())
+            .filter(Boolean)
+        )
+      );
       const beforeSnapshot =
-        impRows && impRows.length > 0 && impRows.length <= 500
-          ? await snapshotUserLevelsByEmails(impRows.map((r: any) => String(r.user_email || "")))
+        listenerEmails.length > 0 && listenerEmails.length <= 500
+          ? await snapshotUserLevelsByEmails(listenerEmails)
           : new Map<string, number>();
 
       const { error: rpcErr } = await supabaseAdmin.rpc("apply_ad_rating_to_listeners", {
@@ -110,18 +125,58 @@ export async function POST(req: NextRequest) {
         p_advertiser_email: emailLower,
         p_star_rating: stars,
       });
+
       if (rpcErr) {
-        if (rpcErr.message?.toLowerCase().includes("already been rated")) {
+        const errMsg = String(rpcErr.message || "").toLowerCase();
+        if (errMsg.includes("already been rated") || errMsg.includes("duplicate")) {
           return NextResponse.json(
             { error: "You have already rated this campaign." },
             { status: 409 }
           );
         }
-        console.error("❌ Fallback RPC execution failed:", rpcErr.message || rpcErr);
-        return NextResponse.json(
-          { error: rpcErr.message || "Failed to apply listener ratings." },
-          { status: 500 }
-        );
+
+        // Resilient direct DB fallback if the RPC function is unavailable
+        console.warn("⚠️ apply_ad_rating_to_listeners RPC unavailable, applying direct DB fallback:", rpcErr.message || rpcErr);
+        const { error: insErr } = await supabaseAdmin.from("completed_ads_ratings").insert([
+          {
+            ad_id: ad_id,
+            advertiser_email: emailLower,
+            star_rating: stars,
+            score_increment: scoreIncrement,
+          },
+        ]);
+        if (insErr && !String(insErr.message || "").toLowerCase().includes("duplicate")) {
+          console.error("❌ Direct rating insert failed:", insErr.message || insErr);
+          return NextResponse.json(
+            { error: insErr.message || "Failed to apply listener ratings." },
+            { status: 500 }
+          );
+        }
+
+        if (listenerEmails.length > 0) {
+          const { data: listeners } = await supabaseAdmin
+            .from("users")
+            .select("id, email, monetization_clicks, attention_worth_score, atw_tier, is_affiliate, is_career")
+            .in("email", listenerEmails);
+
+          for (const l of listeners || []) {
+            const nextScore = Math.min(
+              1000000,
+              Math.round((Number(l.attention_worth_score ?? 0.1) + scoreIncrement) * 10000) / 10000
+            );
+            const isExemptListener = Boolean(l.is_affiliate || l.is_career || isAdminEmail(l.email));
+            const atw = computeAtwTierDetails(
+              Number(l.monetization_clicks || 0),
+              l.atw_tier,
+              isExemptListener,
+              nextScore
+            );
+            await supabaseAdmin
+              .from("users")
+              .update({ attention_worth_score: nextScore, atw_tier: atw.tierCode })
+              .eq("id", l.id);
+          }
+        }
       }
 
       if (beforeSnapshot.size > 0) {
@@ -129,12 +184,14 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    await invalidateCachedUserCampaigns(emailLower).catch(() => {});
+
     return NextResponse.json({
       success: true,
       message: `Thank you for rating! +${scoreIncrement.toFixed(2)} Attention Score applied to all participating ad listeners.`,
       star_rating: stars,
       score_increment: scoreIncrement,
-      queued: true,
+      queued,
     });
   } catch (err: any) {
     console.error("❌ Error in POST /api/campaigns/rate-listeners:", err);

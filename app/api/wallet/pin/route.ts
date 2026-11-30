@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { checkRateLimit, getClientIp } from "@/lib/edgeRateLimit";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
+import redisConnection, { isRedisReady } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
 import {
@@ -16,9 +17,12 @@ import {
   recordFailedPinAttempt,
   clearFailedPinAttempts,
   resolveStoredWalletPinHash,
+  isWeakWalletPin,
 } from "@/lib/security/walletPinHelper";
 
 export const dynamic = "force-dynamic";
+
+const SECURITY_HOLD_SECONDS = 24 * 60 * 60; // 24 hours
 
 function formatTryAgainMins(mins: number): string {
   const safeMins = Math.max(1, Math.ceil(mins));
@@ -30,8 +34,10 @@ let walletPinColumnMissingUntil = 0;
 
 function normalizePhoneLast10(phone: string | null | undefined): string {
   if (!phone) return "";
-  const decrypted = decryptSensitiveField(phone) || String(phone);
-  if (decrypted.startsWith("PLACEHOLDER")) return "";
+  const raw = String(phone).trim();
+  if (!raw || raw.startsWith("PLACEHOLDER")) return "";
+  const decrypted = decryptSensitiveField(raw);
+  if (!decrypted || decrypted.startsWith("PLACEHOLDER")) return "";
   return decrypted.replace(/\D/g, "").slice(-10);
 }
 
@@ -46,7 +52,7 @@ async function fetchUserForPin(emailLower: string): Promise<{
     const { data, error } = await supabaseAdmin
       .from("users")
       .select("id, email, phone, username, passphrase, wallet_pin_hash")
-      .ilike("email", emailLower)
+      .eq("email", emailLower)
       .maybeSingle();
 
     if (!error) {
@@ -64,7 +70,7 @@ async function fetchUserForPin(emailLower: string): Promise<{
   const { data: fbData, error: fbErr } = await supabaseAdmin
     .from("users")
     .select("id, email, phone, username, passphrase")
-    .ilike("email", emailLower)
+    .eq("email", emailLower)
     .maybeSingle();
 
   return { user: fbData, usePassphraseFallback: true, error: fbErr };
@@ -227,6 +233,12 @@ export async function POST(req: NextRequest) {
       if (!/^\d{4}$/.test(pin)) {
         return NextResponse.json({ error: "Wallet PIN must be a 4-digit number (0-9)." }, { status: 400 });
       }
+      if (isWeakWalletPin(pin)) {
+        return NextResponse.json(
+          { error: "Please choose a stronger 4-digit PIN (avoid repeated or sequential digits like 0000, 1234, 4321, 1212, or 2580)." },
+          { status: 400 }
+        );
+      }
       if (pin !== confirmPin) {
         return NextResponse.json({ error: "PIN and confirmation PIN do not match." }, { status: 400 });
       }
@@ -314,6 +326,12 @@ export async function POST(req: NextRequest) {
 
       if (!/^\d{4}$/.test(currentPin) || !/^\d{4}$/.test(newPin)) {
         return NextResponse.json({ error: "Both current and new PINs must be 4 digits." }, { status: 400 });
+      }
+      if (isWeakWalletPin(newPin)) {
+        return NextResponse.json(
+          { error: "Please choose a stronger 4-digit PIN (avoid repeated or sequential digits like 0000, 1234, 4321, 1212, or 2580)." },
+          { status: 400 }
+        );
       }
       if (newPin !== confirmPin) {
         return NextResponse.json({ error: "New PIN and confirmation PIN do not match." }, { status: 400 });
@@ -407,36 +425,42 @@ export async function POST(req: NextRequest) {
       const savedPhoneLast10 = normalizePhoneLast10(user.phone);
       const inputPhoneLast10 = phoneInput.replace(/\D/g, "").slice(-10);
 
-      if (savedPhoneLast10 && savedPhoneLast10.length >= 7) {
-        if (!inputPhoneLast10 || inputPhoneLast10 !== savedPhoneLast10) {
-          const failInfo = await recordFailedPinAttempt(resetAttemptBucket);
-          if (failInfo.locked) {
-            return NextResponse.json(
-              {
-                error: `Too many failed reset attempts. Try again in ${formatTryAgainMins(failInfo.minsLeft)}.`,
-                retryAfter: failInfo.secondsLeft,
-                retryAfterMinutes: failInfo.minsLeft,
-              },
-              { status: 429 }
-            );
-          }
-          return NextResponse.json(
-            {
-              error:
-                "Phone verification failed. The phone number entered does not match your registered profile phone number.",
-            },
-            { status: 400 }
-          );
-        }
-      } else {
+      if (!savedPhoneLast10 || savedPhoneLast10.length < 7) {
         return NextResponse.json(
           { error: "Please register a valid phone number in your Profile Settings before resetting your Wallet PIN." },
           { status: 400 }
         );
       }
 
+      if (!inputPhoneLast10 || inputPhoneLast10 !== savedPhoneLast10) {
+        const failInfo = await recordFailedPinAttempt(resetAttemptBucket);
+        if (failInfo.locked) {
+          return NextResponse.json(
+            {
+              error: `Too many failed reset attempts. Try again in ${formatTryAgainMins(failInfo.minsLeft)}.`,
+              retryAfter: failInfo.secondsLeft,
+              retryAfterMinutes: failInfo.minsLeft,
+            },
+            { status: 429 }
+          );
+        }
+        return NextResponse.json(
+          {
+            error:
+              "Phone verification failed. The phone number entered does not match your registered profile phone number.",
+          },
+          { status: 400 }
+        );
+      }
+
       if (!/^\d{4}$/.test(newPin)) {
         return NextResponse.json({ error: "New Wallet PIN must be a 4-digit number (0-9)." }, { status: 400 });
+      }
+      if (isWeakWalletPin(newPin)) {
+        return NextResponse.json(
+          { error: "Please choose a stronger 4-digit PIN (avoid repeated or sequential digits like 0000, 1234, 4321, 1212, or 2580)." },
+          { status: 400 }
+        );
       }
       if (newPin !== confirmPin) {
         return NextResponse.json({ error: "New PIN and confirmation PIN do not match." }, { status: 400 });
@@ -453,16 +477,29 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      // Enforce 24-hour withdrawal/transfer security hold on PIN reset (DB + Redis)
+      const securityHoldUntil = new Date(Date.now() + SECURITY_HOLD_SECONDS * 1000).toISOString();
+      await supabaseAdmin
+        .from("users")
+        .update({ security_hold_until: securityHoldUntil })
+        .eq("id", user.id);
+
+      if (isRedisReady()) {
+        await redisConnection
+          .set(`security:hold:${emailLower}`, securityHoldUntil, "EX", SECURITY_HOLD_SECONDS)
+          .catch(() => {});
+      }
+
       await clearFailedPinAttempts(pinAttemptBucket);
       await clearFailedPinAttempts(resetAttemptBucket);
 
-      // Create an in-app security notification for the user
+      // Create an in-app security notification for the user (no external OTP)
       try {
         await supabaseAdmin.from("notifications").insert({
           user_email: emailLower,
           title: "Security Alert: Wallet PIN Reset",
           message:
-            "Your 4-digit Wallet PIN was recently reset after verifying your registered email and phone number.",
+            "Your 4-digit Wallet PIN was recently reset after verifying your registered email and phone number. For your security, withdrawals and peer-to-peer transfers are placed on a 24-hour security hold.",
           read: false,
           is_global: false,
         });
@@ -476,7 +513,8 @@ export async function POST(req: NextRequest) {
         success: true,
         hasPin: true,
         verified: true,
-        message: "Wallet PIN reset successfully.",
+        securityHoldUntil,
+        message: "Wallet PIN reset successfully. A 24-hour security hold applies to withdrawals and transfers.",
       });
     }
 

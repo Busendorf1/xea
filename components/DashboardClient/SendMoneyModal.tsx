@@ -122,11 +122,14 @@ export default function SendMoneyModal({
           typeof data.new_balance === "number" ? data.new_balance : Math.max(0, (user.balance || 0) - amountNum);
         onUpdateBalance(finalBal);
 
-        // Invalidate client-side statement cache and notify any mounted statement views
+        // Invalidate client-side statement cache and notify any mounted dashboard/statement views
         try {
           sessionStorage.removeItem("paayh_statement_cache");
           window.dispatchEvent(new CustomEvent("paayh:payment_verified", { detail: { reference: data.reference } }));
           window.dispatchEvent(new CustomEvent("paayh:transfer_completed", { detail: { reference: data.reference } }));
+          window.dispatchEvent(new CustomEvent("xea:wallet-updated", { detail: { newBalance: finalBal, reference: data.reference } }));
+          window.dispatchEvent(new CustomEvent("xea:notifications-updated"));
+          window.dispatchEvent(new CustomEvent("xea:notifications-refresh"));
         } catch {}
 
         const recipientUserHandle = data.recipient_username || (cleanEmail.includes("@") ? `@${cleanEmail.split("@")[0]}` : `@${cleanEmail}`);

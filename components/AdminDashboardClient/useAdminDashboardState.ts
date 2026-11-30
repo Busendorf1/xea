@@ -4,6 +4,9 @@ import { useState, useEffect } from "react";
 import { useTheme } from "../ThemeProvider";
 import { ALL_INDUSTRIES, ALL_INTERESTS } from "@/lib/categoryTargetingMap";
 import type { AdminTab } from "./AdminLayoutAndCampaignTabs";
+import type { DirectAdFormState, DirectHighlightFormState } from "./AdminDirectPostTab";
+import { DEFAULT_DIRECT_AD_FORM } from "./actions/useAdminAdCampaignActions";
+import { DEFAULT_DIRECT_HIGHLIGHT_FORM } from "./actions/useAdminHighlightCampaignActions";
 import { useAdminCampaignAndUserActions } from "./useAdminCampaignAndUserActions";
 import { useAdminDialog } from "@/components/ui/AdminDialog";
 import { useAdminDataAndSupport } from "./useAdminDataAndSupport";
@@ -68,7 +71,8 @@ export function useAdminDashboardState() {
   const [notificationErrorMsg, setNotificationErrorMsg] = useState("");
 
   // Loading & Error States
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [overviewLoaded, setOverviewLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [uploading, setUploading] = useState(false);
 
@@ -102,9 +106,16 @@ export function useAdminDashboardState() {
       activeAdsCount: 0,
       pendingHighlightsCount: 0,
       activeHighlightsCount: 0,
+      totalViews: 0,
+      totalSeen: 0,
+      totalCtaClicks: 0,
       totalClicks: 0,
+      totalPollVotes: 0,
       totalMutuals: 0,
       clickRate: 0,
+      ctr: 0,
+      totalFraudIntercepted: 0,
+      totalAdSpend: 0,
       reportedCount: 0,
       helpTicketsCount: 0,
       pausedAdsCount: 0,
@@ -125,41 +136,26 @@ export function useAdminDashboardState() {
   const [dlqActionStatus, setDlqActionStatus] = useState<string>("");
 
   // Direct posting form states
-  const [adForm, setAdForm] = useState({
-    adType: "business",
-    industry: [] as string[],
-    interest: [] as string[],
-    impressions: 1000,
-    campaignDays: 5,
-    userFrequencyCap: 1,
-    country: "Nigeria",
-    state: "",
-    gender: "both",
-    employmentStatus: "employed",
+  const [adForm, setAdForm] = useState<DirectAdFormState>({
+    ...DEFAULT_DIRECT_AD_FORM,
     adMediaType: "image",
-    adContent: "",
-    actionPhone: "",
-    actionWhatsapp: "",
-    actionWebsite: "",
-    actionEmail: "",
-    costPerImpression: 25,
-    userEmail: "admin@paayh.com",
   });
   const [adFormFiles, setAdFormFiles] = useState<File[]>([]);
+  const [adLogoFile, setAdLogoFile] = useState<File | null>(null);
 
-  const [highlightForm, setHighlightForm] = useState({
-    title: "",
-    content: "",
-    interest: "Business",
-    userEmail: "admin@paayh.com",
+  const [highlightForm, setHighlightForm] = useState<DirectHighlightFormState>({
+    ...DEFAULT_DIRECT_HIGHLIGHT_FORM,
   });
   const [highlightFormFile, setHighlightFormFile] = useState<File | null>(null);
+  const [highlightLogoFile, setHighlightLogoFile] = useState<File | null>(null);
 
   useEffect(() => {
     setMounted(true);
     try {
-      const cached = sessionStorage.getItem("admin_quick_stats");
-      if (cached) setStats(JSON.parse(cached));
+      const cached = sessionStorage.getItem("paayh_admin_stats_cache");
+      if (cached) {
+        setOverviewLoaded(true);
+      }
     } catch {}
     try {
       const savedBalance = localStorage.getItem("admin_show_balance");
@@ -181,6 +177,7 @@ export function useAdminDashboardState() {
     activeTab,
     setActiveTab,
     setLoading,
+    setOverviewLoaded,
     setRefreshing,
     setStats,
     setPendingSubscribersCount,
@@ -320,10 +317,14 @@ export function useAdminDashboardState() {
     setAdForm,
     adFormFiles,
     setAdFormFiles,
+    adLogoFile,
+    setAdLogoFile,
     highlightForm,
     setHighlightForm,
     highlightFormFile,
     setHighlightFormFile,
+    highlightLogoFile,
+    setHighlightLogoFile,
     setUploading,
     handleRefresh: dataAndSupport.handleRefresh,
     fetchOverviewStats: dataAndSupport.fetchOverviewStats,
@@ -392,6 +393,7 @@ export function useAdminDashboardState() {
     notificationSuccessMsg,
     notificationErrorMsg,
     loading,
+    overviewLoaded,
     refreshing,
     uploading,
     searchQuery,
@@ -425,10 +427,14 @@ export function useAdminDashboardState() {
     setAdForm,
     adFormFiles,
     setAdFormFiles,
+    adLogoFile,
+    setAdLogoFile,
     highlightForm,
     setHighlightForm,
     highlightFormFile,
     setHighlightFormFile,
+    highlightLogoFile,
+    setHighlightLogoFile,
     industriesList: ALL_INDUSTRIES,
     interestsList: ALL_INTERESTS,
     handleExecuteAdBan,

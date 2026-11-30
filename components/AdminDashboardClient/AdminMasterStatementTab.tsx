@@ -34,6 +34,15 @@ export default function AdminMasterStatementTab() {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const exportLockRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const hasLoadedRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const [showBalance, setShowBalance] = useState(() => {
     if (typeof window !== "undefined") {
@@ -107,13 +116,27 @@ export default function AdminMasterStatementTab() {
   );
 
   const fetchTransactions = useCallback(
-    async (filters = appliedFilters, targetPage = page, targetLimit = limit) => {
-      setLoading(true);
+    async (
+      filters = appliedFilters,
+      targetPage = page,
+      targetLimit = limit,
+      forceRefresh = false
+    ) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const seq = ++requestSeqRef.current;
+
+      if (!hasLoadedRef.current) setLoading(true);
       setErrorMessage(null);
       try {
         const q = buildQueryString(false, filters, targetPage, targetLimit);
-        const res = await fetch(`/api/admin/transactions?${q}`);
+        const res = await fetch(`/api/admin/transactions?${q}${forceRefresh ? "&fresh=true" : ""}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         const data = await res.json().catch(() => ({}));
+        if (seq !== requestSeqRef.current) return;
 
         if (res.ok && data.success) {
           setTransactions(data.transactions || []);
@@ -124,14 +147,16 @@ export default function AdminMasterStatementTab() {
           if (data.metrics) {
             setMetrics(data.metrics);
           }
+          hasLoadedRef.current = true;
         } else {
           setErrorMessage(data.error || `Failed to load master statement (${res.status}).`);
         }
       } catch (err: any) {
+        if (err?.name === "AbortError" || seq !== requestSeqRef.current) return;
         console.error("Failed to fetch master statement:", err);
         setErrorMessage(err?.message || "Network error loading master statement.");
       } finally {
-        setLoading(false);
+        if (seq === requestSeqRef.current) setLoading(false);
       }
     },
     [buildQueryString, appliedFilters, page, limit]
@@ -246,7 +271,7 @@ export default function AdminMasterStatementTab() {
         onApplyFilter={handleApplyFilter}
         onResetFilters={handleResetFilters}
         onExportCsv={handleExportCsv}
-        onRefresh={() => fetchTransactions()}
+        onRefresh={() => fetchTransactions(appliedFilters, page, limit, true)}
       />
 
       <AdminMasterStatementTable

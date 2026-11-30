@@ -53,7 +53,7 @@ export interface KoraBulkPayoutParams {
  * Probes Kora's checkout `/session/KPY-...` endpoint when `checkout_url` uses the
  * KPY session token format. If Kora explicitly responds with an empty/invalid
  * session (`{ success: true, data: null }` or `{ success: false }`), returns false
- * so callers can cleanly fail over to Paystack instead of sending users to a broken
+ * so callers can abort cleanly instead of sending users to a broken
  * "Something's wrong" checkout screen. Fails open on unknown/network/mocked responses.
  */
 export async function verifyKoraCheckoutSessionUsable(checkoutUrl: string): Promise<boolean> {

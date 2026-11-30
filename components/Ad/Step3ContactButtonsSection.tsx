@@ -10,8 +10,18 @@ import {
   Smartphone,
   PlayCircle,
   BookOpen,
+  BarChart2,
+  Plus,
+  Trash2,
 } from "lucide-react";
-import { AdFormSelections } from "./types";
+import { AdFormSelections, containsLink } from "./types";
+import {
+  getAllowedCtaButtons,
+  MAX_POLL_OPTIONS,
+  MIN_POLL_OPTIONS,
+  MAX_POLL_QUESTION_LENGTH,
+  MAX_POLL_OPTION_LENGTH,
+} from "@/lib/ads/ctaRestrictions";
 import styles from "./page.module.css";
 
 interface Step3ContactButtonsSectionProps {
@@ -101,44 +111,118 @@ export default function Step3ContactButtonsSection({
   setFormSelections,
   adType,
 }: Step3ContactButtonsSectionProps) {
-  const hasPrimaryCta = Boolean(formSelections.productCtaLink?.trim()) || adType === "product_sales";
-  const maxButtons = hasPrimaryCta ? 2 : 3;
-
-  const baseButtons: string[] = ["whatsapp", "phone", "website", "email"];
+  const allowedSet = new Set<string>(getAllowedCtaButtons(adType));
+  const hasPrimaryCta =
+    allowedSet.has("website") &&
+    (Boolean(formSelections.productCtaLink?.trim()) || adType === "product_sales");
+  const candidateButtons: string[] = ["whatsapp", "phone", "website", "email"];
   if (adType === "business" || adType === "government") {
-    baseButtons.push("ios", "android");
+    candidateButtons.push("ios", "android");
   }
   if (
     adType === "business" ||
     adType === "government" ||
     formSelections.adMediaType === "video"
   ) {
-    baseButtons.push("watch_now");
+    candidateButtons.push("watch_now");
   }
   if (adType !== "product_sales") {
-    baseButtons.push("read_more");
+    candidateButtons.push("read_more");
   }
+  const baseButtons = candidateButtons.filter((btn) => allowedSet.has(btn));
+  const isPollEnabled = formSelections.adActionButtons.includes("poll");
+  const selectedAllowedCount = formSelections.adActionButtons.filter(
+    (btn) => btn !== "poll" && allowedSet.has(btn)
+  ).length;
+  const maxButtons = Math.min(hasPrimaryCta ? 2 : 3, baseButtons.length);
+
+  const pollOptions =
+    Array.isArray(formSelections.pollOptions) && formSelections.pollOptions.length >= MIN_POLL_OPTIONS
+      ? formSelections.pollOptions.slice(0, MAX_POLL_OPTIONS)
+      : ["", ""];
+
+  const handleTogglePoll = () => {
+    setFormSelections((prev) => {
+      const hasPollNow = prev.adActionButtons.includes("poll");
+      const nextButtons = hasPollNow
+        ? prev.adActionButtons.filter((b) => b !== "poll")
+        : [...prev.adActionButtons, "poll" as const];
+      const ensuredOptions =
+        Array.isArray(prev.pollOptions) && prev.pollOptions.length >= MIN_POLL_OPTIONS
+          ? prev.pollOptions.slice(0, MAX_POLL_OPTIONS)
+          : ["", ""];
+      return {
+        ...prev,
+        adActionButtons: nextButtons,
+        pollOptions: ensuredOptions,
+      };
+    });
+  };
+
+  const handlePollOptionChange = (index: number, value: string) => {
+    setFormSelections((prev) => {
+      const current =
+        Array.isArray(prev.pollOptions) && prev.pollOptions.length >= MIN_POLL_OPTIONS
+          ? [...prev.pollOptions.slice(0, MAX_POLL_OPTIONS)]
+          : ["", ""];
+      current[index] = value.slice(0, MAX_POLL_OPTION_LENGTH);
+      return { ...prev, pollOptions: current };
+    });
+  };
+
+  const handleAddPollOption = () => {
+    setFormSelections((prev) => {
+      const current =
+        Array.isArray(prev.pollOptions) && prev.pollOptions.length >= MIN_POLL_OPTIONS
+          ? [...prev.pollOptions]
+          : ["", ""];
+      if (current.length >= MAX_POLL_OPTIONS) return prev;
+      return { ...prev, pollOptions: [...current, ""] };
+    });
+  };
+
+  const handleRemovePollOption = (index: number) => {
+    setFormSelections((prev) => {
+      const current =
+        Array.isArray(prev.pollOptions) && prev.pollOptions.length >= MIN_POLL_OPTIONS
+          ? [...prev.pollOptions]
+          : ["", ""];
+      if (current.length <= MIN_POLL_OPTIONS) return prev;
+      current.splice(index, 1);
+      return { ...prev, pollOptions: current };
+    });
+  };
 
   return (
     <div className={styles.modernSectionCard}>
       <div className={styles.modernSectionHeader}>
-        <span className={styles.modernSectionTitle}>Contact Buttons</span>
+        <span className={styles.modernSectionTitle}>Contact &amp; Poll CTAs</span>
         <span className={styles.modernSectionBadge}>
-          {formSelections.adActionButtons.length}/{maxButtons} active
+          {selectedAllowedCount}/{maxButtons} contact{isPollEnabled ? " + Poll" : ""}
         </span>
       </div>
       <div className={styles.modernSectionBody}>
-        {hasPrimaryCta && (
+        {adType === "individual" && (
           <p className={styles.actionSubHint}>
-            Max {maxButtons} action buttons for mobile layout.
+            Individual ads allow Phone, WhatsApp, and Poll CTAs (website and email links are not allowed).
+          </p>
+        )}
+        {adType === "creators_and_artist" && (
+          <p className={styles.actionSubHint}>
+            Creators and Artist ads allow Phone, WhatsApp, Email, and Poll CTAs (website links are not allowed).
+          </p>
+        )}
+        {hasPrimaryCta && adType !== "individual" && adType !== "creators_and_artist" && (
+          <p className={styles.actionSubHint}>
+            Max {maxButtons} action buttons for mobile layout (plus optional Poll CTA).
           </p>
         )}
 
         <div className={styles.actionMeterRow}>
           <span className={styles.actionMeterText}>Interactive Feed CTAs</span>
           <span className={styles.actionMeterBadge}>
-            {formSelections.adActionButtons.length} of {maxButtons} Selected
-            {formSelections.adActionButtons.length >= maxButtons && " (Max Limit)"}
+            {selectedAllowedCount} of {maxButtons} Selected
+            {selectedAllowedCount >= maxButtons && " (Max Limit)"}
           </span>
         </div>
 
@@ -146,7 +230,7 @@ export default function Step3ContactButtonsSection({
           {baseButtons.map((type) => {
             const isSelected = formSelections.adActionButtons.includes(type as any);
             const isLimitReached =
-              !isSelected && formSelections.adActionButtons.length >= maxButtons;
+              !isSelected && selectedAllowedCount >= maxButtons;
             const meta = BUTTON_META_MAP[type] || {
               title: type.toUpperCase().replace("_", " "),
               subtitle: "Custom interactive action",
@@ -168,12 +252,18 @@ export default function Step3ContactButtonsSection({
             const toggleButton = () => {
               if (isLimitReached) return;
               setFormSelections((prev) => {
-                const updated = [...prev.adActionButtons];
+                const hadPoll = prev.adActionButtons.includes("poll");
+                const updated = prev.adActionButtons.filter(
+                  (btn) => btn !== "poll" && allowedSet.has(btn)
+                );
                 if (!isSelected && updated.length < maxButtons) {
                   updated.push(type as any);
                 } else if (isSelected) {
                   const idx = updated.indexOf(type as any);
                   if (idx !== -1) updated.splice(idx, 1);
+                }
+                if (hadPoll) {
+                  updated.push("poll");
                 }
                 return {
                   ...prev,
@@ -270,6 +360,148 @@ export default function Step3ContactButtonsSection({
               </div>
             );
           })}
+        </div>
+
+        {/* Interactive Poll CTA (Available across ALL Ad Categories, 2–5 options max) */}
+        <div
+          className={`${styles.actionCard} ${isPollEnabled ? styles.actionCardActive : ""}`}
+          style={{ marginTop: "1rem" }}
+        >
+          <div
+            role="button"
+            tabIndex={0}
+            aria-pressed={isPollEnabled}
+            aria-label="Toggle Interactive Poll CTA"
+            className={styles.actionCardHeader}
+            onClick={handleTogglePoll}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                handleTogglePoll();
+              }
+            }}
+          >
+            <div className={styles.actionIconWrapper}>
+              <BarChart2 size={18} />
+            </div>
+
+            <div className={styles.actionTextCol}>
+              <div className={styles.actionCardTitle}>
+                <span>Interactive Poll CTA</span>
+              </div>
+              <span className={styles.actionCardSubtitle}>
+                Ask viewers a question ({MIN_POLL_OPTIONS}–{MAX_POLL_OPTIONS} options max, live vote percentages)
+              </span>
+            </div>
+
+            <div
+              className={`${styles.actionToggleSwitch} ${
+                isPollEnabled ? styles.actionToggleSwitchActive : ""
+              }`}
+            >
+              <motion.span
+                layout
+                transition={{ type: "spring", stiffness: 500, damping: 30 }}
+                className={styles.actionToggleThumb}
+                style={{
+                  marginLeft: isPollEnabled ? "auto" : "0",
+                }}
+              />
+            </div>
+          </div>
+
+          {isPollEnabled && (
+            <div className={styles.actionConfigDrawer}>
+              <div className={styles.formGroup} style={{ marginBottom: "0.75rem" }}>
+                <label className={styles.fieldLabelBold}>
+                  Poll Question{" "}
+                  <span className={styles.charCount}>
+                    {(formSelections.pollQuestion || "").length}/{MAX_POLL_QUESTION_LENGTH}
+                  </span>
+                </label>
+                <input
+                  type="text"
+                  maxLength={MAX_POLL_QUESTION_LENGTH}
+                  placeholder="e.g. Which feature would you love us to launch next?"
+                  value={formSelections.pollQuestion || ""}
+                  onChange={(e) =>
+                    setFormSelections((prev) => ({
+                      ...prev,
+                      pollQuestion: e.target.value.slice(0, MAX_POLL_QUESTION_LENGTH),
+                    }))
+                  }
+                  className={`${styles.inputBox} ${
+                    containsLink(formSelections.pollQuestion || "") ? styles.inputError : ""
+                  }`}
+                />
+                {containsLink(formSelections.pollQuestion || "") && (
+                  <p className={styles.error}>Links are not allowed in the poll question.</p>
+                )}
+              </div>
+
+              <div className={styles.formGroup} style={{ marginBottom: "0.5rem" }}>
+                <label className={styles.fieldLabelBold}>
+                  Poll Options ({pollOptions.length}/{MAX_POLL_OPTIONS} max)
+                </label>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                  {pollOptions.map((optVal, idx) => {
+                    const hasOptLink = containsLink(optVal);
+                    return (
+                      <div key={`poll-builder-opt-${idx}`} className={styles.pollOptionEditRow}>
+                        <input
+                          type="text"
+                          maxLength={MAX_POLL_OPTION_LENGTH}
+                          placeholder={`Option ${idx + 1} (max ${MAX_POLL_OPTION_LENGTH} chars)`}
+                          value={optVal}
+                          onChange={(e) => handlePollOptionChange(idx, e.target.value)}
+                          className={`${styles.inputBox} ${hasOptLink ? styles.inputError : ""}`}
+                        />
+                        {pollOptions.length > MIN_POLL_OPTIONS && (
+                          <button
+                            type="button"
+                            className={styles.pollOptionRemoveBtn}
+                            onClick={() => handleRemovePollOption(idx)}
+                            aria-label={`Remove option ${idx + 1}`}
+                            title="Remove option"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div
+                  style={{
+                    marginTop: "0.6rem",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "0.5rem",
+                  }}
+                >
+                  <button
+                    type="button"
+                    className={styles.pollAddOptionBtn}
+                    onClick={handleAddPollOption}
+                    disabled={pollOptions.length >= MAX_POLL_OPTIONS}
+                  >
+                    <Plus size={14} />
+                    <span>
+                      {pollOptions.length >= MAX_POLL_OPTIONS
+                        ? `Maximum ${MAX_POLL_OPTIONS} options reached`
+                        : "Add Option"}
+                    </span>
+                  </button>
+                  <span className={styles.inputHelperText}>
+                    Viewers see &quot;Vote to earn&quot; until they vote.
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

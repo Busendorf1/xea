@@ -15,6 +15,9 @@ import {
 export {
   l1PublisherProfilesCache,
   formatPublisherProfile,
+  getOpaquePublisherKey,
+  sanitizePublicPublisherProfile,
+  sanitizePublicFeedItems,
   isPublisherAccountBlocked,
   hydratePublisherProfiles,
 } from "./publisherProfiles";

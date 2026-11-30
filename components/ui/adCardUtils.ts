@@ -74,6 +74,11 @@ export type AdUnion = VideoAd | CarouselAd | TextAd;
 
 export interface Ad {
   id: string;
+  publisher_key?: string;
+  is_own_ad?: boolean;
+  is_platform_post?: boolean;
+  is_mutual?: boolean;
+  is_mutual_target?: boolean;
   ad_media: string | null;
   hls_url?: string | null;
   ad_content: string;

@@ -24,6 +24,9 @@ export interface AdCardActionBarProps {
   isProcessing: boolean;
   isSuspended: boolean;
   seenAds: string[];
+  earnedAds?: string[];
+  hasPoll?: boolean;
+  hasVotedPoll?: boolean;
   activeAction: "seen" | "earn" | "mutual" | null;
   successAction: "seen" | "earn" | "mutual" | null;
   interactionSecondsLeft: number;
@@ -58,6 +61,9 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
   isProcessing,
   isSuspended,
   seenAds,
+  earnedAds = [],
+  hasPoll = false,
+  hasVotedPoll = false,
   activeAction,
   successAction,
   interactionSecondsLeft,
@@ -76,6 +82,12 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
   getIcon,
   getHref,
 }) {
+  if (String(ad.post_style || "").toLowerCase() === "plain") {
+    return null;
+  }
+
+  const isAdEarned = earnedAds.includes(ad.id);
+
   if (ad.ad_type === "product_sales") {
     return (
       <div className={styles.productSalesActionBar}>
@@ -88,7 +100,13 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
             target="_blank"
             rel="noopener noreferrer"
             className={styles.productCtaButton}
-            onClick={() => handleCtaClick((ad.product_cta_type || "Buy").toLowerCase().replace(/\s+/g, "_"))}
+            onClick={(e) => {
+              if (!ad.product_cta_link) {
+                e.preventDefault();
+                return;
+              }
+              handleCtaClick((ad.product_cta_type || "Buy").toLowerCase().replace(/\s+/g, "_"));
+            }}
           >
             {ad.product_cta_type || "Buy"}
           </a>
@@ -159,6 +177,8 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
                 onAdMutual={onAdMutual}
                 brandName={brandName}
                 targetLink={targetLink}
+                hasPoll={hasPoll}
+                hasVotedPoll={hasVotedPoll}
                 externalSecondsLeft={interactionSecondsLeft}
                 onSecondsLeftChange={setInteractionSecondsLeft}
                 externalStage={interactionStage}
@@ -166,7 +186,9 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
               />
             ) : (
               <div className={styles.fromBrandContainer}>
-                <span className={styles.fromBrandText}>Seen</span>
+                <span className={isAdEarned ? styles.earnedStatusBadge : styles.fromBrandText}>
+                  {isAdEarned ? "Earned" : "Seen"}
+                </span>
               </div>
             )}
           </div>
@@ -258,6 +280,8 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
               onAdMutual={onAdMutual}
               brandName={brandName}
               targetLink={targetLink}
+              hasPoll={hasPoll}
+              hasVotedPoll={hasVotedPoll}
               externalSecondsLeft={interactionSecondsLeft}
               onSecondsLeftChange={setInteractionSecondsLeft}
               externalStage={interactionStage}
@@ -265,7 +289,9 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
             />
           ) : (
             <div className={styles.fromBrandContainer}>
-              <span className={styles.fromBrandText}>Seen</span>
+              <span className={isAdEarned ? styles.earnedStatusBadge : styles.fromBrandText}>
+                {isAdEarned ? "Earned" : "Seen"}
+              </span>
             </div>
           )}
         </div>

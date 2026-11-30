@@ -1,4 +1,5 @@
 import { Ad, AnalyticsSeriesPoint, AnalyticsSummary } from "./types";
+import { NGN_AD_RATES } from "@/lib/utils/currency";
 
 export function getActionHref(type: string, value: string): string {
   switch (type) {
@@ -41,7 +42,9 @@ export function getCampaignDaysInfo(ad: Ad, timeNow: number) {
     return { scheduled, remaining: scheduled, isRollover: false, rolloverDays: 0 };
   }
 
-  const isCompleted = !!ad.completed_at || (ad.impression_count !== null && ad.impression_count >= ad.impressions);
+  const seenCount = getAdSeenCount(ad);
+  const targetImpressions = Math.max(0, Number(ad.impressions || 0));
+  const isCompleted = !!ad.completed_at || (targetImpressions > 0 && seenCount >= targetImpressions);
   if (isCompleted) {
     return { scheduled, remaining: 0, isRollover: false, rolloverDays: 0 };
   }
@@ -153,8 +156,18 @@ export function parseApprovedCountdown(
   return { isApproved, isApprovedExpired, approvedCountdownText };
 }
 
+export function getAdSeenCount(ad: Ad): number {
+  const imp = Number(ad.impression_count ?? 0);
+  const seen = Number(ad.seen ?? 0);
+  return Math.max(
+    0,
+    Number.isFinite(imp) ? imp : 0,
+    Number.isFinite(seen) ? seen : 0
+  );
+}
+
 export function getTotalAdClicks(ad: Ad): number {
-  return (
+  const channelSum =
     (ad.clicks_phone ?? 0) +
     (ad.clicks_whatsapp ?? 0) +
     (ad.clicks_website ?? 0) +
@@ -163,8 +176,10 @@ export function getTotalAdClicks(ad: Ad): number {
     (ad.clicks_ios ?? 0) +
     (ad.clicks_android ?? 0) +
     (ad.clicks_watch_now ?? 0) +
-    (ad.clicks_read_more ?? 0)
-  );
+    (ad.clicks_read_more ?? 0) +
+    (ad.clicks_poll ?? 0);
+  const serverTotal = Number(ad.total_clicks ?? 0);
+  return Math.max(channelSum, Number.isFinite(serverTotal) ? serverTotal : 0);
 }
 
 export function getCampaignSpend(ad: Ad): number {
@@ -191,6 +206,10 @@ export function computeFallbackAnalyticsSummary(ads: Ad[]): AnalyticsSummary {
   const totalSpend = ads.reduce((sum, ad) => sum + getCampaignSpend(ad), 0);
   const totalViews = ads.reduce((sum, ad) => sum + Math.max(0, Number(ad.impression_count || 0)), 0);
   const totalClicks = ads.reduce((sum, ad) => sum + getTotalAdClicks(ad), 0);
+  const totalFraudIntercepted = ads.reduce(
+    (sum, ad) => sum + Math.max(0, Number(ad.fraud_intercepted_count || 0)),
+    0
+  );
   const avgCtr = totalViews > 0 ? Number(((totalClicks / totalViews) * 100).toFixed(2)) : 0;
   const effectiveCpc = totalClicks > 0 ? Number((totalSpend / totalClicks).toFixed(2)) : 0;
   const effectiveCpv = totalViews > 0 ? Number((totalSpend / totalViews).toFixed(2)) : 0;
@@ -202,6 +221,7 @@ export function computeFallbackAnalyticsSummary(ads: Ad[]): AnalyticsSummary {
     avgCtr,
     effectiveCpc,
     effectiveCpv,
+    totalFraudIntercepted,
   };
 }
 
@@ -266,6 +286,10 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
   const websiteClicks = ad.clicks_website ?? 0;
   const emailClicks = ad.clicks_email ?? 0;
   const productClicks = ad.clicks_product_cta ?? 0;
+  const pollClicks = Math.max(
+    Number(ad.clicks_poll ?? 0),
+    Number(ad.poll_total_votes ?? 0)
+  );
   const totalClicks = getTotalAdClicks(ad);
   const ctr = seenCount > 0 ? ((totalClicks / seenCount) * 100).toFixed(2) : "0.00";
   const totalSpend = getCampaignSpend(ad);
@@ -291,12 +315,17 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     "Website Clicks",
     "Email Clicks",
     "Product CTA Clicks",
+    "Poll Votes",
+    "Fraud Intercepted",
     "Cost Per View",
     "Country",
     "State",
     "Gender Target",
     "Content Preview",
   ];
+
+  const fallbackRate =
+    NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 15;
 
   const values = [
     `"${ad.id}"`,
@@ -317,7 +346,9 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     websiteClicks,
     emailClicks,
     productClicks,
-    ad.cost_per_impression || 25,
+    pollClicks,
+    Math.max(0, Number(ad.fraud_intercepted_count ?? 0)),
+    ad.cost_per_impression || fallbackRate,
     `"${ad.country || "All"}"`,
     `"${ad.state || "All"}"`,
     `"${ad.gender || "All"}"`,

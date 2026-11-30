@@ -6,7 +6,8 @@ import { getCachedProfile, getCachedHighlights, setCachedHighlights, registerL1H
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { safeParseArray } from "@/lib/utils/parsers";
 import { isHighlightCurrentlyActive, sortHighlightsByBidAndRecency } from "@/lib/highlights/highlightLifecycle";
-import { hydratePublisherProfiles } from "../../../lib/feed/publisherProfiles";
+import { hydratePublisherProfiles, sanitizePublicFeedItems } from "../../../lib/feed/publisherProfiles";
+import { overlayPendingHighlightMetrics } from "@/lib/impressionBuffer";
 import type { AdvertiserProfile } from "@/types/ads";
 
 export const dynamic = "force-dynamic";
@@ -90,7 +91,7 @@ async function loadActiveHighlightsPool(): Promise<any[]> {
       const { data: primaryData, error } = await supabaseReadOnly
         .from("newsactive")
         .select(
-          "id, title, content, image_url, interest, created_at, scheduled_start_at, scheduled_end_at, expires_at, user_email, country, state, province, is_bidded, bid_price, is_boosted, boosted_amount, boosted_at, campaign_days, is_paused, admin_statement, is_ai_content"
+          "id, title, content, image_url, interest, created_at, scheduled_start_at, scheduled_end_at, expires_at, user_email, country, state, province, is_bidded, bid_price, is_boosted, boosted_amount, boosted_at, campaign_days, is_paused, admin_statement, is_ai_content, impression_count"
         )
         .or("is_paused.eq.false,is_paused.is.null")
         .gte("created_at", ninetyDaysAgo)
@@ -313,17 +314,20 @@ export async function GET(req: NextRequest) {
       const liveCached = cachedData
         .filter((h: any) => isHighlightCurrentlyActive(h, cacheNowMs))
         .sort(sortHighlightsByBidAndRecency);
-      const personalizedCached = liveCached.map((h: any) => ({
-        ...h,
-        user_render_count: userViewsMap[h.id] || 0,
-      }));
+      const personalizedCached = await overlayPendingHighlightMetrics(
+        liveCached.map((h: any) => ({
+          ...h,
+          user_render_count: userViewsMap[h.id] || 0,
+        }))
+      );
       const sliced = limit !== null ? personalizedCached.slice(offset, offset + limit) : personalizedCached;
-      const profiles = await hydrateHighlightProfiles(sliced);
+      const rawProfiles = await hydrateHighlightProfiles(sliced);
+      const sanitizedCached = sanitizePublicFeedItems(sliced, rawProfiles, { viewerEmail: emailKey });
       return NextResponse.json(
-        { highlights: sliced, profiles },
+        { highlights: sanitizedCached.items, profiles: sanitizedCached.profiles },
         {
           headers: {
-            "Cache-Control": "private, max-age=15, stale-while-revalidate=30",
+            "Cache-Control": "no-store, max-age=0",
           },
         }
       );
@@ -491,6 +495,8 @@ export async function GET(req: NextRequest) {
         admin_statement: h.admin_statement || null,
         is_ai_content: !!h.is_ai_content,
         is_highest_bidder: isHighestBidder,
+        impression_count: Math.max(0, Number(h.impression_count || 0)),
+        views: Math.max(0, Number(h.impression_count || 0)),
         user_render_count: 0,
         guaranteed_hold_mins: holdMins,
       };
@@ -499,20 +505,23 @@ export async function GET(req: NextRequest) {
     // Cache the shared candidate list in L1 + L2 Redis
     await setCachedHighlights(interests, sharedHighlights, resolvedCountry || null, resolvedState || null);
 
-    // Overlay per-user render count for this specific viewer
-    const personalizedHighlights = sharedHighlights.map((h: any) => ({
-      ...h,
-      user_render_count: userViewsMap[h.id] || 0,
-    }));
+    // Overlay per-user render count & live highlight impressions for this specific viewer
+    const personalizedHighlights = await overlayPendingHighlightMetrics(
+      sharedHighlights.map((h: any) => ({
+        ...h,
+        user_render_count: userViewsMap[h.id] || 0,
+      }))
+    );
 
     const pagedHighlights = limit !== null ? personalizedHighlights.slice(offset, offset + limit) : personalizedHighlights;
-    const profiles = await hydrateHighlightProfiles(pagedHighlights);
+    const rawProfiles = await hydrateHighlightProfiles(pagedHighlights);
+    const sanitizedFresh = sanitizePublicFeedItems(pagedHighlights, rawProfiles, { viewerEmail: emailKey });
 
     return NextResponse.json(
-      { highlights: pagedHighlights, profiles },
+      { highlights: sanitizedFresh.items, profiles: sanitizedFresh.profiles },
       {
         headers: {
-          "Cache-Control": "private, max-age=15, stale-while-revalidate=30",
+          "Cache-Control": "no-store, max-age=0",
         },
       }
     );

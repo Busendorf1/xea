@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 
 import type { ProfileDisplayLike } from "@/lib/utils/profileDisplay";
+import { NGN_AD_RATES } from "@/lib/utils/currency";
+import type { AdActionButtonType } from "@/lib/ads/ctaRestrictions";
 
 export interface Session {
   user?: {
@@ -34,14 +36,7 @@ export type MultiStepAdFormProps = {
   initialProfile?: AdComposerInitialProfile | null;
 };
 
-export const adRates: Record<string, number> = {
-  politics: 900,
-  business: 45,
-  government: 750,
-  individual: 25,
-  religion: 900,
-  product_sales: 55,
-};
+export const adRates: Record<string, number> = NGN_AD_RATES;
 
 export const steps = [
   "Category",
@@ -111,7 +106,7 @@ export interface AdFormSelections {
   adContent: string;
   adMediaFiles: File[];
   existingMedia: string;
-  adActionButtons: ("phone" | "whatsapp" | "website" | "email" | "ios" | "android" | "read_more" | "watch_now")[];
+  adActionButtons: AdActionButtonType[];
   actionDetails: {
     phone: string;
     whatsapp: string;
@@ -129,6 +124,109 @@ export interface AdFormSelections {
   customSponsorName: string;
   customSponsorHandle: string;
   customSponsorLogo: string;
+  pollQuestion?: string;
+  pollOptions?: string[];
+}
+
+export type PrivacySafeAvailability = "available" | "tight" | "unavailable";
+
+export interface PrivacySafeCapacityView {
+  telemetryAvailable: boolean;
+  availability: PrivacySafeAvailability;
+  badgeLabel: "Available" | "Tight" | "Unavailable";
+  canPublish: boolean;
+  suggestBroadenTarget: boolean;
+  suggestIncreaseFrequency: boolean;
+  message: string;
+  actionableGuidance: string | null;
+}
+
+export function normalizePrivacySafeCapacity(raw: unknown): PrivacySafeCapacityView | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const telemetryAvailable = obj.telemetryAvailable !== false;
+
+  const explicitCanPublish =
+    typeof obj.canPublish === "boolean"
+      ? obj.canPublish
+      : typeof obj.allowed === "boolean"
+      ? obj.allowed
+      : true;
+
+  const rawAvail = String(obj.availability || obj.status || "").toLowerCase().trim();
+  let availability: PrivacySafeAvailability = "available";
+  if (!telemetryAvailable && explicitCanPublish) {
+    availability = "available";
+  } else if (!explicitCanPublish || rawAvail === "unavailable" || rawAvail === "capped") {
+    availability = explicitCanPublish ? "available" : "unavailable";
+    if (rawAvail === "unavailable" && !telemetryAvailable) {
+      availability = "available";
+    } else if (!explicitCanPublish || rawAvail === "unavailable" || rawAvail === "capped") {
+      availability = "unavailable";
+    }
+  } else if (rawAvail === "tight" || rawAvail === "broadened_needed") {
+    availability = "tight";
+  } else {
+    availability = "available";
+  }
+
+  const canPublish = availability === "unavailable" && telemetryAvailable ? false : explicitCanPublish;
+  const suggestBroadenTarget = Boolean(obj.suggestBroadenTarget);
+  const suggestIncreaseFrequency = Boolean(
+    obj.suggestIncreaseFrequency ?? (!canPublish || availability === "tight")
+  );
+
+  // Never render any numeric counts, niche sizes, or max-deliverable integers in UI messages
+  const rawMessage = typeof obj.message === "string" ? obj.message.trim() : "";
+  const isDigitFreeMessage = rawMessage.length > 0 && !/\d/.test(rawMessage);
+
+  let message: string;
+  if (!telemetryAvailable) {
+    message = isDigitFreeMessage
+      ? rawMessage
+      : "Capacity check temporarily unavailable. Verification will run on submit.";
+  } else if (!canPublish || availability === "unavailable") {
+    message = isDigitFreeMessage
+      ? rawMessage
+      : "Requested reach exceeds current availability for this target.";
+  } else if (availability === "tight") {
+    message = isDigitFreeMessage
+      ? rawMessage
+      : "Audience availability is tight for this selection.";
+  } else {
+    message = isDigitFreeMessage ? rawMessage : "Audience available — ready to publish.";
+  }
+
+  let actionableGuidance: string | null = null;
+  if (telemetryAvailable && (!canPublish || availability === "tight")) {
+    if (suggestBroadenTarget && suggestIncreaseFrequency) {
+      actionableGuidance = "Broaden your targeting or increase frequency per viewer to proceed.";
+    } else if (suggestBroadenTarget) {
+      actionableGuidance = "Broaden your targeting or increase frequency per viewer to proceed.";
+    } else if (suggestIncreaseFrequency) {
+      actionableGuidance = "Increase frequency per viewer or broaden your targeting to proceed.";
+    } else if (!canPublish) {
+      actionableGuidance = "Broaden your targeting or increase frequency per viewer to proceed.";
+    }
+  }
+
+  const badgeLabel =
+    availability === "unavailable" && telemetryAvailable
+      ? "Unavailable"
+      : availability === "tight"
+      ? "Tight"
+      : "Available";
+
+  return {
+    telemetryAvailable,
+    availability: availability === "unavailable" && !telemetryAvailable ? "available" : availability,
+    badgeLabel,
+    canPublish,
+    suggestBroadenTarget,
+    suggestIncreaseFrequency,
+    message,
+    actionableGuidance,
+  };
 }
 
 export const containsLink = (text: string) => {

@@ -19,9 +19,9 @@ export function AffiliateCommissionBreakdown({
   const formatCurrency = (amount: number | string) =>
     globalFormatCurrency(amount, country);
 
-  const earnerAmount = Math.round(cpiValue * 0.5 * 100) / 100;
-  const affiliateAmount = Math.round(cpiValue * 0.1 * 100) / 100;
-  const platformAmount = Math.round(cpiValue * 0.4 * 100) / 100;
+  const earnerAmount = Math.round(cpiValue * 0.85 * 100) / 100;
+  const affiliateAmount = Math.round(cpiValue * 0.015 * 10000) / 10000;
+  const platformAmount = Math.round(cpiValue * 0.135 * 10000) / 10000;
 
   return (
     <div className={styles.card}>
@@ -30,7 +30,9 @@ export function AffiliateCommissionBreakdown({
           <PieChart size={20} color="#6366f1" />
           <div>
             <h4 className={styles.title}>Revenue Split Architecture</h4>
-            <p className={styles.subtitle}>50% Earner / 10% Affiliate Pool / 40% Platform Reserve</p>
+            <p className={styles.subtitle}>
+              85% Max Earner / 15% Platform Fee (10% of fee = 1.5% Affiliate · 13.5% Net Reserve)
+            </p>
           </div>
         </div>
         <div className={styles.titleGroup}>
@@ -40,26 +42,35 @@ export function AffiliateCommissionBreakdown({
       </div>
 
       <div className={styles.breakdownBarWrap}>
-        <div className={styles.barEarner} title={`Earner: 50% (${formatCurrency(earnerAmount)})`} />
-        <div className={styles.barAffiliate} title={`Affiliate: 10% (${formatCurrency(affiliateAmount)})`} />
-        <div className={styles.barPlatform} title={`Platform: 40% (${formatCurrency(platformAmount)})`} />
+        <div
+          className={styles.barEarner}
+          title={`Max Earner: 85% (${formatCurrency(earnerAmount)})`}
+        />
+        <div
+          className={styles.barAffiliate}
+          title={`Affiliate Pool: 1.5% (10% of 15% fee · ${formatCurrency(affiliateAmount)})`}
+        />
+        <div
+          className={styles.barPlatform}
+          title={`Net Platform Reserve: 13.5% (${formatCurrency(platformAmount)})`}
+        />
       </div>
 
       <div className={styles.legendGrid}>
         <div className={styles.legendItem}>
           <span className={styles.legendColorEarner} />
-          <span className={styles.legendLabel}>Consumer / Earner</span>
-          <span className={styles.legendShare}>50% ({formatCurrency(earnerAmount)})</span>
+          <span className={styles.legendLabel}>Consumer / Max Earner</span>
+          <span className={styles.legendShare}>85% ({formatCurrency(earnerAmount)})</span>
         </div>
         <div className={styles.legendItem}>
           <span className={styles.legendColorAffiliate} />
-          <span className={styles.legendLabel}>Affiliate Pool</span>
-          <span className={styles.legendShare}>10% ({formatCurrency(affiliateAmount)})</span>
+          <span className={styles.legendLabel}>Affiliate Pool (10% of 15% Fee)</span>
+          <span className={styles.legendShare}>1.5% ({formatCurrency(affiliateAmount)})</span>
         </div>
         <div className={styles.legendItem}>
           <span className={styles.legendColorPlatform} />
-          <span className={styles.legendLabel}>Platform Reserve</span>
-          <span className={styles.legendShare}>40% ({formatCurrency(platformAmount)})</span>
+          <span className={styles.legendLabel}>Net Platform Reserve</span>
+          <span className={styles.legendShare}>13.5% ({formatCurrency(platformAmount)})</span>
         </div>
       </div>
 

@@ -11,69 +11,84 @@ export interface FaqItem {
 
 export const faqs: FaqItem[] = [
   {
-    question: "What is Paayh and how does it work?",
+    question: "What problem does this solve that traditional ad platforms cannot?",
     answer:
-      "Paayh is an attention and content discovery platform where viewing content is voluntary, for fun, entertainment, and product discovery. Claiming rewards is completely voluntary: members who choose to provide verified human focus receive decent promotional rewards funded from the advertiser's campaign budget, while users who prefer not to earn can freely explore content purely for discovery. Sponsoring content is voluntary, requiring standard service charges for queue placement."
+      "Major social feeds and search ad networks charge for hurried impressions that people skip in half a second while bots waste spend. People act when they take time to hear your offer. Here, you get 16 to 32 seconds of guaranteed human watch time in front of Listeners who chose your category themselves."
+  },
+  {
+    question: "Do you guarantee sales, or what does a Promoter get?",
+    answer:
+      "We do not promise sales. You get guaranteed watch time, visibility, exposure, and real human attention at an affordable rate; your offer and creative do the rest. When you know real people heard you, you stop guessing and know whether to adjust your offer or your creative as you scale at your pace."
+  },
+  {
+    question: "How do I know bots or fraud farms are not wasting my budget?",
+    answer:
+      "Every view requires Proof of Human touch verification backed by velocity and kinematic anti bot checks. Your campaign dashboard displays a live Fraud Intercepted record showing automated bot bursts and fraud farm attempts blocked before counting against your budget."
+  },
+  {
+    question: "Why are ads not a burden for Listeners?",
+    answer:
+      "You pick the exact categories you want to explore, so fashion fans see fashion and fitness fans see gym offers. Combined with real rewards that turn your focus into extra spending power, ads feel like relevant discovery instead of interruptions."
   },
   {
     question: "Can I post both Ads and Highlights, and how long do Highlights run?",
     answer:
-      "Yes. Users and businesses can post standard Adverts, Highlights, or both. Highlights are short flash promotions that rotate periodically in the Highlights rail and support configurable campaign durations from 1 to 90 days, plus optional scheduled start/end times (`scheduled_start_at`, `scheduled_end_at`, and `expires_at`), expiring automatically when their scheduled end or selected campaign duration completes."
+      "Yes. Publish standard Adverts, Highlights, or both. Highlights rotate in the Highlights rail for 1 to 90 days with optional scheduled start and end times, expiring automatically when complete."
   },
   {
     question: "How does bidding for attention work?",
     answer:
-      "Promoters and advertisers can submit competitive bids for attention to prioritize their campaigns and reach targeted audiences faster. For viewers, campaigns with higher bids pay out proportionately higher rewards directly into their Paayh wallet upon completing the human verification focus countdown and clicking the Earn+ button."
+      "Promoters start affordably at category floor rates or bid higher to move faster in the queue. Higher bids pay proportionally higher attention rewards straight to Listeners who complete the focus countdown and tap Earn+."
   },
   {
-    question: "How do I become monetized?",
+    question: "How do I become monetized as a Listener?",
     answer:
-      "Monetization is completely free, with no subscriptions, fees, or charges. To qualify, your account must accumulate at least 500 verified interactions (\"Seen\" or \"Mutual\") or meet authorized eligibility criteria. Once monetized, you can start earning attention rewards."
+      "Monetization is completely free with zero subscription fees. Accumulate at least 500 verified interactions (Seen or Mutual) or meet authorized criteria to start earning attention rewards."
   },
   {
     question: "How does ad viewing and impression tracking work?",
     answer:
-      "When you view an ad card, scroll past it in your feed, or click \"Seen,\" \"Earn+,\" or \"Mutual+,\" that counts as a verified impression confirming the promotion was successfully served to a real person. After the impression is recorded, the ad is cleared from your active feed."
+      "Viewing an ad card or tapping Seen, Earn+, or Mutual+ records one verified human impression and clears that ad from your active feed so Promoters never pay for noisy repeats."
   },
   {
-    question: "Do I have to claim rewards or watch ads?",
+    question: "Do I have to claim rewards or buy anything from Promoters?",
     answer:
-      "No. Both viewing content and claiming rewards are 100% voluntary. You can freely browse and enjoy content purely for discovery, entertainment, and community updates without claiming rewards or participating in monetization. Clicking \"Seen\" simply clears the ad from your feed."
+      "No. Claiming rewards and buying from Promoters are 100% voluntary. Browse freely without claiming rewards, with zero pressure to click or buy."
   },
   {
-    question: "Can I cancel or opt out of monetization, and what happens if I do?",
+    question: "Can I cancel or opt out of monetization?",
     answer:
-      "Yes, monetization is 100% voluntary and you can cancel or opt out at any time from your Monetization settings dashboard. When you cancel, your account switches to browsing-only mode: you can continue discovering feed content without restriction, and your existing wallet balance is completely preserved for withdrawal. Your feed \"Seen\" interaction count continues to increment normally, and you will NEVER be automatically re-monetized at 500 seens. If you ever wish to earn again, return to Monetization settings, click \"Reapply for Monetization\" (which resets clicks to 0, ATW tier to ATW1, and score to 0.1000), and complete 500 fresh verified interactions."
+      "Yes, opt out anytime in Monetization settings. Your feed stays open for browsing, your wallet balance stays safe for withdrawal, and your account will never remonetize automatically at 500 views. Reapply anytime in settings (resets clicks to 0, tier to ATW1, and score to 0.1000)."
   },
   {
-    question: "What is the Earn+ button and how are attention rewards calculated?",
+    question: "What is the Earn+ button and how are rewards calculated?",
     answer:
-      "The Earn+ button is available exclusively to monetized users, and your revenue share is determined by a two-stage countdown system:\n\n1. First Countdown (Baseline 30%): Completing the initial 16-second human verification countdown and challenge unlocks the action buttons and qualifies you for the baseline 30% revenue share.\n\n2. Second Countdown (Up to 50% Max): Once unlocked, a second 16-second countdown (counting down from 16s to 0s) appears beside Earn+. Tapping Earn+ early calculates a prorated share between 30% and 50%; letting it run to 0s (32 seconds total focus) qualifies for the maximum 50% share."
+      "Monetized Listeners earn between 51% and 85% of the campaign impression rate (leaving as little as a 15% platform fee) across two 16 second timers:\n\n1. First Countdown (51% Baseline): Complete the initial 16 second human verification countdown to unlock action buttons and secure 51%.\n\n2. Second Countdown (Up to 85% Max): A second 16 second timer counts down beside Earn+. Tap early for a prorated share between 51% and 85%, or let it reach 0s (32 seconds total focus) for the full 85% share."
   },
   {
-    question: "What happens to inactive or deleted accounts?",
+    question: "What happens to inactive, banned, deactivated, or deleted accounts?",
     answer:
-      "If you record zero engagement for 7 consecutive days, your monetization status is revoked and click progress resets to zero (you can requalify anytime, and your wallet balance remains untouched). However, if an account remains completely dormant with zero login or activity for 60 consecutive days, the account is permanently deactivated and any unclaimed wallet balance (including accumulated Follower and Agent earnings) is forfeited to platform liquidity.\n\nIf you choose to permanently delete your account in settings, deletion is irreversible with NO silent reactivation: your profile data, media, follow/mutual graph, and unredeemed balance are purged (withdraw eligible funds first), while settled financial ledgers are pseudonymised for 5 years strictly for Nigerian AML audit compliance."
+      "Seven consecutive days with zero engagement resets monetization status and click progress to zero while leaving your wallet balance untouched. Sixty consecutive days with zero login or activity permanently deactivates the account and forfeits any remaining balance to Paayh under the Paayh Platform Payment Rail & Maintenance Fee.\n\nIf your account is permanently banned for violations, or if you voluntarily delete or deactivate your account in settings, deletion is irreversible with zero silent reactivation: profile data, media, and social graphs are purged, and any unredeemed wallet balance not withdrawn beforehand is forfeited to Paayh under the Paayh Platform Payment Rail & Maintenance Fee to cover payment rail costs and platform infrastructure (withdraw eligible funds from ₦100 or $1 USD first). Settled financial ledgers are pseudonymised for 5 years strictly for Nigerian AML audit compliance."
   },
   {
-    question: "When can I withdraw my earnings, what security checks apply, and what are the transfer fees?",
+    question: "When can I withdraw earnings, and what security checks and fees apply?",
     answer:
-      "You can withdraw once your balance reaches the minimum threshold of ₦10,000 [approx. $6.67 USD]. Every withdrawal strictly requires your mandatory 4-digit Wallet PIN (with 5 consecutive incorrect attempts locking PIN verification for 45 minutes) and matching your registered profile phone number.\n\nDisbursements settle in Nigerian Naira (₦ NGN) via Paystack or Korapay (Kora) to a verified Nigerian bank account (NUBAN). Statutory third-party rail fees depend on the processor handling your payout:\n- Paystack: ₦10.75 (<= ₦5,000), ₦26.88 (₦5,001–₦50,000), ₦53.75 (> ₦50,000)\n- Korapay (Kora): ₦15.00 (<= ₦5,000), ₦25.00 (₦5,001–₦50,000), ₦35.00 (> ₦50,000)"
+      "Withdraw anytime once your balance reaches ₦100 (or $1 USD equivalent) using your mandatory 4 digit Wallet PIN (5 wrong tries trigger a 45 minute lock) and registered profile phone number.\n\nPayouts settle in NGN via Korapay (Kora) to a verified Nigerian bank account (NUBAN). Statutory Kora transfer fees apply: ₦15.00 (up to ₦5,000), ₦25.00 (₦5,001 to ₦50,000), and ₦35.00 (above ₦50,000)."
   },
   {
-    question: "Why should I withdraw promptly and how do ATW tiers (ATW1–ATW14) and star ratings work?",
+    question: "Why should I withdraw promptly and how do ATW tiers work?",
     answer:
-      "Paayh is an attention exchange, not a bank or savings vault, so we strongly advise withdrawing promptly once reaching ₦10,000 [approx. $6.67 USD]. Wallets are governed by unified Attention Worth Tiers scaling from ATW1 (₦30,000 cap) up to ATW14 (₦420,000 max cap, increasing by ₦30,000 per level). Both verified interactions (500 clicks per level) and verified 1–5 star advertiser ratings (boosting your attention-worth score above baseline 0.1000) advance your ATW tier. Any earnings above your current ATW ceiling are forfeited to platform liquidity until you withdraw."
+      "Paayh is an attention exchange, not a bank, so withdraw promptly once you hit ₦100 (or $1 USD). Attention Worth Tiers scale from ATW1 (₦30,000 cap) up to ATW14 (₦420,000 max cap, rising ₦30,000 per level) via verified interactions (500 per level) and 1 to 5 star Promoter ratings. Any balance above your cap is forfeited until you withdraw."
   },
   {
-    question: "Can I get a refund on advertising campaigns or deposited funds?",
+    question: "Can I get a refund on advertising campaigns?",
     answer:
-      "No. In strict compliance with Nigerian Anti-Money Laundering regulations (Money Laundering (Prevention and Prohibition) Act 2022) and to prevent financial fraud, all payments for campaigns and Highlights represent consumable infrastructure fees and are strictly non-refundable under any circumstance. Users are encouraged to test campaigns with modest budgets."
+      "No. Under Nigerian Anti Money Laundering regulations (Money Laundering Prevention and Prohibition Act 2022), all campaign and Highlight payments are consumable infrastructure fees and strictly non refundable. Start affordably from 100 verified attentions and scale at your pace."
   },
   {
     question: "How does the Followers, Invites & Agent program work?",
     answer:
-      "The program is a voluntary single-tier direct-only referral sharing system. A \"referral\" exclusively means inviting someone via your personal link to join Paayh directly. Once an invited follower is monetized and earns positive net campaign credits, 1% of their direct campaign earnings goes to the Agent who directly invited them (or 2% if that follower also activates Agent status, marked with *). The 2% applies strictly to that follower's own direct campaign earnings—never to commissions they earn from their own followers (zero downlines). If an earn is capped to ₦0 by an ATW limit, no commission accrues. You can Unfollow or Opt Out unilaterally at any time."
+      "It is a voluntary single tier direct referral system. Once someone you directly invite unlocks monetization and earns positive campaign credits, you earn 1% of their direct campaign earnings (or 2% if they also activate Agent status, marked with *). Zero multi level or downline commissions apply, and you can Unfollow or Opt Out anytime."
   },
   {
     question: "How old do I have to be to use Paayh?",
@@ -81,34 +96,34 @@ export const faqs: FaqItem[] = [
       "You must be at least 18 years old to create an account and use Paayh."
   },
   {
-    question: "How do the 3-dot ad reporting and blocking buttons work?",
+    question: "How do the 3 dot ad reporting and blocking controls work?",
     answer:
-      "Every ad card has a three-dot menu (...) with three working controls: 'Block & report Ad', 'Block & report Advertiser', and 'Don't show this Ad again'. Selecting any option submits the block/dismissal to the server, immediately removes that ad (or all ads from that advertiser) from your feed, and lets you add optional review details in the Help Center for 'Block & report' actions. Our compliance team reviews reports within 24 hours."
+      "Every ad card has a 3 dot menu (...) with Block & report Ad, Block & report Advertiser, and Don't show this Ad again. Selecting any option immediately clears the ad or Promoter from your feed, and our compliance team acts on reports within 24 hours."
   },
   {
-    question: "Are Apple Inc. or Google LLC affiliated with or sponsoring Paayh rewards?",
+    question: "Are Apple Inc. or Google LLC affiliated with Paayh rewards?",
     answer:
-      "No. Neither Apple Inc. nor Google LLC (Alphabet Inc.) is a sponsor of, affiliated with, or responsible for administering or maintaining this application, nor are they involved in any manner with the rewards, promotions, campaigns, or payouts offered on Paayh."
+      "No. Neither Apple Inc. nor Google LLC (Alphabet Inc.) sponsors, endorses, or administers any rewards, promotions, campaigns, or payouts on Paayh."
   },
   {
     question: "Does Paayh track me across other apps or websites?",
     answer:
-      "No. Paayh does not engage in cross-app or cross-site tracking, nor do we sell data to third-party data brokers. If your device operating system displays an Apple ATT or Google tracking prompt, that permission applies to other OS-level apps and has nothing to do with Paayh. Content targeting on Paayh is strictly first-party based on your chosen categories, demographic preferences, and coarse location."
+      "No. We never track you across external apps or websites or sell data to brokers. Targeting is strictly first party using your chosen interests, demographic preferences, and coarse location."
   },
   {
     question: "Can advertisers pay users to download apps or write reviews?",
     answer:
-      "No. Paayh strictly prohibits any campaign that incentivizes downloading third-party apps, posting app store ratings or reviews, or manipulating app store charts. Violating campaigns are rejected without refund and offending accounts face termination."
+      "No. Campaigns that incentivize third party app downloads, app store ratings, or reviews are strictly banned, rejected without refund, and result in account termination."
   },
   {
     question: "Is location required to use Paayh?",
     answer:
-      "Location permissions are optional when browsing account settings, but verified geographic location IS required to match and display localized campaigns in your feed and verify regional payout eligibility. If you skip or disable location, your feed remains empty with an 'Enable Location' prompt until verified."
+      "Location is optional for settings, but verified geographic location is required to receive localized feed campaigns and qualify for regional payouts."
   },
   {
-    question: "Where can I learn more about privacy, terms, and security?",
+    question: "Where can I read the full privacy, terms, and advertising rules?",
     answer:
-      "You can review our full Terms of Service at /terms and our Privacy Policy at /privacy."
+      "Review our Terms of Service at /terms, Privacy Policy at /privacy, and Advertising Guidelines at /advertiser-guidelines."
   }
 ];
 

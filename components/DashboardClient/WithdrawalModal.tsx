@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Check, AlertCircle } from "lucide-react";
 import { withdrawalSchema } from "@/lib/validationSchemas";
-import { getCurrencyConfig, getUserCurrency, NGN_PER_USD } from "@/lib/utils/currency";
+import { getMinWithdrawalAmount, getUserCurrency, NGN_PER_USD } from "@/lib/utils/currency";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { UserProfile, DEFAULT_NIGERIAN_BANKS } from "./types";
 import { TransferSuccessData } from "@/components/ui/TransferSuccessModal";
@@ -22,10 +22,10 @@ interface WithdrawalModalProps {
   onFetchNotifications: () => void;
 }
 
-function estimateGatewayFeeRange(amount: number): { paystack: number; kora: number } {
-  const paystack = amount <= 5000 ? 10.75 : amount <= 50000 ? 26.88 : 53.75;
-  const kora = amount <= 5000 ? 15 : amount <= 50000 ? 25 : 35;
-  return { paystack, kora };
+function estimateKoraFee(amount: number): number {
+  if (amount <= 5000) return 15;
+  if (amount <= 50000) return 25;
+  return 35;
 }
 
 function formatWithdrawalErrorMsg(msg: string): string {
@@ -69,6 +69,11 @@ export default function WithdrawalModal({
   const [submittingWithdrawal, setSubmittingWithdrawal] = useState(false);
   const [withdrawalError, setWithdrawalError] = useState("");
   const isUSD = getUserCurrency(user?.country) === "USD";
+  const minWithdrawal = getMinWithdrawalAmount(user?.country);
+  const minWithdrawalNgn = minWithdrawal.amountNgn;
+  const minWithdrawalLabel = isUSD
+    ? `${minWithdrawal.formatted} (₦${minWithdrawalNgn.toLocaleString("en-NG")})`
+    : minWithdrawal.formatted;
 
   useEffect(() => {
     if (isOpen) {
@@ -150,13 +155,13 @@ export default function WithdrawalModal({
       return;
     }
 
-    if (user.balance < 10000) {
-      setWithdrawalError("Minimum wallet balance required to initiate a withdrawal is ₦10,000.00.");
+    if (user.balance < minWithdrawalNgn) {
+      setWithdrawalError(`Minimum wallet balance required to initiate a withdrawal is ${minWithdrawalLabel}.`);
       return;
     }
 
-    if (amountNum < 10000) {
-      setWithdrawalError("Minimum withdrawal amount per transaction is ₦10,000.00.");
+    if (amountNum < minWithdrawalNgn) {
+      setWithdrawalError(`Minimum withdrawal amount per transaction is ${minWithdrawalLabel}.`);
       return;
     }
 
@@ -184,9 +189,16 @@ export default function WithdrawalModal({
     setSubmittingWithdrawal(true);
     try {
       const bank = banks.find((b) => b.code === selectedBank);
+      const idempotencyKey =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? `wd_web_${crypto.randomUUID()}`
+          : `wd_web_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
       const res = await fetch("/api/withdrawals/initiate", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-idempotency-key": idempotencyKey,
+        },
         body: JSON.stringify({
           bankCode: selectedBank,
           bankName: bank?.name || "Unknown Bank",
@@ -194,6 +206,7 @@ export default function WithdrawalModal({
           amount: amountNum,
           phone: withdrawPhone.trim(),
           pin: cleanPin,
+          idempotencyKey,
         }),
       });
 
@@ -202,15 +215,25 @@ export default function WithdrawalModal({
         onClose();
         const finalBal =
           typeof data.newBalance === "number" ? data.newBalance : Math.max(0, (user.balance || 0) - amountNum);
-        const { paystack } = estimateGatewayFeeRange(amountNum);
-        const resolvedFee = typeof data.fee === "number" ? data.fee : paystack;
+        const koraFee = estimateKoraFee(amountNum);
+        const resolvedFee = typeof data.fee === "number" ? data.fee : koraFee;
         const resolvedNet =
           typeof data.netAmount === "number"
             ? data.netAmount
             : Math.max(0, amountNum - resolvedFee);
-        onUpdateBalance(finalBal, (user.withdrawal || 0) + amountNum);
+        const nextPendingWd = (user.withdrawal || 0) + amountNum;
+        onUpdateBalance(finalBal, nextPendingWd);
         try {
           sessionStorage.removeItem("paayh_statement_cache");
+          window.dispatchEvent(
+            new CustomEvent("xea:wallet-updated", {
+              detail: { newBalance: finalBal, newWithdrawal: nextPendingWd, reference: data.reference },
+            })
+          );
+          window.dispatchEvent(new CustomEvent("xea:notifications-updated"));
+          window.dispatchEvent(new CustomEvent("xea:notifications-refresh"));
+          window.dispatchEvent(new CustomEvent("paayh:balance_updated"));
+          window.dispatchEvent(new CustomEvent("paayh:payment_verified", { detail: { reference: data.reference } }));
         } catch {}
         onSuccess({
           type: "withdrawal",
@@ -330,9 +353,9 @@ export default function WithdrawalModal({
                 </label>
                 <input
                   type="number"
-                  min={10000}
+                  min={minWithdrawalNgn}
                   max={user.balance}
-                  placeholder={`Min ₦10,000.00${isUSD ? " (~$6.67 USD)" : ""}`}
+                  placeholder={`Min ₦${minWithdrawalNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}${isUSD ? ` (${minWithdrawal.formatted} USD)` : ""}`}
                   value={withdrawAmount}
                   onChange={(e) => setWithdrawAmount(e.target.value)}
                   required
@@ -376,28 +399,25 @@ export default function WithdrawalModal({
                 </span>
               </div>
 
-              {(user.balance ?? 0) < 10000 && (
+              {(user.balance ?? 0) < minWithdrawalNgn && (
                 <div className={styles.balanceWarningBox}>
                   <AlertCircle size={15} />
                   <span>
-                    Your wallet balance is below the minimum required limit of {formatCurrency(10000)}.
+                    Your wallet balance is below the minimum required limit of {minWithdrawalLabel}.
                   </span>
                 </div>
               )}
 
               {withdrawAmount && parseFloat(withdrawAmount) > 0 && (() => {
                 const amt = parseFloat(withdrawAmount) || 0;
-                const { paystack, kora } = estimateGatewayFeeRange(amt);
-                const minFee = Math.min(paystack, kora);
-                const maxFee = Math.max(paystack, kora);
-                const netReceiveMin = Math.max(0, amt - maxFee);
-                const netReceiveMax = Math.max(0, amt - minFee);
+                const koraFee = estimateKoraFee(amt);
+                const netReceive = Math.max(0, amt - koraFee);
                 return (
                   <div className={styles.feeSummaryCard}>
                     <div className={styles.feeSummaryRow}>
-                      <span>Transfer Fee (Paystack / Kora):</span>
+                      <span>Transfer Fee (Kora):</span>
                       <span className={styles.feeSummaryValBold}>
-                        ₦{paystack.toFixed(2)} / ₦{kora.toFixed(2)}
+                        ₦{koraFee.toFixed(2)}
                       </span>
                     </div>
                     <div className={styles.feeSummaryRow}>
@@ -407,10 +427,8 @@ export default function WithdrawalModal({
                     <div className={styles.feeSummaryTotalRow}>
                       <span className={styles.receiveLabel}>Estimated Net Payout:</span>
                       <span className={styles.receiveAmount}>
-                        {netReceiveMin === netReceiveMax
-                          ? `₦${netReceiveMax.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`
-                          : `₦${netReceiveMin.toLocaleString("en-NG", { minimumFractionDigits: 2 })} – ₦${netReceiveMax.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
-                        {isUSD && ` (~$${(netReceiveMax / NGN_PER_USD).toFixed(2)} USD)`}
+                        {`₦${netReceive.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                        {isUSD && ` (~$${(netReceive / NGN_PER_USD).toFixed(2)} USD)`}
                       </span>
                     </div>
                   </div>
@@ -425,18 +443,18 @@ export default function WithdrawalModal({
                   submittingWithdrawal ||
                   !resolvedAccountName ||
                   !/^\d{4}$/.test(walletPin) ||
-                  (user.balance ?? 0) < 10000 ||
-                  (parseFloat(withdrawAmount) || 0) < 10000 ||
+                  (user.balance ?? 0) < minWithdrawalNgn ||
+                  (parseFloat(withdrawAmount) || 0) < minWithdrawalNgn ||
                   (parseFloat(withdrawAmount) || 0) > (user.balance ?? 0)
                 }
                 className={styles.submitBtn}
               >
                 {submittingWithdrawal
                   ? "Processing Withdrawal..."
-                  : (user.balance ?? 0) < 10000
-                  ? `Min. ${formatCurrency(10000)} Balance Required`
-                  : (parseFloat(withdrawAmount) || 0) > 0 && (parseFloat(withdrawAmount) || 0) < 10000
-                  ? `Min. Withdrawal is ${formatCurrency(10000)}`
+                  : (user.balance ?? 0) < minWithdrawalNgn
+                  ? `Min. ${minWithdrawal.formatted} Balance Required`
+                  : (parseFloat(withdrawAmount) || 0) > 0 && (parseFloat(withdrawAmount) || 0) < minWithdrawalNgn
+                  ? `Min. Withdrawal is ${minWithdrawal.formatted}`
                   : (parseFloat(withdrawAmount) || 0) > (user.balance ?? 0)
                   ? "Amount Exceeds Balance"
                   : "Withdraw Funds"}

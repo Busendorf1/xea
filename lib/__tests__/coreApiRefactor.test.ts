@@ -135,7 +135,11 @@ describe("Core API Security & Architecture Hardening", () => {
     vi.doMock("@/lib/targetingEngine", () => import("../targetingEngine"));
     vi.doMock("@/lib/env", () => ({ env: { NODE_ENV: "test", SUPABASE_SERVICE_ROLE_KEY: "test-secret" } }));
     vi.doMock("@/lib/affiliateEngine", () => ({ creditAffiliatePlatformShare: vi.fn(async () => {}) }));
-    vi.doMock("@/lib/impressionBuffer", () => ({ bufferAdImpression: vi.fn(async () => {}) }));
+    vi.doMock("@/lib/impressionBuffer", () => ({
+      bufferAdImpression: vi.fn(async () => {}),
+      getL1UserAdImpressions: vi.fn(() => new Map()),
+      getPendingImpressionDeltas: vi.fn(async () => new Map()),
+    }));
     vi.doMock("@/lib/webhookDispatcher", () => ({ dispatchEarningWebhook: vi.fn(async () => {}) }));
     vi.doMock("@/lib/botDetection", () => ({ evaluateEarningVelocity: vi.fn(async () => ({ isFlagged: false, reasons: [] })) }));
     vi.doMock("@/lib/clickhouse", () => ({ streamImpressionsToClickHouse: vi.fn(async () => {}) }));
@@ -148,6 +152,7 @@ describe("Core API Security & Architecture Hardening", () => {
       releaseEarnLock: vi.fn(async () => {}),
       getCachedProfile: vi.fn(async () => ({ email: "user@paayh.com" })),
       setCachedProfile: vi.fn(async () => {}),
+      registerL1FeedEvictionHandler: vi.fn(),
     }));
     vi.doMock("@/lib/security/kinematicsEvaluator", () => ({
       evaluateKinematics: vi.fn(() => {
@@ -167,6 +172,7 @@ describe("Core API Security & Architecture Hardening", () => {
       setCachedProfile: vi.fn(async () => {}),
       invalidateCachedUserCampaigns: vi.fn(async () => {}),
       evictAdFromL1FeedCaches: vi.fn(),
+      registerL1FeedEvictionHandler: vi.fn(),
     }));
     vi.doMock("@/lib/utils/dbAdmin", () => ({
       default: {
@@ -262,7 +268,11 @@ describe("Core API Security & Architecture Hardening", () => {
     vi.doMock("@/lib/targetingEngine", () => import("../targetingEngine"));
     vi.doMock("@/lib/env", () => ({ env: { NODE_ENV: "test", SUPABASE_SERVICE_ROLE_KEY: "test-secret" } }));
     vi.doMock("@/lib/affiliateEngine", () => ({ creditAffiliatePlatformShare: vi.fn(async () => {}) }));
-    vi.doMock("@/lib/impressionBuffer", () => ({ bufferAdImpression: vi.fn(async () => {}) }));
+    vi.doMock("@/lib/impressionBuffer", () => ({
+      bufferAdImpression: vi.fn(async () => {}),
+      getL1UserAdImpressions: vi.fn(() => new Map()),
+      getPendingImpressionDeltas: vi.fn(async () => new Map()),
+    }));
     vi.doMock("@/lib/webhookDispatcher", () => ({ dispatchEarningWebhook: vi.fn(async () => {}) }));
     vi.doMock("@/lib/botDetection", () => ({ evaluateEarningVelocity: vi.fn(async () => ({ isFlagged: false, reasons: [] })) }));
     vi.doMock("@/lib/clickhouse", () => ({ streamImpressionsToClickHouse: vi.fn(async () => {}) }));
@@ -275,6 +285,7 @@ describe("Core API Security & Architecture Hardening", () => {
       releaseEarnLock: vi.fn(async () => {}),
       getCachedProfile: vi.fn(async () => ({ email: "user@paayh.com" })),
       setCachedProfile: vi.fn(async () => {}),
+      registerL1FeedEvictionHandler: vi.fn(),
     }));
     vi.doMock("@/lib/security/kinematicsEvaluator", () => ({
       evaluateKinematics: vi.fn(() => ({ isHuman: true, score: 5, reasons: [] })),
@@ -315,7 +326,7 @@ describe("Core API Security & Architecture Hardening", () => {
     const json = await res.json();
     expect(res.status).toBe(400);
     expect(json.code).toBe("ALREADY_EARNED");
-    expect(fromSpy).not.toHaveBeenCalled();
+    expect(fromSpy.mock.calls.map((c: unknown[]) => c[0]).filter((t: unknown) => t !== "addsactive")).toEqual([]);
 
     atomicCode = "FREQUENCY_CAP_REACHED";
     const capAdId = "33333333-3333-3333-3333-333333333333";
@@ -336,7 +347,7 @@ describe("Core API Security & Architecture Hardening", () => {
     const capJson = await capRes.json();
     expect(capRes.status).toBe(400);
     expect(capJson.code).toBe("FREQUENCY_CAP_REACHED");
-    expect(fromSpy).not.toHaveBeenCalled();
+    expect(fromSpy.mock.calls.map((c: unknown[]) => c[0]).filter((t: unknown) => t !== "addsactive")).toEqual([]);
   });
 
   it("GET /api/feed: enforces Terms location requirement, removes deactivated_users 5000 scan, and ranks by bid_price DESC", async () => {
@@ -377,7 +388,11 @@ describe("Core API Security & Architecture Hardening", () => {
     vi.doMock("@/lib/targetingEngine", () => import("../targetingEngine"));
     vi.doMock("@/lib/env", () => ({ env: { NODE_ENV: "test", SUPABASE_SERVICE_ROLE_KEY: "test-secret" } }));
     vi.doMock("@/lib/affiliateEngine", () => ({ creditAffiliatePlatformShare: vi.fn(async () => {}) }));
-    vi.doMock("@/lib/impressionBuffer", () => ({ bufferAdImpression: vi.fn(async () => {}) }));
+    vi.doMock("@/lib/impressionBuffer", () => ({
+      bufferAdImpression: vi.fn(async () => {}),
+      getL1UserAdImpressions: vi.fn(() => new Map()),
+      getPendingImpressionDeltas: vi.fn(async () => new Map()),
+    }));
     vi.doMock("@/lib/webhookDispatcher", () => ({ dispatchEarningWebhook: vi.fn(async () => {}) }));
     vi.doMock("@/lib/botDetection", () => ({ evaluateEarningVelocity: vi.fn(async () => ({ isFlagged: false, reasons: [] })) }));
     vi.doMock("@/lib/clickhouse", () => ({ streamImpressionsToClickHouse: vi.fn(async () => {}) }));

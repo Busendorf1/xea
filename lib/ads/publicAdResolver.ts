@@ -4,6 +4,8 @@ import type { Ad, AdvertiserProfile } from "../../types/ads";
 import { transformMediaUrlsToCdn } from "../utils/cdnUrl";
 import { isAdminEmail } from "../authHelper";
 import { decodeSharedAdParam } from "../utils/adShare";
+import { isEmailLikeString } from "../utils/profileDisplay";
+import { getOpaquePublisherKey } from "../feed/publisherProfiles";
 
 export type PublicAdResolution =
   | { available: true; adId: string }
@@ -31,12 +33,20 @@ const inFlightChecks = new Map<string, Promise<PublicAdResolution>>();
 
 function formatPublicPublisherProfile(row: Record<string, any>): AdvertiserProfile {
   const emailLower = String(row.email || "").toLowerCase().trim();
+  const rawUsername = typeof row.username === "string" ? row.username.trim().replace(/^@+/, "") : "";
+  const safeUsername = rawUsername && !isEmailLikeString(rawUsername) ? rawUsername : undefined;
+  const rawFirst =
+    typeof row.firstName === "string" && !row.firstName.startsWith("enc:v1:")
+      ? row.firstName.trim()
+      : "";
+  const safeFirst = rawFirst && !isEmailLikeString(rawFirst) ? rawFirst : undefined;
+  const rawBiz = typeof row.business_name === "string" ? row.business_name.trim() : "";
+  const safeBiz = rawBiz && !isEmailLikeString(rawBiz) ? rawBiz : undefined;
   return {
-    email: emailLower,
-    username: row.username || undefined,
-    firstName: row.firstName || undefined,
-    lastName: row.lastName || undefined,
-    business_name: row.business_name || undefined,
+    publisher_key: emailLower ? getOpaquePublisherKey(emailLower) : undefined,
+    username: safeUsername,
+    firstName: safeFirst,
+    business_name: safeBiz,
     profileImage: row.profileImage || undefined,
     gender: row.gender || undefined,
     bio: row.bio || undefined,
@@ -331,10 +341,17 @@ export async function resolvePublicSharedAdDetail(
           Number(sharedAd.impressions) <= 0
       );
 
+      const pubKey = pubEmail ? getOpaquePublisherKey(pubEmail) : undefined;
+      const clonedSharedAd: Record<string, any> = { ...sharedAd };
+      delete clonedSharedAd.user_email;
+      delete clonedSharedAd.email;
+      delete clonedSharedAd.mutual_targets;
       const safeAd: Ad = {
-        ...sharedAd,
+        ...(clonedSharedAd as Ad),
+        publisher_key: pubKey,
         ad_media: transformMediaUrlsToCdn(sharedAd.ad_media, origin),
         is_admin_post: isPlatformPost,
+        is_platform_post: isPlatformPost,
         cost_per_impression: isPlatformPost ? 0 : Number(sharedAd.cost_per_impression || 0),
         impressions: isPlatformPost ? 0 : Number(sharedAd.impressions || 0),
       };

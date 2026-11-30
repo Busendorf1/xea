@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useAdminDialog } from "@/components/ui/AdminDialog";
 
 interface UseAdminReportedAndDlqActionsParams {
@@ -37,16 +37,37 @@ export function useAdminReportedAndDlqActions({
   setDlqActionStatus,
 }: UseAdminReportedAndDlqActionsParams) {
   const { alertDialog, confirmDialog } = useAdminDialog();
+  const reportsSeqRef = useRef(0);
+  const reportsAbortRef = useRef<AbortController | null>(null);
+  const inspectSeqRef = useRef(0);
+  const inspectAbortRef = useRef<AbortController | null>(null);
+  const dlqSeqRef = useRef(0);
+  const dlqAbortRef = useRef<AbortController | null>(null);
 
-  const fetchReportedAds = async (page: number, search: string = "", fresh = false) => {
-    if (reportedAds.length === 0) setLoading(true);
+  useEffect(() => {
+    return () => {
+      reportsAbortRef.current?.abort();
+      inspectAbortRef.current?.abort();
+      dlqAbortRef.current?.abort();
+    };
+  }, []);
+
+  const fetchReportedAds = async (page: number, search: string = "", fresh = false, silent = false) => {
+    reportsAbortRef.current?.abort();
+    const controller = new AbortController();
+    reportsAbortRef.current = controller;
+    const seq = ++reportsSeqRef.current;
+
+    if (!silent && reportedAds.length === 0) setLoading(true);
     try {
       const res = await fetch(
         `/api/admin/reports?page=${page}&search=${encodeURIComponent(search)}${
           fresh ? "&fresh=true" : ""
-        }`
+        }`,
+        { cache: "no-store", signal: controller.signal }
       );
       const json = await res.json();
+      if (seq !== reportsSeqRef.current) return;
       if (res.ok && json.reports) {
         setReportedAds(json.reports);
         setReportedAdsCount(json.count || 0);
@@ -54,29 +75,40 @@ export function useAdminReportedAndDlqActions({
         setReportedAds([]);
         setReportedAdsCount(0);
       }
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.name === "AbortError" || seq !== reportsSeqRef.current) return;
       console.error("Error fetching reported ads:", e);
       if (reportedAds.length === 0) setReportedAds([]);
     } finally {
-      setLoading(false);
+      if (seq === reportsSeqRef.current && !silent) setLoading(false);
     }
   };
 
   const handleInspectAd = async (adId: string) => {
     if (!adId) return;
+    inspectAbortRef.current?.abort();
+    const controller = new AbortController();
+    inspectAbortRef.current = controller;
+    const seq = ++inspectSeqRef.current;
+
     setInspectLoading(true);
     try {
-      const res = await fetch(`/api/admin/ad-details?id=${encodeURIComponent(adId.trim())}`);
+      const res = await fetch(`/api/admin/ad-details?id=${encodeURIComponent(adId.trim())}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       const json = await res.json();
+      if (seq !== inspectSeqRef.current) return;
       if (res.ok && json.ad) {
         setInspectingAd(json.ad);
       } else {
         alert(json.error || `Ad campaign with ID '${adId}' was not found in database.`);
       }
     } catch (e: any) {
+      if (e?.name === "AbortError" || seq !== inspectSeqRef.current) return;
       alert("Failed to fetch ad details: " + e.message);
     } finally {
-      setInspectLoading(false);
+      if (seq === inspectSeqRef.current) setInspectLoading(false);
     }
   };
 
@@ -199,18 +231,29 @@ export function useAdminReportedAndDlqActions({
   };
 
   const fetchDlqJobs = useCallback(async () => {
+    dlqAbortRef.current?.abort();
+    const controller = new AbortController();
+    dlqAbortRef.current = controller;
+    const seq = ++dlqSeqRef.current;
+
     try {
       setDlqLoading(true);
-      const res = await fetch("/api/admin/queues");
+      const res = await fetch("/api/admin/queues", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (seq !== dlqSeqRef.current) return;
       if (res.ok) {
         const data = await res.json();
+        if (seq !== dlqSeqRef.current) return;
         setDlqJobs(data.jobs || []);
         setDlqCount(data.count || 0);
       }
     } catch (err: any) {
+      if (err?.name === "AbortError" || seq !== dlqSeqRef.current) return;
       console.error("Error fetching DLQ jobs:", err);
     } finally {
-      setDlqLoading(false);
+      if (seq === dlqSeqRef.current) setDlqLoading(false);
     }
   }, [setDlqCount, setDlqJobs, setDlqLoading]);
 

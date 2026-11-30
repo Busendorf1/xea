@@ -5,11 +5,11 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   // TRACK B: PROMOTER TRACK ("PROMOTE MY BUSINESS")
   // ==========================================
 
-  // P1. Why should a business advertise on Paayh?
+  // P1. Solving what traditional social & search ad platforms cannot
   promoter_p1: {
     id: 'promoter_p1',
     aiMessage:
-      'Paayh connects you with verified active community members. Viewing is voluntary and for discovery, with viewers receiving a share of the promotional budget for verified attention. Because they earn rewards, they also have real spending power to patronize offers that resonate.',
+      'Traditional social feeds and search ad networks charge you for half second skips where people tune out. People act when they take time to hear your offer. Here, you become a Promoter who gets guaranteed human watch time from Listeners who chose your category themselves.',
     referralLink: {
       label: 'Read Advertiser Guidelines',
       url: '/advertiser-guidelines',
@@ -35,11 +35,11 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     ],
   },
 
-  // P2. Will my campaign convert?
+  // P2. Will my campaign convert? (Offer vs Creative clarity)
   promoter_p2: {
     id: 'promoter_p2',
     aiMessage:
-      'We place your content directly before the listeners you targeted with 16 seconds of undivided focus. Conversion depends on your creative and the appeal of your offer, so craft your message wisely.',
+      'We do not promise sales. We guarantee watch time, visibility, exposure, and genuine human attention; your offer and creative do the rest. When you know real people heard you, you stop guessing and know clearly whether to refine your offer or your creative.',
     referralLink: {
       label: 'Read Creative Best Practices in Guidelines',
       url: '/advertiser-guidelines',
@@ -47,7 +47,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     choices: [
       {
         id: 'c_p2_next',
-        text: 'If listeners earn money, will they really pay attention?',
+        text: 'If listeners earn rewards, will they really pay attention?',
         nextNodeId: 'promoter_p3_attention',
       },
       {
@@ -65,11 +65,11 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     ],
   },
 
-  // P3. The Attention & Active Intent Question (Research-backed)
+  // P3. Self-Chosen Interests (Zero Burden)
   promoter_p3_attention: {
     id: 'promoter_p3_attention',
     aiMessage:
-      'Research shows people ignore content when it interrupts them, but pay attention when participation is voluntary. Because listeners choose their own interests, they are already curious. A clear offer in your first seconds hooks them immediately.',
+      'Yes, because your ad never interrupts uninterested scrollers. Listeners pick their own topics: fashion lovers see fashion, fitness fans see gym offers. Rewarding their focus retains calm attention for 16 to 32 seconds so your message truly lands.',
     referralLink: {
       label: 'Read Creative Guidelines and Attention Insights',
       url: '/advertiser-guidelines',
@@ -95,11 +95,11 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     ],
   },
 
-  // P4. Purchasing Power Question (Research-backed)
+  // P4. Purchasing Power Question
   promoter_p4_afford: {
     id: 'promoter_p4_afford',
     aiMessage:
-      'Yes. Our listeners are everyday consumers, workers, and students with real purchasing needs. As they accumulate wallet earnings on Paayh, they gain extra spending power to patronize products and services that catch their interest.',
+      'Yes. Listeners are everyday buyers, workers, and students. Plus, earning attention rewards builds real spending power in their wallet, making it easy for them to take action when your offer resonates.',
     referralLink: {
       label: 'Read Audience Insights and FAQs',
       url: '/faq',
@@ -107,7 +107,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     choices: [
       {
         id: 'c_p4_next',
-        text: 'How does rewarding attention improve my actual sales conversion?',
+        text: 'Why does this work better than traditional social ads?',
         nextNodeId: 'promoter_p5_roi',
       },
       {
@@ -125,19 +125,19 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     ],
   },
 
-  // P5. Rewarded Attention vs Traditional Ads ROI (Research-backed)
+  // P5. Solving the Traditional Skip & Noise Problem
   promoter_p5_roi: {
     id: 'promoter_p5_roi',
     aiMessage:
-      'Traditional platforms charge you for half second skipped views that create frustration. Rewarding attention creates goodwill and 16 seconds of calm consideration. When paired with direct WhatsApp chat or CTAs, inquiries turn into closed sales.',
+      'Major social and search ad platforms charge for hurried scrolls people resent. Here, Listeners opt into your niche and stay for guaranteed watch time alongside your direct WhatsApp or web links, turning clarity into real inquiries.',
     referralLink: {
-      label: 'Read About Our Mutual Value Model',
+      label: 'Read About Our Attention Model',
       url: '/about',
     },
     choices: [
       {
         id: 'c_p5_next',
-        text: 'Is Paayh 100% bot free?',
+        text: 'How do I know bots or click farms are not draining my budget?',
         nextNodeId: 'promoter_p6_bot',
       },
       {
@@ -155,11 +155,11 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     ],
   },
 
-  // P6. Is Paayh 100% bot free?
+  // P6. Bot & Fraud Farm Interception Record
   promoter_p6_bot: {
     id: 'promoter_p6_bot',
     aiMessage:
-      'We are deeply committed to keeping the platform bot free. While no online technology can claim absolute perfection, our multi layer engineering actively drives invalid traffic to the barest minimum.',
+      'Your campaign dashboard tracks a live Fraud Intercepted record showing automated bot bursts and fraud farm attempts blocked before touching your spend. You see proof of real human protection on every campaign.',
     referralLink: {
       label: 'Read Anti Fraud and Quality Terms',
       url: '/terms',
@@ -189,7 +189,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p7_gps: {
     id: 'promoter_p7_gps',
     aiMessage:
-      'Listeners willingly share their GPS location when signing up. This ensures your content reaches real people physically present in your chosen city or state, giving promoters exact local reach without wasted impressions.',
+      'Listeners verify their GPS location during onboarding. Your campaign reaches real people physically in your chosen city or state so your budget never leaks outside your market.',
     referralLink: {
       label: 'Read Location Privacy Policy',
       url: '/privacy',
@@ -197,7 +197,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     choices: [
       {
         id: 'c_p7_next',
-        text: 'What is the minimum budget needed to test a campaign?',
+        text: 'What is the minimum budget needed to start a campaign?',
         nextNodeId: 'promoter_p8_budget',
       },
       {
@@ -215,11 +215,11 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     ],
   },
 
-  // P8. What is the minimum budget needed to test a campaign?
+  // P8. Affordable Rate & Scale at Your Pace
   promoter_p8_budget: {
     id: 'promoter_p8_budget',
     aiMessage:
-      'You can start testing with as few as 100 verified attentions at the category floor rate (1–90 day duration) and scale up anytime as you see results.',
+      'Start affordably with as few as 100 verified attentions at your category floor rate (1 to 90 day duration). Watch how your offer and creative land, then scale at your own pace.',
     referralLink: {
       label: 'Read Campaign Funding Terms',
       url: '/terms',
@@ -249,7 +249,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p9_approval: {
     id: 'promoter_p9_approval',
     aiMessage:
-      'Your content must follow our guidelines before going live. When approved, it displays immediately, though members can report violations and actions can be taken under our terms.',
+      'Creatives are reviewed against our advertising guidelines before going live. Once approved, your campaign runs immediately while Listeners keep 3 dot reporting controls for community safety.',
     referralLink: {
       label: 'Read Prohibited Content in Advertiser Guidelines',
       url: '/advertiser-guidelines',
@@ -257,7 +257,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     choices: [
       {
         id: 'c_p9_next',
-        text: 'What makes Paayh fairer?',
+        text: 'What makes this fairer for my business?',
         nextNodeId: 'promoter_p10_fairer',
       },
       {
@@ -275,11 +275,11 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     ],
   },
 
-  // P10. What makes Paayh fairer?
+  // P10. What makes this fairer for your business?
   promoter_p10_fairer: {
     id: 'promoter_p10_fairer',
     aiMessage:
-      'Our aim is to deliver your content for maximum ROI while making listeners happy with real earnings, creating a win win environment that is genuinely good for business.',
+      'Instead of paying for skipped impressions and bot waste, you pay for guaranteed watch time in front of interested humans, while Listeners earn up to 85% of the impression rate (15% minimum platform fee). Both sides win.',
     referralLink: {
       label: 'Read Platform Mission on About Page',
       url: '/about',
@@ -287,7 +287,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     choices: [
       {
         id: 'c_p10_next',
-        text: 'Why is Paayh built for humans?',
+        text: 'Why is this built strictly for humans?',
         nextNodeId: 'promoter_p11_human',
       },
       {
@@ -305,11 +305,11 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     ],
   },
 
-  // P11. Why is Paayh built for humans?
+  // P11. Why is this built strictly for humans?
   promoter_p11_human: {
     id: 'promoter_p11_human',
     aiMessage:
-      'All promoters are targeting real humans because AI will not buy or use services. We dedicate serious engineering to prevent bots so your spend reaches real people.',
+      'Your business grows from real people, because bots never hear an offer or buy a product. Every verification layer keeps automated traffic out so your message reaches genuine humans.',
     referralLink: {
       label: 'Read Anti Bot Policy in Terms',
       url: '/terms',
@@ -339,7 +339,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p11_poh: {
     id: 'promoter_p11_poh',
     aiMessage:
-      'Every impression requires verified physical interaction before being counted. While nothing on the internet is 100% guaranteed, our multi-layer safeguards actively block automated bots and scripts to maximize genuine human engagement.',
+      'Every view requires physical touch verification after the watch time countdown. Suspicious bot bursts and fraud farms are blocked automatically and logged in your Fraud Intercepted counter.',
     referralLink: {
       label: 'Review Platform Verification in Terms',
       url: '/terms',
@@ -369,7 +369,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p12_both: {
     id: 'promoter_p12_both',
     aiMessage:
-      'Yes. You can promote your business and also explore other promotions to earn cash into your wallet anytime.',
+      'Yes. Run campaigns for your business with guaranteed watch time and explore other offers as a Listener anytime.',
     referralLink: {
       label: 'Read Promoter FAQs',
       url: '/faq',
@@ -399,7 +399,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p13_start: {
     id: 'promoter_p13_start',
     aiMessage:
-      'Sign in with Google or Apple below to get started today.',
+      'Sign in with Google or Apple below to put your message in front of interested humans with guaranteed watch time and live fraud protection.',
     referralLink: {
       label: 'Review Campaign Terms of Service',
       url: '/terms',

@@ -236,7 +236,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                 <div className={styles.modalBody}>
                   <h3 className={styles.modalTitle}>Irreversible Account Deletion</h3>
                   <p className={styles.modalDescription}>
-                    You are about to permanently delete <strong>{email}</strong>. All remaining wallet balances, campaign credits, and user data will be permanently wiped from the ledger.
+                    You are about to permanently delete <strong>{email}</strong>. All remaining wallet balances (forfeited to the Paayh Platform Payment Rail &amp; Maintenance Fee), campaign credits, and user data will be permanently wiped from the ledger.
                   </p>
                   <p className={styles.modalWarningNote}>
                     This action cannot be undone. Are you absolutely certain?

@@ -5,34 +5,34 @@ import FooterFaq from "./FooterFaq";
 
 const faqs = [
   {
-    question: "Know More About Us",
+    question: "Why Not Traditional Social or Search Ad Feeds?",
     answer:
-      "Paayh is a fair attention economy and community discovery platform. We deliver promotional content with high deliverability and transparency, where members voluntarily discover offers and earn attention rewards for verified human focus.",
+      "Crowded social and search feeds charge for half second scrolls where people tune out and bots drain spend. Here, you get 16 to 32 seconds of verified watch time in front of Listeners who chose your category, plus a live Fraud Intercepted record.",
   },
   {
-    question: "What is UBI?",
+    question: "Why Mandatory Watch Time?",
     answer:
-      "UBI (Universal Basic Income) is the concept of regular economic participation. Paayh embraces this vision through a transparent attention economy, empowering members to earn fair attention rewards for their verified focus.",
+      "People act when they take time to hear your offer. You get guaranteed watch time, visibility, and exposure so you know whether to refine your offer or creative instead of guessing.",
   },
   {
-    question: "Why Shared Revenue?",
+    question: "Why Reward Listeners?",
     answer:
-      "We believe audiences deserve a transparent share of the advertising budget their attention generates. Advertisers connect with genuine human audiences, creating a sustainable, human-centered economic model.",
+      "Your attention has value. Choose the topics you love so ads are never a burden, and earn 51% to 85% of the campaign impression rate as real spending power.",
   },
   {
     question: "How Long is Monetization?",
     answer:
-      "Once you qualify, monetization begins instantly and continues indefinitely as long as you remain active and follow community guidelines.",
+      "Once you qualify as a Listener, monetization begins right away and stays active as long as you remain active and follow community guidelines.",
   },
   {
     question: "Who is Eligible?",
     answer:
-      "Anyone above the age of 18 with a valid Google account or Apple ID can use Paayh. Monetization becomes available once you meet basic engagement and authenticity checks.",
+      "Anyone aged 18 or older with a valid Google account or Apple ID can join. Listener monetization unlocks after basic engagement and Proof of Human checks.",
   },
   {
     question: "Where Services are Available?",
     answer:
-      "Paayh is accessible globally. Monetization features are rolling out regionally, starting in countries with reliable digital payment systems.",
+      "Accessible globally, with Listener monetization payouts rolling out regionally starting in countries with supported payment rails.",
   },
 ];
 

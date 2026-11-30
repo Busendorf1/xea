@@ -295,6 +295,41 @@ export async function dispatchImpressionWebhook(payload: ImpressionWebhookPayloa
   }
 }
 
+function stripSensitiveFeedDropData(value: unknown): any {
+  if (Array.isArray(value)) {
+    return value.map(stripSensitiveFeedDropData);
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const kl = k.toLowerCase();
+      if (
+        kl === "email" ||
+        kl === "user_email" ||
+        kl === "advertiser_email" ||
+        kl === "phone" ||
+        kl === "phone_hash" ||
+        kl === "email_hash" ||
+        kl === "passphrase" ||
+        kl === "wallet_pin_hash" ||
+        kl === "bvn_hash" ||
+        kl === "nin_hash"
+      ) {
+        continue;
+      }
+      if (typeof v === "string" && v.startsWith("enc:v1:")) {
+        continue;
+      }
+      out[k] = stripSensitiveFeedDropData(v);
+    }
+    return out;
+  }
+  if (typeof value === "string" && value.startsWith("enc:v1:")) {
+    return "";
+  }
+  return value;
+}
+
 /**
  * Enriches a newly activated ad with its publisher profile, caches it in Redis,
  * broadcasts it to the multiplexed live feed Redis PubSub channel (`live:feed:new_ad`),
@@ -308,24 +343,25 @@ export async function dispatchFeedDropWebhook(
   if (!ad || !ad.id) return;
 
   try {
-    let publisherProfile = providedProfile || null;
+    let publisherProfile = providedProfile ? stripSensitiveFeedDropData(providedProfile) : null;
     const ownerEmail = String(ad.user_email || ad.email || "").toLowerCase().trim();
 
     if (!publisherProfile && ownerEmail) {
       try {
         const { data: p } = await supabaseReadOnly
           .from("users")
-          .select('email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized')
-          .ilike("email", ownerEmail)
+          .select('username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized')
+          .eq("email", ownerEmail)
           .maybeSingle();
 
-        if (p && p.email) {
+        if (p) {
+          const safeFirst = typeof p.firstName === "string" && !p.firstName.startsWith("enc:v1:") ? p.firstName : "";
+          const safeLast = typeof p.lastName === "string" && !p.lastName.startsWith("enc:v1:") ? p.lastName : "";
           publisherProfile = {
-            email: p.email,
             username: p.username || "",
             business_name: p.business_name || "",
-            firstName: p.firstName || "",
-            lastName: p.lastName || "",
+            firstName: safeFirst,
+            lastName: safeLast,
             profileImage: p.profileImage || "",
             gender: p.gender || "",
             bio: p.bio || "",
@@ -338,11 +374,12 @@ export async function dispatchFeedDropWebhook(
       } catch {}
     }
 
+    const sanitizedAd = stripSensitiveFeedDropData(ad);
     const webhookPayload: FeedDropWebhookPayload = {
       event: "ad.dropped",
       timestamp: Date.now(),
       data: {
-        ad,
+        ad: sanitizedAd,
         publisherProfile,
       },
     };

@@ -1,9 +1,10 @@
 // app/api/payments/initialize/route.ts
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "crypto";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { PayoutProvider } from "@/lib/payment/payoutProvider";
 import { bridgeMobilePaymentCallbackUrl } from "../../../../lib/payment/paymentLookup";
-// PaystackService is also accessible via PayoutProvider or directly from "@/lib/payment/paystack"
+import { sanitizeRedirectUrl } from "@/lib/security/redirectHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
 import { validateAndComputeAdPricing } from "../../../../lib/ads/pricingEnforcement";
@@ -36,7 +37,11 @@ export async function POST(req: NextRequest) {
     const { isAdminEmail } = await import("@/lib/authHelper");
     const isAdmin = isAdminEmail(email);
     if (isAdmin) {
-      const redirectUrl = `${callbackUrl || "/logged-in"}?admin_free=true`;
+      const safeCallback = sanitizeRedirectUrl(
+        typeof callbackUrl === "string" && callbackUrl.trim() ? callbackUrl.trim() : "/logged-in"
+      );
+      const separator = safeCallback.includes("?") ? "&" : "?";
+      const redirectUrl = `${safeCallback}${separator}admin_free=true`;
       const ref = `ADMIN_FREE_${Date.now()}`;
       return NextResponse.json({
         success: true,
@@ -51,12 +56,13 @@ export async function POST(req: NextRequest) {
     }
 
     // Verify advertiser account status before initializing external payment
+    const emailLower = email.toLowerCase().trim();
     let userCountry: string | null = null;
     if (!isAdmin) {
       const { data: userRecord } = await supabaseAdmin
         .from("users")
         .select("ad_account_status, ad_ban_until, ad_ban_reason, country")
-        .ilike("email", email)
+        .eq("email", emailLower)
         .maybeSingle();
 
       userCountry = userRecord?.country || null;
@@ -347,59 +353,93 @@ export async function POST(req: NextRequest) {
 
     const paymentMetadata = {
       type,
-      user_email: email,
+      user_email: emailLower,
       non_refundable: true,
       provider: PayoutProvider.getActiveGateway(),
       ...(metadata || {}),
     };
 
-    // Initialize with active gateway (Kora or Paystack)
     const rawCallback =
       typeof callbackUrl === "string" && callbackUrl.trim()
-        ? callbackUrl.trim()
+        ? sanitizeRedirectUrl(callbackUrl.trim())
         : `${req.nextUrl.origin}/logged-in`;
-    const paymentData = await PayoutProvider.initializePayment({
-      email,
-      amountInNaira: verifiedAmount,
-      callbackUrl: bridgeMobilePaymentCallbackUrl(rawCallback, req.nextUrl.origin),
-      metadata: paymentMetadata,
-      channels,
-      narration: `Payment for ${type.replace("_", " ")}`,
-    });
 
-    // Insert pending payment record bound strictly to paymentData.reference (C-01)
-    const boundMetadata = {
-      ...paymentMetadata,
-      gateway_reference: paymentData.reference,
-    };
-    const { error: insertError } = await supabaseAdmin.from("payments").insert({
-      user_email: email.toLowerCase().trim(),
-      reference: paymentData.reference,
-      gateway_reference: paymentData.reference,
+    // Persist pending payment row BEFORE creating gateway session so no checkout session is orphaned
+    const preInitRef = `pending_${crypto.randomUUID()}`;
+    let hasGatewayRefCol = true;
+    const { error: preInsertError } = await supabaseAdmin.from("payments").insert({
+      user_email: emailLower,
+      reference: preInitRef,
+      gateway_reference: preInitRef,
       amount: verifiedAmount,
       status: "pending",
       type,
       description: `Payment for ${type.replace("_", " ")}`,
-      metadata: boundMetadata,
+      metadata: paymentMetadata,
     });
 
-    if (insertError && String(insertError.message || "").includes("gateway_reference")) {
-      const { error: fallbackInsertErr } = await supabaseAdmin.from("payments").insert({
-        user_email: email.toLowerCase().trim(),
-        reference: paymentData.reference,
+    if (preInsertError && String(preInsertError.message || "").includes("gateway_reference")) {
+      hasGatewayRefCol = false;
+      const { error: fallbackPreErr } = await supabaseAdmin.from("payments").insert({
+        user_email: emailLower,
+        reference: preInitRef,
         amount: verifiedAmount,
         status: "pending",
         type,
         description: `Payment for ${type.replace("_", " ")}`,
-        metadata: boundMetadata,
+        metadata: paymentMetadata,
       });
-      if (fallbackInsertErr) {
-        console.error("❌ Error inserting payment record:", fallbackInsertErr);
-        return NextResponse.json({ error: fallbackInsertErr.message }, { status: 500 });
+      if (fallbackPreErr) {
+        console.error("❌ Error pre-inserting payment record:", fallbackPreErr);
+        return NextResponse.json({ error: fallbackPreErr.message }, { status: 500 });
       }
-    } else if (insertError) {
-      console.error("❌ Error inserting payment record:", insertError);
-      return NextResponse.json({ error: insertError.message }, { status: 500 });
+    } else if (preInsertError) {
+      console.error("❌ Error pre-inserting payment record:", preInsertError);
+      return NextResponse.json({ error: preInsertError.message }, { status: 500 });
+    }
+
+    // Initialize with Kora gateway
+    let paymentData: { authorization_url: string; reference: string; access_code?: string };
+    try {
+      paymentData = await PayoutProvider.initializePayment({
+        email: emailLower,
+        amountInNaira: verifiedAmount,
+        callbackUrl: bridgeMobilePaymentCallbackUrl(rawCallback, req.nextUrl.origin),
+        metadata: paymentMetadata,
+        channels,
+        narration: `Payment for ${type.replace("_", " ")}`,
+      });
+    } catch (initErr) {
+      await supabaseAdmin
+        .from("payments")
+        .update({ status: "failed" })
+        .eq("reference", preInitRef);
+      throw initErr;
+    }
+
+    // Atomically bind the pending payment row to paymentData.reference (C-01)
+    const boundMetadata = {
+      ...paymentMetadata,
+      gateway_reference: paymentData.reference,
+    };
+    const updatePayload = hasGatewayRefCol
+      ? {
+          reference: paymentData.reference,
+          gateway_reference: paymentData.reference,
+          metadata: boundMetadata,
+        }
+      : {
+          reference: paymentData.reference,
+          metadata: boundMetadata,
+        };
+    const { error: bindErr } = await supabaseAdmin
+      .from("payments")
+      .update(updatePayload)
+      .eq("reference", preInitRef);
+
+    if (bindErr) {
+      console.error("❌ Error binding payment record reference:", bindErr);
+      return NextResponse.json({ error: bindErr.message }, { status: 500 });
     }
 
     return NextResponse.json({

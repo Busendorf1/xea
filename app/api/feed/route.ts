@@ -24,10 +24,16 @@ import {
   l1UserFeedCache,
   setL1UserFeed,
 } from "../../../lib/feed/feedCaches";
-import { hydratePublisherProfiles, isPublisherAccountBlocked, loadSharedActiveAdsForCountry } from "../../../lib/feed/poolLoader";
+import {
+  hydratePublisherProfiles,
+  isPublisherAccountBlocked,
+  loadSharedActiveAdsForCountry,
+  sanitizePublicFeedItems,
+} from "../../../lib/feed/poolLoader";
 import { buildOrderedCandidateFeed, UserImpressionInfo } from "../../../lib/feed/feedRankerAndInterleaver";
 import { resolveSharedAdForFeed } from "../../../lib/feed/sharedAdResolver";
-import { triggerSelfHealingJobsIfDue } from "../../../lib/services/cronOrchestrator";
+import { hydrateFeedPollAndStyleMetadata } from "../../../lib/feed/pollVoteCache";
+import { getL1UserAdImpressions, getPendingImpressionDeltas } from "@/lib/impressionBuffer";
 
 export const dynamic = "force-dynamic";
 
@@ -176,11 +182,19 @@ export async function GET(req: NextRequest) {
         pageAds: [],
         profilesMap: {},
       });
-      const signedSharedAds = signFeedAds(sharedResult.pageAds);
+      const hydratedSharedAds = await hydrateFeedPollAndStyleMetadata(
+        supabaseReadOnly,
+        sharedResult.pageAds,
+        emailKey
+      );
+      const signedSharedAds = signFeedAds(hydratedSharedAds);
+      const sanitizedShared = sanitizePublicFeedItems(signedSharedAds, sharedResult.profilesMap, {
+        viewerEmail: emailKey,
+      });
       return NextResponse.json(
         {
-          ads: signedSharedAds,
-          profiles: sharedResult.profilesMap,
+          ads: sanitizedShared.items,
+          profiles: sanitizedShared.profiles,
           sharedAdMode: true,
           ...(sharedResult.sharedAdUnavailable ? { sharedAdUnavailable: true } : {}),
         },
@@ -198,6 +212,7 @@ export async function GET(req: NextRequest) {
     const profilesCacheKey = `feed:profiles:${emailKey}`;
     const viewerProfileCacheKey = `user:profile:${emailKey}`;
     const seenAdsSetKey = `seen:ads:${emailKey}`;
+    const earnedAdsSetKey = `earned:ads:${emailKey}`;
     const blockedAdsSetKey = `blocked:ads:${emailKey}`;
     const blockedAdvertisersSetKey = `blocked:advertisers:${emailKey}`;
     const todayDate = now.toISOString().slice(0, 10);
@@ -208,6 +223,7 @@ export async function GET(req: NextRequest) {
     let cachedAdIdsStr: string | null = null;
     let cachedProfilesStr: string | null = null;
     let seenAdIdsList: string[] = [];
+    let earnedAdIdsList: string[] = [];
     let blockedAdIdsList: string[] = [];
     let blockedAdvertisersList: string[] = [];
     let todayPacingMap: Record<string, string> = {};
@@ -241,6 +257,7 @@ export async function GET(req: NextRequest) {
         redisPipe.get(viewerProfileCacheKey);
       }
       redisPipe.hgetall(lastViewedHashKey);
+      redisPipe.smembers(earnedAdsSetKey);
 
       const redisResultsRaw = await raceWithTimeout(
         redisPipe.exec().catch(() => []),
@@ -263,8 +280,10 @@ export async function GET(req: NextRequest) {
         if (!viewerProfile) {
           cachedViewerProfileStr = (redisResultsRaw[offsetIdx + 6]?.[1] as string | null) || null;
           lastViewedMap = (redisResultsRaw[offsetIdx + 7]?.[1] as Record<string, string>) || {};
+          earnedAdIdsList = (redisResultsRaw[offsetIdx + 8]?.[1] as string[]) || [];
         } else {
           lastViewedMap = (redisResultsRaw[offsetIdx + 6]?.[1] as Record<string, string>) || {};
+          earnedAdIdsList = (redisResultsRaw[offsetIdx + 7]?.[1] as string[]) || [];
         }
       }
     }
@@ -282,7 +301,7 @@ export async function GET(req: NextRequest) {
         .select(
           "email, dob, country, state, location, gender, employment, employment_status, interest, lifestyle, behavior, personality, industry, is_career, is_affiliate"
         )
-        .ilike("email", emailKey)
+        .eq("email", emailKey)
         .maybeSingle();
       viewerProfile = (dbUser as ViewerTargetingProfile) || { email: emailKey };
     } else {
@@ -311,19 +330,82 @@ export async function GET(req: NextRequest) {
     const userImpressionMap = new Map<string, UserImpressionInfo>();
     const completedOrCappedAdIds: string[] = [];
 
-    Object.entries(lifetimeFreqMap).forEach(([adId, countStr]) => {
+    // Merge Redis hashes + L1 in-memory pending user impressions so even un-flushed or partial keys are respected
+    const l1UserImps = getL1UserAdImpressions(emailKey);
+    const allKnownImpIds = new Set<string>([
+      ...Object.keys(lifetimeFreqMap),
+      ...Object.keys(todayFreqMap),
+      ...Object.keys(todayPacingMap),
+      ...Object.keys(lastViewedMap),
+      ...Array.from(l1UserImps.keys()),
+    ]);
+
+    for (const adId of allKnownImpIds) {
+      const l1Info = l1UserImps.get(adId);
+      const todayCount = Math.max(
+        Number(todayFreqMap[adId]) || 0,
+        Number(todayPacingMap[adId]) || 0,
+        l1Info?.today_view_count || 0
+      );
+      const totalCount = Math.max(
+        Number(lifetimeFreqMap[adId]) || 0,
+        todayCount,
+        l1Info?.view_count || 0
+      );
+      const redisLast = lastViewedMap[adId] || null;
+      const l1Last = l1Info?.last_viewed_at || null;
+      const latestViewedAt =
+        redisLast && l1Last
+          ? redisLast >= l1Last
+            ? redisLast
+            : l1Last
+          : l1Last || redisLast;
+
+      if (totalCount > 0 || latestViewedAt) {
+        userImpressionMap.set(adId, {
+          view_count: totalCount,
+          today_view_count: todayCount,
+          last_viewed_at: latestViewedAt,
+        });
+      }
+    }
+
+    const mergeDbImpressionRow = (imp: any, backfillPipe: any | null) => {
+      if (!imp?.ad_id) return;
+      const adId = String(imp.ad_id);
+      const prev = userImpressionMap.get(adId);
+      const dbViews = Math.max(0, Number(imp.view_count || 0));
+      const dbIsToday = Boolean(imp.last_viewed_at && String(imp.last_viewed_at).slice(0, 10) === todayDate);
+      const dbToday = dbIsToday ? Math.max(0, Number(imp.today_view_count || 0)) : 0;
+      const mergedToday = Math.max(prev?.today_view_count || 0, dbToday);
+      const mergedTotal = Math.max(prev?.view_count || 0, dbViews, mergedToday);
+      const dbLast = imp.last_viewed_at ? String(imp.last_viewed_at) : null;
+      const prevLast = prev?.last_viewed_at || null;
+      const mergedLast =
+        prevLast && dbLast ? (prevLast >= dbLast ? prevLast : dbLast) : dbLast || prevLast;
+
       userImpressionMap.set(adId, {
-        view_count: Number(countStr) || 0,
-        today_view_count: Number(todayFreqMap[adId]) || 0,
-        last_viewed_at: lastViewedMap[adId] || null,
+        view_count: mergedTotal,
+        today_view_count: mergedToday,
+        last_viewed_at: mergedLast,
       });
-    });
+
+      if (backfillPipe && dbViews > (Number(lifetimeFreqMap[adId]) || 0)) {
+        backfillPipe.hset(`user:freq_lifetime:${emailKey}`, adId, String(mergedTotal));
+        if (mergedLast) {
+          backfillPipe.hset(lastViewedHashKey, adId, mergedLast);
+        }
+        if (mergedToday > 0) {
+          backfillPipe.hset(`user:freq:${emailKey}:${todayDate}`, adId, String(mergedToday));
+        }
+      }
+    };
 
     const isInstantEmptyL1Hit = !refresh && cachedAdIdsStr === "[]";
-    let impressionsTruncated = false;
+    let allDbImpressionsLoadedInRequest = false;
     if (userImpressionMap.size === 0 && !isInstantEmptyL1Hit && locationEnabled) {
       try {
-        const { data: dbImpressions } = await raceWithTimeout(
+        const { data: dbImpressions, error: dbImpErr } = await raceWithTimeout(
           supabaseReadOnly
             .from("ad_impressions")
             .select("ad_id, view_count, today_view_count, last_viewed_at")
@@ -331,32 +413,59 @@ export async function GET(req: NextRequest) {
             .order("last_viewed_at", { ascending: false })
             .limit(1000),
           2000,
-          () => ({ data: null as any[] | null })
+          () => ({ data: null as any[] | null, error: null as any })
         );
 
-        if (dbImpressions && dbImpressions.length >= 1000) {
-          impressionsTruncated = true;
-        }
-        if (dbImpressions && dbImpressions.length > 0) {
-          const backfillPipe = isRedisReady() ? redisConnection.pipeline() : null;
-          dbImpressions.forEach((imp: any) => {
-            if (imp.ad_id) {
-              userImpressionMap.set(imp.ad_id, {
-                view_count: Number(imp.view_count || 0),
-                today_view_count: Number(imp.today_view_count || 0),
-                last_viewed_at: imp.last_viewed_at,
-              });
-              if (backfillPipe) {
-                backfillPipe.hset(`user:freq_lifetime:${emailKey}`, imp.ad_id, String(imp.view_count || 1));
-                if (imp.last_viewed_at) {
-                  backfillPipe.hset(lastViewedHashKey, imp.ad_id, imp.last_viewed_at);
-                }
-                if (imp.today_view_count && imp.last_viewed_at && imp.last_viewed_at.slice(0, 10) === todayDate) {
-                  backfillPipe.hset(`user:freq:${emailKey}:${todayDate}`, imp.ad_id, String(imp.today_view_count));
-                }
-              }
+        if (!dbImpErr && Array.isArray(dbImpressions)) {
+          allDbImpressionsLoadedInRequest = dbImpressions.length < 1000;
+          if (dbImpressions.length > 0) {
+            const backfillPipe = isRedisReady() ? redisConnection.pipeline() : null;
+            dbImpressions.forEach((imp: any) => mergeDbImpressionRow(imp, backfillPipe));
+            if (backfillPipe) {
+              backfillPipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 30);
+              backfillPipe.expire(lastViewedHashKey, 86400 * 30);
+              backfillPipe.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2);
+              backfillPipe.exec().catch(() => {});
             }
-          });
+          }
+        }
+      } catch {}
+    }
+
+    // Batched O(log N) Postgres verification on (user_email, ad_id) so Edge/DB-recorded impressions
+    // are NEVER missed even when Redis already had partial entries for other ads.
+    const verifyCandidateImpressionsFromDb = async (candidateIds: string[]) => {
+      if (allDbImpressionsLoadedInRequest || candidateIds.length === 0) return;
+      const uniqueIds = Array.from(new Set(candidateIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return;
+
+      const CHUNK_SIZE = 200;
+      const chunks: string[][] = [];
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        chunks.push(uniqueIds.slice(i, i + CHUNK_SIZE));
+      }
+
+      try {
+        const chunkRows = await raceWithTimeout(
+          Promise.all(
+            chunks.map(async (chunk) => {
+              const q: any = supabaseReadOnly
+                .from("ad_impressions")
+                .select("ad_id, view_count, today_view_count, last_viewed_at")
+                .eq("user_email", emailKey);
+              if (typeof q?.in !== "function") return [] as any[];
+              const { data } = await q.in("ad_id", chunk);
+              return Array.isArray(data) ? data : [];
+            })
+          ),
+          1500,
+          () => [] as any[][]
+        );
+
+        const flat = chunkRows.flat();
+        if (flat.length > 0) {
+          const backfillPipe = isRedisReady() ? redisConnection.pipeline() : null;
+          flat.forEach((imp: any) => mergeDbImpressionRow(imp, backfillPipe));
           if (backfillPipe) {
             backfillPipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 30);
             backfillPipe.expire(lastViewedHashKey, 86400 * 30);
@@ -365,9 +474,9 @@ export async function GET(req: NextRequest) {
           }
         }
       } catch {}
-    }
+    };
 
-    const seenAdIdsSet = new Set<string>(seenAdIdsList);
+    const seenAdIdsSet = new Set<string>([...seenAdIdsList, ...earnedAdIdsList]);
     const blockedAdIdsSet = new Set<string>(blockedAdIdsList);
     const blockedAdvertisersSet = new Set<string>(blockedAdvertisersList.map((e) => e.toLowerCase()));
 
@@ -389,7 +498,8 @@ export async function GET(req: NextRequest) {
         const eligibleIds = uniqueCachedIds.filter(
           (id) => !seenAdIdsSet.has(id) && !blockedAdIdsSet.has(id)
         );
-        const slicedIds = eligibleIds.slice(effectiveOffset, effectiveOffset + limit);
+        const windowLen = Math.max(limit * 3, 45);
+        const slicedIds = eligibleIds.slice(effectiveOffset, effectiveOffset + windowLen);
 
         if (slicedIds.length > 0) {
           const fetchedDetailsMap: Record<string, Ad> = {};
@@ -479,27 +589,10 @@ export async function GET(req: NextRequest) {
             }
           }
 
-          if (impressionsTruncated && slicedIds.length > 0) {
-            const uncheckedIds = slicedIds.filter((id) => !userImpressionMap.has(id));
-            if (uncheckedIds.length > 0) {
-              try {
-                const { data: extraImps } = await supabaseReadOnly
-                  .from("ad_impressions")
-                  .select("ad_id, view_count, today_view_count, last_viewed_at")
-                  .eq("user_email", emailKey)
-                  .in("ad_id", uncheckedIds.slice(0, 200));
-                (extraImps || []).forEach((imp: any) => {
-                  if (imp?.ad_id) {
-                    userImpressionMap.set(imp.ad_id, {
-                      view_count: Number(imp.view_count || 0),
-                      today_view_count: Number(imp.today_view_count || 0),
-                      last_viewed_at: imp.last_viewed_at,
-                    });
-                  }
-                });
-              } catch {}
-            }
-          }
+          const [pendingImpDeltas] = await Promise.all([
+            getPendingImpressionDeltas(slicedIds, { includeL1: true }).catch(() => ({} as Record<string, number>)),
+            verifyCandidateImpressionsFromDb(slicedIds),
+          ]);
 
           const strictCacheAds: Ad[] = [];
           const relaxedGeoDemoCacheAds: Ad[] = [];
@@ -509,8 +602,9 @@ export async function GET(req: NextRequest) {
             if (!ad) continue;
             if ((ad as any).is_paused === true || ad.completed_at) continue;
             const impressionsTarget = Number(ad.impressions || 0);
-            const impressionCount = Number(ad.impression_count ?? ad.view_count ?? 0);
-            if (impressionsTarget > 0 && impressionCount >= impressionsTarget) continue;
+            const impressionCount =
+              Number(ad.impression_count ?? ad.view_count ?? 0) + Number(pendingImpDeltas[ad.id] || 0);
+            if (!ad.is_admin_post && impressionsTarget > 0 && impressionCount >= impressionsTarget) continue;
 
             const plan = computeCampaignBroadeningPlan(ad as any, now.getTime());
             if (plan.isScheduledFuture || plan.isExpiredPlatformPost) continue;
@@ -522,20 +616,28 @@ export async function GET(req: NextRequest) {
             }
 
             const imp = userImpressionMap.get(ad.id);
-            const totalViews = imp
+            const isToday = imp?.last_viewed_at && imp.last_viewed_at.slice(0, 10) === todayDate;
+            const viewsToday = Math.max(
+              Number(todayPacingMap[ad.id] || 0),
+              Number(todayFreqMap[ad.id] || 0),
+              isToday ? imp?.today_view_count || 0 : 0
+            );
+            const rawTotalViews = imp
               ? imp.view_count || 0
               : seenAdIdsSet.has(ad.id)
               ? plan.baseUserCap
               : 0;
-            if (!isViewerAdmin && !ad.is_admin_post && totalViews >= plan.effectiveUserCap) continue;
+            const totalViews = Math.max(rawTotalViews, viewsToday);
 
-            const isToday = imp?.last_viewed_at && imp.last_viewed_at.slice(0, 10) === todayDate;
-            const viewsToday = Math.max(
-              Number(todayPacingMap[ad.id] || 0),
-              isToday ? imp?.today_view_count || 0 : 0
-            );
+            const explicitAdminCap =
+              ad.is_admin_post && Number(ad.user_frequency_cap) > 0
+                ? Math.max(1, Math.floor(Number(ad.user_frequency_cap)))
+                : null;
+            if (!ad.is_admin_post && totalViews >= plan.effectiveUserCap) continue;
+            if (explicitAdminCap !== null && totalViews >= explicitAdminCap) continue;
+
             if (totalViews > 0) {
-              if (viewsToday >= plan.dailyUserCap) continue;
+              if (!ad.is_admin_post && viewsToday >= plan.dailyUserCap) continue;
               if (imp?.last_viewed_at) {
                 const lastViewedMs = new Date(imp.last_viewed_at).getTime();
                 if (!isNaN(lastViewedMs) && now.getTime() - lastViewedMs < plan.minSpacingMs) {
@@ -569,13 +671,15 @@ export async function GET(req: NextRequest) {
             }
           }
 
-          pageAds =
+          const combinedCacheAds =
             strictCacheAds.length < 15 && relaxedGeoDemoCacheAds.length > 0
               ? [...strictCacheAds, ...relaxedGeoDemoCacheAds]
               : strictCacheAds;
+          pageAds = combinedCacheAds.slice(0, limit);
         }
 
-        cacheHit = true;
+        // If offset=0 had cached candidate IDs that all became capped/exhausted, fall through to fresh pool load
+        cacheHit = !(offset === 0 && uniqueCachedIds.length > 0 && pageAds.length === 0);
       } catch (err: any) {
         console.error("❌ Cache read error in feed route:", err.message || err);
       }
@@ -605,27 +709,23 @@ export async function GET(req: NextRequest) {
         rawAds = await loadSharedActiveAdsForCountry(viewerProfile?.country || "");
       }
 
-      if (impressionsTruncated && rawAds.length > 0) {
-        const uncheckedColdIds = rawAds
+      if (rawAds.length > 0) {
+        const coldCandidateIds = rawAds
           .map((a: any) => String(a?.id || ""))
-          .filter((id: string) => id && !userImpressionMap.has(id));
-        if (uncheckedColdIds.length > 0) {
-          try {
-            const { data: extraColdImps } = await supabaseReadOnly
-              .from("ad_impressions")
-              .select("ad_id, view_count, today_view_count, last_viewed_at")
-              .eq("user_email", emailKey)
-              .in("ad_id", uncheckedColdIds.slice(0, 350));
-            (extraColdImps || []).forEach((imp: any) => {
-              if (imp?.ad_id) {
-                userImpressionMap.set(imp.ad_id, {
-                  view_count: Number(imp.view_count || 0),
-                  today_view_count: Number(imp.today_view_count || 0),
-                  last_viewed_at: imp.last_viewed_at,
-                });
-              }
-            });
-          } catch {}
+          .filter(Boolean);
+        const [pendingColdImps] = await Promise.all([
+          getPendingImpressionDeltas(coldCandidateIds, { includeL1: true }).catch(
+            () => ({} as Record<string, number>)
+          ),
+          verifyCandidateImpressionsFromDb(coldCandidateIds),
+        ]);
+        if (Object.keys(pendingColdImps).length > 0) {
+          rawAds = rawAds.map((a: any) => {
+            const delta = a?.id ? Number(pendingColdImps[String(a.id)] || 0) : 0;
+            return delta > 0
+              ? { ...a, impression_count: Number(a.impression_count || 0) + delta }
+              : a;
+          });
         }
       }
 
@@ -686,13 +786,40 @@ export async function GET(req: NextRequest) {
       pageAds = activeOrderedAds.slice(offset, offset + limit);
     }
 
+    if (pageAds.length > 0) {
+      const missingPagePublisherEmails = Array.from(
+        new Set(
+          pageAds
+            .map((ad: Ad) => ad.user_email)
+            .filter(
+              (em): em is string =>
+                typeof em === "string" &&
+                em.trim().length > 0 &&
+                !profilesMap[em.toLowerCase().trim()]
+            )
+        )
+      );
+      if (missingPagePublisherEmails.length > 0) {
+        await hydratePublisherProfiles(missingPagePublisherEmails, profilesMap);
+      }
+    }
+
+    if (pageAds.length > 0) {
+      pageAds = await hydrateFeedPollAndStyleMetadata(supabaseReadOnly, pageAds, emailKey);
+    }
+
     const signedAds = signFeedAds(pageAds);
-    triggerSelfHealingJobsIfDue().catch(() => {});
+    const sanitizedFeed = sanitizePublicFeedItems(signedAds, profilesMap, {
+      viewerEmail: emailKey,
+      viewerMutuals: Array.isArray((viewerProfile as any)?.mutuals)
+        ? ((viewerProfile as any).mutuals as string[])
+        : null,
+    });
 
     return NextResponse.json(
       {
-        ads: signedAds,
-        profiles: profilesMap,
+        ads: sanitizedFeed.items,
+        profiles: sanitizedFeed.profiles,
         ...(!locationEnabled ? { locationRequired: true } : {}),
       },
       {

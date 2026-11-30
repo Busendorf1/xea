@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
+import { overlayPendingHighlightMetrics } from "@/lib/impressionBuffer";
 
 export const dynamic = "force-dynamic";
 
@@ -38,10 +39,19 @@ export async function GET(req: NextRequest) {
     } else {
       const { data: activeHl } = await supabaseAdmin
         .from("newsactive")
-        .select("id, campaign_days, bid_price, is_bidded")
+        .select("id, campaign_days, bid_price, is_bidded, impression_count")
         .eq("id", id)
         .maybeSingle();
-      if (activeHl) isDeliveringActive = true;
+      if (activeHl) {
+        isDeliveringActive = true;
+        highlight = {
+          ...highlight,
+          impression_count: Math.max(
+            Number((highlight as any).impression_count || 0),
+            Number((activeHl as any).impression_count || 0)
+          ),
+        };
+      }
     }
 
     if (!highlight) {
@@ -52,16 +62,23 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Access denied. You do not own this highlight." }, { status: 403 });
     }
 
-    const days = highlight.campaign_days || 1;
-    const rate = highlight.is_bidded && highlight.bid_price ? Number(highlight.bid_price) : 1000;
+    const [overlaidHighlight] = await overlayPendingHighlightMetrics([highlight]);
+
+    const days = overlaidHighlight.campaign_days || 1;
+    const rate = overlaidHighlight.is_bidded && overlaidHighlight.bid_price ? Number(overlaidHighlight.bid_price) : 1000;
     const originalTotalCost = days * rate;
 
-    return NextResponse.json({
-      success: true,
-      highlight,
-      isDeliveringActive,
-      originalTotalCost,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        highlight: overlaidHighlight,
+        isDeliveringActive,
+        originalTotalCost,
+      },
+      {
+        headers: { "Cache-Control": "no-store, max-age=0" },
+      }
+    );
   } catch (err: any) {
     console.error("❌ Error in GET /api/highlights/details:", err);
     return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });

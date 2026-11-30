@@ -126,6 +126,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     vi.doMock("@/lib/utils/cache", () => ({
       getCachedProfile: vi.fn(async () => null),
       setCachedProfile: vi.fn(async () => {}),
+      registerL1FeedEvictionHandler: vi.fn(),
     }));
 
     const { signAdImpressionToken, signAdViewStartToken } = await import("../targetingEngine");
@@ -215,6 +216,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     vi.doMock("@/lib/utils/cache", () => ({
       getCachedProfile: vi.fn(async () => null),
       setCachedProfile: vi.fn(async () => {}),
+      registerL1FeedEvictionHandler: vi.fn(),
     }));
 
     const { signAdImpressionToken, signAdViewStartToken } = await import("../targetingEngine");
@@ -223,7 +225,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     const email = "earner@paayh.com";
     const servedAt = Date.now() - 45000;
 
-    // A. Claiming right after 16s mandatory (bonusSeconds=0) yields 30% immediately
+    // A. Claiming right after 16s mandatory (bonusSeconds=0) yields 51% immediately (85/15 split)
     const adA = "cccccccc-cccc-cccc-cccc-cccccccccccc";
     const startA = Date.now() - 16500;
     const resA = await validateEarnSecurityAndPoh({
@@ -241,14 +243,14 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     });
     expect(resA.errorResponse).toBeUndefined();
     expect(resA.bonusSeconds).toBe(0);
-    expect(resA.attentionSharePercent).toBeCloseTo(0.3, 5);
+    expect(resA.attentionSharePercent).toBeCloseTo(0.51, 5);
 
     // Clear pace & burn keys to test sequential lastEarnAt clamping on Ad B
     store.clear();
     store.set(`user:last_earn_at:${email}`, String(Date.now() - 16500));
 
     // B. Ad B was pre-started 40s ago, but user finished Ad A only 16.5s ago.
-    // Spoofing bonusSeconds=16 must be clamped down to serverMaxBonusSeconds=0 -> 30%!
+    // Spoofing bonusSeconds=16 must be clamped down to serverMaxBonusSeconds=0 -> 51%!
     const adB = "dddddddd-dddd-dddd-dddd-dddddddddddd";
     const prefetchedStartB = Date.now() - 40000;
     const resB = await validateEarnSecurityAndPoh({
@@ -266,9 +268,9 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     });
     expect(resB.errorResponse).toBeUndefined();
     expect(resB.bonusSeconds).toBe(0);
-    expect(resB.attentionSharePercent).toBeCloseTo(0.3, 5);
+    expect(resB.attentionSharePercent).toBeCloseTo(0.51, 5);
 
-    // C. Genuinely watching 32.5s after BOTH viewStartedAt and lastEarnAt awards full 50% (16s bonus)
+    // C. Genuinely watching 32.5s after BOTH viewStartedAt and lastEarnAt awards full 85% (16s bonus)
     store.clear();
     store.set(`user:last_earn_at:${email}`, String(Date.now() - 35000));
     const adC = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
@@ -288,7 +290,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     });
     expect(resC.errorResponse).toBeUndefined();
     expect(resC.bonusSeconds).toBe(16);
-    expect(resC.attentionSharePercent).toBeCloseTo(0.5, 5);
+    expect(resC.attentionSharePercent).toBeCloseTo(0.85, 5);
 
     // Assert telemetry replay key uses 35-minute TTL (2100s), never 24h (86400s)
     expect(setSpy).toHaveBeenCalledWith(
@@ -311,12 +313,13 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     expect(webHandler).toContain("setTimeout(() => {\n      void ensureViewStarted(VIEW_START_DEBOUNCE_MS);");
     expect(webHandler).toContain("[ad.id, isPlatformPost, isOwner, inView, tabVisible, ensureViewStarted]");
 
-    const mobileCardPath = "C:\\Users\\USER\\Desktop\\xea-mobile\\components\\feed\\FeedAdCard.tsx";
-    if (fs.existsSync(mobileCardPath)) {
-      const mobileCard = fs.readFileSync(mobileCardPath, "utf8");
-      expect(mobileCard).toContain("const VIEW_START_DEBOUNCE_MS = 2500");
-      expect(mobileCard).toContain("void ensureViewStarted(VIEW_START_DEBOUNCE_MS)");
-      expect(mobileCard).toContain("[ad.id, isOwner, isPlatformAd, isActive, appActive]");
+    const mobileDwellHookPath = "C:\\Users\\USER\\Desktop\\xea-mobile\\lib\\hooks\\useAdDwellAndKinematics.ts";
+    const mobileInteractionBarPath = "C:\\Users\\USER\\Desktop\\xea-mobile\\components\\feed\\FeedAdInteractionBar.tsx";
+    if (fs.existsSync(mobileDwellHookPath)) {
+      const mobileDwellHook = fs.readFileSync(mobileDwellHookPath, "utf8");
+      expect(mobileDwellHook).toContain("const VIEW_START_DEBOUNCE_MS = 2500");
+      expect(mobileDwellHook).toContain("void ensureViewStarted(VIEW_START_DEBOUNCE_MS)");
+      expect(mobileDwellHook).toContain("[ad.id, isOwner, isPlatformPost, isActive, appActive]");
     }
 
     const migrationSql = fs.readFileSync(
@@ -357,17 +360,21 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     expect(profileRoute).toContain("is_agent, agent_invites_count, agent_total_earned");
     expect(profileRoute).toContain("user.is_agent || Number(user.agent_invites_count || 0) > 0");
 
-    const mobileEdgePath = "C:\\Users\\USER\\Desktop\\xea-mobile\\supabase\\functions\\earn-payout\\index.ts";
-    if (fs.existsSync(mobileEdgePath)) {
-      const mobileEdge = fs.readFileSync(mobileEdgePath, "utf8");
-      expect(mobileEdge).toContain("rpcResult.net_credited ?? rpcResult.credited ?? rpcResult.amount ?? rpcResult.result");
-      expect(mobileEdge).toContain("!rpcResult.affiliate_credited && netCredited > 0");
-      expect(mobileEdge).toContain("balance: finalBalance");
-    }
+    const canonicalEdgeClaimPath = path.join(
+      process.cwd(),
+      "supabase",
+      "functions",
+      "earn-payout",
+      "claimProcessor.ts"
+    );
+    const canonicalEdgeClaim = fs.readFileSync(canonicalEdgeClaimPath, "utf8");
+    expect(canonicalEdgeClaim).toContain("rpcResult.net_credited ?? rpcResult.credited ?? rpcResult.amount ?? 0");
+    expect(canonicalEdgeClaim).toContain("!rpcResult.affiliate_credited && netCredited > 0");
+    expect(canonicalEdgeClaim).toContain("balance: finalBalance");
 
-    if (fs.existsSync(mobileCardPath)) {
-      const mobileCard = fs.readFileSync(mobileCardPath, "utf8");
-      expect(mobileCard).toContain("else if (result?.success)");
+    if (fs.existsSync(mobileInteractionBarPath)) {
+      const mobileInteractionBar = fs.readFileSync(mobileInteractionBarPath, "utf8");
+      expect(mobileInteractionBar).toContain("else if (result?.success)");
     }
   });
 
@@ -390,6 +397,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     vi.doMock("@/lib/utils/cache", () => ({
       getCachedProfile: vi.fn(async () => ({})),
       setCachedProfile: vi.fn(async () => {}),
+      registerL1FeedEvictionHandler: vi.fn(),
     }));
     vi.doMock("@/lib/security/kinematicsEvaluator", () => ({
       evaluateKinematics: vi.fn(() => ({ isHuman: true, score: 5, reasons: [] })),

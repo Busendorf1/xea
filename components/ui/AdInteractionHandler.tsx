@@ -1,14 +1,20 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { Eye, Coins, UserPlus, Lock, Loader2, ArrowRight, RefreshCw } from "lucide-react";
+import { Eye, Coins, UserPlus, Lock, Loader2, ArrowRight, RefreshCw, ShieldAlert } from "lucide-react";
 import styles from "./AdCard.module.css";
 import EarningCooldownNotice from "./EarningCooldownNotice";
 
 import { Ad } from "./AdCard";
-import { InteractionData } from "@/lib/hooks/useFeedActions";
+import { EarnOutcome, InteractionData } from "@/lib/hooks/useFeedActions";
 import { KinematicsCollector } from "./KinematicsCollector";
 import { KinematicVector } from "@/lib/security/kinematicsEvaluator";
+
+const MAX_POH_RETRIES_PER_AD = 2;
+const perAdPohStatusMap = new Map<
+  string,
+  { retries: number; intercepted: boolean; message?: string }
+>();
 
 interface AdInteractionHandlerProps {
   ad: Ad;
@@ -36,6 +42,8 @@ interface AdInteractionHandlerProps {
   brandName: string;
   targetLink: string;
   forceInView?: boolean;
+  hasPoll?: boolean;
+  hasVotedPoll?: boolean;
   externalSecondsLeft?: number;
   onSecondsLeftChange?: React.Dispatch<React.SetStateAction<number>>;
   externalStage?: "countdown" | "challenge" | "unlocked";
@@ -44,9 +52,9 @@ interface AdInteractionHandlerProps {
 
 type ChallengeType = "swipe" | "hold" | "tap";
 
-// Shared pooled IntersectionObserver & passive fast-scroll velocity monitor (0 per-card observer overhead)
+// Shared pooled IntersectionObserver (per scroll root) & passive fast-scroll velocity monitor (0 per-card observer overhead)
 const interactionObserverCallbacks = new WeakMap<Element, (inView: boolean) => void>();
-let sharedInteractionObserver: IntersectionObserver | null = null;
+const sharedInteractionObserversByRoot = new Map<Element | null, IntersectionObserver>();
 let lastFastScrollTimestamp = 0;
 let scrollMonitorAttached = false;
 let lastScrollYPos = 0;
@@ -76,22 +84,25 @@ function ensureFastScrollMonitor() {
   document.addEventListener("scroll", handleAnyScroll, { passive: true, capture: true });
 }
 
-function getSharedInteractionObserver(): IntersectionObserver | null {
+function getSharedInteractionObserver(root: Element | null = null): IntersectionObserver | null {
   if (typeof window === "undefined" || typeof IntersectionObserver === "undefined") return null;
   ensureFastScrollMonitor();
-  if (!sharedInteractionObserver) {
-    sharedInteractionObserver = new IntersectionObserver(
+  let observer = sharedInteractionObserversByRoot.get(root);
+  if (!observer) {
+    observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          interactionObserverCallbacks.get(entry.target)?.(
-            entry.isIntersecting && entry.intersectionRatio >= 0.65
-          );
+          const isVisibleEnough =
+            entry.isIntersecting &&
+            (entry.intersectionRatio >= 0.5 || entry.intersectionRect.height >= 20);
+          interactionObserverCallbacks.get(entry.target)?.(isVisibleEnough);
         }
       },
-      { threshold: [0.6, 0.65, 0.75] }
+      { root, threshold: [0, 0.25, 0.5, 0.65] }
     );
+    sharedInteractionObserversByRoot.set(root, observer);
   }
-  return sharedInteractionObserver;
+  return observer;
 }
 
 export default function AdInteractionHandler({
@@ -110,6 +121,8 @@ export default function AdInteractionHandler({
   onAdEarn,
   onAdMutual,
   forceInView = false,
+  hasPoll,
+  hasVotedPoll,
   externalSecondsLeft,
   onSecondsLeftChange,
   externalStage,
@@ -122,6 +135,37 @@ export default function AdInteractionHandler({
   const [observedInView, setObservedInView] = useState(false);
   const [tabVisible, setTabVisible] = useState(true);
   const [localStage, setLocalStage] = useState<"countdown" | "challenge" | "unlocked">("countdown");
+  const [pohRetryCount, setPohRetryCount] = useState<number>(() =>
+    ad?.id ? perAdPohStatusMap.get(ad.id)?.retries ?? 0 : 0
+  );
+  const [fraudIntercepted, setFraudIntercepted] = useState<boolean>(() =>
+    ad?.id ? Boolean(perAdPohStatusMap.get(ad.id)?.intercepted) : false
+  );
+  const [pohNotice, setPohNotice] = useState<string | null>(() =>
+    ad?.id ? perAdPohStatusMap.get(ad.id)?.message ?? null : null
+  );
+  const [pollGateForced, setPollGateForced] = useState(false);
+
+  const derivedHasPoll = useMemo(() => {
+    if (typeof hasPoll === "boolean") return hasPoll;
+    if (Array.isArray(ad?.poll_options)) {
+      return ad.poll_options.filter((opt) => String(opt || "").trim().length > 0).length >= 2;
+    }
+    return false;
+  }, [hasPoll, ad?.poll_options]);
+
+  const derivedHasVotedPoll = useMemo(() => {
+    if (typeof hasVotedPoll === "boolean") return hasVotedPoll;
+    return typeof ad?.user_poll_vote === "number" && ad.user_poll_vote >= 0;
+  }, [hasVotedPoll, ad?.user_poll_vote]);
+
+  useEffect(() => {
+    if (derivedHasVotedPoll) {
+      setPollGateForced(false);
+    }
+  }, [derivedHasVotedPoll]);
+
+  const requiresPollVote = (derivedHasPoll && !derivedHasVotedPoll) || pollGateForced;
 
   const secondsLeft = externalSecondsLeft !== undefined ? externalSecondsLeft : localSecondsLeft;
   const setSecondsLeft = onSecondsLeftChange || setLocalSecondsLeft;
@@ -130,7 +174,10 @@ export default function AdInteractionHandler({
   const inView = forceInView || observedInView;
 
   const resolvedViewerEmail = (_userEmail || (viewerProfile as any)?.email || "").toLowerCase().trim();
-  const isOwner = Boolean(resolvedViewerEmail && ad?.user_email && ad.user_email.toLowerCase().trim() === resolvedViewerEmail);
+  const isOwner = Boolean(
+    ad?.is_own_ad === true ||
+      (resolvedViewerEmail && ad?.user_email && ad.user_email.toLowerCase().trim() === resolvedViewerEmail)
+  );
 
   const isCooldownActive = useMemo(() => {
     if (viewerProfile?.cooldown_until) {
@@ -159,15 +206,26 @@ export default function AdInteractionHandler({
   const recordedTelemetryRef = useRef<KinematicVector[]>([]);
   const holdCoords = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
-  // 1. Pooled Intersection Observer to check if 65% of ad card is visible in view
+  // 1. Pooled Intersection Observer (root-aware for scrollable <main> or window viewport)
   useEffect(() => {
     if (forceInView) {
       setObservedInView(true);
       return;
     }
     const el = containerRef.current;
-    const observer = getSharedInteractionObserver();
-    if (!el || !observer) return;
+    if (!el) return;
+    const candidateRoot = el.closest("main") || null;
+    const isScrollable = Boolean(
+      candidateRoot &&
+        typeof window !== "undefined" &&
+        window.getComputedStyle(candidateRoot).overflowY.match(/(auto|scroll)/i) &&
+        candidateRoot.scrollHeight > candidateRoot.clientHeight
+    );
+    const observer = getSharedInteractionObserver(isScrollable ? candidateRoot : null);
+    if (!observer) {
+      setObservedInView(true);
+      return;
+    }
 
     interactionObserverCallbacks.set(el, setObservedInView);
     observer.observe(el);
@@ -243,10 +301,54 @@ export default function AdInteractionHandler({
   useEffect(() => {
     setBonusSecondsLeft(16);
     bonusTimerCancelled.current = false;
+    isAutoSeenTriggered.current = false;
+    hasTakenAction.current = false;
     if (viewStartDataRef.current && viewStartDataRef.current.adId !== ad.id) {
       viewStartDataRef.current = null;
     }
     viewStartInFlightRef.current = null;
+    const savedStatus = ad?.id ? perAdPohStatusMap.get(ad.id) : undefined;
+    setPohRetryCount(savedStatus?.retries ?? 0);
+    setFraudIntercepted(Boolean(savedStatus?.intercepted));
+    setPohNotice(savedStatus?.message ?? null);
+    setPollGateForced(false);
+  }, [ad.id]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !ad?.id) return;
+    const onEarnStatus = (e: Event) => {
+      const detail = (e as CustomEvent<{
+        adId?: string;
+        code?: string;
+        message?: string;
+        retryAttempt?: number;
+      }>).detail;
+      if (!detail || detail.adId !== ad.id) return;
+      if (detail.code === "FRAUD_INTERCEPTED") {
+        perAdPohStatusMap.set(ad.id, {
+          retries: MAX_POH_RETRIES_PER_AD,
+          intercepted: true,
+          message: detail.message,
+        });
+        setPohRetryCount(MAX_POH_RETRIES_PER_AD);
+        setFraudIntercepted(true);
+        setPohNotice(detail.message || "Earn blocked: interaction intercepted.");
+      } else if (detail.code === "POH_RETRY") {
+        const nextRetry = Math.min(
+          MAX_POH_RETRIES_PER_AD,
+          typeof detail.retryAttempt === "number" ? detail.retryAttempt : (perAdPohStatusMap.get(ad.id)?.retries ?? 0) + 1
+        );
+        perAdPohStatusMap.set(ad.id, {
+          retries: nextRetry,
+          intercepted: false,
+          message: detail.message,
+        });
+        setPohRetryCount(nextRetry);
+        setPohNotice(detail.message || null);
+      }
+    };
+    window.addEventListener("xea:ad-earn-status", onEarnStatus);
+    return () => window.removeEventListener("xea:ad-earn-status", onEarnStatus);
   }, [ad.id]);
 
   // Mint per-card viewStartedAt + viewToken only after a 2.5s scroll debounce
@@ -292,6 +394,10 @@ export default function AdInteractionHandler({
   adRef.current = ad;
   const onMarkSeenRef = useRef(onMarkSeen);
   onMarkSeenRef.current = onMarkSeen;
+  const isPlatformPostRef = useRef(isPlatformPost);
+  isPlatformPostRef.current = isPlatformPost;
+  const isOwnerRef = useRef(isOwner);
+  isOwnerRef.current = isOwner;
 
   useEffect(() => {
     return () => {
@@ -299,8 +405,8 @@ export default function AdInteractionHandler({
         clearInterval(holdInterval.current);
       }
       if (
-        !isPlatformPost &&
-        !isOwner &&
+        !isPlatformPostRef.current &&
+        !isOwnerRef.current &&
         stageRef.current === "unlocked" &&
         !activeActionRef.current &&
         !successActionRef.current &&
@@ -326,18 +432,26 @@ export default function AdInteractionHandler({
     return () => document.removeEventListener("visibilitychange", handleVisibility);
   }, []);
 
-  // 3. Countdown timer (pauses automatically during fast-scroll flings or backgrounded tab)
+  // 3. Countdown timer (pauses cleanly during fast-scroll flings and automatically resumes)
   useEffect(() => {
     if (isPlatformPost || isOwner || stage !== "countdown") return;
 
-    let timer: NodeJS.Timeout;
-    if (inView && tabVisible && secondsLeft > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+
+    const scheduleTick = (delayMs: number) => {
       timer = setTimeout(() => {
+        if (cancelled) return;
         if (Date.now() - lastFastScrollTimestamp < 250) {
+          scheduleTick(300);
           return;
         }
-        setSecondsLeft((prev) => prev - 1);
-      }, 1000);
+        setSecondsLeft((prev) => Math.max(0, prev - 1));
+      }, delayMs);
+    };
+
+    if (inView && tabVisible && secondsLeft > 0) {
+      scheduleTick(1000);
     } else if (secondsLeft === 0) {
       const types: ChallengeType[] = ["swipe", "hold", "tap"];
       const randomType = types[Math.floor(Math.random() * types.length)];
@@ -345,8 +459,11 @@ export default function AdInteractionHandler({
       setStage("challenge");
     }
 
-    return () => clearTimeout(timer);
-  }, [inView, tabVisible, secondsLeft, stage]);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [isPlatformPost, isOwner, inView, tabVisible, secondsLeft, stage, setSecondsLeft, setStage]);
 
   useEffect(() => {
     if (stage !== "challenge" || challengeType !== "swipe") return;
@@ -359,11 +476,12 @@ export default function AdInteractionHandler({
     };
   }, [stage, challengeType]);
 
-  // Dynamic attention bonus timer (scales earning share from 30% base to 50% max over 16 seconds)
+  // Dynamic attention bonus timer (scales earning share from 51% base to 85% max over 16 seconds)
   useEffect(() => {
     if (
       isPlatformPost ||
       isOwner ||
+      fraudIntercepted ||
       stage !== "unlocked" ||
       !viewerProfile?.monetized ||
       isCooldownActive ||
@@ -375,19 +493,33 @@ export default function AdInteractionHandler({
     }
     if (bonusSecondsLeft <= 0) return;
 
-    let timer: NodeJS.Timeout;
-    if (inView && tabVisible && bonusSecondsLeft > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+
+    const scheduleBonusTick = (delayMs: number) => {
       timer = setTimeout(() => {
+        if (cancelled) return;
         if (Date.now() - lastFastScrollTimestamp < 250) {
+          scheduleBonusTick(300);
           return;
         }
         setBonusSecondsLeft((prev) => Math.max(0, prev - 1));
-      }, 1000);
+      }, delayMs);
+    };
+
+    if (inView && tabVisible && bonusSecondsLeft > 0) {
+      scheduleBonusTick(1000);
     }
 
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [
+    isPlatformPost,
+    isOwner,
     stage,
+    fraudIntercepted,
     viewerProfile?.monetized,
     isCooldownActive,
     successAction,
@@ -404,10 +536,11 @@ export default function AdInteractionHandler({
     }, 0);
   }, [setStage]);
 
-  // Platform ads (from admin) do not show the interaction button — only their registered CTAs
+  // Platform ads (from admin) and plain announcements do not show the interaction button
   if (
     isPlatformPost ||
     ad.is_admin_post ||
+    String(ad.post_style || "").toLowerCase() === "plain" ||
     !ad.cost_per_impression ||
     Number(ad.cost_per_impression) <= 0 ||
     !ad.impressions ||
@@ -416,7 +549,7 @@ export default function AdInteractionHandler({
     return null;
   }
 
-  const handleRetryChallenge = () => {
+  const handleRetryChallenge = (options?: { preserveDwellProgress?: boolean }) => {
     isDragging.current = false;
     isHolding.current = false;
     if (holdInterval.current) {
@@ -431,7 +564,9 @@ export default function AdInteractionHandler({
     lastTapTime.current = 0;
     kinematicsRef.current.reset();
     recordedTelemetryRef.current = [];
-    setBonusSecondsLeft(16);
+    if (!options?.preserveDwellProgress) {
+      setBonusSecondsLeft(16);
+    }
     bonusTimerCancelled.current = false;
 
     const types: ChallengeType[] = ["swipe", "hold", "tap"];
@@ -569,16 +704,54 @@ export default function AdInteractionHandler({
 
   const isMonetizedUser = Boolean(viewerProfile?.monetized);
   const bonusElapsed = Math.min(16, Math.max(0, 16 - bonusSecondsLeft));
-  const currentShareRate = 0.30 + (bonusElapsed / 16.0) * 0.20;
+  const currentShareRate = 0.51 + (bonusElapsed / 16.0) * 0.34;
   const currentPercent = Math.round(currentShareRate * 100);
 
   if (isPlatformPost || isOwner) {
     return null;
   }
 
+  if (fraudIntercepted) {
+    return (
+      <div
+        ref={containerRef}
+        className={styles.interactionContainer}
+        data-fraud-intercepted="true"
+      >
+        <div
+          className={styles.cooldownNoticeBox}
+          role="status"
+          aria-live="polite"
+          title={pohNotice || "Verification blocked due to automated or invalid interaction."}
+        >
+          <span
+            className={styles.cooldownNoticeText}
+            style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "#ef4444" }}
+          >
+            <ShieldAlert size={12} aria-hidden="true" />
+            <span>Verification blocked</span>
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div ref={containerRef} className={styles.interactionContainer}>
-      {stage === "countdown" && (
+      {stage !== "unlocked" && requiresPollVote && (
+        <button
+          type="button"
+          className={styles.voteToEarnBtn}
+          disabled
+          aria-disabled="true"
+          title="Vote on the poll to unlock reward verification"
+        >
+          <Lock size={11} strokeWidth={2} />
+          <span>Vote to earn</span>
+        </button>
+      )}
+
+      {stage === "countdown" && !requiresPollVote && (
         <div className={styles.countdownContainer}>
           <div className={styles.progressRingWrapper}>
             <svg height={(radius + stroke) * 2} width={(radius + stroke) * 2} className={styles.progressRingSvg}>
@@ -611,7 +784,7 @@ export default function AdInteractionHandler({
         </div>
       )}
 
-      {stage === "challenge" && (
+      {stage === "challenge" && !requiresPollVote && (
         <div className={styles.challengeContainer}>
           {challengeType === "swipe" && (
             <div
@@ -679,12 +852,25 @@ export default function AdInteractionHandler({
           <button
             type="button"
             className={styles.challengeActionLink}
-            onClick={handleRetryChallenge}
-            title="Switch verification task"
+            onClick={() => handleRetryChallenge({ preserveDwellProgress: pohRetryCount > 0 })}
+            title={
+              pohNotice
+                ? `${pohNotice} (${pohRetryCount}/${MAX_POH_RETRIES_PER_AD})`
+                : "Switch verification task"
+            }
             aria-label="Switch verification task"
           >
             <RefreshCw size={11} />
           </button>
+          {pohRetryCount > 0 && (
+            <span
+              className={styles.cooldownNoticeText}
+              style={{ marginLeft: 4, fontSize: "0.68rem" }}
+              title={pohNotice || "Tap or complete the gesture again to refresh verification"}
+            >
+              Retry {pohRetryCount}/{MAX_POH_RETRIES_PER_AD}
+            </span>
+          )}
         </div>
       )}
 
@@ -724,8 +910,19 @@ export default function AdInteractionHandler({
                 )}
               </button>
 
-              {/* Earn+ Button */}
-              {isMonetizedUser && !isMutualTarget && (
+              {/* Earn+ Button (or disabled "Vote to earn" gate when poll requires vote) */}
+              {requiresPollVote ? (
+                <button
+                  className={styles.voteToEarnBtn}
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  title="Vote on the poll to unlock earning"
+                >
+                  <Lock size={11} strokeWidth={2} />
+                  <span>Vote to earn</span>
+                </button>
+              ) : isMonetizedUser && !isMutualTarget ? (
                 <button
                   className={`${styles.earnBtn} ${successAction === "earn" ? styles.successBtn : ""}`}
                   type="button"
@@ -735,6 +932,7 @@ export default function AdInteractionHandler({
                     hasTakenAction.current = true;
                     const finalBonusSecs = 16 - bonusSecondsLeft;
                     handleAction("earn", async () => {
+                      const outcomeBox: { current: EarnOutcome | null } = { current: null };
                       const viewEntry = await ensureViewStarted();
                       const success = await onAdEarn(ad, {
                         telemetry: recordedTelemetryRef.current,
@@ -742,9 +940,76 @@ export default function AdInteractionHandler({
                         focusDurationSeconds: 16 + finalBonusSecs,
                         viewStartedAt: viewEntry?.viewStartedAt,
                         viewToken: viewEntry?.viewToken,
+                        onEarnOutcome: (res) => {
+                          outcomeBox.current = res;
+                        },
                       });
+                      const outcome = outcomeBox.current;
                       if (!success) {
-                        handleRetryChallenge();
+                        if (outcome?.code === "POLL_REQUIRED") {
+                          setPollGateForced(true);
+                          hasTakenAction.current = false;
+                          bonusTimerCancelled.current = false;
+                          return false;
+                        }
+                        if (outcome?.code === "FRAUD_INTERCEPTED") {
+                          const msg =
+                            outcome.message ||
+                            "Earn blocked: automated or invalid interaction detected.";
+                          perAdPohStatusMap.set(ad.id, {
+                            retries: MAX_POH_RETRIES_PER_AD,
+                            intercepted: true,
+                            message: msg,
+                          });
+                          setPohRetryCount(MAX_POH_RETRIES_PER_AD);
+                          setFraudIntercepted(true);
+                          setPohNotice(msg);
+                          return false;
+                        }
+                        if (outcome?.code === "POH_RETRY") {
+                          const nextAttempt =
+                            typeof outcome.retryAttempt === "number"
+                              ? outcome.retryAttempt
+                              : pohRetryCount + 1;
+                          if (nextAttempt > MAX_POH_RETRIES_PER_AD) {
+                            const blockedMsg =
+                              "Earn blocked after maximum verification retries.";
+                            perAdPohStatusMap.set(ad.id, {
+                              retries: MAX_POH_RETRIES_PER_AD,
+                              intercepted: true,
+                              message: blockedMsg,
+                            });
+                            setPohRetryCount(MAX_POH_RETRIES_PER_AD);
+                            setFraudIntercepted(true);
+                            setPohNotice(blockedMsg);
+                            return false;
+                          }
+                          const retryMsg =
+                            outcome.message ||
+                            `Please interact again to refresh verification (${nextAttempt}/${MAX_POH_RETRIES_PER_AD}).`;
+                          perAdPohStatusMap.set(ad.id, {
+                            retries: nextAttempt,
+                            intercepted: false,
+                            message: retryMsg,
+                          });
+                          setPohRetryCount(nextAttempt);
+                          setPohNotice(retryMsg);
+                          hasTakenAction.current = false;
+                          // Preserve watch/dwell progress while refreshing the kinematics sample
+                          handleRetryChallenge({ preserveDwellProgress: true });
+                          return false;
+                        }
+                        if (
+                          outcome?.code !== "ALREADY_EARNED" &&
+                          outcome?.code !== "COOLDOWN_ACTIVE" &&
+                          outcome?.code !== "USER_SUSPENDED"
+                        ) {
+                          hasTakenAction.current = false;
+                          handleRetryChallenge({ preserveDwellProgress: true });
+                        }
+                      } else if (ad?.id) {
+                        perAdPohStatusMap.delete(ad.id);
+                        setPohNotice(null);
                       }
                       return success;
                     });
@@ -765,7 +1030,7 @@ export default function AdInteractionHandler({
                     </>
                   )}
                 </button>
-              )}
+              ) : null}
 
               {/* Mutual+ Button — visible to monetized users when not explicitly disabled */}
               {isMonetizedUser && ad.display_mutual_button !== false && !isAlreadyMutual && (

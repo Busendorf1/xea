@@ -20,6 +20,9 @@ import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milesto
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { getEarnTokenSecret, verifyHmacSignature } from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
+import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
+import { evaluateKinematics } from "@/lib/security/kinematicsEvaluator";
+import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
 
 // L1 In-Memory click deduplication map (15s TTL) so CTA clicks never fail when Redis is in quota cooldown
 const l1ClickLocks = new Map<string, number>();
@@ -39,7 +42,10 @@ const CLICK_TYPE_CANONICAL_MAP: Record<string, string> = {
   read_more: "read_more",
   watch_now: "watch_now",
   action_watch_now: "watch_now",
+  poll: "poll",
+  poll_vote: "poll",
   product_cta: "product_cta",
+  card: "product_cta",
   buy: "product_cta",
   buy_now: "product_cta",
   shop: "product_cta",
@@ -65,6 +71,7 @@ const CLICK_COLUMN_MAP: Record<string, string> = {
   read_more: "clicks_read_more",
   watch_now: "clicks_watch_now",
   product_cta: "clicks_product_cta",
+  poll: "clicks_poll",
 };
 
 export async function POST(request: NextRequest) {
@@ -96,8 +103,9 @@ export async function POST(request: NextRequest) {
 
     // 1. Cryptographic signed feed token verification + 30m expiry (C-13)
     if (!token || !servedAt) {
+      await recordFraudIntercepted(String(adId)).catch(() => {});
       return NextResponse.json(
-        { error: "Verification token and timestamp are required." },
+        { error: "Verification token and timestamp are required.", code: "FRAUD_INTERCEPTED", intercepted: true },
         { status: 403 }
       );
     }
@@ -112,8 +120,20 @@ export async function POST(request: NextRequest) {
     const rawEmail = email.trim();
     const payloads = [`${adId}:${emailLower}:${servedAt}`, `${adId}:${rawEmail}:${servedAt}`];
     if (!verifyHmacSignature(payloads, String(token), candidateKeys)) {
+      await recordFraudIntercepted(String(adId)).catch(() => {});
       return NextResponse.json(
-        { error: "Cryptographic token verification failed." },
+        { error: "Cryptographic token verification failed.", code: "FRAUD_INTERCEPTED", intercepted: true },
+        { status: 403 }
+      );
+    }
+
+    if (
+      body?.isTrusted === false ||
+      (Array.isArray(body?.telemetry) && body.telemetry.length > 0 && !evaluateKinematics(body.telemetry).isHuman)
+    ) {
+      await recordFraudIntercepted(String(adId)).catch(() => {});
+      return NextResponse.json(
+        { error: "Automated or fraudulent click blocked.", code: "FRAUD_INTERCEPTED", intercepted: true },
         { status: 403 }
       );
     }
@@ -127,16 +147,40 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 2. Verify ad exists in addsactive, is active, and is NOT owned by caller (C-13)
-    const { data: activeAd } = await supabaseAdmin
+    // 2. Verify ad exists in addsactive (or recently archived in completed_ads), is not paused, and is NOT owned by caller (C-13)
+    const { data: activeAdRow } = await supabaseAdmin
       .from("addsactive")
-      .select("id, user_email, is_paused, completed_at, is_admin_post, impressions, impression_count, user_frequency_cap")
+      .select("id, ad_type, user_email, is_paused, completed_at, is_admin_post, impressions, impression_count, user_frequency_cap")
       .eq("id", adId)
       .maybeSingle();
 
-    if (!activeAd || activeAd.is_paused || activeAd.completed_at) {
+    let targetAd = activeAdRow;
+    let isRecentlyCompleted = false;
+
+    if (!targetAd) {
+      const { data: completedAdRow } = await supabaseAdmin
+        .from("completed_ads")
+        .select("id, ad_type, user_email, completed_at, impressions, impression_count")
+        .eq("id", adId)
+        .maybeSingle();
+      if (completedAdRow?.completed_at) {
+        const completedAgeMs = now - new Date(String(completedAdRow.completed_at)).getTime();
+        if (Number.isFinite(completedAgeMs) && completedAgeMs >= -60_000 && completedAgeMs <= 24 * 60 * 60 * 1000) {
+          targetAd = {
+            ...completedAdRow,
+            is_paused: false,
+            is_admin_post: false,
+            user_frequency_cap: 1,
+          } as any;
+          isRecentlyCompleted = true;
+        }
+      }
+    }
+
+    if (!targetAd || targetAd.is_paused || (!isRecentlyCompleted && targetAd.completed_at)) {
       return NextResponse.json({ error: "Active campaign not found." }, { status: 404 });
     }
+    const activeAd = targetAd;
 
     const adOwnerEmail = activeAd.user_email ? String(activeAd.user_email).toLowerCase().trim() : null;
     if (adOwnerEmail && adOwnerEmail === emailLower) {
@@ -149,6 +193,14 @@ export async function POST(request: NextRequest) {
 
     const rawClickType = String(clickType).toLowerCase().trim();
     const canonicalClickType = CLICK_TYPE_CANONICAL_MAP[rawClickType] || "product_cta";
+
+    if (!isCtaButtonAllowedForCategory((activeAd as any).ad_type, canonicalClickType)) {
+      await recordFraudIntercepted(String(adId)).catch(() => {});
+      return NextResponse.json(
+        { error: "Disallowed CTA click for this ad category.", code: "FRAUD_INTERCEPTED", intercepted: true },
+        { status: 403 }
+      );
+    }
 
     const lockKey = `lock:click:${emailLower}:${adId}:${canonicalClickType}`;
 
@@ -179,7 +231,7 @@ export async function POST(request: NextRequest) {
     const progressBurnKey = `used:feed_progress:${tokenHash}`;
     let canCreditProgress = false;
     const l1BurnExp = l1ProgressBurn.get(progressBurnKey);
-    if (!l1BurnExp || l1BurnExp <= now) {
+    if (!isRecentlyCompleted && (!l1BurnExp || l1BurnExp <= now)) {
       l1ProgressBurn.set(progressBurnKey, now + 1_800_000);
       if (l1ProgressBurn.size > 5000) {
         for (const [k, exp] of l1ProgressBurn) {
@@ -221,7 +273,7 @@ export async function POST(request: NextRequest) {
     const nowIso = new Date(now).toISOString();
 
     await Promise.all([
-      recordCoalescedAdClick(adId, canonicalClickType as CanonicalClickType),
+      recordCoalescedAdClick(adId, canonicalClickType as CanonicalClickType, adOwnerEmail),
       ...(canCreditProgress
         ? [
             (async () => {
@@ -342,6 +394,7 @@ export async function POST(request: NextRequest) {
               if (clicksCount !== undefined && clicksCount > 0 && isRedisReady()) {
                 redisConnection.set(`user:live_clicks:v2:${emailLower}`, String(clicksCount), "EX", 86400 * 30).catch(() => {});
                 redisConnection.del(`monetize:status:v2:${emailLower}`).catch(() => {});
+                redisConnection.del(`monetize:status:${emailLower}`).catch(() => {});
               }
               invalidateCachedProfile(emailLower).catch(() => {});
               resolvedAtwTier = tierDetails.tierCode;
@@ -379,18 +432,24 @@ export async function POST(request: NextRequest) {
       },
     ]).catch(() => {});
 
-    return NextResponse.json({
-      success: true,
-      clickType: canonicalClickType,
-      clicksCount,
-      isMonetized: Boolean(isMonetized || resolvedIsExempt),
-      atwTier: tierDetails.tierCode,
-      holdingCap: tierDetails.isUnlimited ? null : tierDetails.holdingCap,
-      impressionCount,
-      milestoneNotified,
-      monetizationUnlocked,
-      atwUpgraded,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        clickType: canonicalClickType,
+        clicksCount,
+        isMonetized: Boolean(isMonetized || resolvedIsExempt),
+        atwTier: tierDetails.tierCode,
+        holdingCap: tierDetails.isUnlimited ? null : tierDetails.holdingCap,
+        impressionCount,
+        seen: impressionCount,
+        milestoneNotified,
+        monetizationUnlocked,
+        atwUpgraded,
+      },
+      {
+        headers: { "Cache-Control": "no-store, max-age=0" },
+      }
+    );
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/campaigns/click:", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

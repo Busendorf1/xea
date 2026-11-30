@@ -1,7 +1,8 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { getVerifiedUserEmail } from "../_shared/auth.ts";
-import { corsHeaders, errorResponse } from "../_shared/cors.ts";
+import { checkAccountBlockedEdge, getVerifiedUserEmail } from "../_shared/auth.ts";
+import { errorResponse, handleCorsOptions, withCors } from "../_shared/cors.ts";
+import { checkEdgeRateLimit } from "../_shared/rateLimit.ts";
 import {
   handleInitialize,
   handleTransfer,
@@ -11,7 +12,7 @@ import {
 
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return handleCorsOptions(req);
   }
 
   try {
@@ -27,7 +28,10 @@ serve(async (req: Request) => {
     const requestedEmail = rawEmail.toLowerCase().trim();
 
     if (!verifiedEmail) {
-      return errorResponse("Please sign in again to complete this transaction.", 401);
+      return withCors(
+        errorResponse("Please sign in again to complete this transaction.", 401),
+        req,
+      );
     }
 
     if (
@@ -35,34 +39,70 @@ serve(async (req: Request) => {
       requestedEmail &&
       verifiedEmail !== requestedEmail
     ) {
-      return errorResponse("Session mismatch. Please sign in again.", 403);
+      return withCors(
+        errorResponse("Session mismatch. Please sign in again.", 403),
+        req,
+      );
     }
 
     const cleanEmail =
       verifiedEmail === "service_role" ? requestedEmail : verifiedEmail;
     if (!cleanEmail) {
-      return errorResponse("Authentication required.", 401);
+      return withCors(errorResponse("Authentication required.", 401), req);
+    }
+
+    if (verifiedEmail !== "service_role") {
+      const blockStatus = await checkAccountBlockedEdge(supabase, cleanEmail);
+      if (blockStatus.blocked) {
+        return withCors(
+          errorResponse(
+            blockStatus.message || "Your account is currently blocked from accessing Paayh.",
+            403,
+            {
+              code: "ACCOUNT_BLOCKED",
+              blocked: true,
+              blockType: blockStatus.blockType || "permanent",
+              blockedUntil: blockStatus.blockedUntil ?? null,
+              reason: blockStatus.reason ?? null,
+            },
+          ),
+          req,
+        );
+      }
+
+      const rl = await checkEdgeRateLimit(`payments:${action}:${cleanEmail}`, 20, 60);
+      if (!rl.allowed) {
+        return withCors(
+          errorResponse("Too many payment requests. Please wait a moment.", 429, {
+            retryAfter: rl.retryAfter,
+          }),
+          req,
+        );
+      }
     }
 
     if (action === "transfer") {
-      return await handleTransfer(supabase, cleanEmail, body);
+      return withCors(await handleTransfer(supabase, cleanEmail, body), req);
     }
     if (action === "wallet_pay") {
-      return await handleWalletPay(supabase, cleanEmail, body);
+      return withCors(await handleWalletPay(supabase, cleanEmail, body), req);
     }
     if (action === "initialize") {
-      return await handleInitialize(supabase, cleanEmail, body);
+      return withCors(await handleInitialize(supabase, cleanEmail, body), req);
     }
     if (action === "verify") {
-      return await handleVerify(supabase, cleanEmail, verifiedEmail, body);
+      return withCors(await handleVerify(supabase, cleanEmail, verifiedEmail, body), req);
     }
 
-    return errorResponse("Unsupported payment action.", 400);
+    return withCors(errorResponse("Unsupported payment action.", 400), req);
   } catch (err: unknown) {
     console.error("payments-action error:", err);
-    return errorResponse(
-      "Unable to process payment request right now. Please try again.",
-      500,
+    return withCors(
+      errorResponse(
+        "Unable to process payment request right now. Please try again.",
+        500,
+      ),
+      req,
     );
   }
 });

@@ -1026,14 +1026,16 @@ img.profileImg {
 }
 
 .pinModalOverlayTop {
-  align-items: flex-start;
-  padding-top: max(16px, env(safe-area-inset-top));
+  align-items: center;
+  justify-content: center;
+  padding: max(12px, env(safe-area-inset-top)) 14px 12px;
 }
 
 @media (max-width: 768px) {
   .pinModalOverlay {
-    align-items: flex-start;
-    padding-top: max(16px, env(safe-area-inset-top));
+    align-items: center;
+    justify-content: center;
+    padding: max(12px, env(safe-area-inset-top)) 14px 12px;
   }
 }
 
@@ -1042,7 +1044,7 @@ img.profileImg {
   max-width: 380px;
   max-height: calc(100% - 16px);
   overflow-y: auto;
-  margin: 0 auto;
+  margin: auto;
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.55);
   border-radius: 16px;
 }

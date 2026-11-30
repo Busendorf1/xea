@@ -43,6 +43,7 @@ export async function GET(req: NextRequest) {
     const startDate = searchParams.get("startDate")?.trim() || "";
     const endDate = searchParams.get("endDate")?.trim() || "";
     const exportCsv = searchParams.get("exportCsv") === "true";
+    const fresh = searchParams.get("fresh") === "true" || searchParams.get("refresh") === "true";
 
     const cleanSearch = sanitizeFilterInput(rawSearch);
     const cleanEmail = escapeIlikeLiteral(rawEmail);
@@ -207,13 +208,15 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Failed to fetch transactions" }, { status: 500 });
     }
 
-    // Summary Financial Metrics via SQL RPC (Cached in Redis for 60s; zero large JS row scans)
+    // Summary Financial Metrics via SQL RPC (Cached in Redis for 60s unless fresh=true; zero large JS row scans)
     const metricsCacheKey = "admin:master_statement:metrics";
     let cachedMetrics = null;
-    try {
-      const raw = await redisConnection.get(metricsCacheKey);
-      if (raw) cachedMetrics = JSON.parse(raw);
-    } catch {}
+    if (!fresh) {
+      try {
+        const raw = await redisConnection.get(metricsCacheKey);
+        if (raw) cachedMetrics = JSON.parse(raw);
+      } catch {}
+    }
 
     if (!cachedMetrics) {
       try {
@@ -254,21 +257,28 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({
-      success: true,
-      transactions: transactions || [],
-      pagination: {
-        page,
-        limit,
-        totalCount: totalCount || 0,
-        totalPages: Math.max(1, Math.ceil((totalCount || 0) / limit)),
-        nextCursor,
-        hasMore,
+    return NextResponse.json(
+      {
+        success: true,
+        transactions: transactions || [],
+        pagination: {
+          page,
+          limit,
+          totalCount: totalCount || 0,
+          totalPages: Math.max(1, Math.ceil((totalCount || 0) / limit)),
+          nextCursor,
+          hasMore,
+        },
+        metrics: cachedMetrics,
       },
-      metrics: cachedMetrics,
-    });
-  } catch (err: any) {
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
+      }
+    );
+  } catch (err) {
     console.error("❌ Error in GET /api/admin/transactions:", err);
-    return NextResponse.json({ error: err.message || "Failed to load master statement" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to load master statement" }, { status: 500 });
   }
 }

@@ -6,7 +6,7 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import { Eye, EyeOff, Send, Lock } from "lucide-react";
 import RollingCounter from "@/components/ui/RollingCounter";
-import { getUserCurrency, getCurrencyConfig, NGN_PER_USD } from "@/lib/utils/currency";
+import { getUserCurrency, getCurrencyConfig, getMinWithdrawalAmount, NGN_PER_USD } from "@/lib/utils/currency";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { UserProfile } from "./types";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
@@ -40,14 +40,21 @@ export default function DashboardWalletCard({
 }: DashboardWalletCardProps) {
   const isUSD = getUserCurrency(user?.country) === "USD";
   const currencyConfig = getCurrencyConfig(user?.country);
+  const minWithdrawal = getMinWithdrawalAmount(user?.country);
   const displayBalance = isUSD ? (user.balance ?? 0) / NGN_PER_USD : (user.balance ?? 0);
   const currencySymbol = currencyConfig.symbol;
 
   const clicksCount = Number(user.monetization_clicks ?? 0);
   const isExempt = isExemptFromBarriersAndInactivity(user.email, user as any);
+  const rawMonetized = user.monetized as unknown;
+  const dbMonetized =
+    rawMonetized === true ||
+    rawMonetized === 1 ||
+    (typeof rawMonetized === "string" &&
+      ["true", "yes", "1", "t"].includes(rawMonetized.trim().toLowerCase()));
   const isMonetized = Boolean(
     !user.has_cancelled_monetization &&
-      (isExempt || user.monetized || clicksCount >= 500)
+      (isExempt || dbMonetized || clicksCount >= 500)
   );
 
   const [hasPin, setHasPin] = useState<boolean>(Boolean(user.has_wallet_pin));
@@ -512,12 +519,12 @@ export default function DashboardWalletCard({
           whileTap={{ scale: 0.97 }}
           onClick={handleWithdrawClick}
           className={styles.withdrawBtn}
-          disabled={!isMonetized || (user.balance ?? 0) < 10000}
+          disabled={!isMonetized || (user.balance ?? 0) < minWithdrawal.amountNgn}
         >
           {!isMonetized
             ? "Complete 500 clicks to withdraw earnings"
-            : (user.balance ?? 0) < 10000
-            ? `Min. ${formatCurrency(10000)} required to withdraw`
+            : (user.balance ?? 0) < minWithdrawal.amountNgn
+            ? `Min. ${minWithdrawal.formatted} required to withdraw`
             : "Request Withdrawal"}
         </motion.button>
 

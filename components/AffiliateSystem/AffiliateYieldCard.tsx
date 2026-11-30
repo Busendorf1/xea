@@ -45,7 +45,9 @@ export function AffiliateYieldCard({
           <span className={`${styles.metricValue} ${styles.metricHighlight}`}>
             {formatCurrency(affiliateEarnedTotal || 0)}
           </span>
-          <span className={styles.metricSubtext}>Lifetime accrued from 10% platform share</span>
+          <span className={styles.metricSubtext}>
+            Lifetime accrued from 10% of 15% platform fee (1.5% of spend)
+          </span>
         </div>
 
         {typeof balance === "number" && (
@@ -57,9 +59,9 @@ export function AffiliateYieldCard({
         )}
 
         <div className={styles.metricBox}>
-          <span className={styles.metricLabel}>Platform Allocation</span>
-          <span className={styles.metricValue}>10.0%</span>
-          <span className={styles.metricSubtext}>Distributed per ad CPI conversion</span>
+          <span className={styles.metricLabel}>Affiliate Pool Share</span>
+          <span className={styles.metricValue}>1.5%</span>
+          <span className={styles.metricSubtext}>10% of 15% platform fee per ad CPI</span>
         </div>
       </div>
     </div>

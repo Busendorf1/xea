@@ -33,6 +33,15 @@ export default function AdminBrandSubscribersTab({ renderPagination }: AdminBran
   const [subscribersLoading, setSubscribersLoading] = useState(false);
   const [subscribersMetrics, setSubscribersMetrics] = useState({ total: 0, pending: 0, active: 0, approved: 0, rejected: 0 });
   const [subscriberActionLoading, setSubscriberActionLoading] = useState<string | null>(null);
+  const requestSeqRef = React.useRef(0);
+  const abortRef = React.useRef<AbortController | null>(null);
+  const hasLoadedRef = React.useRef(false);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const fetchSubscribers = async (
     page = subscribersPage,
@@ -41,20 +50,29 @@ export default function AdminBrandSubscribersTab({ renderPagination }: AdminBran
     search = subscribersSearch,
     fresh = false
   ) => {
-    setSubscribersLoading(true);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
+    if (!hasLoadedRef.current) setSubscribersLoading(true);
     try {
       const res = await fetch(
-        `/api/admin/subscribers?page=${page}&limit=${limit}&status=${status}&search=${encodeURIComponent(search || "")}${fresh ? "&fresh=true" : ""}`
+        `/api/admin/subscribers?page=${page}&limit=${limit}&status=${status}&search=${encodeURIComponent(search || "")}${fresh ? "&fresh=true" : ""}`,
+        { cache: "no-store", signal: controller.signal }
       );
       if (!res.ok) throw new Error("Failed to fetch subscribers");
       const data = await res.json();
+      if (seq !== requestSeqRef.current) return;
       setSubscribers(data.subscribers || []);
       setSubscribersCount(data.count || 0);
       if (data.metrics) setSubscribersMetrics(data.metrics);
-    } catch (e) {
+      hasLoadedRef.current = true;
+    } catch (e: any) {
+      if (e?.name === "AbortError" || seq !== requestSeqRef.current) return;
       console.error("Error fetching subscribers:", e);
     } finally {
-      setSubscribersLoading(false);
+      if (seq === requestSeqRef.current) setSubscribersLoading(false);
     }
   };
 

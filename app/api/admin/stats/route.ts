@@ -1,52 +1,252 @@
 import { NextRequest, NextResponse } from "next/server";
+import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { verifyAdminUser } from "@/lib/authHelper";
-import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
+import {
+  CLICK_TYPE_TO_COLUMN,
+  getGlobalPendingMetricsTotals,
+} from "@/lib/impressionBuffer";
+import { getGlobalPendingFraudInterceptedTotal } from "@/lib/security/fraudTelemetry";
 
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+};
+
+const ALL_CLICK_COLUMNS = Array.from(
+  new Set([...Object.values(CLICK_TYPE_TO_COLUMN), "clicks_poll"])
+);
+const LEGACY_CLICK_COLUMNS = ALL_CLICK_COLUMNS.filter((col) => col !== "clicks_poll");
+
+interface DbCampaignAggregates {
+  succeeded: boolean;
+  totalViews: number;
+  totalCtaClicks: number;
+  totalPollVotes: number;
+  totalFraudIntercepted: number;
+  totalAdSpend: number;
+}
+
+async function fetchDbCampaignAggregates(dbClient: any): Promise<DbCampaignAggregates> {
+  const empty: DbCampaignAggregates = {
+    succeeded: false,
+    totalViews: 0,
+    totalCtaClicks: 0,
+    totalPollVotes: 0,
+    totalFraudIntercepted: 0,
+    totalAdSpend: 0,
+  };
+
+  if (!dbClient || typeof dbClient.from !== "function") return empty;
+
+  const baseCols = [
+    "impression_count",
+    "total_cost",
+    "boosted_amount",
+    "is_admin_post",
+    ...LEGACY_CLICK_COLUMNS,
+  ];
+  const fullSelect = [
+    ...baseCols,
+    "clicks_poll",
+    "poll_total_votes",
+    "fraud_intercepted_count",
+  ].join(", ");
+  const fallbackSelect = baseCols.join(", ");
+
+  const queryTable = async (table: "addsactive" | "completed_ads") => {
+    try {
+      let res = await dbClient.from(table).select(fullSelect).limit(5000);
+      if (
+        res?.error &&
+        (res.error.code === "42703" || String(res.error.message || "").includes("does not exist"))
+      ) {
+        res = await dbClient.from(table).select(fallbackSelect).limit(5000);
+      }
+      if (res?.error || !Array.isArray(res?.data)) return null;
+      return res.data as Array<Record<string, any>>;
+    } catch {
+      return null;
+    }
+  };
+
+  const [activeRows, completedRows] = await Promise.all([
+    queryTable("addsactive"),
+    queryTable("completed_ads"),
+  ]);
+
+  if (!activeRows && !completedRows) return empty;
+
+  let totalViews = 0;
+  let totalCtaClicks = 0;
+  let totalPollVotes = 0;
+  let totalFraudIntercepted = 0;
+  let totalAdSpend = 0;
+
+  for (const row of [...(activeRows || []), ...(completedRows || [])]) {
+    if (!row) continue;
+    totalViews += Math.max(0, Number(row.impression_count || 0));
+    for (const col of ALL_CLICK_COLUMNS) {
+      totalCtaClicks += Math.max(0, Number(row[col] || 0));
+    }
+    totalPollVotes += Math.max(
+      0,
+      Number(row.poll_total_votes || 0),
+      Number(row.clicks_poll || 0)
+    );
+    totalFraudIntercepted += Math.max(0, Number(row.fraud_intercepted_count || 0));
+    if (!row.is_admin_post) {
+      totalAdSpend +=
+        Math.max(0, Number(row.total_cost || 0)) + Math.max(0, Number(row.boosted_amount || 0));
+    }
+  }
+
+  return {
+    succeeded: true,
+    totalViews,
+    totalCtaClicks,
+    totalPollVotes,
+    totalFraudIntercepted,
+    totalAdSpend: Number(totalAdSpend.toFixed(2)),
+  };
+}
+
+async function applyLiveRedisMetricsOverlay(baseStats: Record<string, any>) {
+  const [pendingMetrics, pendingFraud] = await Promise.all([
+    getGlobalPendingMetricsTotals().catch(() => ({
+      pendingImpressions: 0,
+      pendingClicks: 0,
+      pendingClicksByType: {} as Record<string, number>,
+      pendingHighlightImpressions: 0,
+    })),
+    getGlobalPendingFraudInterceptedTotal().catch(() => 0),
+  ]);
+
+  const baseViews = Math.max(
+    0,
+    Number(
+      baseStats.totalViews ??
+        baseStats.totalSeen ??
+        (typeof baseStats._legacyActiveImpressions === "number" ? baseStats._legacyActiveImpressions : 0)
+    ) || 0
+  );
+  const baseCtaClicks = Math.max(0, Number(baseStats.totalCtaClicks ?? 0) || 0);
+  const basePollVotes = Math.max(0, Number(baseStats.totalPollVotes ?? 0) || 0);
+  const baseFraud = Math.max(0, Number(baseStats.totalFraudIntercepted ?? 0) || 0);
+  const baseSpend = Math.max(0, Number(baseStats.totalAdSpend ?? 0) || 0);
+
+  const pendingPollClicks = Math.max(
+    0,
+    Number((pendingMetrics.pendingClicksByType as Record<string, number> | undefined)?.poll || 0)
+  );
+  const liveViews = baseViews + Math.max(0, Number(pendingMetrics.pendingImpressions || 0));
+  const liveCtaClicks = baseCtaClicks + Math.max(0, Number(pendingMetrics.pendingClicks || 0));
+  const livePollVotes = basePollVotes + pendingPollClicks;
+  const liveCtr = liveViews > 0 ? Number(((liveCtaClicks / liveViews) * 100).toFixed(2)) : 0;
+  const liveFraud = baseFraud + Math.max(0, Number(pendingFraud || 0));
+
+  const { _legacyActiveImpressions: _omit, ...rest } = baseStats;
+
+  return {
+    ...rest,
+    totalViews: liveViews,
+    totalSeen: liveViews,
+    totalCtaClicks: liveCtaClicks,
+    totalClicks: liveCtaClicks,
+    totalPollVotes: livePollVotes,
+    ctr: liveCtr,
+    clickRate: liveCtr,
+    totalFraudIntercepted: liveFraud,
+    totalAdSpend: Number(baseSpend.toFixed(2)),
+    pendingHighlightImpressions: Math.max(0, Number(pendingMetrics.pendingHighlightImpressions || 0)),
+  };
+}
 
 export async function GET(req: NextRequest) {
   try {
     const admin = await verifyAdminUser(req);
     if (!admin) {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
+      return NextResponse.json(
+        { error: "Forbidden: Admin access required" },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
     }
 
     const { searchParams } = new URL(req.url);
     const fresh = searchParams.get("fresh") === "true";
-    const cacheKey = "admin:overview:stats";
-    
-    // 1. Try fetching from Redis cache (120-second TTL unless fresh requested)
+    const cacheKey = "admin:overview:stats:v2";
+
+    // 1. Try fetching base DB stats from Redis cache (60-second TTL unless fresh requested),
+    //    then ALWAYS overlay live un-flushed Redis impression/click/fraud buffers before returning.
     if (!fresh) {
       try {
         const cachedStats = await redisConnection.get(cacheKey);
         if (cachedStats) {
-          return NextResponse.json({
-            ...JSON.parse(cachedStats),
-            cached: true
-          });
+          const parsed = JSON.parse(cachedStats);
+          const overlaid = await applyLiveRedisMetricsOverlay(parsed);
+          return NextResponse.json(
+            {
+              ...overlaid,
+              cached: true,
+            },
+            { headers: NO_STORE_HEADERS }
+          );
         }
       } catch (e) {
         console.warn("⚠️ Redis admin stats cache read error:", e);
       }
     }
 
-    // 2. Cache Miss or Fresh requested: First attempt single-pass Postgres RPC (Zero-memory database aggregation)
-    const { data: rpcStats, error: rpcError } = await supabaseAdmin.rpc("get_admin_overview_stats");
+    const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
+
+    // 2. Cache Miss or Fresh requested: Run single-pass Postgres RPC + live campaign aggregate totals in parallel
+    const [{ data: rpcStats, error: rpcError }, dbAgg] = await Promise.all([
+      dbClient.rpc("get_admin_overview_stats"),
+      fetchDbCampaignAggregates(dbClient),
+    ]);
 
     if (!rpcError && rpcStats) {
-      const statsData = {
+      const resolvedBaseViews = dbAgg.succeeded
+        ? Math.max(dbAgg.totalViews, Number(rpcStats.totalViews ?? rpcStats.totalSeen ?? 0) || 0)
+        : Number(rpcStats.totalViews ?? rpcStats.totalSeen ?? rpcStats.totalClicks ?? 0) || 0;
+      const resolvedBaseCtaClicks = dbAgg.succeeded
+        ? Math.max(dbAgg.totalCtaClicks, Number(rpcStats.totalCtaClicks ?? 0) || 0)
+        : Number(rpcStats.totalCtaClicks ?? 0) || 0;
+      const resolvedBasePollVotes = dbAgg.succeeded
+        ? Math.max(dbAgg.totalPollVotes, Number(rpcStats.totalPollVotes ?? 0) || 0)
+        : Number(rpcStats.totalPollVotes ?? 0) || 0;
+      const resolvedBaseFraud = dbAgg.succeeded
+        ? Math.max(dbAgg.totalFraudIntercepted, Number(rpcStats.totalFraudIntercepted ?? 0) || 0)
+        : Number(rpcStats.totalFraudIntercepted ?? 0) || 0;
+      const resolvedBaseSpend = dbAgg.succeeded
+        ? Math.max(dbAgg.totalAdSpend, Number(rpcStats.totalAdSpend ?? 0) || 0)
+        : Number(rpcStats.totalAdSpend ?? 0) || 0;
+
+      const baseStatsData = {
         ...rpcStats,
+        totalViews: resolvedBaseViews,
+        totalSeen: resolvedBaseViews,
+        totalCtaClicks: resolvedBaseCtaClicks,
+        totalClicks: resolvedBaseCtaClicks,
+        totalPollVotes: resolvedBasePollVotes,
+        totalFraudIntercepted: resolvedBaseFraud,
+        totalAdSpend: resolvedBaseSpend,
         cached: false,
       };
 
+      // Cache PRE-overlay DB snapshot so subsequent cache hits never double-count pending Redis deltas
       try {
-        await redisConnection.set(cacheKey, JSON.stringify(statsData), "EX", 120);
+        await Promise.allSettled([
+          redisConnection.set(cacheKey, JSON.stringify(baseStatsData), "EX", 60),
+          redisConnection.set("admin:overview:stats", JSON.stringify(baseStatsData), "EX", 60),
+        ]);
       } catch (e) {
         console.warn("⚠️ Redis admin stats cache write error:", e);
       }
 
-      return NextResponse.json(statsData);
+      const liveStats = await applyLiveRedisMetricsOverlay(baseStatsData);
+      return NextResponse.json({ ...liveStats, cached: false }, { headers: NO_STORE_HEADERS });
     }
 
     console.warn("⚠️ get_admin_overview_stats RPC fallback triggered:", rpcError?.message);
@@ -65,32 +265,39 @@ export async function GET(req: NextRequest) {
       { count: reportsCnt },
       { count: ticketsCnt },
     ] = await Promise.all([
-      supabaseAdmin.from("users").select("*", { count: "estimated", head: true }),
-      supabaseAdmin.from("users").select("*", { count: "estimated", head: true }).or("monetized.eq.yes,monetized.eq.true"),
-      supabaseAdmin.from("users").select("*", { count: "estimated", head: true }).gt("suspended_until", new Date().toISOString()),
-      supabaseAdmin.from("adds").select("*", { count: "exact", head: true }),
-      supabaseAdmin.from("addsactive").select("*", { count: "exact", head: true }),
-      supabaseAdmin.from("news").select("*", { count: "exact", head: true }),
-      supabaseAdmin.from("newsactive").select("*", { count: "exact", head: true }),
-      supabaseAdmin.from("adds").select("*", { count: "exact", head: true }).eq("is_paused", true),
-      supabaseAdmin.from("addsactive").select("*", { count: "exact", head: true }).eq("is_paused", true),
-      supabaseAdmin.from("ad_reports").select("*", { count: "exact", head: true }),
-      supabaseAdmin.from("help_tickets").select("*", { count: "exact", head: true }),
+      dbClient.from("users").select("*", { count: "estimated", head: true }),
+      dbClient.from("users").select("*", { count: "estimated", head: true }).or("monetized.eq.yes,monetized.eq.true"),
+      dbClient.from("users").select("*", { count: "estimated", head: true }).gt("suspended_until", new Date().toISOString()),
+      dbClient.from("adds").select("*", { count: "exact", head: true }),
+      dbClient.from("addsactive").select("*", { count: "exact", head: true }),
+      dbClient.from("news").select("*", { count: "exact", head: true }),
+      dbClient.from("newsactive").select("*", { count: "exact", head: true }),
+      dbClient.from("adds").select("*", { count: "exact", head: true }).eq("is_paused", true),
+      dbClient.from("addsactive").select("*", { count: "exact", head: true }).eq("is_paused", true),
+      dbClient.from("ad_reports").select("*", { count: "exact", head: true }),
+      dbClient.from("help_tickets").select("*", { count: "exact", head: true }),
     ]);
 
-    const statsData = {
+    const baseStatsData = {
       totalUsers: totalUsersCnt || 0,
       monetizedUsers: monetizedUsersCnt || 0,
       suspendedUsers: suspendedUsersCnt || 0,
-      totalBalance: 0, // Computed by SQL RPC
-      totalWithdrawal: 0, // Computed by SQL RPC
+      totalBalance: 0,
+      totalWithdrawal: 0,
       pendingAdsCount: pAdsCount || 0,
       activeAdsCount: aAdsCount || 0,
       pendingHighlightsCount: pHighlightsCount || 0,
       activeHighlightsCount: aHighlightsCount || 0,
-      totalClicks: 0, // Computed by SQL RPC
-      totalMutuals: 0, // Computed by SQL RPC
-      clickRate: 0, // Computed by SQL RPC
+      totalViews: dbAgg.succeeded ? dbAgg.totalViews : 0,
+      totalSeen: dbAgg.succeeded ? dbAgg.totalViews : 0,
+      totalCtaClicks: dbAgg.succeeded ? dbAgg.totalCtaClicks : 0,
+      totalClicks: dbAgg.succeeded ? dbAgg.totalCtaClicks : 0,
+      totalPollVotes: dbAgg.succeeded ? dbAgg.totalPollVotes : 0,
+      totalMutuals: 0,
+      clickRate: 0,
+      ctr: 0,
+      totalFraudIntercepted: dbAgg.succeeded ? dbAgg.totalFraudIntercepted : 0,
+      totalAdSpend: dbAgg.succeeded ? dbAgg.totalAdSpend : 0,
       reportedCount: reportsCnt || 0,
       helpTicketsCount: ticketsCnt || 0,
       pausedAdsCount: (pausedAddsCnt || 0) + (pausedActiveCnt || 0),
@@ -99,17 +306,27 @@ export async function GET(req: NextRequest) {
     };
 
     try {
-      await redisConnection.set(cacheKey, JSON.stringify(statsData), "EX", 60);
+      await Promise.allSettled([
+        redisConnection.set(cacheKey, JSON.stringify(baseStatsData), "EX", 60),
+        redisConnection.set("admin:overview:stats", JSON.stringify(baseStatsData), "EX", 60),
+      ]);
     } catch (e) {
       console.warn("⚠️ Redis admin stats cache write error:", e);
     }
 
-    return NextResponse.json({
-      ...statsData,
-      cached: false
-    });
-  } catch (err: any) {
+    const liveStats = await applyLiveRedisMetricsOverlay(baseStatsData);
+    return NextResponse.json(
+      {
+        ...liveStats,
+        cached: false,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
+  } catch (err) {
     console.error("❌ Error in GET /api/admin/stats:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 }

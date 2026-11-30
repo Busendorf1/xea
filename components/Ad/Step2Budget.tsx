@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Info, AlertCircle } from "lucide-react";
+import { Info, AlertCircle, CheckCircle2 } from "lucide-react";
 import LocationSelector from "../LocationSelector";
 import CustomSelect from "@/components/ui/CustomSelect";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
@@ -16,7 +16,7 @@ import {
   freqCapToSliderPos,
   sliderPosToFreqCap,
 } from "@/lib/ads/frequencyCap";
-import { AdFormSelections } from "./types";
+import { AdFormSelections, normalizePrivacySafeCapacity } from "./types";
 import styles from "./page.module.css";
 
 interface Step2BudgetProps {
@@ -257,7 +257,7 @@ export default function Step2Budget({
               <p className={styles.hintText}>
                 Minimum 100 attentions.
               </p>
-              {checkingCapacity && !(capacity && capacity.telemetryAvailable) && (
+              {checkingCapacity && !capacity && (
                 <div
                   style={{
                     marginTop: 8,
@@ -272,104 +272,85 @@ export default function Step2Budget({
                   }}
                 >
                   <Info size={14} />
-                  <span>Checking capacity...</span>
+                  <span>Checking audience availability...</span>
                 </div>
               )}
-              {capacity && (capacity.telemetryAvailable || (!checkingCapacity && capacity.status === "unavailable")) && (() => {
-                const isUnavailable = !capacity.telemetryAvailable || capacity.status === "unavailable";
+              {(() => {
+                const safeCap = normalizePrivacySafeCapacity(capacity);
+                if (!safeCap) return null;
+                const isTelemetryOffline = !safeCap.telemetryAvailable;
+                const boxVariant = isTelemetryOffline
+                  ? ""
+                  : safeCap.availability === "unavailable"
+                  ? styles.capacityStatusUnavailable
+                  : safeCap.availability === "tight"
+                  ? styles.capacityStatusTight
+                  : styles.capacityStatusAvailable;
+                const badgeVariant =
+                  safeCap.availability === "unavailable"
+                    ? styles.capacityBadgeUnavailable
+                    : safeCap.availability === "tight"
+                    ? styles.capacityBadgeTight
+                    : styles.capacityBadgeAvailable;
+
                 return (
-                <div
-                  style={{
-                    marginTop: 8,
-                    padding: "8px 10px",
-                    borderRadius: 8,
-                    border: `1px solid ${
-                      isUnavailable
-                        ? "var(--card-border, rgba(148, 163, 184, 0.35))"
-                        : capacity.status === "capped"
-                        ? "rgba(239, 68, 68, 0.35)"
-                        : capacity.status === "broadened_needed"
-                        ? "rgba(245, 158, 11, 0.35)"
-                        : "rgba(16, 185, 129, 0.3)"
-                    }`,
-                    background:
-                      isUnavailable
-                        ? "rgba(148, 163, 184, 0.08)"
-                        : capacity.status === "capped"
-                        ? "rgba(239, 68, 68, 0.08)"
-                        : capacity.status === "broadened_needed"
-                        ? "rgba(245, 158, 11, 0.08)"
-                        : "rgba(16, 185, 129, 0.08)",
-                    display: "inline-flex",
-                    width: "fit-content",
-                    maxWidth: "100%",
-                    alignSelf: "flex-start",
-                    alignItems: "center",
-                    gap: 10,
-                    flexWrap: "wrap",
-                    fontSize: "0.78rem",
-                    color: isUnavailable ? "var(--text-muted)" : "var(--foreground)",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "flex-start", gap: 7, minWidth: 0 }}>
-                    {isUnavailable ? (
-                      <Info size={15} color="var(--text-muted, #94a3b8)" style={{ flexShrink: 0, marginTop: 2 }} />
-                    ) : capacity.status === "capped" ? (
-                      <AlertCircle size={15} color="#ef4444" style={{ flexShrink: 0, marginTop: 2 }} />
-                    ) : capacity.status === "broadened_needed" ? (
-                      <Info size={15} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
-                    ) : null}
-                    <span>{capacity.message}</span>
+                  <div
+                    className={`${styles.capacityStatusBox} ${boxVariant}`}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <div className={styles.capacityStatusHeaderRow}>
+                      {!isTelemetryOffline ? (
+                        <span className={`${styles.capacityBadgePill} ${badgeVariant}`}>
+                          {safeCap.availability === "unavailable" ? (
+                            <AlertCircle size={12} />
+                          ) : safeCap.availability === "tight" ? (
+                            <Info size={12} />
+                          ) : (
+                            <CheckCircle2 size={12} />
+                          )}
+                          <span>{safeCap.badgeLabel}</span>
+                        </span>
+                      ) : (
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--text-muted)", fontWeight: 600 }}>
+                          <Info size={14} />
+                          <span>Availability Check</span>
+                        </span>
+                      )}
+
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        {checkingCapacity && (
+                          <span style={{ fontSize: "0.72rem", color: "var(--text-muted)", fontWeight: 500 }}>
+                            Updating...
+                          </span>
+                        )}
+                        {isTelemetryOffline && onRetryCapacity && !checkingCapacity && (
+                          <button
+                            type="button"
+                            onClick={onRetryCapacity}
+                            style={{
+                              padding: "4px 10px",
+                              borderRadius: 6,
+                              border: "1px solid var(--card-border)",
+                              background: "var(--card-bg)",
+                              color: "var(--foreground)",
+                              fontSize: "0.75rem",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            Retry
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <span>{safeCap.message}</span>
+                    {safeCap.actionableGuidance && (
+                      <p className={styles.capacityGuidanceText}>{safeCap.actionableGuidance}</p>
+                    )}
                   </div>
-                  {checkingCapacity && (
-                    <span style={{ fontSize: "0.72rem", color: "var(--text-muted)", fontWeight: 500 }}>
-                      Updating...
-                    </span>
-                  )}
-                  {isUnavailable && onRetryCapacity && !checkingCapacity && (
-                    <button
-                      type="button"
-                      onClick={onRetryCapacity}
-                      style={{
-                        padding: "4px 10px",
-                        borderRadius: 6,
-                        border: "1px solid var(--card-border)",
-                        background: "var(--card-bg)",
-                        color: "var(--foreground)",
-                        fontSize: "0.75rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      Retry
-                    </button>
-                  )}
-                  {capacity.status === "capped" && capacity.maxOrderableImpressions >= 100 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFormSelections((prev) => ({
-                          ...prev,
-                          impressions: capacity.maxOrderableImpressions,
-                        }))
-                      }
-                      style={{
-                        padding: "4px 10px",
-                        borderRadius: 6,
-                        border: "1px solid var(--card-border)",
-                        background: "var(--card-bg)",
-                        color: "var(--foreground)",
-                        fontSize: "0.75rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      Use {capacity.maxOrderableImpressions.toLocaleString()}
-                    </button>
-                  )}
-                </div>
                 );
               })()}
             </div>

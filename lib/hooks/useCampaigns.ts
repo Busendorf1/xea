@@ -1,8 +1,13 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Ad } from "@/components/MyAds/types";
-import { fetchUserCampaignsShared, clearUserCampaignsCache } from "@/lib/campaignsClient";
+import {
+  fetchUserCampaignsShared,
+  clearUserCampaignsCache,
+  readUserCampaignsSyncCache,
+  mergeMonotonicAdMetrics,
+} from "@/lib/campaignsClient";
 
 interface UseCampaignsOptions {
   email?: string | null;
@@ -10,100 +15,91 @@ interface UseCampaignsOptions {
 }
 
 export function useCampaigns({ email, autoPollIntervalMs = 0 }: UseCampaignsOptions) {
-  const [reviewAds, setReviewAds] = useState<Ad[]>([]);
-  const [activeAds, setActiveAds] = useState<Ad[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [initialCached] = useState(() => readUserCampaignsSyncCache(email));
+  const [reviewAds, setReviewAds] = useState<Ad[]>(() => initialCached?.adsQueue || initialCached?.reviewAds || []);
+  const [activeAds, setActiveAds] = useState<Ad[]>(() => initialCached?.adsActive || initialCached?.activeAds || []);
+  const [loading, setLoading] = useState<boolean>(() => !initialCached);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<boolean>(false);
-  const [reportsMap, setReportsMap] = useState<Record<string, number>>({});
-  const [dismissalsMap, setDismissalsMap] = useState<Record<string, number>>({});
-  const [advertiserBlockCount, setAdvertiserBlockCount] = useState<number>(0);
+  const [reportsMap, setReportsMap] = useState<Record<string, number>>(() => initialCached?.reportsMap || {});
+  const [dismissalsMap, setDismissalsMap] = useState<Record<string, number>>(() => initialCached?.dismissalsMap || {});
+  const [advertiserBlockCount, setAdvertiserBlockCount] = useState<number>(() => initialCached?.advertiserBlockCount || 0);
+
+  const requestSeqRef = useRef<number>(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const hasLoadedRef = useRef<boolean>(Boolean(initialCached));
 
   const fetchAds = useCallback(
-    async (bypassCache: boolean = false) => {
+    async (bypassCache: boolean = false, silent: boolean = false) => {
       if (!email) {
         setLoading(false);
         return;
       }
 
-      const cacheKey = `my_ads_cache_${email.toLowerCase()}`;
-      const THIRTY_SECONDS = 30 * 1000;
+      const seq = ++requestSeqRef.current;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
 
-      if (!bypassCache && typeof window !== "undefined") {
-        try {
-          const cachedRaw = sessionStorage.getItem(cacheKey);
-          if (cachedRaw) {
-            const cached = JSON.parse(cachedRaw);
-            if (cached && cached.timestamp && Date.now() - cached.timestamp < THIRTY_SECONDS) {
-              setReviewAds(cached.reviewAds || []);
-              setActiveAds(cached.activeAds || []);
-              setReportsMap(cached.reportsMap || {});
-              setDismissalsMap(cached.dismissalsMap || {});
-              setAdvertiserBlockCount(cached.advertiserBlockCount || 0);
-              setLoading(false);
-              return;
-            }
-          }
-        } catch (cacheErr) {
-          console.warn("sessionStorage cache read error:", cacheErr);
-        }
+      if (!hasLoadedRef.current && !silent) {
+        setLoading(true);
+      } else if (bypassCache && !silent) {
+        setRefreshing(true);
       }
 
       try {
-        const [campaignsRes, analyticsRes] = await Promise.all([
-          fetchUserCampaignsShared(email, bypassCache),
-          fetch("/api/campaigns/analytics")
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null),
-        ]);
+        const campaignsRes = await fetchUserCampaignsShared(email, bypassCache);
+        if (seq !== requestSeqRef.current) return;
 
         if (!campaignsRes) {
           throw new Error("Failed to fetch campaigns");
         }
 
-        const data = campaignsRes;
-        const rev = data.adsQueue || data.reviewAds || [];
-        const act = data.adsActive || data.activeAds || [];
+        const rev: Ad[] = campaignsRes.adsQueue || campaignsRes.reviewAds || [];
+        const act: Ad[] = campaignsRes.adsActive || campaignsRes.activeAds || [];
 
-        setReviewAds(rev);
-        setActiveAds(act);
+        setReviewAds((prev) => mergeMonotonicAdMetrics(prev, rev));
+        setActiveAds((prev) => mergeMonotonicAdMetrics(prev, act));
 
-        let repMap: Record<string, number> = {};
-        let disMap: Record<string, number> = {};
-        let blkCount = 0;
+        // Use analytics bundled in /api/campaigns when present; fallback to /api/campaigns/analytics only if missing
+        let repMap: Record<string, number> | undefined = campaignsRes.reportsMap;
+        let disMap: Record<string, number> | undefined = campaignsRes.dismissalsMap;
+        let blkCount: number | undefined = campaignsRes.advertiserBlockCount;
 
-        if (analyticsRes && analyticsRes.success) {
-          repMap = analyticsRes.reportsMap || {};
-          disMap = analyticsRes.dismissalsMap || {};
-          blkCount = analyticsRes.advertiserBlockCount || 0;
-          setReportsMap(repMap);
-          setDismissalsMap(disMap);
-          setAdvertiserBlockCount(blkCount);
-        }
-
-        if (typeof window !== "undefined") {
-          try {
-            sessionStorage.setItem(
-              cacheKey,
-              JSON.stringify({
-                timestamp: Date.now(),
-                reviewAds: rev,
-                activeAds: act,
-                reportsMap: repMap,
-                dismissalsMap: disMap,
-                advertiserBlockCount: blkCount,
-              })
-            );
-          } catch (storageErr) {
-            console.warn("sessionStorage cache write error:", storageErr);
+        if (!repMap || !disMap || blkCount === undefined) {
+          const analyticsRes = await fetch("/api/campaigns/analytics", {
+            cache: "no-store",
+            credentials: "same-origin",
+            signal: controller.signal,
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+          if (seq !== requestSeqRef.current) return;
+          if (analyticsRes && analyticsRes.success) {
+            repMap = analyticsRes.reportsMap || {};
+            disMap = analyticsRes.dismissalsMap || {};
+            blkCount = analyticsRes.advertiserBlockCount || 0;
           }
         }
 
+        if (repMap) setReportsMap(repMap);
+        if (disMap) setDismissalsMap(disMap);
+        if (typeof blkCount === "number") setAdvertiserBlockCount(blkCount);
+
+        hasLoadedRef.current = true;
         setError(false);
-      } catch (err) {
+      } catch (err: unknown) {
+        if ((err as Error)?.name === "AbortError") return;
+        if (seq !== requestSeqRef.current) return;
         console.error("Error loading campaigns:", err);
-        setError(true);
+        if (!hasLoadedRef.current && !silent) {
+          setError(true);
+        }
       } finally {
-        setLoading(false);
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [email]
@@ -113,28 +109,30 @@ export function useCampaigns({ email, autoPollIntervalMs = 0 }: UseCampaignsOpti
     if (email) {
       clearUserCampaignsCache(email);
     }
-    if (typeof window !== "undefined" && email) {
-      sessionStorage.removeItem(`my_ads_cache_${email.toLowerCase()}`);
-    }
-    return fetchAds(true);
+    return fetchAds(true, false);
   }, [email, fetchAds]);
 
   useEffect(() => {
-    fetchAds();
+    void fetchAds(false, hasLoadedRef.current);
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [fetchAds]);
 
   useEffect(() => {
-    if (autoPollIntervalMs <= 0) return;
+    if (autoPollIntervalMs <= 0 || !email) return;
     const interval = setInterval(() => {
-      fetchAds(false);
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      void fetchAds(true, true);
     }, autoPollIntervalMs);
     return () => clearInterval(interval);
-  }, [fetchAds, autoPollIntervalMs]);
+  }, [email, fetchAds, autoPollIntervalMs]);
 
   return {
     reviewAds,
     activeAds,
     loading,
+    refreshing,
     error,
     reportsMap,
     dismissalsMap,

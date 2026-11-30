@@ -7,8 +7,10 @@ import styles from "./AttentionMarketTicker.module.css";
 import RollingCounter from "@/components/ui/RollingCounter";
 import {
   formatCurrency as globalFormatCurrency,
+  getAdCategoryLabel,
   getLocalizedAdFloorRate,
   getUserCurrency,
+  NGN_AD_RATES,
   NGN_PER_USD,
 } from "@/lib/utils/currency";
 
@@ -28,14 +30,13 @@ interface AttentionMarketTickerProps {
   impressions: number;
 }
 
-const CATEGORY_NAMES: Record<string, string> = {
-  politics: "Politics",
-  business: "Business",
-  government: "Government",
-  individual: "Individual",
-  religion: "Religion",
-  product_sales: "Product Sales",
-};
+function buildInitialMarketRates(): Record<string, MarketRate> {
+  const initial: Record<string, MarketRate> = {};
+  for (const [cat, floor] of Object.entries(NGN_AD_RATES)) {
+    initial[cat] = { floorPrice: floor, highestBid: floor, totalBids: 0 };
+  }
+  return initial;
+}
 
 function AttentionMarketTicker({
   selectedCategory,
@@ -46,53 +47,64 @@ function AttentionMarketTicker({
   onBidPriceChange,
   impressions,
 }: AttentionMarketTickerProps) {
-  const [rates, setRates] = useState<Record<string, MarketRate>>({
-    politics: { floorPrice: 900, highestBid: 900, totalBids: 0 },
-    business: { floorPrice: 45, highestBid: 45, totalBids: 0 },
-    government: { floorPrice: 750, highestBid: 750, totalBids: 0 },
-    individual: { floorPrice: 25, highestBid: 25, totalBids: 0 },
-    religion: { floorPrice: 900, highestBid: 900, totalBids: 0 },
-    product_sales: { floorPrice: 55, highestBid: 55, totalBids: 0 },
-  });
+  const [rates, setRates] = useState<Record<string, MarketRate>>(buildInitialMarketRates);
   const [inputError, setInputError] = useState("");
+  const fetchSeqRef = useRef<number>(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const isEditingBidRef = useRef<boolean>(false);
 
   const fetchRates = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const res = await fetch("/api/bidding/market-rates");
+      const res = await fetch("/api/bidding/market-rates", {
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: controller.signal,
+      });
+      if (seq !== fetchSeqRef.current) return;
       if (res.ok) {
         const data = await res.json();
+        if (seq !== fetchSeqRef.current) return;
         if (data.marketRates) {
           setRates(data.marketRates);
         }
       }
-    } catch (e) {
+    } catch (e: unknown) {
+      if ((e as Error)?.name === "AbortError") return;
       console.error("Error fetching market rates:", e);
     }
   }, []);
 
   useEffect(() => {
-    fetchRates();
-  }, [fetchRates]);
-
-  useEffect(() => {
-    if (!isBiddingEnabled) return;
-    fetchRates();
+    void fetchRates();
+    if (!isBiddingEnabled) {
+      return () => {
+        abortRef.current?.abort();
+      };
+    }
     const interval = setInterval(() => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
-        fetchRates();
+        void fetchRates();
       }
     }, 10000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      abortRef.current?.abort();
+    };
   }, [isBiddingEnabled, fetchRates]);
 
   const isUSD = getUserCurrency(country) === "USD";
   const catKey = (selectedCategory || "business").toLowerCase();
+  const localizedFloor = getLocalizedAdFloorRate(catKey, country);
+  const baseNgnFloor = NGN_AD_RATES[catKey] ?? NGN_AD_RATES.business ?? 33;
   const rawCategoryRate = rates[catKey] || {
-    floorPrice: 45,
-    highestBid: 45,
+    floorPrice: baseNgnFloor,
+    highestBid: baseNgnFloor,
     totalBids: 0,
   };
-  const localizedFloor = getLocalizedAdFloorRate(catKey, country);
   const currentCategoryRate: MarketRate = useMemo(() => {
     if (!isUSD) {
       return {
@@ -101,15 +113,15 @@ function AttentionMarketTicker({
         totalBids: rawCategoryRate.totalBids,
       };
     }
-    const convertedTopBid = Math.round(((rawCategoryRate.highestBid || 45) / NGN_PER_USD) * 4 * 100) / 100;
+    const convertedTopBid = Math.round(((rawCategoryRate.highestBid || baseNgnFloor) / NGN_PER_USD) * 4 * 100) / 100;
     return {
       floorPrice: localizedFloor,
       highestBid: Math.max(localizedFloor, convertedTopBid),
       totalBids: rawCategoryRate.totalBids,
     };
-  }, [isUSD, localizedFloor, rawCategoryRate.floorPrice, rawCategoryRate.highestBid, rawCategoryRate.totalBids]);
+  }, [isUSD, localizedFloor, baseNgnFloor, rawCategoryRate.floorPrice, rawCategoryRate.highestBid, rawCategoryRate.totalBids]);
 
-  const categoryDisplayName = CATEGORY_NAMES[catKey] || catKey;
+  const categoryDisplayName = getAdCategoryLabel(catKey);
 
   const formatCurrency = (amt: number) => {
     if (isUSD) return globalFormatCurrency(amt, country);
@@ -117,16 +129,34 @@ function AttentionMarketTicker({
   };
 
   const prevIsUsdRef = useRef(isUSD);
+  const prevCatKeyRef = useRef(catKey);
+  const prevEnabledRef = useRef(isBiddingEnabled);
 
-  // Sync initial bid price to floor or highest bid if currency changes, 0, or below floor
+  // Sync suggested bid ONLY on enable toggle, currency switch, category change, or initial 0 bid —
+  // never fight the user's cursor while actively typing a custom bid rate.
   useEffect(() => {
     const currencyChanged = prevIsUsdRef.current !== isUSD;
+    const categoryChanged = prevCatKeyRef.current !== catKey;
+    const justEnabled = !prevEnabledRef.current && isBiddingEnabled;
     prevIsUsdRef.current = isUSD;
-    if (isBiddingEnabled && (currencyChanged || bidPrice <= 0 || bidPrice < currentCategoryRate.floorPrice)) {
+    prevCatKeyRef.current = catKey;
+    prevEnabledRef.current = isBiddingEnabled;
+
+    if (!isBiddingEnabled || isEditingBidRef.current) return;
+    if (currencyChanged || categoryChanged || justEnabled || bidPrice <= 0) {
       const suggestedBid = Math.max(currentCategoryRate.highestBid, currentCategoryRate.floorPrice);
       onBidPriceChange(suggestedBid);
+      setInputError("");
     }
-  }, [isBiddingEnabled, isUSD, catKey, bidPrice, currentCategoryRate.floorPrice, currentCategoryRate.highestBid, onBidPriceChange]);
+  }, [
+    isBiddingEnabled,
+    isUSD,
+    catKey,
+    bidPrice,
+    currentCategoryRate.floorPrice,
+    currentCategoryRate.highestBid,
+    onBidPriceChange,
+  ]);
 
   const handlePriceInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = parseFloat(e.target.value);
@@ -139,6 +169,14 @@ function AttentionMarketTicker({
     if (val < currentCategoryRate.floorPrice) {
       setInputError(`Bid cannot be lower than floor rate (${formatCurrency(currentCategoryRate.floorPrice)})`);
     } else {
+      setInputError("");
+    }
+  };
+
+  const handlePriceBlur = () => {
+    isEditingBidRef.current = false;
+    if (!bidPrice || bidPrice < currentCategoryRate.floorPrice) {
+      onBidPriceChange(currentCategoryRate.floorPrice);
       setInputError("");
     }
   };
@@ -296,7 +334,11 @@ function AttentionMarketTicker({
                   min={currentCategoryRate.floorPrice}
                   className={`${styles.bidInput} ${inputError ? styles.bidInputError : ""}`}
                   value={bidPrice || ""}
+                  onFocus={() => {
+                    isEditingBidRef.current = true;
+                  }}
                   onChange={handlePriceInput}
+                  onBlur={handlePriceBlur}
                   placeholder={currentCategoryRate.floorPrice.toString()}
                 />
               </div>

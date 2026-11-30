@@ -1,8 +1,14 @@
 // lib/payment/processPayment.ts
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
 import { clampFrequencyCap } from "../ads/frequencyCap";
 import { syncBiddedAdActivation } from "../ads/biddedAdsSync";
+import {
+  convertUsdToNgn,
+  getLocalizedAdFloorRate,
+  getUserCurrency,
+} from "../utils/currency";
+import { validateAdCtasForCategory } from "../ads/ctaRestrictions";
 
 async function sendIdempotentNotification(userEmail: string, title: string, message: string) {
   try {
@@ -121,46 +127,62 @@ export async function processSuccessfulPayment(
       .eq("user_email", user_email)
       .maybeSingle();
 
-    if (fetchErr || !adToPublish) {
-      throw new Error("Ad not found in review queue for publishing");
+    if (fetchErr) {
+      throw fetchErr;
     }
 
-    // Security (C-07): Re-verify moderation approval & 72h window before moving to active feed
-    const adStmt = String(adToPublish.admin_statement || "");
-    if (!adStmt.startsWith("APPROVED:")) {
-      throw new Error("Campaign is not approved for publishing.");
+    let publishedAd: any = null;
+    if (!adToPublish) {
+      // Retry-safe check: if already moved to addsactive by an earlier partial attempt, treat as already published
+      const { data: alreadyActiveAd } = await supabaseAdmin
+        .from("addsactive")
+        .select("*")
+        .eq("id", adId)
+        .eq("user_email", user_email)
+        .maybeSingle();
+
+      if (!alreadyActiveAd) {
+        throw new Error("Ad not found in review queue for publishing");
+      }
+      publishedAd = alreadyActiveAd;
+    } else {
+      // Security (C-07): Re-verify moderation approval & 72h window before moving to active feed
+      const adStmt = String(adToPublish.admin_statement || "");
+      if (!adStmt.startsWith("APPROVED:")) {
+        throw new Error("Campaign is not approved for publishing.");
+      }
+      const adApprovedTs = adStmt.replace("APPROVED:", "").trim();
+      const adApprovedDate = new Date(adApprovedTs);
+      if (adApprovedTs && !isNaN(adApprovedDate.getTime()) && adApprovedDate.getTime() < Date.now() - 72 * 60 * 60 * 1000) {
+        throw new Error("Campaign approval has expired (exceeded 72 hours).");
+      }
+
+      // Strip review/approval queue specific fields that don't exist on addsactive
+      const {
+        status: _status,
+        approved_at: _appAt,
+        payment_status: _payStatus,
+        ...cleanAd
+      } = adToPublish;
+
+      const activeAd = {
+        ...cleanAd,
+        admin_statement: null,
+        is_paused: false,
+        created_at: new Date().toISOString(),
+      };
+
+      const { data: insertedRows, error: insertErr } = await supabaseAdmin
+        .from("addsactive")
+        .upsert([activeAd])
+        .select("*");
+
+      if (insertErr) throw insertErr;
+
+      await supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", user_email);
+      publishedAd = insertedRows?.[0] || activeAd;
     }
-    const adApprovedTs = adStmt.replace("APPROVED:", "").trim();
-    const adApprovedDate = new Date(adApprovedTs);
-    if (adApprovedTs && !isNaN(adApprovedDate.getTime()) && adApprovedDate.getTime() < Date.now() - 72 * 60 * 60 * 1000) {
-      throw new Error("Campaign approval has expired (exceeded 72 hours).");
-    }
 
-    // Strip review/approval queue specific fields that don't exist on addsactive
-    const {
-      status: _status,
-      approved_at: _appAt,
-      payment_status: _payStatus,
-      ...cleanAd
-    } = adToPublish;
-
-    const activeAd = {
-      ...cleanAd,
-      admin_statement: null,
-      is_paused: false,
-      created_at: new Date().toISOString(),
-    };
-
-    const { data: insertedRows, error: insertErr } = await supabaseAdmin
-      .from("addsactive")
-      .upsert([activeAd])
-      .select("*");
-
-    if (insertErr) throw insertErr;
-
-    await supabaseAdmin.from("adds").delete().eq("id", adId).ilike("user_email", user_email);
-
-    const publishedAd = insertedRows?.[0] || activeAd;
     await syncBiddedAdActivation(
       supabaseAdmin,
       {
@@ -179,8 +201,16 @@ export async function processSuccessfulPayment(
       const cacheMod = await import("@/lib/utils/cache");
       if (typeof (cacheMod as any).evictAdFromL1FeedCaches === "function") {
         (cacheMod as any).evictAdFromL1FeedCaches(String(adId));
+        // Full L1 shared pool + user feed clear so newly published ads appear immediately
+        (cacheMod as any).evictAdFromL1FeedCaches();
       }
     } catch {}
+    if (isRedisReady()) {
+      await Promise.all([
+        scanDeletePattern("feed:ads:*").catch(() => {}),
+        scanDeletePattern("feed:ad_ids:*").catch(() => {}),
+      ]);
+    }
     const { dispatchFeedDropWebhook } = await import("@/lib/webhookDispatcher");
     dispatchFeedDropWebhook(publishedAd).catch(() => {});
 
@@ -203,56 +233,78 @@ export async function processSuccessfulPayment(
       .eq("user_email", user_email)
       .maybeSingle();
 
-    if (fetchErr || !hlToPublish) {
-      throw new Error("Highlight not found in review queue for publishing");
+    if (fetchErr) {
+      throw fetchErr;
     }
 
-    // Security (C-07): Re-verify moderation approval & 72h window before publishing
-    const hlStmt = String(hlToPublish.admin_statement || "");
-    if (!hlStmt.startsWith("APPROVED:")) {
-      throw new Error("Highlight is not approved for publishing.");
+    if (!hlToPublish) {
+      // Retry-safe check: if already moved to newsactive by an earlier partial attempt, continue cleanly
+      const { data: alreadyActiveHl } = await supabaseAdmin
+        .from("newsactive")
+        .select("id")
+        .eq("id", highlightId)
+        .eq("user_email", user_email)
+        .maybeSingle();
+
+      if (!alreadyActiveHl) {
+        throw new Error("Highlight not found in review queue for publishing");
+      }
+    } else {
+      // Security (C-07): Re-verify moderation approval & 72h window before publishing
+      const hlStmt = String(hlToPublish.admin_statement || "");
+      if (!hlStmt.startsWith("APPROVED:")) {
+        throw new Error("Highlight is not approved for publishing.");
+      }
+      const hlApprovedTs = hlStmt.replace("APPROVED:", "").trim();
+      const hlApprovedDate = new Date(hlApprovedTs);
+      if (hlApprovedTs && !isNaN(hlApprovedDate.getTime()) && hlApprovedDate.getTime() < Date.now() - 72 * 60 * 60 * 1000) {
+        throw new Error("Highlight approval has expired (exceeded 72 hours).");
+      }
+
+      // Strip review/approval queue specific fields that don't exist on newsactive
+      const {
+        status: _status,
+        approved_at: _appAt,
+        payment_status: _payStatus,
+        is_admin_post: _adminPost,
+        custom_sponsor_name: _csName,
+        custom_sponsor_handle: _csHandle,
+        custom_sponsor_logo: _csLogo,
+        ...cleanHl
+      } = hlToPublish;
+
+      const activeHl = {
+        ...cleanHl,
+        admin_statement: null,
+        is_paused: false,
+        created_at: new Date().toISOString(),
+      };
+
+      const { error: insertErr } = await supabaseAdmin
+        .from("newsactive")
+        .upsert([activeHl]);
+
+      if (insertErr) {
+        console.error("❌ Error activating highlight in newsactive via gateway:", insertErr);
+        throw insertErr;
+      }
+
+      await supabaseAdmin.from("news").delete().eq("id", highlightId).eq("user_email", user_email);
     }
-    const hlApprovedTs = hlStmt.replace("APPROVED:", "").trim();
-    const hlApprovedDate = new Date(hlApprovedTs);
-    if (hlApprovedTs && !isNaN(hlApprovedDate.getTime()) && hlApprovedDate.getTime() < Date.now() - 72 * 60 * 60 * 1000) {
-      throw new Error("Highlight approval has expired (exceeded 72 hours).");
-    }
 
-    // Strip review/approval queue specific fields that don't exist on newsactive
-    const {
-      status: _status,
-      approved_at: _appAt,
-      payment_status: _payStatus,
-      is_admin_post: _adminPost,
-      custom_sponsor_name: _csName,
-      custom_sponsor_handle: _csHandle,
-      custom_sponsor_logo: _csLogo,
-      ...cleanHl
-    } = hlToPublish;
-
-    const activeHl = {
-      ...cleanHl,
-      admin_statement: null,
-      is_paused: false,
-      created_at: new Date().toISOString(),
-    };
-
-    const { error: insertErr } = await supabaseAdmin
-      .from("newsactive")
-      .upsert([activeHl]);
-
-    if (insertErr) {
-      console.error("❌ Error activating highlight in newsactive via gateway:", insertErr);
-      throw insertErr;
-    }
-
-    await supabaseAdmin.from("news").delete().eq("id", highlightId).eq("user_email", user_email);
     try {
       const cacheMod = await import("@/lib/utils/cache");
-      await cacheMod.invalidateSharedHighlightsPool?.();
+      if (typeof cacheMod.invalidateAllHighlights === "function") {
+        await cacheMod.invalidateAllHighlights().catch(() => {});
+      } else {
+        await cacheMod.invalidateSharedHighlightsPool?.();
+      }
     } catch {}
     if (isRedisReady()) {
-      await redisConnection.del("highlights:active_pool:v3").catch(() => {});
+      await Promise.all([
+        redisConnection.del("highlights:active_pool:v3").catch(() => {}),
+        scanDeletePattern("highlights:*").catch(() => {}),
+      ]);
     }
 
     await sendIdempotentNotification(
@@ -300,7 +352,7 @@ export async function processSuccessfulPayment(
           custom_sponsor_name: custom_sponsor_name || null,
           custom_sponsor_handle: custom_sponsor_handle || null,
           is_ai_content: isAiContent,
-        }).eq("id", editingId).ilike("user_email", user_email).select("id"),
+        }).eq("id", editingId).eq("user_email", user_email).select("id"),
         supabaseAdmin.from("newsactive").update({
           title,
           content,
@@ -315,7 +367,7 @@ export async function processSuccessfulPayment(
           custom_sponsor_name: custom_sponsor_name || null,
           custom_sponsor_handle: custom_sponsor_handle || null,
           is_ai_content: isAiContent,
-        }).eq("id", editingId).ilike("user_email", user_email).select("id"),
+        }).eq("id", editingId).eq("user_email", user_email).select("id"),
       ]);
       const updatedRows = (newsUpd.data?.length || 0) + (newsActiveUpd.data?.length || 0);
       if (updatedRows === 0) {
@@ -383,14 +435,25 @@ export async function processSuccessfulPayment(
       }
 
       if (ad) {
-        const currentCost = Math.max(15, Number(ad.cost_per_impression || 25));
+        const { data: advertiserRow } = await supabaseAdmin
+          .from("users")
+          .select("country")
+          .eq("email", user_email)
+          .maybeSingle();
+        const advertiserCountry = advertiserRow?.country || ad.country || null;
+        const localizedFloorRaw = getLocalizedAdFloorRate(String(ad.ad_type || "individual"), advertiserCountry);
+        const categoryFloorNgn =
+          getUserCurrency(advertiserCountry) === "USD" ? convertUsdToNgn(localizedFloorRaw) : localizedFloorRaw;
+
+        const currentCost = Math.max(15, Number(ad.cost_per_impression || categoryFloorNgn));
         const effectiveCost = cost_per_impression && Number(cost_per_impression) > currentCost
           ? Number(cost_per_impression)
           : currentCost;
+        const isBiddedBoost = Boolean(ad.is_bidded) || effectiveCost > categoryFloorNgn;
 
         const updatePayload: Record<string, any> = {
           cost_per_impression: effectiveCost,
-          ...(effectiveCost > 25
+          ...(isBiddedBoost
             ? {
                 bid_price: Math.max(Number(ad.bid_price || 0), effectiveCost),
                 is_bidded: true,
@@ -426,17 +489,17 @@ export async function processSuccessfulPayment(
           };
           await Promise.all([
             supabaseAdmin.from("addsactive").upsert([reactivatedAd]),
-            supabaseAdmin.from("adds").update(updatePayload).eq("id", ad_id).ilike("user_email", user_email),
-            supabaseAdmin.from("completed_ads").delete().eq("id", ad_id).ilike("user_email", user_email),
+            supabaseAdmin.from("adds").update(updatePayload).eq("id", ad_id).eq("user_email", user_email),
+            supabaseAdmin.from("completed_ads").delete().eq("id", ad_id).eq("user_email", user_email),
           ]);
         } else {
           await Promise.all([
-            supabaseAdmin.from("adds").update(updatePayload).eq("id", ad_id).ilike("user_email", user_email),
-            supabaseAdmin.from("addsactive").update(updatePayload).eq("id", ad_id).ilike("user_email", user_email),
+            supabaseAdmin.from("adds").update(updatePayload).eq("id", ad_id).eq("user_email", user_email),
+            supabaseAdmin.from("addsactive").update(updatePayload).eq("id", ad_id).eq("user_email", user_email),
           ]);
         }
 
-        if (effectiveCost > 25) {
+        if (isBiddedBoost) {
           await syncBiddedAdActivation(
             supabaseAdmin,
             {
@@ -454,9 +517,9 @@ export async function processSuccessfulPayment(
         }
       } else {
         // Check highlight tables
-        let { data: hl } = await supabaseAdmin.from("newsactive").select("*").eq("id", ad_id).ilike("user_email", user_email).maybeSingle();
+        let { data: hl } = await supabaseAdmin.from("newsactive").select("*").eq("id", ad_id).eq("user_email", user_email).maybeSingle();
         if (!hl) {
-          const { data: qHl } = await supabaseAdmin.from("news").select("*").eq("id", ad_id).ilike("user_email", user_email).maybeSingle();
+          const { data: qHl } = await supabaseAdmin.from("news").select("*").eq("id", ad_id).eq("user_email", user_email).maybeSingle();
           hl = qHl;
         }
 
@@ -470,7 +533,16 @@ export async function processSuccessfulPayment(
             is_paused: false,
           };
           if (Number(additional_days) > 0) {
-            hlUpdate.campaign_days = Number(hl.campaign_days || 1) + Number(additional_days);
+            const addedDays = Math.floor(Number(additional_days));
+            const nextDays = Math.min(90, Number(hl.campaign_days || 1) + addedDays);
+            hlUpdate.campaign_days = nextDays;
+            const createdMs = hl.created_at ? new Date(hl.created_at).getTime() : Date.now();
+            const currentExpiryMs = hl.expires_at
+              ? new Date(hl.expires_at).getTime()
+              : createdMs + Number(hl.campaign_days || 1) * 86400000;
+            const maxExpiryMs = createdMs + 90 * 86400000;
+            const baseExpiryMs = Number.isFinite(currentExpiryMs) ? Math.max(Date.now(), currentExpiryMs) : Date.now();
+            hlUpdate.expires_at = new Date(Math.min(maxExpiryMs, baseExpiryMs + addedDays * 86400000)).toISOString();
           }
           if (effectiveRate > 1000) {
             hlUpdate.bid_price = effectiveRate;
@@ -482,8 +554,8 @@ export async function processSuccessfulPayment(
           if (interest) hlUpdate.interest = Array.isArray(interest) ? interest[0] : interest;
 
           await Promise.all([
-            supabaseAdmin.from("news").update(hlUpdate).eq("id", ad_id).ilike("user_email", user_email),
-            supabaseAdmin.from("newsactive").update(hlUpdate).eq("id", ad_id).ilike("user_email", user_email),
+            supabaseAdmin.from("news").update(hlUpdate).eq("id", ad_id).eq("user_email", user_email),
+            supabaseAdmin.from("newsactive").update(hlUpdate).eq("id", ad_id).eq("user_email", user_email),
           ]);
         }
       }
@@ -491,13 +563,31 @@ export async function processSuccessfulPayment(
       await sendIdempotentNotification(
         user_email,
         type === "boost_highlight" ? "Highlight Boosted" : "Campaign Boosted",
-        `Priority boost active at ₦${Number(cost_per_impression || 25).toLocaleString()}.`
+        `Priority boost active at ₦${Number(cost_per_impression || 15).toLocaleString()}.`
       );
     }
   } else if (type === "ad") {
     const adData = mergedMetadata.adData as Record<string, unknown> | undefined;
     if (!adData) {
       throw new Error("Ad data missing from payment metadata");
+    }
+
+    const ctaValidation = validateAdCtasForCategory({
+      adType: adData.adType as string | undefined,
+      adActionButtons: adData.adActionButtons,
+      actionPhone: adData.actionPhone,
+      actionWhatsapp: adData.actionWhatsapp,
+      actionWebsite: adData.actionWebsite,
+      actionEmail: adData.actionEmail,
+      actionIos: adData.actionIos,
+      actionAndroid: adData.actionAndroid,
+      actionWatchNow: adData.actionWatchNow,
+      productCtaLink: adData.productCtaLink,
+      productCtaType: adData.productCtaType,
+      actionDetails: adData.actionDetails as Record<string, unknown> | undefined,
+    });
+    if (!ctaValidation.ok) {
+      throw new Error(ctaValidation.error);
     }
 
     const isBidded = !!adData.isBidded;

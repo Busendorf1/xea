@@ -161,13 +161,11 @@ export async function HEAD(
       return new NextResponse(null, { status: 400 });
     }
 
-    const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim().replace(/\/+$/, "");
-    if (!supabaseUrl) {
+    const encodedPath = rawFilePath.split("/").map(encodeURIComponent).join("/");
+    const originUrl = resolveMediaOriginUrl(bucket, encodedPath);
+    if (!originUrl) {
       return new NextResponse(null, { status: 503 });
     }
-
-    const encodedPath = rawFilePath.split("/").map(encodeURIComponent).join("/");
-    const originUrl = `${supabaseUrl}/storage/v1/object/public/${bucket}/${encodedPath}`;
 
     const originRes = await fetch(originUrl, {
       method: "HEAD",

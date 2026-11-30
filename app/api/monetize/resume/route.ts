@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
     const { data: currentUser, error: fetchErr } = await supabaseAdmin
       .from("users")
       .select("has_cancelled_monetization")
-      .ilike("email", cleanUserEmail)
+      .eq("email", cleanUserEmail)
       .maybeSingle();
 
     if (fetchErr) {
@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
         attention_worth_score: 0.1,
         has_cancelled_monetization: false,
       })
-      .ilike("email", cleanUserEmail);
+      .eq("email", cleanUserEmail);
 
     if (updateErr) {
       console.error("❌ Error resuming monetization path:", updateErr);
@@ -59,10 +59,13 @@ export async function POST(req: NextRequest) {
       redisConnection.del(`user:live_clicks:v2:${cleanUserEmail}`).catch(() => {}),
     ]).catch((err) => console.warn("⚠️ Redis cache invalidation error:", err));
 
-    return NextResponse.json({
-      success: true,
-      message: "Monetization path resumed! Complete 500 clicks on feed ads to activate your account monetization.",
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        message: "Monetization path resumed! Complete 500 clicks on feed ads to activate your account monetization.",
+      },
+      { headers: { "Cache-Control": "no-store, max-age=0" } }
+    );
   } catch (err: any) {
     console.error("❌ Error in POST /api/monetize/resume:", err);
     return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });

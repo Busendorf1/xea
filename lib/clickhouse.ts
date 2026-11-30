@@ -65,7 +65,13 @@ export interface ClickHouseImpressionEvent {
   interaction_type: string;
   device_type?: string;
   country?: string;
+  count_delta?: number;
+  _retryCount?: number;
 }
+
+const MAX_EVENT_QUEUE_SIZE = 10_000;
+const MAX_RETRY_ATTEMPTS = 3;
+const MAX_WEIGHTED_ROW_EXPANSION = 1000;
 
 // In-memory micro-batch queue:
 // Merges rapid concurrent requests into unified bulk HTTP inserts (ClickHouse native design)
@@ -82,29 +88,55 @@ export async function flushClickHouseQueue(): Promise<boolean> {
     flushTimer = null;
   }
 
-  const batch = eventQueue.splice(0, eventQueue.length);
+  const batchSize = eventQueue.length;
+  const batch = eventQueue.slice(0, batchSize);
   const client = getClickHouseClient();
   if (!client) {
     isFlushing = false;
     return false;
   }
 
+  // Expand weighted batch deltas into ClickHouse rows (preserving exact delta counts cleanly)
+  const insertValues: Array<Record<string, unknown>> = [];
+  for (const e of batch) {
+    const baseRow = {
+      ad_id: e.ad_id,
+      user_email: e.user_email.toLowerCase().trim(),
+      cost_per_impression: Number(e.cost_per_impression) || 0,
+      interaction_type: e.interaction_type,
+      device_type: e.device_type || "unknown",
+      country: e.country || "NG",
+    };
+    const weight = Math.max(1, Math.min(MAX_WEIGHTED_ROW_EXPANSION, Math.floor(Number(e.count_delta) || 1)));
+    for (let i = 0; i < weight; i++) {
+      insertValues.push(baseRow);
+    }
+  }
+
   try {
     await client.insert({
       table: "ad_impressions",
-      values: batch.map((e) => ({
-        ad_id: e.ad_id,
-        user_email: e.user_email.toLowerCase().trim(),
-        cost_per_impression: Number(e.cost_per_impression) || 0,
-        interaction_type: e.interaction_type,
-        device_type: e.device_type || "unknown",
-        country: e.country || "NG",
-      })),
+      values: insertValues,
       format: "JSONEachRow",
     });
+    // Splice ONLY after client.insert succeeds so failed inserts are never silently lost
+    eventQueue.splice(0, batchSize);
     return true;
   } catch (err: any) {
     handleClickHouseOfflineError("batch ingestion", err);
+    // Remove processed slice and re-queue only events within bounded retry cap
+    eventQueue.splice(0, batchSize);
+    const retryable: ClickHouseImpressionEvent[] = [];
+    for (const item of batch) {
+      const nextRetries = (item._retryCount ?? 0) + 1;
+      if (nextRetries < MAX_RETRY_ATTEMPTS) {
+        retryable.push({ ...item, _retryCount: nextRetries });
+      }
+    }
+    if (retryable.length > 0 && eventQueue.length < MAX_EVENT_QUEUE_SIZE) {
+      const room = MAX_EVENT_QUEUE_SIZE - eventQueue.length;
+      eventQueue.unshift(...retryable.slice(0, room));
+    }
     return false;
   } finally {
     isFlushing = false;
@@ -128,6 +160,9 @@ function scheduleFlush() {
 export async function streamImpressionsToClickHouse(events: ClickHouseImpressionEvent[]): Promise<boolean> {
   if (!events || events.length === 0) return true;
 
+  if (eventQueue.length >= MAX_EVENT_QUEUE_SIZE) {
+    eventQueue.splice(0, Math.min(events.length, eventQueue.length));
+  }
   eventQueue.push(...events);
 
   // If buffer reaches 25+ events, flush immediately without waiting for debounce timer

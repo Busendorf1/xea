@@ -3588,3 +3588,425 @@
 
 
 
+
+/* ============================================================
+   Direct Post Styles, Custom Brand/Logo, Poll Creator & Results
+   (Light & Dark Theme CSS Variables Compliant)
+   ============================================================ */
+
+.directPostPageStack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.directPostTopBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.15rem 1.35rem;
+  border-radius: 14px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+}
+
+.directPostNotifShortcutBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 1rem;
+  border-radius: 10px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--primary);
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.directPostNotifShortcutBtn:hover {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+
+.postStyleSelectorGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.75rem;
+}
+
+.postStyleCardBtn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  padding: 0.85rem 1rem;
+  border-radius: 12px;
+  background-color: var(--sidebar-bg);
+  border: 1.5px solid var(--card-border);
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.postStyleCardBtn:hover {
+  border-color: var(--primary);
+}
+
+.postStyleCardBtnActive {
+  border-color: var(--primary);
+  background-color: var(--card-bg);
+  box-shadow: 0 0 0 2px rgba(29, 155, 240, 0.16);
+}
+
+.postStyleCardTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.9rem;
+  color: var(--foreground);
+}
+
+.postStyleCardBtnActive .postStyleCardTitleRow {
+  color: var(--primary);
+}
+
+.postStyleCardDesc {
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.directStyleNoticeBanner {
+  padding: 0.75rem 0.95rem;
+  border-radius: 10px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.directStyleNoticeBanner strong {
+  color: var(--foreground);
+}
+
+.directBrandSectionBox {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1rem 1.1rem;
+  border-radius: 12px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+}
+
+.directSubSectionHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  color: var(--foreground);
+}
+
+.directSubSectionHeader > span {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.logoUploadTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.62rem 0.85rem;
+  border-radius: 10px;
+  background-color: var(--card-bg);
+  border: 1px dashed var(--card-border);
+  color: var(--foreground);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logoUploadTrigger:hover {
+  border-color: var(--primary);
+}
+
+.clearInlineBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-top: 0.3rem;
+  padding: 2px 6px;
+  background: transparent;
+  border: none;
+  color: var(--danger);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.brandPreviewRow,
+.adminBrandIdentityRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.4rem 0.7rem;
+  border-radius: 999px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.adminBrandLogoThumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--card-border);
+  flex-shrink: 0;
+}
+
+.adminBrandNameText {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adminDirectStyleBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background-color: rgba(29, 155, 240, 0.12);
+  color: var(--primary);
+  border: 1px solid rgba(29, 155, 240, 0.28);
+}
+
+/* Poll Builder */
+.pollToggleLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  color: var(--foreground);
+}
+
+.pollBuilderFields {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding-top: 0.35rem;
+}
+
+.labelWithCounter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.labelWithCounter > span {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.pollAddOptionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.65rem;
+  border-radius: 8px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--primary);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pollAddOptionBtn:hover {
+  border-color: var(--primary);
+}
+
+.pollMaxReachedTag {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.pollOptionsEditStack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.pollOptionInputRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.pollRemoveOptionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--danger);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* Poll Results Display Box (Cards + Inspectors) */
+.adminPollResultsBox {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.85rem 1rem;
+  border-radius: 12px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  margin: 0.5rem 0;
+}
+
+.adminPollResultsBoxCompact {
+  padding: 0.7rem 0.85rem;
+}
+
+.adminPollHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.adminPollTitleWrap {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.adminPollIcon {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.adminPollQuestion {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--foreground);
+  word-break: break-word;
+}
+
+.adminPollTotalBadge {
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.adminPollOptionsList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.adminPollOptionRow {
+  position: relative;
+  border-radius: 8px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  overflow: hidden;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+}
+
+.adminPollOptionFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background-color: rgba(29, 155, 240, 0.14);
+  transition: width 0.3s ease;
+  pointer-events: none;
+}
+
+.adminPollOptionFillLeading {
+  background-color: rgba(29, 155, 240, 0.24);
+}
+
+.adminPollOptionContent {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.82rem;
+}
+
+.adminPollOptionLabel {
+  font-weight: 600;
+  color: var(--foreground);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.adminPollOptionStats {
+  font-weight: 700;
+  color: var(--foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 500M+ Notification Scale Banner */
+.notifScaleArchitectureCard {
+  padding: 0.9rem 1.15rem;
+  border-radius: 12px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  margin-bottom: 1rem;
+}
+
+.notifScaleArchitectureRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.notifScaleArchitectureRow strong {
+  color: var(--foreground);
+}

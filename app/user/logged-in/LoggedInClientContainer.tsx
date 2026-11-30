@@ -205,7 +205,7 @@ export default function LoggedInClientContainer({
         if (!sessionStorage.getItem(verifyKey)) {
           sessionStorage.setItem(verifyKey, "verifying");
 
-          // Immediately verify payment with server (Kora or Paystack) to set status to 'success'
+          // Immediately verify payment with server (Kora) to set status to 'success'
           fetch(`/api/payments/verify?reference=${encodeURIComponent(paymentRef)}`)
             .then((res) => res.json())
             .then((data) => {
@@ -388,12 +388,6 @@ export default function LoggedInClientContainer({
       import("@/components/Deactivate/page");
 
       if (typeof window !== "undefined" && resolvedEmail) {
-        // Warm MyAds / MyNews shared cache in background if not yet cached
-        if (!sessionStorage.getItem(`my_campaigns_data_${resolvedEmail}`)) {
-          import("@/lib/campaignsClient")
-            .then(({ fetchUserCampaignsShared }) => fetchUserCampaignsShared(resolvedEmail))
-            .catch(() => {});
-        }
         // Warm Statement cache in background if not yet cached
         if (!sessionStorage.getItem("paayh_statement_cache")) {
           fetch("/api/payments/history?type=all")
@@ -426,6 +420,19 @@ export default function LoggedInClientContainer({
       return () => clearTimeout(timer);
     }
   }, [email, session?.user?.email, initialMonetized, initialClicks, initialAtwTier, user]);
+
+  // Only prefetch /api/campaigns when the user navigates to an advertiser/campaign tab (never for pure viewers)
+  useEffect(() => {
+    const resolvedEmail = (email || session?.user?.email || "").toLowerCase().trim();
+    if (typeof window === "undefined" || !resolvedEmail) return;
+    const isCampaignTab = activeTab === "myads" || activeTab === "adPage" || activeTab === "news";
+    if (!isCampaignTab) return;
+    if (!sessionStorage.getItem(`my_campaigns_data_${resolvedEmail}`)) {
+      import("@/lib/campaignsClient")
+        .then(({ fetchUserCampaignsShared }) => fetchUserCampaignsShared(resolvedEmail))
+        .catch(() => {});
+    }
+  }, [activeTab, email, session?.user?.email]);
 
   if (activeTab === "feed") {
     return (

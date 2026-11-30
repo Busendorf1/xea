@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition, useRef } from "react";
+import { useEffect, useState, useTransition, useRef, useCallback } from "react";
 import { cancelMonetizationSchema } from "@/lib/validationSchemas";
 import supabase from "@/lib/utils/db";
 import styles from "./page.module.css";
@@ -108,29 +108,229 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
     return 0.1;
   });
 
-  const persistCache = (payload: {
-    hasCancelled: boolean;
-    isMonetized: boolean;
-    clicksCount: number;
-    clicksRemaining: number;
-    atwTier: string;
-    attentionScore: number;
-    daysInactive: number;
-  }) => {
-    if (!email) return;
-    try {
-      const serialized = JSON.stringify({
-        email: email.toLowerCase(),
-        ...payload,
-      });
-      localStorage.setItem("paayh_monetize_cache_v2", serialized);
-      sessionStorage.setItem("paayh_monetize_cache_v2", serialized);
-    } catch {}
-  };
+  const [clicksCount, setClicksCount] = useState(() => {
+    const cancelled =
+      typeof initialHasCancelled === "boolean"
+        ? initialHasCancelled
+        : Boolean(initialCache.hasCancelled);
+    const hasInitial = typeof initialClicks === "number";
+    const hasCached = typeof initialCache.clicksCount === "number";
+    if (hasInitial && hasCached) {
+      return cancelled ? initialClicks : Math.max(initialClicks, initialCache.clicksCount!);
+    }
+    if (hasInitial) return initialClicks;
+    if (hasCached) return initialCache.clicksCount!;
+    return 0;
+  });
+
+  const [atwTier, setAtwTier] = useState(() => {
+    if (isExempt) return "Unlimited";
+    if (initialAtwTier) return initialAtwTier;
+    if (initialCache.atwTier) return initialCache.atwTier;
+    return "ATW1";
+  });
+
+  const [clicksRemaining, setClicksRemaining] = useState(() => {
+    return computeAtwTierDetails(
+      clicksCount,
+      atwTier,
+      isExempt,
+      attentionScore
+    ).clicksRemaining;
+  });
+
+  const [daysInactive, setDaysInactive] = useState(0);
+  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [confirmEmailInput, setConfirmEmailInput] = useState("");
+  const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
+  const [cancelError, setCancelError] = useState("");
+
+  // Live refs so event listeners, broadcasts, and polls never read stale closures
+  const isMonetizedRef = useRef<boolean>(isMonetized);
+  isMonetizedRef.current = isMonetized;
+  const attentionScoreRef = useRef<number>(attentionScore);
+  attentionScoreRef.current = attentionScore;
+  const clicksCountRef = useRef<number>(clicksCount);
+  clicksCountRef.current = clicksCount;
+  const atwTierRef = useRef<string>(atwTier);
+  atwTierRef.current = atwTier;
+
+  // Anti-flicker request coordination: sequence guard + AbortController + weak ETag + focus throttle
+  const fetchSeqRef = useRef<number>(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const etagRef = useRef<string | null>(null);
+  const lastFetchAtRef = useRef<number>(0);
+
+  const persistCache = useCallback(
+    (payload: {
+      hasCancelled: boolean;
+      isMonetized: boolean;
+      clicksCount: number;
+      clicksRemaining: number;
+      atwTier: string;
+      attentionScore: number;
+      daysInactive: number;
+    }) => {
+      if (!email) return;
+      try {
+        const serialized = JSON.stringify({
+          email: email.toLowerCase(),
+          ...payload,
+        });
+        localStorage.setItem("paayh_monetize_cache_v2", serialized);
+        sessionStorage.setItem("paayh_monetize_cache_v2", serialized);
+      } catch {}
+    },
+    [email]
+  );
 
   const [isResuming, setIsResuming] = useState(false);
   const [holdProgress, setHoldProgress] = useState(0);
   const holdIntervalRef = useRef<NodeJS.Timeout | null>(null);
+
+  const fetchStatus = useCallback(
+    async (options?: { force?: boolean; allowReset?: boolean }) => {
+      if (!email) return;
+      const force = Boolean(options?.force);
+      const allowReset = Boolean(options?.allowReset);
+      if (!force && typeof document !== "undefined" && document.visibilityState === "hidden") return;
+
+      const now = Date.now();
+      if (!force && now - lastFetchAtRef.current < 1500) {
+        return;
+      }
+      lastFetchAtRef.current = now;
+
+      const seq = ++fetchSeqRef.current;
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      try {
+        const headers: Record<string, string> = {};
+        if (!force && etagRef.current) {
+          headers["If-None-Match"] = etagRef.current;
+        }
+        const res = await fetch("/api/monetize", {
+          cache: "no-store",
+          credentials: "same-origin",
+          headers,
+          signal: controller.signal,
+        });
+
+        if (seq !== fetchSeqRef.current) return;
+
+        // 304 Not Modified: keep current state intact with zero re-render / flicker
+        if (res.status === 304) {
+          setHasResolved(true);
+          return;
+        }
+
+        if (!res.ok) {
+          setHasResolved(true);
+          return;
+        }
+
+        const nextEtag = res.headers.get("etag");
+        if (nextEtag) {
+          etagRef.current = nextEtag;
+        }
+
+        const data = await res.json();
+        if (seq !== fetchSeqRef.current) return;
+
+        if (data.success) {
+          const serverClicks =
+            typeof data.clicksCount === "number"
+              ? data.clicksCount
+              : typeof data.clicks === "number"
+              ? data.clicks
+              : 0;
+          const serverDaysInactive = Number(data.daysInactive || 0);
+          const isInactivityReset =
+            serverDaysInactive >= 7 ||
+            (typeof data.statusMessage === "string" &&
+              data.statusMessage.toLowerCase().includes("reset"));
+
+          // Monotonic floor during active session so stale polls never snap clicks backward;
+          // still honors explicit reapply resets and 7-day inactivity resets.
+          const resolvedClicks =
+            allowReset || isInactivityReset
+              ? Math.max(0, serverClicks)
+              : Math.max(Math.max(0, serverClicks), clicksCountRef.current);
+
+          const resolvedScore =
+            typeof data.attentionWorthScore === "number"
+              ? data.attentionWorthScore
+              : typeof data.attention_worth_score === "number"
+              ? data.attention_worth_score
+              : attentionScoreRef.current;
+
+          const details = computeAtwTierDetails(
+            resolvedClicks,
+            allowReset || isInactivityReset ? data.atwTier : data.atwTier || atwTierRef.current,
+            isExempt || Boolean(data.isUnlimited),
+            resolvedScore
+          );
+          const resolvedRemaining =
+            resolvedClicks === serverClicks && typeof data.clicksRemaining === "number"
+              ? data.clicksRemaining
+              : details.clicksRemaining;
+          const isCancelled = Boolean(data.hasCancelled);
+          const serverMonetizedFlag =
+            typeof data.isMonetized === "boolean"
+              ? data.isMonetized
+              : typeof data.monetized === "boolean"
+              ? data.monetized
+              : undefined;
+          // Check hasCancelled FIRST, then trust authoritative server boolean BEFORE click threshold
+          const resolvedMonetized = isCancelled
+            ? false
+            : Boolean(
+                isExempt ||
+                  data.isUnlimited ||
+                  (typeof serverMonetizedFlag === "boolean"
+                    ? serverMonetizedFlag
+                    : details.effectiveClicks >= 500)
+              );
+
+          hasCancelledRef.current = isCancelled;
+          isMonetizedRef.current = resolvedMonetized;
+          clicksCountRef.current = resolvedClicks;
+          attentionScoreRef.current = resolvedScore;
+          atwTierRef.current = details.tierCode;
+
+          startTransition(() => {
+            setHasCancelled(isCancelled);
+            setIsMonetized(resolvedMonetized);
+            setClicksCount(resolvedClicks);
+            setClicksRemaining(resolvedRemaining);
+            setAttentionScore(resolvedScore);
+            setAtwTier(details.tierCode);
+            setDaysInactive(serverDaysInactive);
+            setHasResolved(true);
+          });
+
+          persistCache({
+            hasCancelled: isCancelled,
+            isMonetized: resolvedMonetized,
+            clicksCount: resolvedClicks,
+            clicksRemaining: resolvedRemaining,
+            atwTier: details.tierCode,
+            attentionScore: resolvedScore,
+            daysInactive: serverDaysInactive,
+          });
+        } else {
+          setHasResolved(true);
+        }
+      } catch (e: unknown) {
+        if ((e as Error)?.name === "AbortError") return;
+        console.error("Error fetching monetization:", e);
+        setHasResolved(true);
+      }
+    },
+    [email, isExempt, persistCache]
+  );
 
   const startHold = () => {
     if (isSubmittingCancel) return;
@@ -177,19 +377,21 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
       setShowCancelModal(false);
       setConfirmEmailInput("");
       setHoldProgress(0);
+      etagRef.current = null;
       hasCancelledRef.current = true;
+      isMonetizedRef.current = false;
       setHasCancelled(true);
       setIsMonetized(false);
       persistCache({
         hasCancelled: true,
         isMonetized: false,
-        clicksCount,
+        clicksCount: clicksCountRef.current,
         clicksRemaining,
-        atwTier,
-        attentionScore,
+        atwTier: atwTierRef.current,
+        attentionScore: attentionScoreRef.current,
         daysInactive,
       });
-      fetchStatus();
+      void fetchStatus({ force: true });
     } catch (err: any) {
       setCancelError(err.message || "Network error.");
     } finally {
@@ -206,7 +408,12 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        etagRef.current = null;
         hasCancelledRef.current = false;
+        isMonetizedRef.current = Boolean(isExempt);
+        clicksCountRef.current = 0;
+        attentionScoreRef.current = 0.1;
+        atwTierRef.current = isExempt ? "Unlimited" : "ATW1";
         setHasCancelled(false);
         setIsMonetized(Boolean(isExempt));
         setClicksCount(0);
@@ -222,7 +429,7 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
           attentionScore: 0.1,
           daysInactive: 0,
         });
-        await fetchStatus();
+        await fetchStatus({ force: true, allowReset: true });
       } else {
         alert(data.error || "Failed to reapply for monetization.");
       }
@@ -233,127 +440,52 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
     }
   };
 
-  const [clicksCount, setClicksCount] = useState(() => {
-    if (typeof initialClicks === "number") return initialClicks;
-    if (typeof initialCache.clicksCount === "number") return initialCache.clicksCount;
-    return 0;
-  });
-
-  const [clicksRemaining, setClicksRemaining] = useState(() => {
-    if (typeof initialClicks === "number") {
-      return computeAtwTierDetails(initialClicks, initialAtwTier, isExempt).clicksRemaining;
-    }
-    if (typeof initialCache.clicksRemaining === "number") return initialCache.clicksRemaining;
-    return 500;
-  });
-
-  const [atwTier, setAtwTier] = useState(() => {
-    if (isExempt) return "Unlimited";
-    if (initialAtwTier) return initialAtwTier;
-    if (initialCache.atwTier) return initialCache.atwTier;
-    return "ATW1";
-  });
-
-  const [daysInactive, setDaysInactive] = useState(0);
-  const [showCancelModal, setShowCancelModal] = useState(false);
-  const [confirmEmailInput, setConfirmEmailInput] = useState("");
-  const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
-  const [cancelError, setCancelError] = useState("");
-
-  const fetchStatus = async () => {
-    if (!email) return;
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-    try {
-      const res = await fetch("/api/monetize", { cache: "no-store" });
-      if (!res.ok) {
-        setHasResolved(true);
-        return;
-      }
-      const data = await res.json();
-      if (data.success) {
-        const resolvedClicks = typeof data.clicksCount === "number" ? data.clicksCount : 0;
-        const resolvedScore =
-          typeof data.attentionWorthScore === "number"
-            ? data.attentionWorthScore
-            : typeof data.attention_worth_score === "number"
-            ? data.attention_worth_score
-            : attentionScore;
-        const ratingBonusClicks = Math.floor(Math.max(0, resolvedScore - 0.1) * 500);
-        const effectiveClicks = Math.max(0, resolvedClicks) + ratingBonusClicks;
-        const details = computeAtwTierDetails(
-          effectiveClicks,
-          data.atwTier,
-          isExempt || Boolean(data.isUnlimited)
-        );
-        const resolvedRemaining = data.clicksRemaining ?? details.clicksRemaining;
-        const isCancelled = Boolean(data.hasCancelled);
-        // Check hasCancelled FIRST, then trust authoritative server boolean data.isMonetized BEFORE click threshold
-        const resolvedMonetized = isCancelled
-          ? false
-          : Boolean(
-              isExempt ||
-                data.isUnlimited ||
-                (typeof data.isMonetized === "boolean" ? data.isMonetized : effectiveClicks >= 500)
-            );
-        hasCancelledRef.current = isCancelled;
-        startTransition(() => {
-          setHasCancelled(isCancelled);
-          setIsMonetized(resolvedMonetized);
-          setClicksCount(resolvedClicks);
-          setClicksRemaining(resolvedRemaining);
-          setAttentionScore(resolvedScore);
-          setAtwTier(details.tierCode);
-          setDaysInactive(data.daysInactive || 0);
-          setHasResolved(true);
-        });
-
-        persistCache({
-          hasCancelled: isCancelled,
-          isMonetized: resolvedMonetized,
-          clicksCount: resolvedClicks,
-          clicksRemaining: resolvedRemaining,
-          atwTier: details.tierCode,
-          attentionScore: resolvedScore,
-          daysInactive: data.daysInactive || 0,
-        });
-      } else {
-        setHasResolved(true);
-      }
-    } catch (e) {
-      console.error("Error fetching monetization:", e);
-      setHasResolved(true);
-    }
-  };
-
   useEffect(() => {
-    fetchStatus();
+    etagRef.current = null;
+    void fetchStatus({ force: true });
 
     const onFocus = () => {
-      fetchStatus();
+      void fetchStatus();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void fetchStatus();
+      }
     };
 
     const applyRealtimeClicks = (totalClicks?: number, isMon?: boolean, tier?: string, score?: number) => {
       if (typeof totalClicks === "number") {
         const currentCancelled = hasCancelledRef.current;
-        const nextScore = typeof score === "number" ? score : attentionScore;
-        const ratingBonus = Math.floor(Math.max(0, nextScore - 0.1) * 500);
-        const details = computeAtwTierDetails(totalClicks + ratingBonus, tier, isExempt);
-        setClicksCount(totalClicks);
+        const monotonicClicks = Math.max(totalClicks, clicksCountRef.current);
+        const nextScore = typeof score === "number" ? score : attentionScoreRef.current;
+        const details = computeAtwTierDetails(
+          monotonicClicks,
+          tier || atwTierRef.current,
+          isExempt,
+          nextScore
+        );
+        clicksCountRef.current = monotonicClicks;
+        attentionScoreRef.current = nextScore;
+        atwTierRef.current = details.tierCode;
+
+        setClicksCount(monotonicClicks);
         setClicksRemaining(details.clicksRemaining);
         if (typeof score === "number") setAttentionScore(score);
-        setAtwTier((prev) => {
-          const merged = computeAtwTierDetails(totalClicks + ratingBonus, tier || prev, isExempt);
-          return merged.tierCode;
-        });
+        setAtwTier(details.tierCode);
+
         const finalMon = currentCancelled
           ? false
-          : Boolean(isExempt || (typeof isMon === "boolean" ? isMon : totalClicks + ratingBonus >= 500));
-        if (finalMon) setIsMonetized(true);
+          : Boolean(isExempt || (typeof isMon === "boolean" ? isMon : details.effectiveClicks >= 500));
+        if (finalMon) {
+          isMonetizedRef.current = true;
+          setIsMonetized(true);
+        }
 
         persistCache({
           hasCancelled: currentCancelled,
-          isMonetized: currentCancelled ? false : finalMon || isMonetized,
-          clicksCount: totalClicks,
+          isMonetized: currentCancelled ? false : finalMon || isMonetizedRef.current,
+          clicksCount: monotonicClicks,
           clicksRemaining: details.clicksRemaining,
           atwTier: details.tierCode,
           attentionScore: nextScore,
@@ -373,21 +505,39 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
           customEvent.detail?.attentionWorthScore
         );
       } else {
-        const delta = customEvent.detail?.delta || 1;
+        const delta = Number(customEvent.detail?.delta ?? 1);
+        if (!Number.isFinite(delta) || delta === 0) return;
         const currentCancelled = hasCancelledRef.current;
-        setClicksCount((prev: number) => {
-          const next = prev + delta;
-          const ratingBonus = Math.floor(Math.max(0, attentionScore - 0.1) * 500);
-          const details = computeAtwTierDetails(next + ratingBonus, undefined, isExempt);
-          setClicksRemaining(details.clicksRemaining);
-          setAtwTier((prevTier) => computeAtwTierDetails(next + ratingBonus, prevTier, isExempt).tierCode);
-          if (!currentCancelled && (next + ratingBonus >= 500 || isExempt)) setIsMonetized(true);
-          return next;
+        const next = Math.max(0, clicksCountRef.current + delta);
+        const details = computeAtwTierDetails(
+          next,
+          atwTierRef.current,
+          isExempt,
+          attentionScoreRef.current
+        );
+        clicksCountRef.current = next;
+        atwTierRef.current = details.tierCode;
+        setClicksCount(next);
+        setClicksRemaining(details.clicksRemaining);
+        setAtwTier(details.tierCode);
+        if (!currentCancelled && (details.effectiveClicks >= 500 || isExempt)) {
+          isMonetizedRef.current = true;
+          setIsMonetized(true);
+        }
+        persistCache({
+          hasCancelled: currentCancelled,
+          isMonetized: currentCancelled ? false : isMonetizedRef.current || details.effectiveClicks >= 500 || isExempt,
+          clicksCount: next,
+          clicksRemaining: details.clicksRemaining,
+          atwTier: details.tierCode,
+          attentionScore: attentionScoreRef.current,
+          daysInactive: 0,
         });
       }
     };
 
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("xea:click-increment", handleClickIncrement);
 
     let realtimeChannel: any = null;
@@ -399,27 +549,30 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
         .on("broadcast", { event: "monetization_updated" }, (msg: any) => {
           const p = msg?.payload;
           if (p && typeof p.clicksCount === "number") {
-            applyRealtimeClicks(p.clicksCount, p.isMonetized, p.atwTier);
+            applyRealtimeClicks(p.clicksCount, p.isMonetized, p.atwTier, p.attentionWorthScore);
           }
         })
         .subscribe();
     }
 
-    const interval = setInterval(fetchStatus, 15000);
+    const interval = setInterval(() => {
+      void fetchStatus();
+    }, 15000);
 
     return () => {
+      abortControllerRef.current?.abort();
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("xea:click-increment", handleClickIncrement);
       clearInterval(interval);
       if (realtimeChannel) {
         supabase.removeChannel(realtimeChannel).catch(() => {});
       }
     };
-  }, [email]);
+  }, [email, isExempt, fetchStatus, persistCache]);
 
-  const ratingBonusClicks = Math.floor(Math.max(0, attentionScore - 0.1) * 500);
-  const effectiveClicksForTier = Math.max(0, clicksCount) + ratingBonusClicks;
-  const tierDetails = computeAtwTierDetails(effectiveClicksForTier, atwTier, isExempt);
+  const tierDetails = computeAtwTierDetails(clicksCount, atwTier, isExempt, attentionScore);
+  const ratingBonusClicks = tierDetails.ratingBonusClicks;
   const currentMilestoneTarget = tierDetails.currentMilestoneTarget;
   const effectiveRemaining = tierDetails.clicksRemaining;
   const clicksPercent = tierDetails.clicksPercent;

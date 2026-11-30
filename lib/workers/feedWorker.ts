@@ -39,13 +39,17 @@ export const flushBatch = async (): Promise<void> => {
       await Promise.all(
         seens.map(async (s) => {
           try {
-            await supabaseAdmin.rpc("record_ad_seen", {
+            const { error: seenErr } = await supabaseAdmin.rpc("record_ad_seen", {
               p_ad_id: s.job.data?.adId,
               p_user_email: s.job.data?.email,
             });
-            await supabaseAdmin.rpc("qualify_referral_on_interaction", {
+            if (seenErr) throw seenErr;
+            const { error: refErr } = await supabaseAdmin.rpc("qualify_referral_on_interaction", {
               p_referee_email: s.job.data?.email,
             });
+            if (refErr) {
+              console.warn("⚠️ qualify_referral_on_interaction warning:", refErr.message);
+            }
           } catch (err: unknown) {
             console.error(`❌ Error recording ad seen for ${s.job.data?.adId}:`, (err as Error)?.message || err);
             if (s.job.id) failedJobIds.add(s.job.id);
@@ -68,22 +72,27 @@ export const flushBatch = async (): Promise<void> => {
       const emails = earns.map((e) => e.job.data.email);
 
       try {
-        await supabaseAdmin.rpc("bulk_handle_earn_clicks", {
+        const { error: bulkErr } = await supabaseAdmin.rpc("bulk_handle_earn_clicks", {
           p_ad_ids: adIds,
           p_user_emails: emails,
         });
+        if (bulkErr) throw bulkErr;
       } catch (bulkErr: unknown) {
         console.warn("⚠️ bulk_handle_earn_clicks fallback to individual processing:", (bulkErr as Error)?.message || bulkErr);
         await Promise.all(
           earns.map(async (e) => {
             try {
-              await supabaseAdmin.rpc("handle_earn_click", {
+              const { error: earnErr } = await supabaseAdmin.rpc("handle_earn_click", {
                 p_ad_id: e.job.data?.adId,
                 p_user_email: e.job.data?.email,
               });
-              await supabaseAdmin.rpc("qualify_referral_on_interaction", {
+              if (earnErr) throw earnErr;
+              const { error: refErr } = await supabaseAdmin.rpc("qualify_referral_on_interaction", {
                 p_referee_email: e.job.data?.email,
               });
+              if (refErr) {
+                console.warn("⚠️ qualify_referral_on_interaction warning:", refErr.message);
+              }
             } catch (err: unknown) {
               console.error(`❌ Error handling earn click for ${e.job.data?.adId}:`, (err as Error)?.message || err);
               if (e.job.id) failedJobIds.add(e.job.id);
@@ -106,13 +115,17 @@ export const flushBatch = async (): Promise<void> => {
       await Promise.all(
         mutuals.map(async (m) => {
           try {
-            await supabaseAdmin.rpc("handle_mutual_click", {
+            const { error: mutualErr } = await supabaseAdmin.rpc("handle_mutual_click", {
               p_ad_id: m.job.data?.adId,
               p_user_email: m.job.data?.email,
             });
-            await supabaseAdmin.rpc("qualify_referral_on_interaction", {
+            if (mutualErr) throw mutualErr;
+            const { error: refErr } = await supabaseAdmin.rpc("qualify_referral_on_interaction", {
               p_referee_email: m.job.data?.email,
             });
+            if (refErr) {
+              console.warn("⚠️ qualify_referral_on_interaction warning:", refErr.message);
+            }
           } catch (err: unknown) {
             console.error(`❌ Error handling mutual click for ${m.job.data?.adId}:`, (err as Error)?.message || err);
             if (m.job.id) failedJobIds.add(m.job.id);
@@ -134,13 +147,17 @@ export const flushBatch = async (): Promise<void> => {
       await Promise.all(
         actions.map(async (act) => {
           try {
-            await supabaseAdmin.rpc("increment_ad_click", {
+            const { error: clickErr } = await supabaseAdmin.rpc("increment_ad_click", {
               p_ad_id: act.job.data?.adId,
               p_click_type: act.job.data?.clickType,
             });
-            await supabaseAdmin.rpc("qualify_referral_on_interaction", {
+            if (clickErr) throw clickErr;
+            const { error: refErr } = await supabaseAdmin.rpc("qualify_referral_on_interaction", {
               p_referee_email: act.job.data?.email,
             });
+            if (refErr) {
+              console.warn("⚠️ qualify_referral_on_interaction warning:", refErr.message);
+            }
           } catch (err: unknown) {
             console.error(`❌ Error incrementing ad click for ${act.job.data?.adId}:`, (err as Error)?.message || err);
             if (act.job.id) failedJobIds.add(act.job.id);
@@ -173,7 +190,7 @@ export const flushBatch = async (): Promise<void> => {
           const { data: userData } = await supabaseAdmin
             .from("users")
             .select("balance, monetization_clicks, monetized, has_cancelled_monetization, atw_tier, attention_worth_score, is_affiliate, is_career")
-            .ilike("email", userEmail)
+            .eq("email", userEmail)
             .maybeSingle();
 
           const currentBal = parseFloat(userData?.balance || "0");
@@ -198,10 +215,11 @@ export const flushBatch = async (): Promise<void> => {
           const formattedCap = new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN" }).format(balanceCap);
 
           if (clickCount > 0) {
-            const { data: rpcClickData } = await supabaseAdmin.rpc("increment_user_click_progress", {
+            const { data: rpcClickData, error: clickProgErr } = await supabaseAdmin.rpc("increment_user_click_progress", {
               p_email: userEmail,
               p_count: clickCount,
             });
+            if (clickProgErr) throw clickProgErr;
             const nextClicks = Number(rpcClickData?.[0]?.new_click_count ?? prevClicks + clickCount);
             const nextMonetized =
               !hasCancelled &&
@@ -216,7 +234,7 @@ export const flushBatch = async (): Promise<void> => {
               await supabaseAdmin
                 .from("users")
                 .update({ atw_tier: nextTierDetails.tierCode })
-                .ilike("email", userEmail);
+                .eq("email", userEmail);
             }
             await checkAndNotifyClickAndAtwMilestones({
               email: userEmail,
@@ -232,21 +250,32 @@ export const flushBatch = async (): Promise<void> => {
             }).catch(() => {});
           }
 
+          const { default: redisConn, isRedisReady } = await import("../redis");
           if (currentBal >= balanceCap) {
             console.log(`ℹ️ ATW tier balance cap of ${formattedCap} reached for ${userEmail}. Diverting click earnings to platform revenue.`);
-            await supabaseAdmin.from("notifications").insert({
-              user_email: userEmail,
-              title: "Wallet Holding Limit Reached",
-              message: `Your wallet balance has reached the ${formattedCap} maximum holding limit for your ATW level (${userData?.atw_tier || "ATW1"}). Click earnings during this period are permanently missed and will not be paid back later. Please initiate a withdrawal or upgrade your ATW level to resume earning.`,
-            });
+            const shouldNotifyCap = isRedisReady()
+              ? Boolean(await redisConn.set(`notif:wallet_cap:${userEmail}`, "1", "EX", 86400, "NX").catch(() => "OK"))
+              : true;
+            if (shouldNotifyCap) {
+              await supabaseAdmin.from("notifications").insert({
+                user_email: userEmail,
+                title: "Wallet Holding Limit Reached",
+                message: `Your wallet balance has reached the ${formattedCap} maximum holding limit for your ATW level (${userData?.atw_tier || "ATW1"}). Click earnings during this period are permanently missed and will not be paid back later. Please initiate a withdrawal or upgrade your ATW level to resume earning.`,
+              });
+            }
           } else {
             const alertThreshold = balanceCap * 0.5;
             if (currentBal >= alertThreshold && currentBal < balanceCap) {
-              await supabaseAdmin.from("notifications").insert({
-                user_email: userEmail,
-                title: "Withdrawal Threshold Reached",
-                message: `Your wallet balance has reached ₦${currentBal.toLocaleString("en-NG")}! You can withdraw your earnings anytime up to your ATW limit of ${formattedCap}.`,
-              });
+              const shouldNotifyThresh = isRedisReady()
+                ? Boolean(await redisConn.set(`notif:wallet_threshold:${userEmail}`, "1", "EX", 86400, "NX").catch(() => "OK"))
+                : true;
+              if (shouldNotifyThresh) {
+                await supabaseAdmin.from("notifications").insert({
+                  user_email: userEmail,
+                  title: "Withdrawal Threshold Reached",
+                  message: `Your wallet balance has reached ₦${currentBal.toLocaleString("en-NG")}! You can withdraw your earnings anytime up to your ATW limit of ${formattedCap}.`,
+                });
+              }
             }
           }
         } catch (err: unknown) {

@@ -343,7 +343,13 @@ export function AdminUserSuiteProfileTab({
                 <strong>Review Highlights:</strong> {activeUser.reviewHighlightsCount ?? 0} {expandedCampaignType === "news" ? "▲" : "▼"}
               </button>
               <span className={styles.clickableOverviewChip}>
-                <strong>Total Ad Clicks:</strong> {activeUser.totalClicksOnAds ?? 0}
+                <strong>Total Ad Views:</strong> {(activeUser.totalViewsOnAds ?? activeUser.totalClicksOnAds ?? 0).toLocaleString()}
+              </span>
+              <span className={styles.clickableOverviewChip}>
+                <strong>CTA Clicks:</strong> {(activeUser.totalCtaClicksOnAds ?? 0).toLocaleString()}
+              </span>
+              <span className={styles.clickableOverviewChip}>
+                <strong>Fraud Blocked:</strong> {(activeUser.totalFraudInterceptedOnAds ?? 0).toLocaleString()}
               </span>
               <span className={styles.clickableOverviewChip}>
                 <strong>Mutual Followers:</strong> {activeUser.mutual_count ?? 0} / 50
@@ -402,7 +408,11 @@ export function AdminUserSuiteProfileTab({
                                 </div>
                               </td>
                               <td>
-                                {c.impressions !== undefined ? `${c.impression_count ?? 0} / ${c.impressions || "∞"}` : (c.interest || "Highlight")}
+                                {isHighlight
+                                  ? `${Number(c.seen ?? c.impression_count ?? c.views ?? 0).toLocaleString()} views`
+                                  : `${Number(c.seen ?? c.impression_count ?? 0).toLocaleString()} / ${c.impressions > 0 ? Number(c.impressions).toLocaleString() : "∞"}${
+                                      Number(c.total_clicks || 0) > 0 ? ` • ${Number(c.total_clicks).toLocaleString()} clicks` : ""
+                                    }`}
                               </td>
                               <td>
                                 {c.is_paused ? (

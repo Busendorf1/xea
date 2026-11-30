@@ -50,7 +50,7 @@ export async function GET(req: NextRequest) {
     const { data: withdrawals, error } = await supabaseReadOnly
       .from("payments")
       .select("id, reference, amount, status, type, description, metadata, created_at")
-      .ilike("user_email", emailLower)
+      .eq("user_email", emailLower)
       .eq("type", "withdrawal")
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })

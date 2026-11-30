@@ -102,33 +102,12 @@ export function hashPassphraseOneWay(value: string | null | undefined): string |
 }
 
 /**
- * Hashes a 4-digit Wallet PIN using PBKDF2-HMAC-SHA256 (100,000 iterations)
+ * Hashes a 4-digit Wallet PIN using non-blocking PBKDF2-HMAC-SHA256 (100,000 iterations)
  * combined with a random 16-byte salt and the platform master key + normalized email pepper.
  * Returns `pin:v1:<salt_hex>:<derived_key_hex>`.
  */
-export function hashWalletPin(pin: string, email: string): string {
-  const cleanPin = String(pin).trim();
-  if (!/^\d{4}$/.test(cleanPin)) {
-    throw new Error("Wallet PIN must be exactly 4 digits.");
-  }
-  const cleanEmail = String(email).trim().toLowerCase();
-  const masterKey = getMasterEncryptionKey();
-  const randomSalt = crypto.randomBytes(16);
-  const compositeSalt = crypto
-    .createHmac("sha256", masterKey)
-    .update(`wallet-pin-salt:${cleanEmail}:`)
-    .update(randomSalt)
-    .digest();
-
-  const derived = crypto.pbkdf2Sync(
-    `pin:${cleanEmail}:${cleanPin}`,
-    compositeSalt,
-    PBKDF2_ITERATIONS,
-    PBKDF2_KEYLEN,
-    "sha256"
-  );
-
-  return `${WALLET_PIN_PREFIX}${randomSalt.toString("hex")}:${derived.toString("hex")}`;
+export function hashWalletPin(pin: string, email: string): Promise<string> {
+  return hashWalletPinAsync(pin, email);
 }
 
 /**
@@ -161,64 +140,14 @@ export async function hashWalletPinAsync(pin: string, email: string): Promise<st
 }
 
 /**
- * Verifies a 4-digit Wallet PIN against a stored `pin:v1:<salt_hex>:<derived_key_hex>`
- * (or fallback `hash:v1:<sha256_hex>` from the PostgreSQL trigger) in constant time.
+ * Verifies a 4-digit Wallet PIN asynchronously using `pbkdf2Async` in constant time.
  */
 export function verifyWalletPin(
   pin: string | null | undefined,
   email: string | null | undefined,
   storedHash: string | null | undefined
-): boolean {
-  if (!pin || !email || !storedHash) return false;
-  const cleanPin = String(pin).trim();
-  if (!/^\d{4}$/.test(cleanPin)) return false;
-
-  const cleanEmail = String(email).trim().toLowerCase();
-  const rawStored = String(storedHash).trim();
-
-  try {
-    if (rawStored.startsWith(WALLET_PIN_PREFIX)) {
-      const parts = rawStored.slice(WALLET_PIN_PREFIX.length).split(":");
-      if (parts.length !== 2) return false;
-      const [saltHex, expectedHex] = parts;
-      const randomSalt = Buffer.from(saltHex, "hex");
-      const expectedBuf = Buffer.from(expectedHex, "hex");
-      if (randomSalt.length !== 16 || expectedBuf.length !== PBKDF2_KEYLEN) return false;
-
-      const masterKey = getMasterEncryptionKey();
-      const compositeSalt = crypto
-        .createHmac("sha256", masterKey)
-        .update(`wallet-pin-salt:${cleanEmail}:`)
-        .update(randomSalt)
-        .digest();
-
-      const candidateBuf = crypto.pbkdf2Sync(
-        `pin:${cleanEmail}:${cleanPin}`,
-        compositeSalt,
-        PBKDF2_ITERATIONS,
-        PBKDF2_KEYLEN,
-        "sha256"
-      );
-
-      return crypto.timingSafeEqual(candidateBuf, expectedBuf);
-    }
-
-    if (rawStored.startsWith(ONE_WAY_HASH_PREFIX)) {
-      const expectedHex = rawStored.slice(ONE_WAY_HASH_PREFIX.length);
-      const candidateHex = crypto
-        .createHash("sha256")
-        .update(`xea-wallet-pin-v1:${cleanEmail}:${cleanPin}`)
-        .digest("hex");
-      const a = Buffer.from(candidateHex, "hex");
-      const b = Buffer.from(expectedHex, "hex");
-      if (a.length !== b.length) return false;
-      return crypto.timingSafeEqual(a, b);
-    }
-
-    return false;
-  } catch {
-    return false;
-  }
+): Promise<boolean> {
+  return verifyWalletPinAsync(pin, email, storedHash);
 }
 
 /**
@@ -291,6 +220,52 @@ export function blindHashPII(value: string | null | undefined): string {
   if (!normalized || normalized.startsWith("placeholder")) return "";
   const key = getMasterEncryptionKey();
   return crypto.createHmac("sha256", key).update(normalized).digest("hex");
+}
+
+/**
+ * Computes the PostgreSQL trigger-compatible SHA-256 phone hash (`xea-phone-v1:<digits>`).
+ */
+export function hashPhoneSqlCompatible(phone: string | null | undefined): string {
+  if (!phone) return "";
+  const raw = String(phone).trim();
+  if (!raw || raw.startsWith("PLACEHOLDER")) return "";
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return "";
+  return crypto.createHash("sha256").update(`xea-phone-v1:${digits}`).digest("hex");
+}
+
+/**
+ * Returns both HMAC blind-index (`blindHashPII`) and SQL trigger SHA-256 (`xea-phone-v1:`)
+ * hash candidates so application and SQL-level phone_hash lookups stay 100% compatible.
+ */
+export function getPhoneBlindHashCandidates(phone: string | null | undefined): string[] {
+  if (!phone) return [];
+  const raw = String(phone).trim();
+  if (!raw || raw.startsWith("PLACEHOLDER")) return [];
+  const digits = raw.replace(/\D/g, "");
+  const candidates = [
+    digits ? blindHashPII(digits) : "",
+    blindHashPII(raw),
+    hashPhoneSqlCompatible(raw),
+  ].filter(Boolean);
+  return Array.from(new Set(candidates));
+}
+
+export function matchesBlindOrSqlPhoneHash(
+  phone: string | null | undefined,
+  storedHash: string | null | undefined
+): boolean {
+  if (!phone || !storedHash) return false;
+  const target = String(storedHash).trim().toLowerCase();
+  if (!target) return false;
+  const targetBuf = Buffer.from(target, "utf8");
+  for (const candidate of getPhoneBlindHashCandidates(phone)) {
+    const candBuf = Buffer.from(candidate.toLowerCase(), "utf8");
+    if (candBuf.length === targetBuf.length && crypto.timingSafeEqual(candBuf, targetBuf)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

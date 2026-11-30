@@ -7,6 +7,7 @@ import {
   fetchUserCampaignsShared,
   clearUserCampaignsCache,
   readUserCampaignsSyncCache,
+  mergeMonotonicHighlightMetrics,
 } from "@/lib/campaignsClient";
 import { NoticeModalData } from "../MyAds/NoticeModal";
 import { parseNormalizedSearchParams } from "@/lib/utils/searchParams";
@@ -49,8 +50,12 @@ export function useMyNewsDashboard(session: Session) {
   const [publishingHighlight, setPublishingHighlight] = useState<HighlightItem | null>(null);
   const [boosterHighlight, setBoosterHighlight] = useState<HighlightItem | null>(null);
   const [userWalletBalance, setUserWalletBalance] = useState<number>(0);
+  const [userCountry, setUserCountry] = useState<string | null>(null);
 
-  const isFetchingRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const silentInFlightRef = useRef(false);
+  const lastSilentFetchAtRef = useRef(0);
+  const hasLoadedExtraPagesRef = useRef(false);
   const inFlightActionRef = useRef<Set<string>>(new Set());
 
   const toggleSpecsDrawer = useCallback((id: string) => {
@@ -63,57 +68,136 @@ export function useMyNewsDashboard(session: Session) {
   }, []);
 
   const fetchNews = useCallback(
-    async (bypassCache: boolean = false) => {
+    async (bypassCache: boolean = false, silent: boolean = false) => {
       const email = session?.user?.email;
-      if (!email || isFetchingRef.current) return;
+      if (!email) return;
 
-      isFetchingRef.current = true;
-      if (bypassCache) {
+      if (silent && silentInFlightRef.current) return;
+      if (silent) {
+        silentInFlightRef.current = true;
+        lastSilentFetchAtRef.current = Date.now();
+      }
+
+      const seq = ++requestSeqRef.current;
+
+      if (bypassCache && !silent) {
         setRefreshing(true);
-        if (reviewNews.length === 0 && activeNews.length === 0) {
-          setLoading(true);
-        }
-        clearUserCampaignsCache(email);
       }
 
       try {
         const data = await fetchUserCampaignsShared(email, bypassCache);
+        if (seq !== requestSeqRef.current) return;
         if (!data) {
           throw new Error("Unable to load highlights. Please try again.");
         }
         if (data.error) {
           throw new Error(data.error);
         }
-        setReviewNews(data.highlightsQueue || []);
-        setActiveNews(data.highlightsActive || []);
-        setNextCursor(data.highlightsNextCursor ?? data.nextCursor ?? null);
-        setHasMore(Boolean(data.highlightsHasMore ?? data.hasMore));
+
+        const reviewData: HighlightItem[] = data.highlightsQueue || [];
+        const activeData: HighlightItem[] = data.highlightsActive || [];
+
+        if (!silent) {
+          hasLoadedExtraPagesRef.current = false;
+        }
+
+        setReviewNews((prev) => {
+          const monotonicIncoming = mergeMonotonicHighlightMetrics(prev, reviewData);
+          if (silent && hasLoadedExtraPagesRef.current && prev.length > reviewData.length) {
+            const incomingIds = new Set(monotonicIncoming.map((h) => String(h.id)));
+            const tail = prev.filter((h) => !incomingIds.has(String(h.id)));
+            return [...monotonicIncoming, ...tail];
+          }
+          return monotonicIncoming;
+        });
+
+        setActiveNews((prev) => {
+          const monotonicIncoming = mergeMonotonicHighlightMetrics(prev, activeData);
+          if (silent && hasLoadedExtraPagesRef.current && prev.length > activeData.length) {
+            const incomingIds = new Set(monotonicIncoming.map((h) => String(h.id)));
+            const tail = prev.filter((h) => !incomingIds.has(String(h.id)));
+            return [...monotonicIncoming, ...tail];
+          }
+          return monotonicIncoming;
+        });
+
+        if (!silent || !hasLoadedExtraPagesRef.current) {
+          setNextCursor(data.highlightsNextCursor ?? data.nextCursor ?? null);
+          setHasMore(Boolean(data.highlightsHasMore ?? data.hasMore));
+        }
         setErrorMessage(null);
       } catch (err: any) {
-        setErrorMessage(err?.message || "Unable to load highlights. Please click Refresh.");
+        if (seq !== requestSeqRef.current) return;
+        if (!silent) {
+          setErrorMessage(err?.message || "Unable to load highlights. Please click Refresh.");
+        }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
-        isFetchingRef.current = false;
+        if (silent) {
+          silentInFlightRef.current = false;
+        }
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+          if (!silent) {
+            setRefreshing(false);
+          }
+        }
       }
     },
-    [session?.user?.email, reviewNews.length, activeNews.length]
+    [session?.user?.email]
   );
+
+  const hasOpenModal = Boolean(publishingHighlight || boosterHighlight || noticeModal);
+
+  useEffect(() => {
+    if (!session?.user?.email || hasOpenModal) return;
+
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      void fetchNews(true, true);
+    }, 30_000);
+
+    const triggerVisibleSilentRefresh = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (Date.now() - lastSilentFetchAtRef.current < 5_000) return;
+      void fetchNews(true, true);
+    };
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", triggerVisibleSilentRefresh);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", triggerVisibleSilentRefresh);
+    }
+
+    return () => {
+      clearInterval(timer);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", triggerVisibleSilentRefresh);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", triggerVisibleSilentRefresh);
+      }
+    };
+  }, [session?.user?.email, hasOpenModal, fetchNews]);
 
   const loadMoreNews = useCallback(async () => {
     if (!hasMore || !nextCursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      const res = await fetch(`/api/campaigns?cursor=${encodeURIComponent(nextCursor)}`);
+      const res = await fetch(`/api/campaigns?cursor=${encodeURIComponent(nextCursor)}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data?.error || `Failed to load more highlights (${res.status})`);
       }
+      hasLoadedExtraPagesRef.current = true;
       if (Array.isArray(data.highlightsQueue)) {
-        setReviewNews((prev) => mergeUniqueHighlights(prev, data.highlightsQueue));
+        setReviewNews((prev) => mergeUniqueHighlights(prev, mergeMonotonicHighlightMetrics(prev, data.highlightsQueue)));
       }
       if (Array.isArray(data.highlightsActive)) {
-        setActiveNews((prev) => mergeUniqueHighlights(prev, data.highlightsActive));
+        setActiveNews((prev) => mergeUniqueHighlights(prev, mergeMonotonicHighlightMetrics(prev, data.highlightsActive)));
       }
       setNextCursor(data.highlightsNextCursor ?? data.nextCursor ?? null);
       setHasMore(Boolean(data.highlightsHasMore ?? data.hasMore));
@@ -275,6 +359,7 @@ export function useMyNewsDashboard(session: Session) {
         if (res.ok) {
           const data = await res.json().catch(() => ({}));
           setUserWalletBalance(Number(data.balance || 0));
+          if (data.country) setUserCountry(String(data.country));
         }
       } catch {}
     };
@@ -405,6 +490,18 @@ export function useMyNewsDashboard(session: Session) {
     [activeNews]
   );
 
+  const totalImpressions = useMemo(() => {
+    const seenIds = new Set<string>();
+    let sum = 0;
+    for (const item of [...activeNews, ...reviewNews]) {
+      const id = String(item.id || "");
+      if (id && seenIds.has(id)) continue;
+      if (id) seenIds.add(id);
+      sum += Math.max(0, Number(item.impression_count ?? 0), Number(item.views ?? 0));
+    }
+    return sum;
+  }, [activeNews, reviewNews]);
+
   const { filteredReview, filteredActive } = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
@@ -487,6 +584,7 @@ export function useMyNewsDashboard(session: Session) {
     boosterHighlight,
     setBoosterHighlight,
     userWalletBalance,
+    userCountry,
     fetchNews,
     handleTogglePause,
     handleDeleteHighlight,
@@ -495,6 +593,7 @@ export function useMyNewsDashboard(session: Session) {
     pausedCount,
     biddedCount,
     totalScheduleDays,
+    totalImpressions,
     filteredReview,
     filteredActive,
   };

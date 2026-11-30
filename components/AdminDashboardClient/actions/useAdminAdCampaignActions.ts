@@ -1,11 +1,45 @@
 "use client";
 
 import React from "react";
-import supabase from "@/lib/utils/db";
 import { v4 as uuidv4 } from "uuid";
-import { adminDirectAdSchema } from "@/lib/validationSchemas";
-import { resizeImageToMax1080p } from "@/lib/utils/mediaOptimizer";
 import type { AdminTab } from "../AdminLayoutAndCampaignTabs";
+import type { DirectAdFormState } from "../AdminDirectPostTab";
+import { uploadAdminMediaAsset } from "../adminDirectUploadHelper";
+
+export const DEFAULT_DIRECT_AD_FORM: DirectAdFormState = {
+  postStyle: "branded",
+  customBrandName: "",
+  customLogoUrl: "",
+  adType: "business",
+  industry: [],
+  interest: [],
+  impressions: 1000,
+  campaignDays: 5,
+  userFrequencyCap: 1,
+  country: "Nigeria",
+  state: "",
+  gender: "both",
+  employmentStatus: "employed",
+  adMediaType: "text",
+  adContent: "",
+  actionPhone: "",
+  actionWhatsapp: "",
+  actionWebsite: "",
+  actionEmail: "",
+  actionIos: "",
+  actionAndroid: "",
+  actionWatchNow: "",
+  enableReadMore: false,
+  productName: "",
+  productPrice: "",
+  productCtaType: "buy_now",
+  productCtaLink: "",
+  enablePoll: false,
+  pollQuestion: "",
+  pollOptions: ["", ""],
+  costPerImpression: 0,
+  userEmail: "admin@paayh.com",
+};
 
 export interface AdminAdCampaignParams {
   campaignActionLoading: string | null;
@@ -16,10 +50,12 @@ export interface AdminAdCampaignParams {
   setActiveAds: React.Dispatch<React.SetStateAction<any[]>>;
   setPendingAdsCount: React.Dispatch<React.SetStateAction<number>>;
   setActiveAdsCount: React.Dispatch<React.SetStateAction<number>>;
-  adForm: any;
-  setAdForm: React.Dispatch<React.SetStateAction<any>>;
+  adForm: DirectAdFormState;
+  setAdForm: React.Dispatch<React.SetStateAction<DirectAdFormState>>;
   adFormFiles: File[];
   setAdFormFiles: React.Dispatch<React.SetStateAction<File[]>>;
+  adLogoFile: File | null;
+  setAdLogoFile: React.Dispatch<React.SetStateAction<File | null>>;
   setUploading: (u: boolean) => void;
   handleRefresh: () => void;
   fetchOverviewStats: (fresh?: boolean) => void;
@@ -42,6 +78,8 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
     setAdForm,
     adFormFiles,
     setAdFormFiles,
+    adLogoFile,
+    setAdLogoFile,
     setUploading,
     handleRefresh,
     fetchOverviewStats,
@@ -278,29 +316,52 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
   const handlePostAdDirect = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    const adValidation = adminDirectAdSchema.safeParse({
-      headline: adForm.adContent.slice(0, 50) || "Direct Admin Ad",
-      content: adForm.adContent || "Admin direct ad content",
-      ctaLink: adForm.actionWebsite || "https://xea.app",
-      impressions: adForm.impressions,
-      campaignDays: adForm.campaignDays,
-      userEmail: adForm.userEmail,
-    });
-
-    if (!adValidation.success) {
-      alert(adValidation.error.issues[0]?.message || "Invalid ad form submission.");
+    const cleanContent = adForm.adContent.trim();
+    if (cleanContent.length < 3) {
+      await alertDialog("Ad content must be at least 3 characters.", "Validation Error");
+      return;
+    }
+    if (!adForm.userEmail || !adForm.userEmail.includes("@")) {
+      await alertDialog("Please provide a valid publisher email address.", "Validation Error");
+      return;
+    }
+    if (adForm.impressions < 10) {
+      await alertDialog("Target impressions must be at least 10.", "Validation Error");
+      return;
+    }
+    if (adForm.campaignDays < 1) {
+      await alertDialog("Campaign days must be at least 1.", "Validation Error");
       return;
     }
 
     if (adForm.adMediaType !== "text" && adFormFiles.length === 0) {
-      alert("Please select at least one media file to upload.");
+      await alertDialog("Please select at least one media file to upload.", "Media Required");
       return;
+    }
+
+    const isPlain = adForm.postStyle === "plain";
+    let cleanPollOptions: string[] = [];
+    if (!isPlain && adForm.enablePoll) {
+      const q = adForm.pollQuestion.trim();
+      cleanPollOptions = adForm.pollOptions.map((o) => o.trim()).filter(Boolean);
+      if (q.length < 3 || q.length > 180) {
+        await alertDialog(
+          "Poll question must be between 3 and 180 characters.",
+          "Poll Validation Error"
+        );
+        return;
+      }
+      if (cleanPollOptions.length < 2 || cleanPollOptions.length > 5) {
+        await alertDialog(
+          "Interactive Poll requires between 2 and 5 non-empty options.",
+          "Poll Validation Error"
+        );
+        return;
+      }
     }
 
     setUploading(true);
     const adId = uuidv4();
-    const costPerImpression = 0;
-    const totalCost = 0;
 
     try {
       let mediaUrlString: string | null = null;
@@ -308,35 +369,57 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
       if (adFormFiles.length > 0) {
         const mediaUrls: string[] = [];
         for (let i = 0; i < adFormFiles.length; i++) {
-          const rawFile = adFormFiles[i];
-          const file = rawFile.type.startsWith("image/") ? await resizeImageToMax1080p(rawFile) : rawFile;
-          const sanitizedFileName = rawFile.name.replace(/[^\w.-]/g, "_");
-          const uniqueFileName = `${adId}_${i}_${sanitizedFileName}`;
-
-          const { error: uploadError } = await supabase.storage
-            .from("ad-media")
-            .upload(uniqueFileName, file, {
-              cacheControl: "3600",
-              upsert: false,
-            });
-
-          if (uploadError) throw uploadError;
-
-          const { data: publicUrlData } = supabase.storage
-            .from("ad-media")
-            .getPublicUrl(uniqueFileName);
-
-          if (publicUrlData?.publicUrl) {
-            mediaUrls.push(publicUrlData.publicUrl);
+          const uploadedUrl = await uploadAdminMediaAsset(
+            adFormFiles[i],
+            "ad-media",
+            `${adId}_${i}`
+          );
+          if (uploadedUrl) {
+            mediaUrls.push(uploadedUrl);
           }
         }
         mediaUrlString = JSON.stringify(mediaUrls);
       }
 
+      let resolvedLogoUrl: string | null = null;
+      if (!isPlain) {
+        if (adLogoFile) {
+          resolvedLogoUrl = await uploadAdminMediaAsset(
+            adLogoFile,
+            "ad-media",
+            `${adId}_logo`
+          );
+        } else if (adForm.customLogoUrl.trim()) {
+          resolvedLogoUrl = adForm.customLogoUrl.trim();
+        }
+      }
+
+      const cleanBrandName = !isPlain
+        ? adForm.customBrandName.trim().replace(/^@+/, "").trim() || null
+        : null;
+
+      const actionButtons: string[] = [];
+      if (!isPlain) {
+        if (adForm.actionPhone.trim()) actionButtons.push("phone");
+        if (adForm.actionWhatsapp.trim()) actionButtons.push("whatsapp");
+        if (adForm.actionWebsite.trim()) actionButtons.push("website");
+        if (adForm.actionEmail.trim()) actionButtons.push("email");
+        if (adForm.actionIos.trim()) actionButtons.push("ios");
+        if (adForm.actionAndroid.trim()) actionButtons.push("android");
+        if (adForm.actionWatchNow.trim()) actionButtons.push("watch_now");
+        if (adForm.enableReadMore) actionButtons.push("read_more");
+        if (adForm.enablePoll) actionButtons.push("poll");
+      }
+
       const adPayload = {
         id: adId,
+        post_style: adForm.postStyle,
+        custom_brand_name: cleanBrandName,
+        custom_logo_url: resolvedLogoUrl,
+        custom_sponsor_name: cleanBrandName,
+        custom_sponsor_logo: resolvedLogoUrl,
         user_email: adForm.userEmail.toLowerCase().trim(),
-        ad_content: adForm.adContent,
+        ad_content: cleanContent,
         ad_type: adForm.adType,
         ad_media_type: adForm.adMediaType,
         ad_media: mediaUrlString,
@@ -349,24 +432,49 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
         employment_status: adForm.employmentStatus || null,
         targeting_all:
           (!adForm.industry || adForm.industry.length === 0) &&
-          (!adForm.interest || adForm.interest.length === 0),
+          (!adForm.interest || adForm.interest.length === 0) &&
+          !adForm.country?.trim() &&
+          !adForm.state?.trim() &&
+          (!adForm.gender || adForm.gender === "both" || adForm.gender === "all") &&
+          !adForm.employmentStatus?.trim(),
         impressions: adForm.impressions,
         campaign_days: adForm.campaignDays,
         daily_impression_cap: Math.ceil(adForm.impressions / Math.max(1, adForm.campaignDays)),
         daily_impression_count: 0,
         user_frequency_cap: adForm.userFrequencyCap,
-        ad_action_buttons: [
-          adForm.actionPhone && "phone",
-          adForm.actionWhatsapp && "whatsapp",
-          adForm.actionWebsite && "website",
-          adForm.actionEmail && "email",
-        ].filter(Boolean) as string[],
-        action_phone: adForm.actionPhone || null,
-        action_whatsapp: adForm.actionWhatsapp || null,
-        action_website: adForm.actionWebsite || null,
-        action_email: adForm.actionEmail || null,
-        cost_per_impression: costPerImpression,
-        total_cost: totalCost,
+        ad_action_buttons: actionButtons,
+        action_phone: !isPlain && adForm.actionPhone.trim() ? adForm.actionPhone.trim() : null,
+        action_whatsapp:
+          !isPlain && adForm.actionWhatsapp.trim() ? adForm.actionWhatsapp.trim() : null,
+        action_website:
+          !isPlain && adForm.actionWebsite.trim() ? adForm.actionWebsite.trim() : null,
+        action_email: !isPlain && adForm.actionEmail.trim() ? adForm.actionEmail.trim() : null,
+        action_ios: !isPlain && adForm.actionIos.trim() ? adForm.actionIos.trim() : null,
+        action_android:
+          !isPlain && adForm.actionAndroid.trim() ? adForm.actionAndroid.trim() : null,
+        action_watch_now:
+          !isPlain && adForm.actionWatchNow.trim() ? adForm.actionWatchNow.trim() : null,
+        product_name:
+          !isPlain && adForm.adType === "product_sales" && adForm.productName.trim()
+            ? adForm.productName.trim()
+            : null,
+        product_price:
+          !isPlain && adForm.adType === "product_sales" && adForm.productPrice.trim()
+            ? adForm.productPrice.trim()
+            : null,
+        product_cta_type:
+          !isPlain && adForm.adType === "product_sales" && adForm.productCtaLink.trim()
+            ? adForm.productCtaType
+            : null,
+        product_cta_link:
+          !isPlain && adForm.adType === "product_sales" && adForm.productCtaLink.trim()
+            ? adForm.productCtaLink.trim()
+            : null,
+        enable_poll: !isPlain && adForm.enablePoll,
+        poll_question: !isPlain && adForm.enablePoll ? adForm.pollQuestion.trim() : null,
+        poll_options: !isPlain && adForm.enablePoll ? cleanPollOptions : [],
+        cost_per_impression: 0,
+        total_cost: 0,
         impression_count: 0,
         seen_users: [],
       };
@@ -377,53 +485,46 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
         body: JSON.stringify({ action: "direct_post_ad", payload: adPayload }),
       });
 
+      const resJson = await res.json();
       if (!res.ok) {
-        const errJson = await res.json();
-        throw new Error(errJson.error || "Failed to publish ad directly");
+        throw new Error(resJson.error || "Failed to publish ad directly");
       }
 
-      alert("Ad published directly to active feed!");
+      await alertDialog(
+        resJson.message || "Ad published directly to active feed!",
+        "Published Live"
+      );
       setAdForm({
-        adType: "business",
-        industry: [],
-        interest: [],
-        impressions: 1000,
-        campaignDays: 5,
-        userFrequencyCap: 1,
-        country: "Nigeria",
-        state: "",
-        gender: "both",
-        employmentStatus: "employed",
-        adMediaType: "text",
-        adContent: "",
-        actionPhone: "",
-        actionWhatsapp: "",
-        actionWebsite: "",
-        actionEmail: "",
-        costPerImpression: 25,
-        userEmail: "admin@paayh.com",
+        ...DEFAULT_DIRECT_AD_FORM,
+        userEmail: adForm.userEmail || "admin@paayh.com",
       });
       setAdFormFiles([]);
+      setAdLogoFile(null);
+      fetchOverviewStats(true);
       handleTabChange("active-ads");
     } catch (e: any) {
-      alert(`Unexpected direct posting error: ${e.message}`);
+      await alertDialog(`Direct posting error: ${e.message}`, "Publish Failed");
     } finally {
       setUploading(false);
     }
   };
 
   const toggleIndustryFormSelection = (item: string) => {
-    setAdForm((prev: any) => {
+    setAdForm((prev) => {
       const list = prev.industry;
-      const updated = list.includes(item) ? list.filter((v: string) => v !== item) : [...list, item];
+      const updated = list.includes(item)
+        ? list.filter((v: string) => v !== item)
+        : [...list, item];
       return { ...prev, industry: updated };
     });
   };
 
   const toggleInterestFormSelection = (item: string) => {
-    setAdForm((prev: any) => {
+    setAdForm((prev) => {
       const list = prev.interest;
-      const updated = list.includes(item) ? list.filter((v: string) => v !== item) : [...list, item];
+      const updated = list.includes(item)
+        ? list.filter((v: string) => v !== item)
+        : [...list, item];
       return { ...prev, interest: updated };
     });
   };

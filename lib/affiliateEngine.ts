@@ -5,7 +5,9 @@ import { PRECONFIGURED_SPECIAL_ROLES } from "./adminHelper";
 const AFFILIATE_BUFFER_KEY = "xea:affiliate:yield:buffer:v1";
 const AFFILIATE_FLUSH_LOCK_KEY = "xea:affiliate:yield:flush_lock:v1";
 const AFFILIATE_ROSTER_REDIS_KEY = "paayh:affiliates:roster:v1";
-const AFFILIATE_TOTAL_POOL_SHARE = 0.20; // 20% of raw CPI shared evenly across ALL active affiliates (company keeps 30% untouched)
+// 10% of the 15% platform fee = 1.5% of raw CPI shared evenly across ALL active affiliates
+// (85% max earner + 1.5% affiliates + 13.5% net platform reserve = 100%)
+const AFFILIATE_TOTAL_POOL_SHARE = 0.015;
 
 let l1AffiliateRoster: { emails: string[]; expiresAt: number } | null = null;
 
@@ -20,9 +22,10 @@ return vals
 `;
 
 /**
- * Computes each active affiliate's equal share from the fixed 20% affiliate pool.
- * Examples: 2 affiliates -> 10% each; 3 affiliates -> 6.67% each; 4 affiliates -> 5% each.
- * Company's 30% platform share always remains untouched (50% earner + 20% affiliates + 30% company = 100%).
+ * Computes each active affiliate's equal share from the fixed 1.5% affiliate pool
+ * (10% of the 15% platform fee), rounded to 4 decimals so small slices (e.g. ₦15 * 0.015 / 2 = 0.1125)
+ * are never truncated to 0.
+ * Net platform reserve remains 13.5% (85% max earner + 1.5% affiliates + 13.5% company = 100%).
  */
 export function calculateSharedAffiliateCut(rawCpi: number, affiliateCount: number): number {
   const safeCpi = Number(rawCpi);
@@ -30,7 +33,7 @@ export function calculateSharedAffiliateCut(rawCpi: number, affiliateCount: numb
   if (!Number.isFinite(safeCpi) || safeCpi <= 0 || !Number.isFinite(safeCount) || safeCount <= 0) {
     return 0;
   }
-  return Math.round(((safeCpi * AFFILIATE_TOTAL_POOL_SHARE) / safeCount) * 100) / 100;
+  return Math.round(((safeCpi * AFFILIATE_TOTAL_POOL_SHARE) / safeCount) * 10000) / 10000;
 }
 
 export function invalidateAffiliateRosterCache(): void {
@@ -131,7 +134,7 @@ export async function flushPendingAffiliateYield(targetEmail?: string | null): P
           if (Array.isArray(rawPairs)) {
             for (let i = 0; i < rawPairs.length; i += 2) {
               const em = String(rawPairs[i] || "").trim().toLowerCase();
-              const delta = Math.round((Number(rawPairs[i + 1]) || 0) * 100) / 100;
+              const delta = Math.round((Number(rawPairs[i + 1]) || 0) * 10000) / 10000;
               if (em && delta > 0) entries.push([em, delta]);
             }
           }
@@ -141,7 +144,7 @@ export async function flushPendingAffiliateYield(targetEmail?: string | null): P
             await redisConnection.del(AFFILIATE_BUFFER_KEY);
             for (const [emailKey, rawVal] of Object.entries(buffered)) {
               const cleanEmail = emailKey.trim().toLowerCase();
-              const delta = Math.round((Number(rawVal) || 0) * 100) / 100;
+              const delta = Math.round((Number(rawVal) || 0) * 10000) / 10000;
               if (cleanEmail && delta > 0) entries.push([cleanEmail, delta]);
             }
           }
@@ -195,8 +198,8 @@ async function creditSingleAffiliateDirect(email: string, amount: number): Promi
 
   if (!row) return;
 
-  const nextBal = Math.round(((Number(row.balance) || 0) + amount) * 100) / 100;
-  const nextAffTotal = Math.round(((Number((row as any).affiliate_earned_total) || 0) + amount) * 100) / 100;
+  const nextBal = Math.round(((Number(row.balance) || 0) + amount) * 10000) / 10000;
+  const nextAffTotal = Math.round(((Number((row as any).affiliate_earned_total) || 0) + amount) * 10000) / 10000;
 
   const updatePayload: Record<string, any> = {
     balance: nextBal,
@@ -229,19 +232,18 @@ async function creditSingleAffiliateDirect(email: string, amount: number): Promi
 }
 
 /**
- * Credits a fixed 20% total pool of `rawCpi` shared evenly across ALL active Affiliate accounts
- * (`20% / N`: e.g., 2 affiliates = 10% each, 3 = 6.67% each, 4 = 5% each), keeping the company's
- * 30% platform share completely untouched (50% earner + 20% affiliates + 30% company = 100%).
+ * Credits a fixed 1.5% total pool of `rawCpi` (10% of the 15% platform fee) shared evenly across ALL active Affiliate accounts
+ * (`1.5% / N`), keeping the company's 13.5% net platform reserve untouched (85% max earner + 1.5% affiliates + 13.5% company = 100%).
  * Designed for 500M+ scale:
  *  - Primary: Lock-free SQL RPC `credit_affiliate_platform_share_atomic` reading tiny `platform_affiliates` table.
  *  - Fallback: Cached roster + Redis HINCRBYFLOAT coalesced write-behind buffer with atomic Lua drain.
  */
 export async function creditAffiliatePlatformShare(rawCpi: number, adId?: string | null, earnerEmail?: string | null): Promise<void> {
   if (!supabaseAdmin) return;
-  const safeCpi = Number(rawCpi) > 0 ? Number(rawCpi) : 25.0;
+  const safeCpi = Number(rawCpi) > 0 ? Number(rawCpi) : 15.0;
   if (safeCpi <= 0) return;
 
-  // 1. Primary: Atomic Lock-Free PostgreSQL RPC (reads tiny platform_affiliates roster, divides 20% / N)
+  // 1. Primary: Atomic Lock-Free PostgreSQL RPC (reads tiny platform_affiliates roster, divides 1.5% / N)
   try {
     const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc(
       "credit_affiliate_platform_share_atomic",

@@ -8,7 +8,6 @@ import { isConfiguredNextImageSrc } from "@/lib/utils/nextImageSafety";
 import Skeleton from "../ui/Skeleton";
 import Avatar from "../ui/Avatar";
 import VerifiedBadge from "../ui/VerifiedBadge";
-import supabase from "@/lib/supabaseClient";
 import type { AdvertiserProfile } from "@/types/ads";
 import { extractHighlightsPayload } from "../../lib/hooks/useFeedHighlights";
 import {
@@ -226,12 +225,14 @@ export default function AdDisplay({
       fetchAll(0, false, cachedItems.length > 0);
     }
 
-    // Refresh silently every 10 minutes + prune newly expired highlights every 60s
+    // Visibility-gated silent refresh every 120s (replaces unfiltered global newsactive WAL subscription)
     const fetchInterval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       fetchAll(0, false, true);
-    }, 600_000);
+    }, 120_000);
 
     const expirySweep = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       const nowMs = Date.now();
       setAds((prev) => {
         const next = prev.filter((item) => isHighlightCurrentlyActive(item, nowMs));
@@ -244,109 +245,6 @@ export default function AdDisplay({
       clearInterval(expirySweep);
     };
   }, [userInterest, fetchAll, initialHighlights, cachedItems.length]);
-
-  // Real-Time Highlights Auto-Drop, Pause/Expiry Update & Deletion Sync
-  useEffect(() => {
-    if (!userInterest || userInterest.length === 0) return;
-
-    const normalizedInterests = userInterest.map((i) => i.toLowerCase().trim());
-    const channelName = "realtime-newsdisplay-highlights";
-
-    const matchesViewerInterest = (rawInterest: unknown) => {
-      const rowInterest = rawInterest
-        ? Array.isArray(rawInterest)
-          ? rawInterest.map((i: string) => String(i).toLowerCase().trim())
-          : [String(rawInterest).toLowerCase().trim()]
-        : [];
-      return (
-        rowInterest.length === 0 ||
-        rowInterest.includes("all") ||
-        rowInterest.includes("general") ||
-        rowInterest.some((ri: string) => normalizedInterests.includes(ri))
-      );
-    };
-
-    const rowToAd = (row: Record<string, any>): Ad => ({
-      id: row.id,
-      title: row.title || "Business Highlight",
-      content: row.content || "",
-      image_url: row.image_url || "",
-      interest: Array.isArray(row.interest) ? row.interest : row.interest ? [row.interest] : [],
-      user_email: row.user_email || "",
-      created_at: row.created_at || new Date().toISOString(),
-      expires_at: row.expires_at || null,
-      scheduled_start_at: row.scheduled_start_at || null,
-      scheduled_end_at: row.scheduled_end_at || null,
-      campaign_days: row.campaign_days || 1,
-      is_paused: Boolean(row.is_paused),
-      is_bidded: Boolean(row.is_bidded || Number(row.bid_price || 0) > 0),
-      is_boosted: Boolean(row.is_boosted),
-      bid_price: row.bid_price ?? null,
-      admin_statement: row.admin_statement || null,
-    });
-
-    const channel = supabase
-      .channel(channelName)
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "newsactive",
-        },
-        (payload) => {
-          if (!payload.new) return;
-          const row = payload.new as Record<string, any>;
-          if (!matchesViewerInterest(row.interest)) return;
-          const newHighlight = rowToAd(row);
-          if (!isHighlightCurrentlyActive(newHighlight, Date.now())) return;
-          setAds((prev) =>
-            [newHighlight, ...prev.filter((a) => a.id !== newHighlight.id)].sort(sortHighlightsByBidAndRecency)
-          );
-        }
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "newsactive",
-        },
-        (payload) => {
-          const row = payload.new as Record<string, any> | undefined;
-          if (!row?.id) return;
-          const updated = rowToAd(row);
-          setAds((prev) => {
-            const exists = prev.some((a) => a.id === updated.id);
-            if (!isHighlightCurrentlyActive(updated, Date.now())) {
-              return exists ? prev.filter((a) => a.id !== updated.id) : prev;
-            }
-            if (!exists && !matchesViewerInterest(row.interest)) {
-              return prev;
-            }
-            return [updated, ...prev.filter((a) => a.id !== updated.id)].sort(sortHighlightsByBidAndRecency);
-          });
-        }
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "DELETE",
-          schema: "public",
-          table: "newsactive",
-        },
-        (payload) => {
-          const deletedId = (payload.old as Record<string, any> | undefined)?.id;
-          if (!deletedId) return;
-          setAds((prev) => prev.filter((a) => a.id !== deletedId));
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [userInterest]);
 
   if (loading && page === 0) {
     return (
@@ -387,18 +285,16 @@ export default function AdDisplay({
         const isLongContent = (ad.content || "").length > 90;
         const isBidded = Boolean(ad.is_bidded || Number(ad.bid_price || 0) > 0);
         const interestText = formatHighlightInterests(ad.interest);
+        const pubKey = typeof (ad as any).publisher_key === "string" ? (ad as any).publisher_key.trim() : "";
         const emailLower = typeof ad.user_email === "string" ? ad.user_email.toLowerCase().trim() : "";
-        const pubProfile = emailLower ? profilesMap[emailLower] : null;
+        const pubProfile = (pubKey ? profilesMap[pubKey] : null) || (emailLower ? profilesMap[emailLower] : null);
         const pubLogo = resolveUserLogoUrl(ad.custom_sponsor_logo, pubProfile);
         const pubName = resolvePublisherDisplayName({
           customName: ad.custom_sponsor_name,
           profile: pubProfile,
-          email: ad.user_email,
           fallbackName: ad.title || "Highlight",
         });
-        const isVerified = isProfileMonetizedBadgeEligible(
-          pubProfile ? { ...pubProfile, email: pubProfile.email || ad.user_email } : ad.user_email ? { email: ad.user_email } : null
-        );
+        const isVerified = isProfileMonetizedBadgeEligible(pubProfile);
 
         return (
           <article key={ad.id} className={styles.adCard}>
