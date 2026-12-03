@@ -8,7 +8,6 @@ import {
   getLocalizedAdFloorRate,
   getLocalizedHighlightFloorRate,
   extractNormalizedHostname,
-  applyProductSalesSubsidy,
 } from "../utils/currency";
 import { adAudienceSchema } from "../validationSchemas";
 
@@ -22,7 +21,6 @@ function makeJsonReq(url: string, method = "POST", body?: Record<string, unknown
 
 interface MockDbOptions {
   userCountry?: string | null;
-  subscribers?: Array<{ domain: string; status: string; payment_status?: string }>;
   draftRow?: Record<string, any> | null;
   activeAdRow?: Record<string, any> | null;
   rpcRates?: Array<Record<string, any>> | null;
@@ -30,17 +28,10 @@ interface MockDbOptions {
 }
 
 function createSupabaseMock(opts: MockDbOptions = {}) {
-  const subscribers = opts.subscribers ?? [];
   const makeBuilder = (table: string) => {
-    let inValues: string[] | null = null;
-    let statusFilter: string | null = null;
     const builder: any = {
       select: vi.fn(() => builder),
-      eq: vi.fn((col: string, val: any) => {
-        if (col === "status") statusFilter = String(val);
-        return builder;
-      }),
-      ilike: vi.fn(() => builder),
+      eq: vi.fn(() => builder),
       is: vi.fn(() => builder),
       like: vi.fn(() => builder),
       limit: vi.fn(async () => {
@@ -49,10 +40,7 @@ function createSupabaseMock(opts: MockDbOptions = {}) {
         }
         return { data: [], error: null };
       }),
-      in: vi.fn((_col: string, vals: any[]) => {
-        inValues = Array.isArray(vals) ? vals.map((v) => String(v).toLowerCase()) : [];
-        return builder;
-      }),
+      in: vi.fn(() => builder),
       insert: vi.fn((rows: any) => {
         if (table === "adds" && opts.onInsertAd) {
           opts.onInsertAd(Array.isArray(rows) ? rows[0] : rows);
@@ -91,17 +79,7 @@ function createSupabaseMock(opts: MockDbOptions = {}) {
         }
         return { data: null, error: null };
       }),
-      then: (resolve: any) => {
-        if (table === "premium_subscribers") {
-          const matched = subscribers.filter((s) => {
-            const domOk = !inValues || inValues.includes(s.domain.toLowerCase());
-            const statusOk = !statusFilter || s.status === statusFilter;
-            return domOk && statusOk;
-          });
-          return resolve({ data: matched, error: null });
-        }
-        return resolve({ data: [], error: null });
-      },
+      then: (resolve: any) => resolve({ data: [], error: null }),
     };
     return builder;
   };
@@ -148,8 +126,6 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
     expect(getLocalizedAdFloorRate("creators_and_artist", "Nigeria")).toBe(20);
     expect(getLocalizedAdFloorRate("creators_and_artist", "Canada")).toBe(0.05);
     expect(getLocalizedHighlightFloorRate("Nigeria")).toBe(1000);
-    expect(applyProductSalesSubsidy(48)).toBe(33.6);
-    expect(applyProductSalesSubsidy(0.13)).toBe(0.091);
 
     expect(extractNormalizedHostname("https://www.Baggyt.com/product/123?a=1")).toBe("baggyt.com");
     expect(extractNormalizedHostname("https://evil.com/?ref=baggyt.com")).toBe("evil.com");
@@ -287,75 +263,51 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       expect(insertedRow?.total_cost).toBe(90000);
     });
 
-    it("allows 30% Business Subscriber subsidy ONLY on product_sales with verified active paid domain", async () => {
+    it("enforces full standard product_sales floor rate without any subscriber subsidy discount", async () => {
       let insertedRow: any = null;
       mockSubmitDeps({
         userCountry: "Nigeria",
-        subscribers: [
-          { domain: "baggyt.com", status: "active", payment_status: "paid" },
-          { domain: "unpaid-shop.com", status: "pending", payment_status: "pending" },
-        ],
         onInsertAd: (row) => {
           insertedRow = row;
         },
       });
       const { POST } = await import("../../app/api/campaigns/submit/route");
 
-      // 1. Verified subdomain on product_sales -> 38.50 NGN accepted
-      const validSubRes = await POST(
+      // 1. Standard NGN floor (48) accepted on product_sales
+      const validRes = await POST(
         makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
           adData: {
             adType: "product_sales",
             impressions: 500,
-            costPerImpression: 38.5,
-            totalCost: 19250,
+            costPerImpression: 48,
+            totalCost: 24000,
             productCtaType: "Buy Now",
-            productCtaLink: "https://shop.baggyt.com/sneakers",
+            productCtaLink: "https://shop.example.com/sneakers",
             adContent: "Buy sneakers",
           },
         })
       );
-      expect(validSubRes.status).toBe(200);
-      expect(insertedRow?.cost_per_impression).toBe(38.5);
-      expect(insertedRow?.total_cost).toBe(19250);
+      expect(validRes.status).toBe(200);
+      expect(insertedRow?.cost_per_impression).toBe(48);
+      expect(insertedRow?.total_cost).toBe(24000);
 
-      // 2. Spoofed query string / domain suffix / unpaid domain -> rejected 400
-      for (const badLink of [
-        "https://evil.com/?ref=baggyt.com",
-        "https://baggyt.com.evil.com/item",
-        "https://unpaid-shop.com/item",
-      ]) {
+      // 2. Claiming old subsidized rate (33.6 / 38.5) on product_sales is rejected 400
+      for (const badRate of [33.6, 38.5]) {
         const spoofRes = await POST(
           makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
             adData: {
               adType: "product_sales",
               impressions: 500,
-              costPerImpression: 38.5,
-              totalCost: 19250,
+              costPerImpression: badRate,
+              totalCost: badRate * 500,
               productCtaType: "Buy Now",
-              productCtaLink: badLink,
-              adContent: "Spoof attempt",
+              productCtaLink: "https://shop.example.com/sneakers",
+              adContent: "Attempted legacy discount",
             },
           })
         );
         expect(spoofRes.status).toBe(400);
       }
-
-      // 3. Verified subscriber link on non-product_sales category (e.g. business) cannot claim 30% discount
-      const wrongCategoryRes = await POST(
-        makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
-          adData: {
-            adType: "business",
-            impressions: 500,
-            costPerImpression: 31.5,
-            totalCost: 15750,
-            productCtaType: "Visit Website",
-            productCtaLink: "https://baggyt.com",
-            adContent: "Business discount abuse",
-          },
-        })
-      );
-      expect(wrongCategoryRes.status).toBe(400);
     });
 
     it("enforces localized USD floors and blocks Nigerian user spoofing adData.country='United States'", async () => {
@@ -380,7 +332,6 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       vi.resetModules();
       mockSubmitDeps({
         userCountry: "United States",
-        subscribers: [{ domain: "baggyt.com", status: "active", payment_status: "paid" }],
       });
       mod = await import("../../app/api/campaigns/submit/route");
 
@@ -410,7 +361,22 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       );
       expect(belowUsdPolitics.status).toBe(400);
 
-      const validUsdSubsidy = await mod.POST(
+      const validUsdProduct = await mod.POST(
+        makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
+          adData: {
+            adType: "product_sales",
+            impressions: 500,
+            costPerImpression: 0.13,
+            totalCost: 65,
+            productCtaType: "Buy Now",
+            productCtaLink: "https://shop.example.com/us",
+            adContent: "US standard product",
+          },
+        })
+      );
+      expect(validUsdProduct.status).toBe(200);
+
+      const discountedUsdProduct = await mod.POST(
         makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
           adData: {
             adType: "product_sales",
@@ -418,12 +384,12 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
             costPerImpression: 0.091,
             totalCost: 45.5,
             productCtaType: "Buy Now",
-            productCtaLink: "https://baggyt.com/us",
-            adContent: "US subsidized product",
+            productCtaLink: "https://shop.example.com/us",
+            adContent: "US discounted product rejected",
           },
         })
       );
-      expect(validUsdSubsidy.status).toBe(200);
+      expect(discountedUsdProduct.status).toBe(400);
     });
   });
 

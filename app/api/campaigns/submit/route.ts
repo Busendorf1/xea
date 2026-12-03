@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import { cleanupExpiredApprovedCampaigns } from "@/lib/services/cleanupService";
-import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
+import { evictAdFromL1FeedCaches, invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 import { validateAndComputeAdPricing } from "../../../../lib/ads/pricingEnforcement";
 import { validateAdCtasForCategory, validatePollPayload } from "../../../../lib/ads/ctaRestrictions";
 import {
@@ -136,6 +136,7 @@ export async function POST(req: NextRequest) {
 
     // 3. Enforce 2-Campaign Approved Payment Limit
     // Count campaigns approved by admin for payment, excluding newly submitted campaigns still awaiting review
+    // Enforce review & approved unpaid queue limits (max 3 in review; max 2 approved unpaid before payment required)
     if (!editingId) {
       const { data: userPendingAds, error: pendingErr } = await supabaseAdmin
         .from("adds")
@@ -144,27 +145,19 @@ export async function POST(req: NextRequest) {
         .is("completed_at", null);
 
       if (!pendingErr && userPendingAds) {
-        const approvedUnpaidCount = userPendingAds.filter((ad) => {
-          if (ad.admin_statement?.startsWith("APPROVED:")) {
-            const parts = ad.admin_statement.split("APPROVED:");
-            if (parts[1]) {
-              const approvedTime = new Date(parts[1].trim()).getTime();
-              if (!isNaN(approvedTime) && Date.now() - approvedTime > 72 * 60 * 60 * 1000) {
-                return false; // Expired approved ad waiting to be purged
-              }
-            }
-            return true;
-          }
-          return false;
-        }).length;
+        const { evaluateCampaignQueueLimits } = await import("@/lib/ads/queueLimits");
+        const queueState = evaluateCampaignQueueLimits(userPendingAds, "ad");
 
-        if (approvedUnpaidCount >= 2) {
+        if (!queueState.canSubmitNew) {
           return NextResponse.json(
             {
               error:
-                "You have reached the limit of 2 approved campaigns awaiting payment. Please make payment or delete an existing approved campaign in My Ads before submitting a new one.",
+                queueState.errorMessage ||
+                "You have reached the review or approved payment queue limit.",
               limitReached: true,
-              pendingCount: approvedUnpaidCount,
+              limitType: queueState.blockReason,
+              pendingCount: queueState.approvedUnpaidCount,
+              inReviewCount: queueState.inReviewCount,
             },
             { status: 400 }
           );
@@ -294,11 +287,13 @@ export async function POST(req: NextRequest) {
     const impressionsCount = pricing.impressionsCount;
     const computedTotalCost = pricing.canonicalTotalCostNgn;
 
-    // Check if editing an active delivering campaign & verify ownership (prevents IDOR)
+    // Check if editing an active delivering, queued, or completed campaign & verify ownership (prevents IDOR)
     let isDeliveringActive = false;
     let isBudgetIncreased = false;
+    let wasCompleted = false;
+    let resolvedOwnerEmail = emailLower;
     if (editingId) {
-      const [{ data: activeAd }, { data: draftAd }] = await Promise.all([
+      const [{ data: activeAd }, { data: draftAd }, { data: completedAd }] = await Promise.all([
         supabaseAdmin
           .from("addsactive")
           .select("id, user_email, total_cost")
@@ -309,13 +304,19 @@ export async function POST(req: NextRequest) {
           .select("id, user_email")
           .eq("id", editingId)
           .maybeSingle(),
+        supabaseAdmin
+          .from("completed_ads")
+          .select("id, user_email")
+          .eq("id", editingId)
+          .maybeSingle(),
       ]);
 
-      const existingOwner = activeAd?.user_email || draftAd?.user_email || null;
+      const existingOwner =
+        activeAd?.user_email || draftAd?.user_email || completedAd?.user_email || null;
       const { isAdminEmail } = await import("@/lib/authHelper");
       const isAdmin = isAdminEmail(emailLower);
 
-      if (!activeAd && !draftAd) {
+      if (!activeAd && !draftAd && !completedAd) {
         return NextResponse.json({ error: "Campaign not found." }, { status: 404 });
       }
       if (existingOwner && String(existingOwner).toLowerCase().trim() !== emailLower && !isAdmin) {
@@ -325,9 +326,14 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      if (existingOwner) {
+        resolvedOwnerEmail = String(existingOwner).toLowerCase().trim();
+      }
       if (activeAd) {
         isDeliveringActive = true;
         isBudgetIncreased = computedTotalCost > Number(activeAd.total_cost || 0);
+      } else if (completedAd) {
+        wasCompleted = true;
       }
 
       // Clean up previous review draft from adds scoped by ownership
@@ -366,7 +372,7 @@ export async function POST(req: NextRequest) {
       total_cost: computedTotalCost,
       is_bidded: isBidded,
       bid_price: bidPrice,
-      user_email: emailLower,
+      user_email: resolvedOwnerEmail,
       ad_media: adData.adMedia || adData.ad_media || null,
       display_mutual_button: adData.displayMutualButton ?? adData.display_mutual_button ?? true,
       product_price: adData.productPrice ?? adData.product_price ?? null,
@@ -407,13 +413,40 @@ export async function POST(req: NextRequest) {
       : {
           poll_question: null,
           poll_options: [],
-          poll_vote_counts: [],
+          poll_vote_counts: wasCompleted ? null : [],
           poll_total_votes: 0,
         };
+
+    const completedResetFields = wasCompleted
+      ? {
+          completed_at: null,
+          impression_count: 0,
+          daily_impression_count: 0,
+          clicks_phone: 0,
+          clicks_whatsapp: 0,
+          clicks_website: 0,
+          clicks_email: 0,
+          clicks_product_cta: 0,
+          clicks_ios: 0,
+          clicks_android: 0,
+          clicks_watch_now: 0,
+          clicks_read_more: 0,
+          clicks_poll: 0,
+          poll_vote_counts: pollValidation.hasPoll
+            ? pollValidation.pollOptions.map(() => 0)
+            : null,
+          poll_total_votes: 0,
+          is_rollover: false,
+          broadening_stage: 0,
+          rollover_started_at: null,
+          rollover_notified_at: null,
+        }
+      : {};
 
     const { error: upsertErr } = await supabaseAdmin.from("adds").upsert({
       ...baseAdRow,
       ...pollDbFields,
+      ...completedResetFields,
       status: "pending_review",
       approved_at: null,
       payment_status: isDeliveringActive && !isBudgetIncreased ? "paid" : "unpaid",
@@ -425,11 +458,26 @@ export async function POST(req: NextRequest) {
       const { error: fallbackErr } = await supabaseAdmin.from("adds").upsert({
         ...baseAdRow,
         ...(pollValidation.hasPoll ? pollDbFields : {}),
+        ...(wasCompleted
+          ? {
+              completed_at: null,
+              impression_count: 0,
+              daily_impression_count: 0,
+              clicks_phone: 0,
+              clicks_whatsapp: 0,
+              clicks_website: 0,
+              clicks_email: 0,
+              is_rollover: false,
+              broadening_stage: 0,
+              rollover_started_at: null,
+              rollover_notified_at: null,
+            }
+          : {}),
       });
       if (fallbackErr) {
         console.error("❌ Direct insert to adds failed:", fallbackErr);
         return NextResponse.json(
-          { error: "Failed to submit campaign for review: " + fallbackErr.message },
+          { error: "Something went wrong, please try again." },
           { status: 500 }
         );
       }
@@ -442,8 +490,15 @@ export async function POST(req: NextRequest) {
       await delActive;
     }
 
+    // Remove stale completed_ads row once adjusted submission succeeds in adds
+    if (wasCompleted && editingId) {
+      let delCompleted = supabaseAdmin.from("completed_ads").delete().eq("id", adId);
+      if (!isAdmin) delCompleted = delCompleted.eq("user_email", emailLower);
+      await delCompleted;
+    }
+
     const notifRow = {
-      user_email: emailLower,
+      user_email: resolvedOwnerEmail,
       title: editingId ? "Ad In Review" : "Ad Submitted",
       message: editingId
         ? "Your updated ad is in review. Pay to publish once approved."
@@ -453,7 +508,13 @@ export async function POST(req: NextRequest) {
     const { dispatchNotificationWebhook } = await import("@/lib/webhookDispatcher");
     dispatchNotificationWebhook(notifRow).catch(() => {});
 
-    await invalidateCachedUserCampaigns(emailLower);
+    if (editingId) {
+      evictAdFromL1FeedCaches(String(adId));
+    }
+    await invalidateCachedUserCampaigns(resolvedOwnerEmail);
+    if (resolvedOwnerEmail !== emailLower) {
+      await invalidateCachedUserCampaigns(emailLower);
+    }
 
     return NextResponse.json({
       success: true,
@@ -466,6 +527,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/campaigns/submit:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
 }

@@ -318,15 +318,19 @@ export function useAgentNetwork() {
         }),
         new Promise((resolve) => setTimeout(resolve, 340)),
       ]);
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.ok && json.success) {
         broadcastUpdate(json);
         setFeedback("Agent status active.");
       } else {
-        setFeedback(json.error || "Could not register.");
+        setFeedback(
+          res.status >= 500
+            ? "Something went wrong, please try again."
+            : json.error || "Could not register."
+        );
       }
     } catch {
-      setFeedback("Network error. Please check your connection and try again.");
+      setFeedback("Something went wrong, please try again.");
     } finally {
       setActionLoading(false);
       setActiveActionKey(null);
@@ -353,15 +357,19 @@ export function useAgentNetwork() {
         }),
         new Promise((resolve) => setTimeout(resolve, 340)),
       ]);
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.ok && json.success) {
         broadcastUpdate(json);
         setFeedback(json.message || "Updated.");
       } else {
-        setFeedback(json.error || "Action failed.");
+        setFeedback(
+          res.status >= 500
+            ? "Something went wrong, please try again."
+            : json.error || "Action failed."
+        );
       }
     } catch {
-      setFeedback("Network error. Please check your connection and try again.");
+      setFeedback("Something went wrong, please try again.");
     } finally {
       setActionLoading(false);
       setActiveActionKey(null);

@@ -165,11 +165,12 @@
 }
 
 .adTag {
-  background: var(--primary-glow);
-  color: var(--primary);
-  padding: 0.2rem 0.5rem;
-  border-radius: var(--radius-pill, 9999px);
-  font-size: 0.61rem;
+  background: transparent;
+  color: var(--text-muted, var(--foreground));
+  padding: 2px 8px;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  font-size: 0.65rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -183,6 +184,8 @@
 }
 
 .adTagInterest {
+  color: var(--foreground);
+  font-weight: 700;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

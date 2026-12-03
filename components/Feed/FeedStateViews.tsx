@@ -1,7 +1,9 @@
 "use client";
 
 import React from "react";
+import { ArrowRight, MapPin } from "lucide-react";
 import styles from "../Feed/page.module.css";
+import { getLocalizedWelcomeMessage } from "@/lib/utils/welcomeMessage";
 
 interface PullIndicatorProps {
   pullDistance: number;
@@ -68,22 +70,24 @@ export const FeedErrorState: React.FC<{ onRetry: () => void }> = ({ onRetry }) =
 
 export const FeedLocationSkippedState: React.FC = () => (
   <div style={{ textAlign: "center", padding: "48px 20px" }}>
-    <p className={styles.noAds} style={{ fontSize: "1.05rem", fontWeight: 600 }}>
-      Enable location to see your feed
+    <div style={{ display: "inline-flex", marginBottom: "10px", color: "var(--foreground)" }}>
+      <MapPin size={22} strokeWidth={1.8} />
+    </div>
+    <p className={styles.noAds} style={{ fontSize: "1.0625rem", fontWeight: 600, letterSpacing: "-0.015em" }}>
+      Enable location for your feed
     </p>
     <p
       style={{
-        fontSize: "0.85rem",
-        color: "var(--muted-foreground, #888)",
-        marginTop: "8px",
-        maxWidth: "420px",
+        fontSize: "0.8125rem",
+        color: "var(--text-muted)",
+        marginTop: "6px",
+        maxWidth: "360px",
         marginLeft: "auto",
         marginRight: "auto",
-        lineHeight: 1.5,
+        lineHeight: 1.45,
       }}
     >
-      Sponsored content and local community offers are matched to your area. You skipped location
-      verification, so your feed is empty. Tap below to enable location.
+      Offers are matched to your area. Turn on location to start seeing campaigns.
     </p>
     <button
       type="button"
@@ -98,15 +102,14 @@ export const FeedLocationSkippedState: React.FC = () => (
       }}
       style={{
         marginTop: "16px",
-        padding: "10px 24px",
+        padding: "10px 22px",
         borderRadius: "9999px",
-        background: "var(--foreground, #111)",
-        color: "var(--background, #fff)",
-        fontSize: "0.85rem",
+        background: "var(--primary)",
+        color: "var(--background)",
+        fontSize: "0.9375rem",
         fontWeight: 600,
         border: "none",
         cursor: "pointer",
-        boxShadow: "0 2px 8px rgba(0,0,0,0.12)",
       }}
     >
       Enable Location
@@ -160,8 +163,7 @@ export const FeedSharedAdUnavailableState: React.FC<{
     style={{
       textAlign: "center",
       padding: "48px 20px",
-      borderRadius: "16px",
-      border: "1px solid var(--border, rgba(128,128,128,0.2))",
+      borderBottom: "1px solid var(--divider-hairline)",
       marginTop: "12px",
     }}
   >
@@ -171,7 +173,7 @@ export const FeedSharedAdUnavailableState: React.FC<{
     <p
       style={{
         fontSize: "0.85rem",
-        color: "var(--muted-foreground, #888)",
+        color: "var(--text-muted)",
         marginTop: "8px",
         maxWidth: "420px",
         marginLeft: "auto",
@@ -188,13 +190,12 @@ export const FeedSharedAdUnavailableState: React.FC<{
         marginTop: "16px",
         padding: "10px 24px",
         borderRadius: "9999px",
-        background: "var(--foreground, #111)",
-        color: "var(--background, #fff)",
+        background: "var(--primary)",
+        color: "var(--background)",
         fontSize: "0.85rem",
         fontWeight: 600,
         border: "none",
         cursor: "pointer",
-        boxShadow: "0 2px 8px rgba(0,0,0,0.12)",
       }}
     >
       Browse full feed
@@ -202,23 +203,95 @@ export const FeedSharedAdUnavailableState: React.FC<{
   </div>
 );
 
+/**
+ * Brandless feed-native welcome item.
+ * Styled like a flush feed ad with zero brand header, zero earn/share chrome,
+ * and a single "Start Campaign" CTA. Disappears permanently once the user sees
+ * their first real ad or post.
+ */
+export const FeedWelcomeAdItem: React.FC<{
+  country?: string | null;
+  onStartCampaign: () => void;
+}> = ({ country, onStartCampaign }) => {
+  const welcome = getLocalizedWelcomeMessage(country);
+  return (
+    <article
+      data-testid="feed-welcome-item"
+      style={{
+        padding: "20px 16px 22px",
+        borderBottom: "1px solid var(--divider-hairline)",
+        background: "transparent",
+        textAlign: "left",
+      }}
+    >
+      <p
+        style={{
+          margin: 0,
+          fontSize: "0.9375rem",
+          lineHeight: 1.5,
+          color: "var(--foreground)",
+          fontWeight: 400,
+        }}
+      >
+        {welcome.feedBody}
+      </p>
+      <p
+        style={{
+          margin: "10px 0 0",
+          fontSize: "0.9375rem",
+          lineHeight: 1.5,
+          color: "var(--text-muted)",
+          fontWeight: 400,
+        }}
+      >
+        {welcome.feedBusinessLine}
+      </p>
+      <div style={{ marginTop: "16px" }}>
+        <button
+          type="button"
+          onClick={onStartCampaign}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "6px",
+            height: "40px",
+            padding: "0 18px",
+            borderRadius: "9999px",
+            background: "var(--primary)",
+            color: "var(--background)",
+            fontSize: "0.9375rem",
+            fontWeight: 600,
+            letterSpacing: "-0.01em",
+            border: "none",
+            cursor: "pointer",
+          }}
+        >
+          <span>{welcome.ctaLabel}</span>
+          <ArrowRight size={15} strokeWidth={2} />
+        </button>
+      </div>
+    </article>
+  );
+};
+
 export const FeedEmptyInventoryState: React.FC = () => (
   <div style={{ textAlign: "center", padding: "48px 20px" }}>
-    <p className={styles.noAds} style={{ fontSize: "1.05rem", fontWeight: 600 }}>
-      No active ad campaigns available right now.
+    <p className={styles.noAds} style={{ fontSize: "1.0625rem", fontWeight: 600, letterSpacing: "-0.015em" }}>
+      All caught up
     </p>
     <p
       style={{
-        fontSize: "0.85rem",
-        color: "var(--muted-foreground, #888)",
-        marginTop: "8px",
-        maxWidth: "420px",
+        fontSize: "0.8125rem",
+        color: "var(--text-muted)",
+        marginTop: "6px",
+        maxWidth: "340px",
         marginLeft: "auto",
         marginRight: "auto",
-        lineHeight: 1.5,
+        lineHeight: 1.45,
       }}
     >
-      You&apos;re all caught up! Check back soon for new campaigns targeted to your area.
+      New offers matched to your area will appear here.
     </p>
   </div>
 );

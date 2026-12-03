@@ -1,5 +1,5 @@
-import { computePhoneHash, errorResponse, jsonResponse } from "../_shared/cors.ts";
-import { decryptSensitiveFieldEdge, verifyWalletPinEdge } from "../_shared/crypto.ts";
+import { errorResponse, jsonResponse } from "../_shared/cors.ts";
+import { hasMasterSecretConfiguredEdge, verifyWalletPinEdge } from "../_shared/crypto.ts";
 import {
   getPinLockoutStatusDb,
   hashAndFormatPin,
@@ -15,7 +15,11 @@ function extractStoredPinHash(userRow: Record<string, unknown> | null): string {
   if (direct) return direct;
   const fallbackPass =
     typeof userRow.passphrase === "string" ? userRow.passphrase.trim() : "";
-  if (fallbackPass.startsWith("pin:v1:") || fallbackPass.startsWith("hash:v1:")) {
+  if (
+    fallbackPass.startsWith("pin:v2:") ||
+    fallbackPass.startsWith("pin:v1:") ||
+    fallbackPass.startsWith("hash:v1:")
+  ) {
     return fallbackPass;
   }
   return "";
@@ -138,6 +142,10 @@ export async function handleWalletPinAction(
         400,
       );
     }
+    if (!hasMasterSecretConfiguredEdge()) {
+      console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN setup.");
+      return errorResponse("Something went wrong, please try again.", 503);
+    }
     const hashed = await hashAndFormatPin(newPin, cleanEmail);
     const { error: updErr } = await supabase
       .from("users")
@@ -152,16 +160,23 @@ export async function handleWalletPinAction(
       }
     }
     await recordPinAttemptDb(supabase, cleanEmail, true);
-    return jsonResponse({ success: true, hasPin: true, message: "Wallet PIN created." });
+    return jsonResponse({ success: true, hasPin: true, verified: true, message: "Wallet PIN created." });
   }
 
   if (pinAction === "verify") {
     if (!existingPinHash) {
-      return errorResponse("Please set up your 4-digit Wallet PIN first.", 403);
+      return jsonResponse({ error: "PIN_NOT_SET", hasPin: false, message: "Please set up your 4-digit Wallet PIN first." }, 400);
     }
     const pin = String(body?.pin || "").trim();
     if (!/^\d{4}$/.test(pin)) {
       return errorResponse("Valid 4-digit PIN is required.", 400);
+    }
+    if (
+      (existingPinHash.startsWith("pin:v2:") || existingPinHash.startsWith("pin:v1:")) &&
+      !hasMasterSecretConfiguredEdge()
+    ) {
+      console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN verify.");
+      return errorResponse("Something went wrong, please try again.", 503);
     }
     const ok = await verifyWalletPinEdge(pin, cleanEmail, existingPinHash);
     if (!ok) {
@@ -182,7 +197,7 @@ export async function handleWalletPinAction(
       );
     }
     await recordPinAttemptDb(supabase, cleanEmail, true);
-    return jsonResponse({ success: true, valid: true });
+    return jsonResponse({ success: true, valid: true, verified: true, hasPin: true });
   }
 
   if (pinAction === "change") {
@@ -199,6 +214,10 @@ export async function handleWalletPinAction(
         "Please choose a stronger 4-digit PIN (avoid common patterns like 0000, 1234, or repeated digits).",
         400,
       );
+    }
+    if (!hasMasterSecretConfiguredEdge()) {
+      console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN change.");
+      return errorResponse("Something went wrong, please try again.", 503);
     }
     const ok = await verifyWalletPinEdge(currentPin, cleanEmail, existingPinHash);
     if (!ok) {
@@ -217,17 +236,24 @@ export async function handleWalletPinAction(
       );
     }
 
+    if (!hasMasterSecretConfiguredEdge()) {
+      console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN setup.");
+      return errorResponse("Something went wrong, please try again.", 503);
+    }
     const hashed = await hashAndFormatPin(newPin, cleanEmail);
     await supabase.from("users").update({ wallet_pin_hash: hashed }).eq("id", user.id);
     await recordPinAttemptDb(supabase, cleanEmail, true);
-    return jsonResponse({ success: true, message: "Wallet PIN updated successfully." });
+    return jsonResponse({ success: true, hasPin: true, message: "Wallet PIN updated successfully." });
   }
 
   if (pinAction === "reset") {
     const newPin = String(body?.newPin || body?.pin || "").trim();
-    const phoneInput = String(body?.phone || body?.registeredPhone || "").trim();
+    const confirmPin = String(body?.confirmPin ?? newPin).trim();
     if (!/^\d{4}$/.test(newPin)) {
       return errorResponse("New Wallet PIN must be exactly 4 digits.", 400);
+    }
+    if (newPin !== confirmPin) {
+      return errorResponse("New PIN and confirmation PIN do not match.", 400);
     }
     if (isWeakWalletPin(newPin)) {
       return errorResponse(
@@ -237,40 +263,7 @@ export async function handleWalletPinAction(
     }
 
     const confirmEmail = String(body?.confirmEmail || "").toLowerCase().trim();
-    if (confirmEmail && confirmEmail !== cleanEmail) {
-      const nextLock = await persistResetFailLockout(supabase, cleanEmail);
-      if (nextLock.locked) {
-        return errorResponse(
-          `Too many failed PIN reset attempts. Locked for ${PIN_LOCKOUT_MINUTES} minutes.`,
-          429,
-          { retryAfter: nextLock.secondsLeft },
-        );
-      }
-      return errorResponse("Email verification failed.", 403, {
-        attemptsLeft: nextLock.remainingAttempts,
-      });
-    }
-
-    const digits = phoneInput.replace(/\D/g, "");
-    const decryptedStored = user.phone
-      ? (await decryptSensitiveFieldEdge(String(user.phone))) || ""
-      : "";
-    const storedDigits = decryptedStored.replace(/\D/g, "");
-    if (!decryptedStored || decryptedStored.startsWith("PLACEHOLDER") || storedDigits.length < 7) {
-      return errorResponse(
-        "Please register a valid phone number in your Profile Settings before resetting your Wallet PIN.",
-        400,
-      );
-    }
-    const storedLast10 = storedDigits.slice(-10);
-    const inputLast10 = digits.slice(-10);
-    const phoneHash = phoneInput ? await computePhoneHash(phoneInput) : "";
-
-    const phoneVerified =
-      Boolean(digits.length >= 10 && storedLast10.length >= 7 && storedLast10 === inputLast10) ||
-      Boolean(user.phone_hash && phoneHash && user.phone_hash === phoneHash);
-
-    if (!phoneVerified) {
+    if (!confirmEmail || confirmEmail !== cleanEmail) {
       const nextLock = await persistResetFailLockout(supabase, cleanEmail);
       if (nextLock.locked) {
         return errorResponse(
@@ -280,12 +273,18 @@ export async function handleWalletPinAction(
         );
       }
       return errorResponse(
-        `Registered phone verification failed (${nextLock.remainingAttempts} attempts left).`,
+        "Email verification failed. Please enter your exact registered account email address.",
         403,
-        { attemptsLeft: nextLock.remainingAttempts },
+        {
+          attemptsLeft: nextLock.remainingAttempts,
+        },
       );
     }
 
+    if (!hasMasterSecretConfiguredEdge()) {
+      console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN reset.");
+      return errorResponse("Something went wrong, please try again.", 503);
+    }
     const hashed = await hashAndFormatPin(newPin, cleanEmail);
     const securityHoldUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     await supabase
@@ -304,8 +303,9 @@ export async function handleWalletPinAction(
         user_email: cleanEmail,
         title: "Security Alert: Wallet PIN Reset",
         message:
-          "Your 4-digit Wallet PIN was recently reset. For your protection, withdrawals and P2P transfers are temporarily placed on a 24-hour security hold.",
+          "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your protection, withdrawals and P2P transfers are temporarily placed on a 24-hour security hold.",
         is_read: false,
+        read: false,
       });
     } catch {
       // Non-blocking security alert
@@ -314,6 +314,7 @@ export async function handleWalletPinAction(
     return jsonResponse({
       success: true,
       hasPin: true,
+      verified: true,
       securityHoldUntil,
       message: "Wallet PIN reset successfully. A 24-hour security hold applies to withdrawals and transfers.",
     });

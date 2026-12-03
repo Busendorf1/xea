@@ -140,12 +140,12 @@ describe("Feed Privacy (First Name Only + Zero Public Email Exposure)", () => {
   });
 });
 
-describe("Username Disallows Emails (Profile Setup, Update & Edge)", () => {
+describe("Username Validation & Removal of Email-Username Error", () => {
   beforeEach(() => {
     vi.resetModules();
   });
 
-  it("profileSetupStep1Schema rejects emails and @ symbols but allows standard usernames", () => {
+  it("profileSetupStep1Schema enforces standard characters without explicit email-username error text", () => {
     const baseFields = {
       dob: "1998-05-10",
       phone: "+2348012345678",
@@ -161,12 +161,9 @@ describe("Username Disallows Emails (Profile Setup, Update & Edge)", () => {
       username: "ada@example.com",
     });
     expect(emailRes.success).toBe(false);
-
-    const atRes = profileSetupStep1Schema.safeParse({
-      ...baseFields,
-      username: "@ada_ok",
-    });
-    expect(atRes.success).toBe(false);
+    if (!emailRes.success) {
+      expect(emailRes.error.issues[0]?.message || "").not.toMatch(/email/i);
+    }
 
     const okRes = profileSetupStep1Schema.safeParse({
       ...baseFields,
@@ -175,7 +172,7 @@ describe("Username Disallows Emails (Profile Setup, Update & Edge)", () => {
     expect(okRes.success).toBe(true);
   });
 
-  it("GET /api/profile/check-username rejects email addresses and @ handles", async () => {
+  it("GET /api/profile/check-username does not emit the removed email-username error", async () => {
     const { GET } = await import("../../app/api/profile/check-username/route");
     const res = await GET(
       new NextRequest("https://paayh.com/api/profile/check-username?username=ada@example.com")
@@ -183,10 +180,10 @@ describe("Username Disallows Emails (Profile Setup, Update & Edge)", () => {
     const json = await res.json();
     expect(res.status).toBe(400);
     expect(json.available).toBe(false);
-    expect(String(json.message || "")).toMatch(/email/i);
+    expect(String(json.message || "")).not.toMatch(/email addresses? cannot be used/i);
   });
 
-  it("Edge profileUpdate.ts and Web /api/update reject email usernames", () => {
+  it("Edge profileUpdate.ts, Web /api/update, Setup, and Update UI have removed email-username error checks", () => {
     const webUpdateSrc = fs.readFileSync(
       path.join(process.cwd(), "app/api/update/route.ts"),
       "utf8"
@@ -195,8 +192,18 @@ describe("Username Disallows Emails (Profile Setup, Update & Edge)", () => {
       path.join(process.cwd(), "supabase/functions/user-action/profileUpdate.ts"),
       "utf8"
     );
-    expect(webUpdateSrc).toMatch(/email addresses? cannot be used|cannot be an email/i);
-    expect(edgeUpdateSrc).toMatch(/email addresses? cannot be used|cannot be an email/i);
+    const setupSrc = fs.readFileSync(
+      path.join(process.cwd(), "app/user/profile-setup/page.tsx"),
+      "utf8"
+    );
+    const updateUiSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/Update/page.tsx"),
+      "utf8"
+    );
+    expect(webUpdateSrc).not.toMatch(/email addresses? cannot be used/i);
+    expect(edgeUpdateSrc).not.toMatch(/email addresses? cannot be used/i);
+    expect(setupSrc).not.toMatch(/email addresses? cannot be used/i);
+    expect(updateUiSrc).not.toMatch(/email addresses? cannot be used/i);
   });
 });
 
@@ -263,19 +270,19 @@ describe("Boost Calculations Accuracy (NGN, USD, Combined Upgrades & Completed A
     expect(quote.totalCostNgn).toBe(42000);
   });
 
-  it("preserves subsidized product_sales floor rate on boost", () => {
+  it("enforces full standard product_sales floor rate (48 NGN) on boost without subscriber subsidy", () => {
     const quote = computeAdBoostQuote({
       adType: "product_sales",
       pricingCountry: "Nigeria",
       currentImpressions: 100,
       deliveredImpressions: 0,
-      currentCostPerImpressionNgn: 33.6,
+      currentCostPerImpressionNgn: 48,
       additionalImpressions: 100,
       requestedBidLocal: 33.6,
     });
-    expect(quote.adFloorNgn).toBe(33.6);
-    expect(quote.currentCostNgn).toBe(33.6);
-    expect(quote.totalCostNgn).toBe(3360);
+    expect(quote.adFloorNgn).toBe(48);
+    expect(quote.currentCostNgn).toBe(48);
+    expect(quote.totalCostNgn).toBe(4800);
   });
 
   it("computes exact Highlight boost totals in both NGN and USD", () => {

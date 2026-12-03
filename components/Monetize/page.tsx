@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
+import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
+import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { MonetizeCancelModal, MonetizeLoadingSkeleton } from "./MonetizeSubcomponents";
 
 interface Session {
@@ -248,12 +250,12 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
               : 0;
           const serverDaysInactive = Number(data.daysInactive || 0);
           const isInactivityReset =
-            serverDaysInactive >= 7 ||
+            serverDaysInactive >= 30 ||
             (typeof data.statusMessage === "string" &&
               data.statusMessage.toLowerCase().includes("reset"));
 
           // Monotonic floor during active session so stale polls never snap clicks backward;
-          // still honors explicit reapply resets and 7-day inactivity resets.
+          // still honors explicit reapply resets and 30-day inactivity resets.
           const resolvedClicks =
             allowReset || isInactivityReset
               ? Math.max(0, serverClicks)
@@ -371,7 +373,9 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
       });
       const data = await res.json();
       if (!res.ok || data.error) {
-        setCancelError(data.error || "Failed to cancel monetization.");
+        setCancelError(
+          toClientFriendlyApiError(res.status, data, "Something went wrong, please try again.")
+        );
         return;
       }
       setShowCancelModal(false);
@@ -393,7 +397,7 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
       });
       void fetchStatus({ force: true });
     } catch (err: any) {
-      setCancelError(err.message || "Network error.");
+      setCancelError(toClientFriendlyError(err));
     } finally {
       setIsSubmittingCancel(false);
     }
@@ -406,7 +410,7 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
         method: "POST",
         headers: { "Content-Type": "application/json" },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         etagRef.current = null;
         hasCancelledRef.current = false;
@@ -431,10 +435,10 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
         });
         await fetchStatus({ force: true, allowReset: true });
       } else {
-        alert(data.error || "Failed to reapply for monetization.");
+        showAppleAlert(toClientFriendlyApiError(res.status, data, "Something went wrong, please try again."), "error");
       }
     } catch (err: any) {
-      alert(err.message || "Network error.");
+      showAppleAlert(toClientFriendlyError(err), "error");
     } finally {
       setIsResuming(false);
     }
@@ -594,7 +598,7 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
         <div className={styles.header}>
           <h1 className={styles.title}>Monetization</h1>
           <p className={styles.subtitle}>
-            ATW tiers determine your wallet balance holding cap. Users should always withdraw earnings promptly and maintain a low balance.
+            Withdraw earnings promptly to keep your balance low.
           </p>
         </div>
 
@@ -624,12 +628,12 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
                   </h2>
                   <p className={styles.statusSub}>
                     {hasCancelled
-                      ? "You voluntarily opted out of monetization. You can continue discovering and enjoying feed content freely. Your Seen count continues to advance, but monetization remains off until you reapply."
+                      ? "Monetization is paused. Seen counts continue; reapply anytime to earn."
                       : isMonetized
                       ? isUnlimited
                         ? "Your account is monetized at Unlimited Tier (Unlimited holding balance cap)."
                         : isMaxTier
-                        ? "Your account is monetized at ATW Tier ATW14 with platform peak holding cap (₦420,000). Lifetime milestone counting continues 500 by 500."
+                        ? "Monetized at ATW14 (₦420,000 peak cap)."
                         : `Your account is monetized at ATW Tier ${displayAtwTier} (${tierDetails.holdingCapFormatted} holding cap).`
                       : "Complete 500 ad clicks in the feed to unlock monetization."}
                   </p>
@@ -713,11 +717,11 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
               <p className={styles.cardInstructionText}>
                 {hasCancelled ? (
                   <>
-                    You are currently in <strong>browsing-only mode</strong>. Feed browsing and discovery are completely active and voluntary. Your seen count will continue advancing, but monetization remains off. To re-qualify for rewards, click <strong>Reapply for Monetization</strong> above and complete 500 verified seen interactions from the time of reapplication.
+                    Browsing-only mode. Click <strong>Reapply for Monetization</strong> above and complete 500 verified views to earn again.
                   </>
                 ) : isUnlimited ? (
                   <>
-                    Your account has <strong>Unlimited Tier</strong> and <strong>Unlimited holding balance cap</strong>. Every <strong>Seen</strong>, <strong>Earn+</strong>, or <strong>Mutual+</strong> click in the feed advances your live seen count across each 500-click milestone.
+                    <strong>Unlimited Tier</strong> &amp; cap. Every <strong>Seen</strong>, <strong>Earn+</strong>, or <strong>Mutual+</strong> advances your 500-click cycle.
                   </>
                 ) : clicksCount < 500 ? (
                   <>
@@ -725,11 +729,11 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
                   </>
                 ) : isMaxTier ? (
                   <>
-                    You unlocked <strong>Earn+</strong> and achieved the <strong>Peak ATW Tier (ATW14 • ₦420,000 holding cap)</strong>! Continue clicking <strong>Earn+</strong>, <strong>Seen</strong>, or <strong>Mutual+</strong> to reach your next milestone target of <strong>{currentMilestoneTarget} clicks</strong>. Milestone cycles continue 500 by 500 for the lifetime of your account to maintain active monetization and reward engagement.
+                    <strong>Earn+</strong> unlocked at Peak Tier (<strong>ATW14 • ₦420,000 cap</strong>). Reach <strong>{currentMilestoneTarget} clicks</strong> in your 500-click cycle.
                   </>
                 ) : (
                   <>
-                    You unlocked <strong>Earn+</strong>! Continue clicking <strong>Earn+</strong>, <strong>Seen</strong>, or <strong>Mutual+</strong> to reach <strong>{currentMilestoneTarget} clicks</strong> and upgrade to <strong>ATW{nextAtwLevel} (₦{nextHoldingCap.toLocaleString()} cap)</strong>. Every 500 clicks increases your ATW tier and balance holding cap by ₦30,000.
+                    <strong>Earn+</strong> unlocked! Reach <strong>{currentMilestoneTarget} clicks</strong> for <strong>ATW{nextAtwLevel} (₦{nextHoldingCap.toLocaleString()} cap)</strong>.
                   </>
                 )}
               </p>
@@ -772,20 +776,20 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
             </div>
           </div>
 
-          {/* 7-Day Inactivity Warning Card */}
+          {/* 30-Day Inactivity Warning Card */}
           <div className={styles.policyCard}>
             <div className={styles.policyHeader}>
               <div className={styles.policyIconBox}>
                 <Calendar size={18} color="var(--primary)" />
               </div>
-              <h4 className={styles.policyTitle}>7-Day Activity Policy</h4>
+              <h4 className={styles.policyTitle}>30-Day Activity Policy</h4>
             </div>
             <p className={styles.policyDesc}>
-              Log in at least once every 7 days. After 7 days of zero activity, monetization pauses and click progress resets.
+              Engage at least once every 30 days to keep monetization active and click progress intact.
             </p>
             {daysInactive > 0 && (
               <p className={styles.inactivityAlertText}>
-                Current Inactivity: {daysInactive} day{daysInactive > 1 ? "s" : ""} / 7 days
+                Current Inactivity: {daysInactive} day{daysInactive > 1 ? "s" : ""} / 30 days
               </p>
             )}
           </div>

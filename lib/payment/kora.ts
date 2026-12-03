@@ -50,40 +50,49 @@ export interface KoraBulkPayoutParams {
 }
 
 /**
- * Probes Kora's checkout `/session/KPY-...` endpoint when `checkout_url` uses the
- * KPY session token format. If Kora explicitly responds with an empty/invalid
- * session (`{ success: true, data: null }` or `{ success: false }`), returns false
- * so callers can abort cleanly instead of sending users to a broken
- * "Something's wrong" checkout screen. Fails open on unknown/network/mocked responses.
+ * Validates that a Kora checkout URL is structurally safe and non-empty without
+ * issuing an extra GET `/session/KPY-...` request (which can consume/invalidate
+ * single-use checkout session tokens on Kora).
  */
 export async function verifyKoraCheckoutSessionUsable(checkoutUrl: string): Promise<boolean> {
-  if (!checkoutUrl) return false;
+  if (!checkoutUrl || typeof checkoutUrl !== "string") return false;
   try {
-    const parsed = new URL(checkoutUrl);
-    if (!parsed.hostname.toLowerCase().endsWith("korapay.com")) return true;
-    const match = parsed.pathname.match(/^\/(KPY-[A-Za-z0-9_-]+)/i);
-    if (!match) return true;
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3500);
-    try {
-      const res = await fetch(`${parsed.origin}/session/${match[1]}`, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-      });
-      if (!res || !res.ok || typeof res.json !== "function") return true;
-      const body = await res.json().catch(() => null);
-      if (!body || typeof body !== "object") return true;
-      if ((body.success === true && body.data === null) || body.success === false) {
-        return false;
-      }
-      return true;
-    } finally {
-      clearTimeout(timeout);
-    }
+    const parsed = new URL(checkoutUrl.trim());
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol !== "https:" && protocol !== "http:") return false;
+    return Boolean(parsed.hostname && parsed.pathname && parsed.pathname !== "/");
   } catch {
-    return true;
+    return false;
+  }
+}
+
+export function normalizeKoraReference(rawRef?: string | null): string | null {
+  if (!rawRef || typeof rawRef !== "string") return null;
+  const clean = rawRef.trim().replace(/[^A-Za-z0-9_-]/g, "");
+  if (clean.length < 6 || clean.length > 50) return null;
+  return clean;
+}
+
+export function appendPaymentRefToRedirectUrl(
+  rawUrl: string,
+  reference: string,
+  paymentType?: string | null
+): string {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed || !reference) return trimmed;
+  try {
+    const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
+    const parsed = hasScheme ? new URL(trimmed) : new URL(trimmed, "https://paayh.com");
+    if (!parsed.searchParams.get("payment_ref")) {
+      parsed.searchParams.set("payment_ref", reference);
+    }
+    if (paymentType && !parsed.searchParams.get("payment_type")) {
+      parsed.searchParams.set("payment_type", String(paymentType));
+    }
+    return hasScheme ? parsed.toString() : `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    const sep = trimmed.includes("?") ? "&" : "?";
+    return `${trimmed}${sep}payment_ref=${encodeURIComponent(reference)}`;
   }
 }
 
@@ -498,8 +507,17 @@ export class KoraService {
       },
     });
 
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
+      const errMsg = String(result?.message || "").toLowerCase();
+      if (response.status === 404 || errMsg.includes("not found")) {
+        return {
+          status: "not_found",
+          reference,
+          amount: 0,
+          currency: "NGN",
+        };
+      }
       throw new Error(result.message || "Failed to verify charge on Kora");
     }
 
@@ -523,15 +541,23 @@ export class KoraService {
     redirectUrl: string,
     metadata: Record<string, unknown> = {},
     narration: string = "Paayh Campaign Payment",
-    channels?: string[]
+    channels?: string[],
+    providedReference?: string
   ): Promise<{ checkout_url: string; reference: string }> {
     const normalizedAmount = Math.round(Number(amountInNaira) * 100) / 100;
     if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
       throw new Error("Payment amount must be greater than zero.");
     }
 
-    const reference = `kora_pay_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-    const safeRedirectUrl = bridgeMobilePaymentCallbackUrl(redirectUrl);
+    const reference =
+      normalizeKoraReference(providedReference) ||
+      `kora_pay_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+    const redirectWithRef = appendPaymentRefToRedirectUrl(
+      redirectUrl,
+      reference,
+      typeof metadata?.type === "string" ? metadata.type : null
+    );
+    const safeRedirectUrl = bridgeMobilePaymentCallbackUrl(redirectWithRef);
 
     if (this.isMock()) {
       console.log(`⚠️ Kora MOCK mode: Initializing mock checkout charge ref=${reference}`);
@@ -554,9 +580,6 @@ export class KoraService {
 
     if (typeof metadata?.campaign_days === "number") {
       cleanMetadata.campaign_days = metadata.campaign_days;
-    }
-    if (typeof metadata?.subscriber_id === "string" && metadata.subscriber_id) {
-      cleanMetadata.subscriber_id = metadata.subscriber_id.slice(0, 50);
     }
     if (typeof metadata?.ad_id === "string" && metadata.ad_id) {
       cleanMetadata.ad_id = metadata.ad_id.slice(0, 50);
@@ -603,8 +626,8 @@ export class KoraService {
     let result = await response.json().catch(() => ({}));
 
     // Fallback safety if caller still passed a relative/unbridged URL and first request fails
-    if ((!response.ok || !result.status) && isCustomScheme && safeRedirectUrl === redirectUrl) {
-      const bounceUrl = bridgeMobilePaymentCallbackUrl(redirectUrl, publicBaseUrl);
+    if ((!response.ok || !result.status) && isCustomScheme && safeRedirectUrl === redirectWithRef) {
+      const bounceUrl = bridgeMobilePaymentCallbackUrl(redirectWithRef, publicBaseUrl);
       response = await fetch(`${this.getBaseUrl()}/charges/initialize`, {
         method: "POST",
         headers: {
@@ -625,11 +648,12 @@ export class KoraService {
       throw new Error(detailedErr);
     }
 
-    const checkoutUrl = result.data?.checkout_url;
+    const checkoutUrl =
+      result.data?.checkout_url || result.data?.authorization_url || result.data?.url;
     const isSessionUsable = await verifyKoraCheckoutSessionUsable(String(checkoutUrl || ""));
     if (!isSessionUsable) {
       throw new Error(
-        "Korapay checkout session is currently unavailable (session verification returned empty)."
+        "Korapay checkout session is currently unavailable (missing or invalid checkout URL)."
       );
     }
 

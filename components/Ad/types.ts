@@ -233,12 +233,3 @@ export const containsLink = (text: string) => {
   const urlRegex = /(https?:\/\/[^\s]+)|(www\.[^\s]+)|([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i;
   return urlRegex.test(text);
 };
-
-export const isSubsidizedLink = (link: string) => {
-  try {
-    const url = new URL(link);
-    return url.hostname.includes("baggyt.com");
-  } catch {
-    return false;
-  }
-};

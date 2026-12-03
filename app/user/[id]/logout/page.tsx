@@ -13,10 +13,8 @@ export default function DynamicLogoutPage() {
         console.error("Supabase signOut error:", err);
       }
       try {
-        localStorage.clear();
-      } catch {}
-      try {
-        sessionStorage.clear();
+        const { clearClientAuthCaches } = await import("@/lib/utils/clientLogout");
+        clearClientAuthCaches();
       } catch {}
       // Redirect to Auth0 logout endpoint immediately
       window.location.href = "/auth/logout";

@@ -22,15 +22,23 @@ async function revokeSessionAndCaches(req: NextRequest): Promise<void> {
     const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
     if (bearerToken && isRedisReady()) {
       const digest = crypto.createHash("sha256").update(bearerToken).digest("hex");
-      await redisConnection.del(`auth:bearer:${digest}`).catch(() => {});
+      await Promise.allSettled([
+        redisConnection.del(`auth:bearer:${digest}`),
+        // Explicitly blacklist the exact logged-out token (covers opaque tokens & same-second re-login)
+        redisConnection.set(`auth:revoked_token:${digest}`, "1", "EX", 604800),
+      ]);
     }
 
     if (email) {
       const emailLower = email.toLowerCase().trim();
       revokeUserTokensLocally(emailLower);
       if (isRedisReady()) {
+        // Align revocation boundary to whole seconds with 2s clock-skew buffer so immediate re-login
+        // in the same second (JWT iat is second-resolution) is never falsely locked out.
+        const revokedCutoffMs = Math.floor(Date.now() / 1000) * 1000 - 2000;
         await Promise.allSettled([
-          redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 86400),
+          // 7-day revocation window ensures stale Bearer/session tokens cannot replay after logout
+          redisConnection.set(`revoked_before:${emailLower}`, String(revokedCutoffMs), "EX", 604800),
           redisConnection.del(`auth:status:${emailLower}`),
         ]);
       }
@@ -129,6 +137,7 @@ function applyClearedSessionCookies(response: NextResponse, req: NextRequest): N
   );
   response.headers.set("Pragma", "no-cache");
   response.headers.set("Expires", "0");
+  response.headers.set("Clear-Site-Data", '"cache", "cookies"');
   return response;
 }
 

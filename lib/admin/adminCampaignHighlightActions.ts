@@ -96,6 +96,25 @@ export async function handleAdminHighlightCampaignAction(
       });
     }
 
+    const advertiserEmail = String(pendingHighlight.user_email || "").toLowerCase().trim();
+    if (advertiserEmail) {
+      const { data: existingHlQueue } = await supabaseAdmin
+        .from("news")
+        .select("id, admin_statement")
+        .eq("user_email", advertiserEmail);
+      const { evaluateCampaignQueueLimits } = await import("@/lib/ads/queueLimits");
+      const queueState = evaluateCampaignQueueLimits(existingHlQueue, "highlight", id);
+      if (!queueState.canApproveMore) {
+        return NextResponse.json(
+          {
+            error:
+              "Advertiser already has 2 approved unpaid highlights awaiting payment. They must pay or delete one before another can be approved.",
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     const approvedStatement = `APPROVED:${now}`;
     await supabaseAdmin
       .from("news")

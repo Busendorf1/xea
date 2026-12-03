@@ -89,6 +89,8 @@ export async function submitHighlightRequest(params: {
   state: string;
   province: string;
   campaignDays: number;
+  highlightType: "status" | "feed";
+  dailyRetargetCap: 1 | 2 | 3;
   scheduledStartAt: string;
   isBiddingEnabled: boolean;
   bidPrice: number;
@@ -96,6 +98,7 @@ export async function submitHighlightRequest(params: {
   customSponsorHandle: string;
   isAiContent: boolean;
 }) {
+  const safeRetargetCap = params.highlightType === "feed" ? Math.max(1, Math.min(3, params.dailyRetargetCap || 1)) : 1;
   const submitResponse = await fetch("/api/highlights/submit", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -110,6 +113,10 @@ export async function submitHighlightRequest(params: {
         state: params.state || null,
         province: params.province || null,
         campaignDays: params.campaignDays,
+        highlightType: params.highlightType,
+        highlight_type: params.highlightType,
+        dailyRetargetCap: safeRetargetCap,
+        daily_retarget_cap: safeRetargetCap,
         scheduledStartAt: params.scheduledStartAt || null,
         isBidded: params.isBiddingEnabled,
         bidPrice: params.isBiddingEnabled ? params.bidPrice : null,

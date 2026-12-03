@@ -463,7 +463,7 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
 
   const parsedInterest = safeParseArray(user.interest);
 
-  // Lazy evaluation of 60-day dormancy & 7-day inactivity reset before updating last_active_at
+  // Lazy evaluation of 60-day dormancy & 30-day inactivity reset before updating last_active_at
   if (user.last_active_at && !isExemptFromBarriersAndInactivity(email, user as any)) {
     const lastActiveMs = new Date(user.last_active_at).getTime();
     if (!Number.isNaN(lastActiveMs)) {

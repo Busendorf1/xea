@@ -131,6 +131,8 @@ export function isAdminEmail(email: string): boolean {
   return (
     clean === "nonsom019@gmail.com" ||
     clean === "nonsom2023@gmail.com" ||
+    clean === "admin@paayh.com" ||
+    clean === "support@paayh.com" ||
     configured.includes(clean)
   );
 }

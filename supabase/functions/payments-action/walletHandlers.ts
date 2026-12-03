@@ -79,12 +79,25 @@ export async function handleTransfer(
   let recipientEmail = recipientRaw;
   let recipientUsername: string | null = null;
   if (!recipientRaw.includes("@") || recipientRaw.startsWith("@")) {
-    const uname = recipientRaw.replace(/^@/, "");
-    const { data: recByUname } = await supabase
+    const uname = recipientRaw.replace(/^@/, "").trim();
+    const lowerUname = uname.toLowerCase();
+    let { data: recByUname } = await supabase
       .from("users")
       .select("email, username")
-      .ilike("username", uname)
+      .eq("username", lowerUname)
       .maybeSingle();
+    if (!recByUname?.email) {
+      const variants = Array.from(
+        new Set([uname, `@${lowerUname}`, `@${uname}`].filter((v) => v && v !== lowerUname)),
+      );
+      if (variants.length > 0) {
+        const baseQ = supabase.from("users").select("email, username");
+        const fallback = await (
+          variants.length === 1 ? baseQ.eq("username", variants[0]) : baseQ.in("username", variants)
+        ).maybeSingle();
+        recByUname = fallback.data;
+      }
+    }
     if (!recByUname?.email) {
       return errorResponse("Recipient user not found.", 404);
     }
@@ -181,14 +194,7 @@ export async function handleWalletPay(
     return errorResponse("Direct wallet funding is disabled.", 400);
   }
 
-  const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin);
-  if (!pinCheck.valid) {
-    return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
-      attemptsLeft: pinCheck.attemptsLeft,
-      retryAfter: pinCheck.retryAfter,
-    });
-  }
-
+  const isAdmin = isAdminEmail(cleanEmail);
   const { data: tomb } = await supabase
     .from("deactivated_users")
     .select("email")
@@ -218,7 +224,6 @@ export async function handleWalletPay(
     );
   }
 
-  const isAdmin = isAdminEmail(cleanEmail);
   const serverCost = validation.serverCost;
   if (!isAdmin && (!Number.isFinite(serverCost) || serverCost <= 0)) {
     return errorResponse("Calculated payment amount must be greater than zero.", 400);
@@ -227,8 +232,20 @@ export async function handleWalletPay(
     return errorResponse("Calculated payment amount is invalid.", 400);
   }
 
+  const effectiveCost = isAdmin && (serverCost === 0 || requestedAmount <= 0) ? 0 : serverCost;
+  const skipPinForFreeAdmin = isAdmin && effectiveCost <= 0;
+
+  if (!skipPinForFreeAdmin) {
+    const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin);
+    if (!pinCheck.valid) {
+      return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
+        attemptsLeft: pinCheck.attemptsLeft,
+        retryAfter: pinCheck.retryAfter,
+      });
+    }
+  }
+
   const payRef = `wpay_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-  const effectiveCost = isAdmin && serverCost === 0 ? 0 : serverCost;
   let newBalance: number | undefined = undefined;
 
   if (effectiveCost > 0) {

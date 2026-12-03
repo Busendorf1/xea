@@ -103,7 +103,7 @@ export async function POST(req: NextRequest) {
     // 1. Server-Side 15-Day Cooldown Enforcement (for users who have already completed initial setup)
     const { data: existingUser } = await supabaseAdmin
       .from("users")
-      .select('id, "lastUpdated", has_updated_profile, "firstName", "lastName", phone')
+      .select('id, "lastUpdated", has_updated_profile, "firstName", "lastName", phone, country')
       .eq("email", emailLower)
       .maybeSingle();
 
@@ -161,18 +161,12 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 3. Check username validity, email ban, reserved blocklist & uniqueness if username is provided in update
+    // 3. Check username validity, reserved blocklist & uniqueness if username is provided in update
     const usernameInput = data.username;
     let cleanUsername: string | null = null;
     if (usernameInput !== undefined && usernameInput !== null && String(usernameInput).trim() !== "") {
       const rawUsernameStr = String(usernameInput).trim();
       cleanUsername = rawUsernameStr.toLowerCase().replace(/^@/, "");
-      if (cleanUsername.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(rawUsernameStr)) {
-        return NextResponse.json(
-          { error: "Email addresses cannot be used as your username. Please choose a unique handle without '@'." },
-          { status: 400 }
-        );
-      }
       if (cleanUsername.length < 3 || cleanUsername.length > 30) {
         return NextResponse.json(
           { error: "Username must be between 3 and 30 characters." },
@@ -181,7 +175,7 @@ export async function POST(req: NextRequest) {
       }
       if (!/^[a-z0-9_-]{3,30}$/.test(cleanUsername)) {
         return NextResponse.json(
-          { error: "Username can only contain letters, numbers, underscores, and hyphens (no email addresses)." },
+          { error: "Username can only contain letters, numbers, underscores, and hyphens." },
           { status: 400 }
         );
       }
@@ -341,11 +335,11 @@ export async function POST(req: NextRequest) {
       }
     }
     const rawFirst = updateData.firstName !== undefined ? updateData.firstName : existingUser?.firstName;
-    if (rawFirst && typeof rawFirst === "string" && rawFirst.trim() !== "" && !rawFirst.startsWith("enc:v1:")) {
+    if (rawFirst && typeof rawFirst === "string" && rawFirst.trim() !== "" && !/^enc:v[12]:/.test(rawFirst)) {
       piiPatch.firstName = encryptSensitiveField(rawFirst.trim());
     }
     const rawLast = updateData.lastName !== undefined ? updateData.lastName : existingUser?.lastName;
-    if (rawLast && typeof rawLast === "string" && rawLast.trim() !== "" && !rawLast.startsWith("enc:v1:")) {
+    if (rawLast && typeof rawLast === "string" && rawLast.trim() !== "" && !/^enc:v[12]:/.test(rawLast)) {
       piiPatch.lastName = encryptSensitiveField(rawLast.trim());
     }
 
@@ -431,6 +425,34 @@ export async function POST(req: NextRequest) {
       if (piiErr) {
         console.error("❌ Failed to persist encrypted name / PII blind indexes:", piiErr.message);
         return NextResponse.json({ error: "Could not save profile details. Please try again." }, { status: 500 });
+      }
+    }
+
+    // Send idempotent localized warm welcome notification on initial profile setup completion
+    if (!existingUser?.has_updated_profile) {
+      try {
+        const { data: existingWelcome } = await supabaseAdmin
+          .from("notifications")
+          .select("id")
+          .eq("user_email", emailLower)
+          .eq("title", "Welcome to Paayh")
+          .limit(1)
+          .maybeSingle();
+
+        if (!existingWelcome) {
+          const { getLocalizedWelcomeMessage } = await import("@/lib/utils/welcomeMessage");
+          const welcome = getLocalizedWelcomeMessage(updateData.country || existingUser?.country || null);
+          const welcomeRow = {
+            user_email: emailLower,
+            title: welcome.notificationTitle,
+            message: welcome.notificationBody,
+            is_read: false,
+            created_at: new Date().toISOString(),
+          };
+          await supabaseAdmin.from("notifications").insert(welcomeRow);
+        }
+      } catch {
+        // Non-blocking welcome notification
       }
     }
 

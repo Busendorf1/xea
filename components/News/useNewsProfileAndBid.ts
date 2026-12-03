@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, MutableRefObject } from "react";
 import type { ProfileDisplayLike } from "@/lib/utils/profileDisplay";
+import { getHighlightDailyFloorRateNgn } from "@/lib/highlights/highlightLifecycle";
 import type { AdAccountRestriction } from "./newsUtils";
 import { normalizeInitialNewsProfile } from "./newsComposerTypes";
 
@@ -45,6 +46,7 @@ export function useNewsProfileStatus(
           isExemptFromBarriersAndInactivity:
             data.isExemptFromBarriersAndInactivity ?? prev?.isExemptFromBarriersAndInactivity,
           gender: data.gender ?? prev?.gender ?? null,
+          country: data.country ?? prev?.country ?? null,
           email: data.email ?? effectiveEmail ?? null,
         }));
         const status = data.ad_account_status;
@@ -75,13 +77,21 @@ export function useNewsProfileStatus(
 export function useHighestBidSync(
   interest: string,
   preservedBidInterestRef: MutableRefObject<string | null>,
-  setBidPrice: React.Dispatch<React.SetStateAction<number>>
+  setBidPrice: React.Dispatch<React.SetStateAction<number>>,
+  highlightType: "status" | "feed" = "status",
+  billingCountry?: string | null
 ) {
-  const [highestBid, setHighestBid] = useState<number>(1000);
+  const defaultFloor = getHighlightDailyFloorRateNgn(highlightType, billingCountry);
+  const [highestBid, setHighestBid] = useState<number>(defaultFloor);
   const setBidPriceRef = useRef(setBidPrice);
   setBidPriceRef.current = setBidPrice;
   const preservedRef = useRef(preservedBidInterestRef);
   preservedRef.current = preservedBidInterestRef;
+
+  useEffect(() => {
+    setHighestBid(defaultFloor);
+    setBidPriceRef.current((prev) => (prev < defaultFloor ? defaultFloor : prev));
+  }, [defaultFloor]);
 
   useEffect(() => {
     if (!interest) return;
@@ -92,13 +102,15 @@ export function useHighestBidSync(
     let cancelled = false;
     const fetchTopBid = async () => {
       try {
-        const res = await fetch(`/api/highlights?highestBid=true&interest=${encodeURIComponent(interest)}`);
+        const res = await fetch(
+          `/api/highlights?highestBid=true&highlightType=${highlightType}&interest=${encodeURIComponent(interest)}`
+        );
         if (res.ok && !cancelled) {
           const data = await res.json().catch(() => ({}));
-          const top = Number(data.highestBid || 1000);
+          const top = Math.max(defaultFloor, Number(data.highestBid || defaultFloor));
           setHighestBid(top);
           if (!preserveBid) {
-            setBidPriceRef.current((prev) => (top >= prev ? top + 200 : prev));
+            setBidPriceRef.current((prev) => (top >= prev ? top + (highlightType === "feed" ? 1000 : 200) : prev));
           }
         }
       } catch {}
@@ -107,7 +119,7 @@ export function useHighestBidSync(
     return () => {
       cancelled = true;
     };
-  }, [interest]);
+  }, [interest, highlightType, defaultFloor]);
 
   return highestBid;
 }
@@ -125,7 +137,7 @@ export function usePendingHighlightLimit(editingId: string | null) {
       .then((data) => {
         const queueList = data?.highlightsQueue;
         if (queueList && Array.isArray(queueList)) {
-          const approvedUnpaidCount = queueList.filter((hl: any) => {
+          const unexpired = queueList.filter((hl: any) => {
             if (hl.admin_statement?.startsWith("APPROVED:")) {
               const parts = hl.admin_statement.split("APPROVED:");
               if (parts[1]) {
@@ -134,11 +146,14 @@ export function usePendingHighlightLimit(editingId: string | null) {
                   return false;
                 }
               }
-              return true;
             }
-            return false;
-          }).length;
-          if (approvedUnpaidCount >= 2) {
+            return true;
+          });
+          const approvedUnpaidCount = unexpired.filter((hl: any) =>
+            hl.admin_statement?.startsWith("APPROVED:")
+          ).length;
+          const inReviewCount = unexpired.length - approvedUnpaidCount;
+          if (approvedUnpaidCount >= 2 || inReviewCount >= 3 || unexpired.length >= 3) {
             setPendingLimitReached(true);
           }
         }

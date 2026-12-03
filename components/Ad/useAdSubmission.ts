@@ -36,6 +36,7 @@ export interface UseAdSubmissionProps {
   } | null;
   agreedToPolicy: boolean;
   canPublish?: boolean;
+  checkingCapacity?: boolean;
   calculateTotalCost: () => number;
   calculateTotalCostPerImpression: () => number;
   formatCurrency: (amount: number | string) => string;
@@ -57,6 +58,7 @@ export function useAdSubmission({
   userProfile,
   agreedToPolicy,
   canPublish = true,
+  checkingCapacity = false,
   calculateTotalCost,
   calculateTotalCostPerImpression,
   formatCurrency,
@@ -72,6 +74,11 @@ export function useAdSubmission({
     setStepError("");
     if (!session || !session.user?.email) {
       setStepError("User not authenticated. Please log in.");
+      return;
+    }
+
+    if (!isAdmin && checkingCapacity) {
+      setStepError("Checking audience availability. Please wait a moment.");
       return;
     }
 
@@ -108,6 +115,11 @@ export function useAdSubmission({
     setStepError("");
     if (!session || !session.user?.email) {
       setStepError("User not authenticated. Please log in.");
+      return;
+    }
+
+    if (!isAdmin && checkingCapacity) {
+      setStepError("Checking audience availability. Please wait a moment.");
       return;
     }
 
@@ -299,10 +311,15 @@ export function useAdSubmission({
         }),
       });
 
-      const submitData = await submitResponse.json();
+      const submitData = await submitResponse.json().catch(() => ({}));
       if (!submitResponse.ok || submitData.error) {
         setIsSubmitting(false);
-        const errMsg = submitData.error || "Failed to submit campaign for review.";
+        const { toClientFriendlyApiError } = await import("@/lib/utils/clientError");
+        const errMsg = toClientFriendlyApiError(
+          submitResponse.status,
+          submitData,
+          "Something went wrong, please try again."
+        );
         if (submitData.limitReached) {
           setPendingLimitReached(true);
           setStepError("");
@@ -353,7 +370,8 @@ export function useAdSubmission({
       setIsSubmitting(false);
     } catch (err: any) {
       console.error("Submit error details:", err);
-      showAppleAlert(err?.message || "An unexpected error occurred during submission. Please try again.", "error");
+      const { toClientFriendlyError } = await import("@/lib/utils/clientError");
+      showAppleAlert(toClientFriendlyError(err), "error");
       setIsSubmitting(false);
     }
   };

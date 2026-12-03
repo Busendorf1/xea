@@ -114,7 +114,7 @@ export async function fetchMonetizationData(
     currentTier = "ATW1";
     wasReset = true;
     dormantForfeited = true;
-  } else if (!isExempt && daysInactive >= 7 && (isMonetized || clicks > 0)) {
+  } else if (!isExempt && daysInactive >= 30 && (isMonetized || clicks > 0)) {
     await supabase
       .from("users")
       .update({
@@ -219,7 +219,7 @@ export async function fetchMonetizationData(
       clicksPercent: atw.progressPercent,
       progressPercent: atw.progressPercent,
       isUnlimited: atw.isUnlimited,
-      monetizationPausedWarning: !isExempt && daysInactive >= 7,
+      monetizationPausedWarning: !isExempt && daysInactive >= 30,
     },
   };
 }

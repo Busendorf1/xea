@@ -225,9 +225,21 @@ export function useMyNewsDashboard(session: Session) {
         url.searchParams.set("reference", reference);
         if (gatewayReference) url.searchParams.set("gateway_reference", gatewayReference);
 
-        const res = await fetch(url.toString());
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok && !data.message) {
+        let data: any = {};
+        let lastOk = false;
+        const maxAttempts = 5;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          const res = await fetch(url.toString());
+          data = await res.json().catch(() => ({}));
+          lastOk = res.ok;
+          if (data.success || data.status === "success") break;
+          const st = String(data.status || "").toLowerCase();
+          if (st !== "pending" && st !== "not_found" && res.status !== 404) break;
+          if (attempt < maxAttempts - 1) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+        }
+        if (!lastOk && !data.message) {
           throw new Error(data.error || "Unable to verify payment at this time.");
         }
         if (data.success || data.status === "success") {
@@ -349,8 +361,20 @@ export function useMyNewsDashboard(session: Session) {
     };
 
     window.addEventListener("paayh_boost_ref", handleCustomBoostEvent);
-    return () => window.removeEventListener("paayh_boost_ref", handleCustomBoostEvent);
-  }, [verifyBoostPayment]);
+    const handlePaymentVerified = (e: any) => {
+      const pType = String(e?.detail?.data?.type || "").toLowerCase();
+      if (!pType || pType.includes("highlight")) {
+        clearUserCampaignsCache(session?.user?.email || "");
+        setActiveTab("active");
+        fetchNews(true);
+      }
+    };
+    window.addEventListener("paayh:payment_verified", handlePaymentVerified);
+    return () => {
+      window.removeEventListener("paayh_boost_ref", handleCustomBoostEvent);
+      window.removeEventListener("paayh:payment_verified", handlePaymentVerified);
+    };
+  }, [verifyBoostPayment, session?.user?.email, fetchNews]);
 
   useEffect(() => {
     const fetchBalance = async () => {
@@ -408,12 +432,12 @@ export function useMyNewsDashboard(session: Session) {
           message: data.error || "Could not update highlight status.",
         });
       }
-    } catch (e: any) {
+    } catch {
       setActiveNews((prev) => prev.map((n) => (n.id === item.id ? { ...n, is_paused: !nextState } : n)));
       setReviewNews((prev) => prev.map((n) => (n.id === item.id ? { ...n, is_paused: !nextState } : n)));
       setNoticeModal({
-        title: "Connection Notice",
-        message: e?.message || "Network error updating highlight status.",
+        title: "Update Failed",
+        message: "Something went wrong, please try again.",
       });
     } finally {
       inFlightActionRef.current.delete(item.id);

@@ -39,7 +39,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p2: {
     id: 'promoter_p2',
     aiMessage:
-      'We do not promise sales. We guarantee watch time, visibility, exposure, and genuine human attention; your offer and creative do the rest. When you know real people heard you, you stop guessing and know clearly whether to refine your offer or your creative.',
+      'All our effort and engineering goes toward generating measurable and predictable sales per attention reach. You get guaranteed human watch time and genuine exposure so you can scale offers that convert.',
     referralLink: {
       label: 'Read Creative Best Practices in Guidelines',
       url: '/advertiser-guidelines',

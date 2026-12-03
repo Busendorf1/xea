@@ -126,15 +126,15 @@ export default function MyAdsAnalyticsPanel({
   const financialItems = [
     {
       label: "Total Spend",
-      value: formatCurrency(summary.totalSpend, currencyCountry),
+      value: formatCurrency(summary.totalSpend, currencyCountry, { convertFromNgn: true }),
     },
     {
       label: "Effective CPV",
-      value: summary.effectiveCpv > 0 ? formatCurrency(summary.effectiveCpv, currencyCountry) : "—",
+      value: summary.effectiveCpv > 0 ? formatCurrency(summary.effectiveCpv, currencyCountry, { convertFromNgn: true }) : "—",
     },
     {
       label: "Effective CPC",
-      value: summary.effectiveCpc > 0 ? formatCurrency(summary.effectiveCpc, currencyCountry) : "—",
+      value: summary.effectiveCpc > 0 ? formatCurrency(summary.effectiveCpc, currencyCountry, { convertFromNgn: true }) : "—",
     },
     {
       label: "Fraud Intercepted",

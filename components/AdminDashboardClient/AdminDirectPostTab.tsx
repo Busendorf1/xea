@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import styles from "./page.module.css";
+import { showAppleAlert } from "@/components/ui/AppleAlert";
 
 export interface DirectAdFormState {
   postStyle: "plain" | "branded";
@@ -389,39 +390,39 @@ export default function AdminDirectPostTab({
 
                   if (adForm.adMediaType === "image") {
                     if (videos.length > 0) {
-                      alert("Only images are allowed for this type.");
+                      showAppleAlert("Only images are allowed for this type.", "warning");
                       e.target.value = "";
                       return;
                     }
                     if (images.length > 4) {
-                      alert("You can select up to 4 images only.");
+                      showAppleAlert("You can select up to 4 images only.", "warning");
                       e.target.value = "";
                       return;
                     }
                   } else if (adForm.adMediaType === "video") {
                     if (images.length > 0) {
-                      alert("Only videos are allowed for this type.");
+                      showAppleAlert("Only videos are allowed for this type.", "warning");
                       e.target.value = "";
                       return;
                     }
                     if (videos.length > 1) {
-                      alert("You can select only 1 video.");
+                      showAppleAlert("You can select only 1 video.", "warning");
                       e.target.value = "";
                       return;
                     }
                   } else if (adForm.adMediaType === "mixed") {
                     if (videos.length > 1) {
-                      alert("You can select at most 1 video.");
+                      showAppleAlert("You can select at most 1 video.", "warning");
                       e.target.value = "";
                       return;
                     }
                     if (images.length > 3) {
-                      alert("You can select at most 3 images.");
+                      showAppleAlert("You can select at most 3 images.", "warning");
                       e.target.value = "";
                       return;
                     }
                     if (images.length + videos.length > 4) {
-                      alert("Total number of files cannot exceed 4.");
+                      showAppleAlert("Total number of files cannot exceed 4.", "warning");
                       e.target.value = "";
                       return;
                     }

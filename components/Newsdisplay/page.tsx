@@ -118,6 +118,56 @@ export default function AdDisplay({
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
   const hasAdsRef = useRef<boolean>(ads.length > 0);
   hasAdsRef.current = ads.length > 0;
+  const recordedHighlightIdsRef = useRef<Set<string>>(new Set());
+  const listRootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof IntersectionObserver === "undefined" || ads.length === 0) {
+      return;
+    }
+    const rootEl = listRootRef.current;
+    if (!rootEl) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const hlId = (entry.target as HTMLElement).getAttribute("data-highlight-id");
+          if (!hlId || recordedHighlightIdsRef.current.has(hlId)) continue;
+          const recordedKey = `hl_impression_${hlId}`;
+          try {
+            if (sessionStorage.getItem(recordedKey)) {
+              recordedHighlightIdsRef.current.add(hlId);
+              continue;
+            }
+          } catch {}
+          recordedHighlightIdsRef.current.add(hlId);
+          fetch("/api/highlights/impression", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ highlightId: hlId }),
+          })
+            .then((res) => {
+              if (res.ok) {
+                try {
+                  sessionStorage.setItem(recordedKey, "1");
+                } catch {}
+              } else {
+                recordedHighlightIdsRef.current.delete(hlId);
+              }
+            })
+            .catch(() => {
+              recordedHighlightIdsRef.current.delete(hlId);
+            });
+        }
+      },
+      { threshold: 0.35 }
+    );
+
+    const nodes = rootEl.querySelectorAll("[data-highlight-id]");
+    nodes.forEach((n) => observer.observe(n));
+    return () => observer.disconnect();
+  }, [ads]);
 
   const fetchAll = useCallback(
     async (pageNum = 0, isLoadMore = false, isSilentRefresh = false) => {
@@ -277,7 +327,7 @@ export default function AdDisplay({
   }
 
   return (
-    <div className={styles.adList}>
+    <div ref={listRootRef} className={styles.adList}>
       {ads.map((ad) => {
         const isVideo = /\.(mp4|webm|mov|m3u8)(\?|#|$)/i.test(ad.image_url || "");
         const hasMedia = Boolean(ad.image_url && String(ad.image_url).trim());
@@ -288,16 +338,24 @@ export default function AdDisplay({
         const pubKey = typeof (ad as any).publisher_key === "string" ? (ad as any).publisher_key.trim() : "";
         const emailLower = typeof ad.user_email === "string" ? ad.user_email.toLowerCase().trim() : "";
         const pubProfile = (pubKey ? profilesMap[pubKey] : null) || (emailLower ? profilesMap[emailLower] : null);
-        const pubLogo = resolveUserLogoUrl(ad.custom_sponsor_logo, pubProfile);
+        const pubLogo = resolveUserLogoUrl(
+          ad.custom_sponsor_logo ||
+            (ad as any).custom_logo_url ||
+            (ad as any).author_logo ||
+            (ad as any).author_avatar,
+          pubProfile
+        );
         const pubName = resolvePublisherDisplayName({
-          customName: ad.custom_sponsor_name,
+          customName: ad.custom_sponsor_name || (ad as any).custom_brand_name,
           profile: pubProfile,
-          fallbackName: ad.title || "Highlight",
+          fallbackName: (ad as any).author_name || ad.title || "Highlight",
         });
-        const isVerified = isProfileMonetizedBadgeEligible(pubProfile);
+        const isVerified =
+          Boolean((ad as any).author_verified || (ad as any).author_monetized) ||
+          isProfileMonetizedBadgeEligible(pubProfile);
 
         return (
-          <article key={ad.id} className={styles.adCard}>
+          <article key={ad.id} data-highlight-id={ad.id} className={styles.adCard}>
             <div className={styles.adAuthorRow}>
               <Avatar
                 src={pubLogo}

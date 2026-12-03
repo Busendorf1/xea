@@ -117,6 +117,9 @@ function bridgeEdgeCallbackUrl(callbackUrl?: string): string {
     return raw;
   }
   const baseCallback = (Deno.env.get("APP_BASE_URL") || "https://paayh.com").replace(/\/+$/, "");
+  if (raw.startsWith("/")) {
+    return `${baseCallback}${raw}`;
+  }
   const qIndex = raw.indexOf("?");
   const baseScheme = qIndex === -1 ? raw : raw.slice(0, qIndex);
   const url = new URL(`${baseCallback}/api/payments/mobile-callback`);
@@ -153,33 +156,33 @@ function sanitizeKoraMetadata(
 }
 
 export async function verifyKoraCheckoutSessionUsable(checkoutUrl: string): Promise<boolean> {
-  if (!checkoutUrl) return false;
+  if (!checkoutUrl || typeof checkoutUrl !== "string") return false;
   try {
-    const parsed = new URL(checkoutUrl);
-    if (!parsed.hostname.toLowerCase().endsWith("korapay.com")) return true;
-    const match = parsed.pathname.match(/^\/(KPY-[A-Za-z0-9_-]+)/i);
-    if (!match) return true;
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3500);
-    try {
-      const res = await fetch(`${parsed.origin}/session/${match[1]}`, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-      });
-      if (!res || !res.ok || typeof res.json !== "function") return true;
-      const body = await res.json().catch(() => null);
-      if (!body || typeof body !== "object") return true;
-      if ((body.success === true && body.data === null) || body.success === false) {
-        return false;
-      }
-      return true;
-    } finally {
-      clearTimeout(timeout);
-    }
+    const parsed = new URL(checkoutUrl.trim());
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol !== "https:" && protocol !== "http:") return false;
+    return Boolean(parsed.hostname && parsed.pathname && parsed.pathname !== "/");
   } catch {
-    return true;
+    return false;
+  }
+}
+
+function appendPaymentRefEdge(url: string, reference: string, payType?: unknown): string {
+  const trimmed = String(url || "").trim();
+  if (!trimmed || !reference) return trimmed;
+  try {
+    const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
+    const parsed = hasScheme ? new URL(trimmed) : new URL(trimmed, "https://paayh.com");
+    if (!parsed.searchParams.get("payment_ref")) {
+      parsed.searchParams.set("payment_ref", reference);
+    }
+    if (typeof payType === "string" && payType.trim() && !parsed.searchParams.get("payment_type")) {
+      parsed.searchParams.set("payment_type", payType.trim());
+    }
+    return hasScheme ? parsed.toString() : `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    const sep = trimmed.includes("?") ? "&" : "?";
+    return `${trimmed}${sep}payment_ref=${encodeURIComponent(reference)}`;
   }
 }
 
@@ -197,7 +200,9 @@ export async function initializePayment(
   }
 
   const normalizedAmount = Math.round(Number(params.amount) * 100) / 100;
-  const resolvedCallback = bridgeEdgeCallbackUrl(params.callbackUrl);
+  const resolvedCallback = bridgeEdgeCallbackUrl(
+    appendPaymentRefEdge(params.callbackUrl, params.reference, params.metadata?.type),
+  );
   const koraMeta = sanitizeKoraMetadata(params.email, params.metadata);
 
   try {
@@ -233,14 +238,16 @@ export async function initializePayment(
     clearTimeout(timeout);
 
     const data = await res.json().catch(() => ({}));
-    if (res.ok && data?.status && data?.data?.checkout_url) {
-      const usable = await verifyKoraCheckoutSessionUsable(data.data.checkout_url);
+    const rawCheckoutUrl =
+      data?.data?.checkout_url || data?.data?.authorization_url || data?.data?.url;
+    if (res.ok && data?.status && rawCheckoutUrl) {
+      const usable = await verifyKoraCheckoutSessionUsable(String(rawCheckoutUrl));
       if (usable) {
         return {
           success: true,
           provider: "kora",
-          authorization_url: data.data.checkout_url,
-          checkout_url: data.data.checkout_url,
+          authorization_url: String(rawCheckoutUrl),
+          checkout_url: String(rawCheckoutUrl),
           reference: data.data.reference || params.reference,
         };
       }
@@ -317,8 +324,11 @@ export async function verifyPaymentWithProvider(
       };
     }
 
+    const errLower = String(data?.message || "").toLowerCase();
     const mappedStatus =
-      koraStatus === "pending" || koraStatus === "processing" ? "pending" : "failed";
+      res.status === 404 || errLower.includes("not found") || koraStatus === "pending" || koraStatus === "processing"
+        ? "pending"
+        : "failed";
     return {
       success: false,
       provider: "kora",

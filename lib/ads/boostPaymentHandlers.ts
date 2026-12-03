@@ -23,6 +23,8 @@ export interface BoostPaymentContext {
   addImpressionsNum: number;
   addDaysNum: number;
   normalizedUserFrequencyCap?: number;
+  dailyRetargetCap?: unknown;
+  customPriorityBid?: unknown;
   clientCallbackUrl?: unknown;
   gender?: unknown;
   country?: unknown;
@@ -176,6 +178,8 @@ export async function executeBoostCardCheckout(ctx: BoostPaymentContext): Promis
     addImpressionsNum,
     addDaysNum,
     normalizedUserFrequencyCap,
+    dailyRetargetCap,
+    customPriorityBid,
     clientCallbackUrl,
     gender,
     country,
@@ -195,7 +199,7 @@ export async function executeBoostCardCheckout(ctx: BoostPaymentContext): Promis
       ? "xea-auth://payment-callback"
       : `${origin}/logged-in`;
   const separator = baseCallback.includes("?") ? "&" : "?";
-  const rawCallbackUrl = `${baseCallback}${separator}boost_ref=${encodeURIComponent(reference)}${
+  const rawCallbackUrl = `${baseCallback}${separator}boost_ref=${encodeURIComponent(reference)}&payment_ref=${encodeURIComponent(reference)}${
     isHighlight ? "&type=boost_highlight&tab=highlights" : "&type=boost_campaign"
   }`;
   const callbackUrl = bridgeMobilePaymentCallbackUrl(rawCallbackUrl, origin);
@@ -209,6 +213,8 @@ export async function executeBoostCardCheckout(ctx: BoostPaymentContext): Promis
     additional_days: addDaysNum,
     cost_per_impression: effectiveCost,
     user_frequency_cap: normalizedUserFrequencyCap,
+    daily_retarget_cap: dailyRetargetCap,
+    customPriorityBid,
     gender,
     country,
     state,
@@ -242,6 +248,7 @@ export async function executeBoostCardCheckout(ctx: BoostPaymentContext): Promis
       narration: isHighlight
         ? `Paayh Boost for Highlight #${adId.substring(0, 8)}`
         : `Paayh Boost for Ad #${adId.substring(0, 8)}`,
+      reference,
     });
 
     if (paymentData.reference && paymentData.reference !== reference) {

@@ -12,6 +12,7 @@ import {
 } from "@/lib/atwBuffer";
 
 import {
+  handleExportUserStatement,
   handleGetUserDetails,
   handleGetStats,
   handleGetUsersList,
@@ -24,7 +25,6 @@ import {
 } from "@/lib/admin/adminAgentsQueryHandlers";
 
 import {
-  handleAdjustUserBalance,
   handleDeleteUser,
 } from "@/lib/admin/adminUserSecurityActions";
 
@@ -161,6 +161,8 @@ export async function GET(req: NextRequest) {
       } catch {
         return withNoStoreHeader(fallbackRes as NextResponse);
       }
+    } else if (type === "user_statement") {
+      return withNoStoreHeader(await handleExportUserStatement(searchParams));
     } else if (type === "agents_list") {
       return withNoStoreHeader(await handleGetAgentsList(searchParams));
     } else if (type === "followers_list") {
@@ -245,7 +247,10 @@ export async function POST(req: NextRequest) {
         response = await handleUnblockUser(adminEmail, userId, payload);
         break;
       case "adjust_balance":
-        response = await handleAdjustUserBalance(adminEmail, userId, payload);
+        response = NextResponse.json(
+          { error: "Manual wallet balance adjustments are disabled for security." },
+          { status: 403 }
+        );
         break;
       case "delete":
         response = await handleDeleteUser(adminEmail, userId);

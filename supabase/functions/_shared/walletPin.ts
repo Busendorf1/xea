@@ -1,4 +1,4 @@
-import { hashWalletPinEdge, verifyWalletPinEdge } from "./crypto.ts";
+import { hasMasterSecretConfiguredEdge, hashWalletPinEdge, verifyWalletPinEdge } from "./crypto.ts";
 
 export const PIN_MAX_FAILED_ATTEMPTS = 5;
 export const PIN_LOCKOUT_MINUTES = 45;
@@ -258,11 +258,21 @@ export async function verifyTransactionPinEdge(
     };
   }
 
-  const { data: user, error: userErr } = await supabaseAdmin
+  let { data: user, error: userErr } = await supabaseAdmin
     .from("users")
     .select("wallet_pin_hash, passphrase")
     .eq("email", cleanEmail)
     .maybeSingle();
+
+  if (userErr && (userErr.code === "42703" || String(userErr.message || "").includes("wallet_pin_hash"))) {
+    const fb = await supabaseAdmin
+      .from("users")
+      .select("passphrase")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+    user = fb.data;
+    userErr = fb.error;
+  }
 
   if (userErr || !user) {
     return {
@@ -277,7 +287,9 @@ export async function verifyTransactionPinEdge(
   const fallbackPass =
     typeof user.passphrase === "string" ? user.passphrase.trim() : "";
   const storedPinHash = directPinHash ||
-    (fallbackPass.startsWith("pin:v1:") || fallbackPass.startsWith("hash:v1:")
+    (fallbackPass.startsWith("pin:v2:") ||
+      fallbackPass.startsWith("pin:v1:") ||
+      fallbackPass.startsWith("hash:v1:")
       ? fallbackPass
       : "");
 
@@ -287,6 +299,18 @@ export async function verifyTransactionPinEdge(
       valid: false,
       statusCode: 403,
       error: "Please set up your 4-digit Wallet PIN in Wallet Settings before transacting.",
+    };
+  }
+
+  if (
+    (storedPinHash.startsWith("pin:v2:") || storedPinHash.startsWith("pin:v1:")) &&
+    !hasMasterSecretConfiguredEdge()
+  ) {
+    console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN verification.");
+    return {
+      valid: false,
+      statusCode: 503,
+      error: "Something went wrong, please try again.",
     };
   }
 

@@ -417,7 +417,14 @@ export default function Header() {
                   {isLoading ? (
                     <div className={styles.authPlaceholderMobile} />
                   ) : user ? (
-                    <a href="/auth/logout" className={styles.dropdownItem} onClick={() => setMenuActive(false)}>
+                    <a
+                      href="/auth/logout"
+                      className={styles.dropdownItem}
+                      onClick={() => {
+                        setMenuActive(false);
+                        import("@/lib/utils/clientLogout").then((m) => m.clearClientAuthCaches()).catch(() => {});
+                      }}
+                    >
                       Sign Out
                     </a>
                   ) : (
@@ -449,7 +456,13 @@ export default function Header() {
             {isLoading ? (
               <div className={styles.authPlaceholderDesktop} />
             ) : user ? (
-              <a href="/auth/logout" className={styles.signOutBtn}>
+              <a
+                href="/auth/logout"
+                className={styles.signOutBtn}
+                onClick={() => {
+                  import("@/lib/utils/clientLogout").then((m) => m.clearClientAuthCaches()).catch(() => {});
+                }}
+              >
                 Sign Out
               </a>
             ) : (

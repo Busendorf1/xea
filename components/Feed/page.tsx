@@ -11,10 +11,12 @@ import {
   FeedErrorState,
   FeedLocationSkippedState,
   FeedEmptyInventoryState,
+  FeedWelcomeAdItem,
   FeedScrollTopButton,
   FeedSharedAdBanner,
   FeedSharedAdUnavailableState,
 } from "./FeedStateViews";
+import { getFirstFeedSeenStorageKey } from "@/lib/utils/welcomeMessage";
 import { useFeedPullToRefresh } from "./useFeedPullToRefresh";
 import FeedSkeleton from "../ui/FeedSkeleton";
 import NewPostsPill from "../ui/NewPostsPill";
@@ -123,7 +125,7 @@ const Feed = ({
   const { viewerProfile, setViewerProfile, updateBalance, incrementClicks, addMutual, suspendAccount } =
     useViewerProfile(userEmail, initialProfile);
 
-  const { highlights, highlightProfiles, hasFetched: highlightsFetched, fetchHighlights, buildDisplayFeed } =
+  const { highlights, highlightProfiles, hasFetched: highlightsFetched, fetchHighlights, buildDisplayFeed, recordFeedExposure } =
     useFeedHighlights(isMobile, initialHighlights, initialHighlightProfiles);
 
   const mergedAdvertiserProfiles = useMemo(
@@ -171,7 +173,7 @@ const Feed = ({
   });
 
   useEffect(() => {
-    if (!isSharedAdMode && userEmail && isMobile && !highlightsFetched && highlights.length === 0) {
+    if (!isSharedAdMode && userEmail && !highlightsFetched && highlights.length === 0) {
       const rawInterest = viewerProfile?.interest || initialProfile?.interest;
       const parsed = Array.isArray(rawInterest)
         ? rawInterest
@@ -180,7 +182,7 @@ const Feed = ({
         : [];
       if (parsed.length > 0) fetchHighlights(parsed);
     }
-  }, [isSharedAdMode, userEmail, isMobile, highlightsFetched, highlights.length, viewerProfile?.interest, initialProfile?.interest, fetchHighlights]);
+  }, [isSharedAdMode, userEmail, highlightsFetched, highlights.length, viewerProfile?.interest, initialProfile?.interest, fetchHighlights]);
 
   const fetchRelevantAds = useCallback(
     async (pageNum: number, isLoadMore = false, isSilentRefresh = false, overrideSharedAdId?: string | null) => {
@@ -425,6 +427,39 @@ const Feed = ({
     });
   }, [ads, activeSharedAdId, sharedAdUnavailable, buildDisplayFeed, locationSkipped]);
 
+  const [hasSeenFirstFeedItem, setHasSeenFirstFeedItem] = useState<boolean>(() => {
+    if (initialAds && initialAds.length > 0) return true;
+    return false;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const key = getFirstFeedSeenStorageKey(userEmail);
+      if (window.localStorage.getItem(key) === "1") {
+        setHasSeenFirstFeedItem(true);
+      }
+    } catch {}
+  }, [userEmail]);
+
+  useEffect(() => {
+    if (!activeSharedAdId && !sharedAdUnavailable && !locationSkipped && displayFeed.length > 0) {
+      recordFeedExposure(displayFeed);
+      if (!hasSeenFirstFeedItem) {
+        setHasSeenFirstFeedItem(true);
+        try {
+          window.localStorage.setItem(getFirstFeedSeenStorageKey(userEmail), "1");
+        } catch {}
+      }
+    }
+  }, [displayFeed, activeSharedAdId, sharedAdUnavailable, locationSkipped, recordFeedExposure, hasSeenFirstFeedItem, userEmail]);
+
+  const handleStartCampaign = useCallback(() => {
+    if (typeof window !== "undefined") {
+      window.location.assign("/logged-in?view=adPage");
+    }
+  }, []);
+
   const virtualizer = useVirtualizer({
     count: displayFeed.length,
     getScrollElement: () => parentRef.current?.parentElement || null,
@@ -496,18 +531,39 @@ const Feed = ({
       });
       if (droppedAds.some((a) => !a.verification_token && !(a as any)._token)) {
         if (typeof window !== "undefined") (window as any).__xea_force_refresh = true;
+        const rawInterest = viewerProfile?.interest || initialProfile?.interest;
+        const parsedInterests = Array.isArray(rawInterest)
+          ? rawInterest
+          : typeof rawInterest === "string"
+          ? rawInterest.split(",").map((v: string) => v.trim()).filter(Boolean)
+          : [];
+        void fetchHighlights(parsedInterests.length > 0 ? parsedInterests : undefined, true);
         fetchRelevantAds(0, false, true);
       }
       return;
     }
     if (typeof window !== "undefined") (window as any).__xea_force_refresh = true;
+    const rawInterest = viewerProfile?.interest || initialProfile?.interest;
+    const parsedInterests = Array.isArray(rawInterest)
+      ? rawInterest
+      : typeof rawInterest === "string"
+      ? rawInterest.split(",").map((v: string) => v.trim()).filter(Boolean)
+      : [];
+    void fetchHighlights(parsedInterests.length > 0 ? parsedInterests : undefined, true);
     fetchRelevantAds(0, false, true);
-  }, [consumePendingAds, clearPending, fetchRelevantAds]);
+  }, [consumePendingAds, clearPending, fetchRelevantAds, fetchHighlights, viewerProfile?.interest, initialProfile?.interest]);
 
   const handlePullRefresh = useCallback(() => {
     if (typeof window !== "undefined") (window as any).__xea_force_refresh = true;
+    const rawInterest = viewerProfile?.interest || initialProfile?.interest;
+    const parsedInterests = Array.isArray(rawInterest)
+      ? rawInterest
+      : typeof rawInterest === "string"
+      ? rawInterest.split(",").map((v: string) => v.trim()).filter(Boolean)
+      : [];
+    void fetchHighlights(parsedInterests.length > 0 ? parsedInterests : undefined, true);
     return fetchRelevantAds(0, false, true);
-  }, [fetchRelevantAds]);
+  }, [fetchRelevantAds, fetchHighlights, viewerProfile?.interest, initialProfile?.interest]);
   const { pullDistance, isPullRefreshing, isActivelyPulling } = useFeedPullToRefresh(parentRef, handlePullRefresh);
 
   return (
@@ -519,7 +575,16 @@ const Feed = ({
       {!loading && error && <FeedErrorState onRetry={() => fetchRelevantAds(0, false)} />}
       {!loading && !error && !isSharedAdMode && locationSkipped && <FeedLocationSkippedState />}
       {!loading && !error && isClientMounted && sharedAdUnavailable && <FeedSharedAdUnavailableState onBrowseFeed={exitSharedAdMode} />}
-      {!loading && !error && !locationSkipped && !sharedAdUnavailable && ads.length === 0 && <FeedEmptyInventoryState />}
+      {!loading && !error && !locationSkipped && !sharedAdUnavailable && displayFeed.length === 0 && (
+        !hasSeenFirstFeedItem ? (
+          <FeedWelcomeAdItem
+            country={viewerProfile?.country || initialProfile?.country}
+            onStartCampaign={handleStartCampaign}
+          />
+        ) : (
+          <FeedEmptyInventoryState />
+        )
+      )}
 
       {!loading && !error && displayFeed.length > 0 && (
         <FeedVirtualizedGrid

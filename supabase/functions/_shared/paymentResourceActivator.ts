@@ -1,15 +1,12 @@
 import { isAdminEmail } from "./cors.ts";
 import {
-  applyProductSalesSubsidyEdge,
+  computeHighlightTierDailyNgnEdge,
   convertUsdToNgnEdge,
   getCanonicalHighlightFloorRateNgnEdge,
   getLocalizedAdFloorRateEdge,
   getUserCurrencyEdge,
-  isVerifiedSubscriberProductLinkEdge,
   resolveUserPricingCountryEdge,
 } from "./adPricing.ts";
-
-const BRAND_SUBSCRIPTION_FEE_NGN = 150000;
 
 // deno-lint-ignore no-explicit-any
 async function syncBiddedAdEdge(
@@ -71,6 +68,70 @@ export async function activatePaidResource(
     return { success: false, error: "Direct wallet funding is disabled." };
   }
 
+  if (payType === "continue_campaign") {
+    const adId = String(metadata.ad_id || metadata.adId || "").trim();
+    if (!adId) return { success: false, error: "Missing ad_id." };
+    const { data: compAd } = await supabaseAdmin
+      .from("completed_ads")
+      .select("*")
+      .eq("id", adId)
+      .eq("user_email", cleanEmail)
+      .maybeSingle();
+    if (!compAd) return { success: false, error: "Completed campaign not found." };
+
+    const isAdAdmin = isAdmin || Boolean(compAd.is_admin_post);
+    const {
+      status: _st,
+      payment_status: _ps,
+      completed_at: _ca,
+      ...restAd
+    } = compAd;
+    const activePayload: Record<string, unknown> = {
+      ...restAd,
+      approved_at: compAd.approved_at || new Date().toISOString(),
+      admin_statement: null,
+      is_paused: false,
+      is_rollover: false,
+      broadening_stage: 0,
+      rollover_started_at: null,
+      rollover_notified_at: null,
+      completed_at: null,
+      created_at: new Date().toISOString(),
+      impression_count: 0,
+      clicks_phone: 0,
+      clicks_whatsapp: 0,
+      clicks_website: 0,
+      clicks_email: 0,
+      clicks_product_cta: 0,
+      clicks_ios: 0,
+      clicks_android: 0,
+      clicks_watch_now: 0,
+      clicks_read_more: 0,
+      clicks_poll: 0,
+      ...(isAdAdmin
+        ? { is_admin_post: true, total_cost: 0, cost_per_impression: 0, bid_price: 0, is_bidded: false }
+        : {}),
+    };
+    const { data: insAd, error: insErr } = await supabaseAdmin
+      .from("addsactive")
+      .upsert([activePayload])
+      .select("id")
+      .single();
+    if (insErr) return { success: false, error: insErr.message };
+    await supabaseAdmin.from("completed_ads").delete().eq("id", adId).eq("user_email", cleanEmail);
+    await syncBiddedAdEdge(supabaseAdmin, {
+      adId,
+      userEmail: cleanEmail,
+      adType: compAd.ad_type,
+      industry: compAd.industry,
+      costPerImpression: activePayload.cost_per_impression,
+      bidPrice: activePayload.bid_price,
+      isBidded: activePayload.is_bidded,
+      isAdminPost: isAdAdmin,
+    });
+    return { success: true, activatedId: String(insAd?.id || adId), message: "Campaign continued & live!" };
+  }
+
   if (payType === "publish_ad") {
     const adId = String(metadata.ad_id || metadata.adId || "").trim();
     if (!adId) return { success: false, error: "Missing ad_id." };
@@ -107,6 +168,16 @@ export async function activatePaidResource(
           action_email: draft.action_email,
           product_cta_type: draft.product_cta_type,
           product_cta_link: draft.product_cta_link,
+          poll_question: draft.poll_question ?? null,
+          poll_options: draft.poll_options ?? [],
+          poll_vote_counts: draft.poll_vote_counts ?? [],
+          poll_total_votes: Number(draft.poll_total_votes || 0),
+          post_style: draft.post_style ?? "standard",
+          custom_brand_name: draft.custom_brand_name ?? null,
+          custom_logo_url: draft.custom_logo_url ?? null,
+          custom_sponsor_name: draft.custom_sponsor_name ?? null,
+          custom_sponsor_handle: draft.custom_sponsor_handle ?? null,
+          custom_sponsor_logo: draft.custom_sponsor_logo ?? null,
           gender: draft.gender,
           age_range: draft.age_range,
           country: draft.country,
@@ -215,8 +286,19 @@ export async function activatePaidResource(
           province: draft.province ?? null,
           custom_sponsor_name: draft.custom_sponsor_name ?? null,
           custom_sponsor_handle: draft.custom_sponsor_handle ?? null,
+          custom_sponsor_logo: draft.custom_sponsor_logo ?? null,
+          custom_brand_name: draft.custom_brand_name ?? null,
+          custom_logo_url: draft.custom_logo_url ?? null,
+          post_style: draft.post_style ?? "standard",
           is_ai_content: Boolean(draft.is_ai_content),
+          highlight_type: String(draft.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status",
+          daily_retarget_cap:
+            String(draft.highlight_type || "").trim().toLowerCase() === "feed"
+              ? Math.max(1, Math.min(3, Math.floor(Number(draft.daily_retarget_cap || 1))))
+              : 1,
+          broadening_stage: 0,
           campaign_days: days,
+          total_cost: isHlAdmin ? 0 : draft.total_cost,
           bid_price: isHlAdmin ? 0 : draft.bid_price,
           is_bidded: !isHlAdmin && Boolean(draft.is_bidded),
           is_admin_post: isHlAdmin,
@@ -235,6 +317,7 @@ export async function activatePaidResource(
     activePayload.expires_at = expiresAt;
     if (isHlAdmin) {
       activePayload.is_admin_post = true;
+      activePayload.total_cost = 0;
       activePayload.bid_price = 0;
       activePayload.is_bidded = false;
     }
@@ -269,11 +352,7 @@ export async function activatePaidResource(
     const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
     const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
     const adCategory = String(ad.ad_type || "individual").trim().toLowerCase();
-    const baseFloorLocal = getLocalizedAdFloorRateEdge(adCategory, userCountry);
-    const subsidyQualified = adCategory === "product_sales"
-      ? await isVerifiedSubscriberProductLinkEdge(supabaseAdmin, ad.product_cta_link)
-      : false;
-    const floorLocal = subsidyQualified ? applyProductSalesSubsidyEdge(baseFloorLocal) : baseFloorLocal;
+    const floorLocal = getLocalizedAdFloorRateEdge(adCategory, userCountry);
     const adFloorRate = isUsdUser ? convertUsdToNgnEdge(floorLocal) : floorLocal;
     const eps = isUsdUser ? 0.0005 : 0.001;
 
@@ -326,74 +405,67 @@ export async function activatePaidResource(
 
     const isHlAdminPost = isAdmin || Boolean(hl.is_admin_post);
     const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
-    const floorNgn = getCanonicalHighlightFloorRateNgnEdge(userCountry);
+    const hlType = String(hl.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
+    const curRetargetCap = hlType === "feed" ? Math.max(1, Math.min(3, Math.floor(Number(hl.daily_retarget_cap || 1)))) : 1;
+    const nextRetargetCap = hlType === "feed"
+      ? Math.max(1, Math.min(3, Math.floor(Number(metadata.daily_retarget_cap ?? metadata.dailyRetargetCap ?? curRetargetCap))))
+      : 1;
+    const floorNgn = computeHighlightTierDailyNgnEdge(userCountry, hlType, nextRetargetCap);
     const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
     const currentDays = Math.max(1, Math.min(90, Math.floor(Number(hl.campaign_days || 1))));
     const addDays = Math.max(0, Math.floor(Number(metadata.additional_days ?? metadata.addDays ?? metadata.additionalDays ?? 0)));
     const nextDays = Math.min(90, currentDays + addDays);
 
     const currentDaily = Number(hl.bid_price || 0) > 0 ? Number(hl.bid_price) : floorNgn;
+    const rawCustomPriority = Number(metadata.customPriorityBid ?? metadata.custom_priority_bid ?? 0);
+    const customPriorityNgn = Number.isFinite(rawCustomPriority) && rawCustomPriority > 0
+      ? (isUsdUser && rawCustomPriority < 2000 ? convertUsdToNgnEdge(rawCustomPriority) : rawCustomPriority)
+      : 0;
     const rawNewBid = metadata.newBidPrice ?? metadata.new_bid_price ?? metadata.cost_per_impression;
-    let newBid = isHlAdminPost ? 0 : currentDaily;
-    if (!isHlAdminPost && rawNewBid !== undefined && rawNewBid !== null && Number.isFinite(Number(rawNewBid)) && Number(rawNewBid) > 0) {
+    let newBid = isHlAdminPost ? 0 : Math.max(currentDaily, floorNgn) + customPriorityNgn;
+    if (!isHlAdminPost && customPriorityNgn <= 0 && rawNewBid !== undefined && rawNewBid !== null && Number.isFinite(Number(rawNewBid)) && Number(rawNewBid) > 0) {
       const parsedBid = Number(rawNewBid);
-      const normalizedBid = isUsdUser && parsedBid < 500 ? convertUsdToNgnEdge(parsedBid) : parsedBid;
-      newBid = Math.max(currentDaily, normalizedBid);
+      const normalizedBid = isUsdUser && parsedBid < 2000 ? convertUsdToNgnEdge(parsedBid) : parsedBid;
+      newBid = Math.max(currentDaily, floorNgn, normalizedBid);
     }
 
-    const curExpiry = hl.expires_at ? new Date(hl.expires_at).getTime() : Date.now();
+    const curExpiry = hl.expires_at
+      ? new Date(hl.expires_at).getTime()
+      : hl.scheduled_end_at
+      ? new Date(hl.scheduled_end_at).getTime()
+      : Date.now();
     const baseExpiry = Number.isFinite(curExpiry) ? Math.max(curExpiry, Date.now()) : Date.now();
     const nextExpiry = addDays > 0
       ? new Date(baseExpiry + addDays * 86400 * 1000).toISOString()
-      : hl.expires_at;
+      : hl.expires_at || hl.scheduled_end_at || new Date(baseExpiry).toISOString();
 
-    const isBidded = !isHlAdminPost && (Boolean(hl.is_bidded) || newBid > floorNgn + 0.01);
+    const isBidded = !isHlAdminPost && (Boolean(hl.is_bidded) || newBid > floorNgn + 0.01 || customPriorityNgn > 0);
+    const hlBoostUpdate = {
+      bid_price: newBid,
+      is_bidded: isBidded,
+      daily_retarget_cap: nextRetargetCap,
+      total_cost: isHlAdminPost ? 0 : Number(hl.total_cost || 0) + amountPaid,
+      is_boosted: true,
+      boosted_amount: isHlAdminPost ? 0 : Number(hl.boosted_amount || 0) + amountPaid,
+      boosted_at: new Date().toISOString(),
+      campaign_days: nextDays,
+      expires_at: nextExpiry,
+      ...(addDays > 0 || hl.scheduled_end_at ? { scheduled_end_at: nextExpiry } : {}),
+      ...(metadata.country !== undefined ? { country: metadata.country } : {}),
+      ...(metadata.state !== undefined ? { state: metadata.state } : {}),
+      ...(metadata.province !== undefined ? { province: metadata.province } : {}),
+      ...(metadata.interest
+        ? { interest: Array.isArray(metadata.interest) ? metadata.interest[0] : metadata.interest }
+        : {}),
+      is_admin_post: isHlAdminPost,
+    };
     const { error: updErr } = await supabaseAdmin
       .from("newsactive")
-      .update({
-        bid_price: newBid,
-        is_bidded: isBidded,
-        total_cost: isHlAdminPost ? 0 : Number(hl.total_cost || 0) + amountPaid,
-        campaign_days: nextDays,
-        expires_at: nextExpiry,
-        is_admin_post: isHlAdminPost,
-      })
+      .update(hlBoostUpdate)
       .eq("id", hlId);
     if (updErr) return { success: false, error: updErr.message };
+    await supabaseAdmin.from("news").update(hlBoostUpdate).eq("id", hlId);
     return { success: true, activatedId: hlId, message: "Highlight boosted successfully." };
-  }
-
-  if (payType === "business_subscription" || payType === "brand_subscription") {
-    const subId = String(metadata.subscriber_id || metadata.brand_id || "").trim();
-    if (!subId) return { success: false, error: "Missing subscriber_id." };
-    const { data: subRow } = await supabaseAdmin
-      .from("premium_subscribers")
-      .select("id, user_email, status")
-      .eq("id", subId)
-      .maybeSingle();
-    if (!subRow) return { success: false, error: "Business subscription record not found." };
-    if (String(subRow.user_email || "").toLowerCase().trim() !== cleanEmail) {
-      return { success: false, error: "Business subscription ownership verification failed." };
-    }
-    if (subRow.status !== "approved" && subRow.status !== "active") {
-      return { success: false, error: "Business subscription has not been approved by moderation." };
-    }
-    if (!isAdmin && amountPaid < BRAND_SUBSCRIPTION_FEE_NGN - 1) {
-      return { success: false, error: "Paid amount is below the required business subscription fee." };
-    }
-    const nextExpiry = new Date(Date.now() + 30 * 86400 * 1000).toISOString();
-    await supabaseAdmin
-      .from("premium_subscribers")
-      .update({
-        status: "active",
-        payment_status: "paid",
-        paid_at: new Date().toISOString(),
-        expires_at: nextExpiry,
-        paid_amount: amountPaid,
-      })
-      .eq("id", subId)
-      .eq("user_email", cleanEmail);
-    return { success: true, activatedId: subId, message: "Business subscription activated." };
   }
 
   return { success: false, error: `Unsupported payment type "${payType}".` };

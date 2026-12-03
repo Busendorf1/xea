@@ -185,25 +185,25 @@ export default function AppleAlertHUD() {
       case "success":
         return (
           <div className={styles.iconWrapper}>
-            <CheckCircle2 size={24} color="#10b981" />
+            <CheckCircle2 size={20} strokeWidth={2} />
           </div>
         );
       case "error":
         return (
-          <div className={styles.iconWrapper}>
-            <AlertOctagon size={24} color="#ef4444" />
+          <div className={`${styles.iconWrapper} ${styles.iconError}`}>
+            <AlertOctagon size={20} strokeWidth={2} />
           </div>
         );
       case "warning":
         return (
           <div className={styles.iconWrapper}>
-            <AlertTriangle size={24} color="#f59e0b" />
+            <AlertTriangle size={20} strokeWidth={2} />
           </div>
         );
       default:
         return (
           <div className={styles.iconWrapper}>
-            <Info size={24} color="#1d9bf0" />
+            <Info size={20} strokeWidth={2} />
           </div>
         );
     }
@@ -213,7 +213,7 @@ export default function AppleAlertHUD() {
     if (currentAlert.title) return currentAlert.title;
     switch (currentAlert.type) {
       case "success":
-        return "Success";
+        return "Done";
       case "error":
         return "Notice";
       case "warning":
@@ -224,16 +224,10 @@ export default function AppleAlertHUD() {
   };
 
   const getBtnClass = () => {
-    switch (currentAlert.type) {
-      case "success":
-        return `${styles.gotItBtn} ${styles.gotItBtnSuccess}`;
-      case "warning":
-        return `${styles.gotItBtn} ${styles.gotItBtnWarning}`;
-      case "error":
-        return `${styles.gotItBtn} ${styles.gotItBtnError}`;
-      default:
-        return styles.gotItBtn;
+    if (currentAlert.type === "error") {
+      return `${styles.gotItBtn} ${styles.gotItBtnError}`;
     }
+    return styles.gotItBtn;
   };
 
   return (

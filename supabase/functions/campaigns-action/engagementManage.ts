@@ -124,6 +124,28 @@ export async function handlePauseOrCancel(
   }
 
   const highlightId = String(body?.highlightId || "").trim();
+  const [newsLookup, activeLookup] = await Promise.all([
+    supabase.from("news").select("id, image_url, user_email").eq("id", highlightId).maybeSingle(),
+    supabase.from("newsactive").select("id, image_url, user_email").eq("id", highlightId).maybeSingle(),
+  ]);
+  const targetHl = newsLookup.data || activeLookup.data;
+  if (!targetHl) {
+    return errorResponse("Highlight not found.", 404);
+  }
+  if (String(targetHl.user_email || "").toLowerCase().trim() !== cleanEmail) {
+    return errorResponse("Forbidden: You do not own this highlight.", 403);
+  }
+  const imgUrl = String(targetHl.image_url || "").trim();
+  if (imgUrl) {
+    const marker = "/storage/v1/object/public/news/";
+    const idx = imgUrl.indexOf(marker);
+    if (idx >= 0) {
+      const storagePath = decodeURIComponent(imgUrl.slice(idx + marker.length).split("?")[0]);
+      if (storagePath) {
+        await supabase.storage.from("news").remove([storagePath]).catch(() => {});
+      }
+    }
+  }
   await Promise.allSettled([
     supabase.from("bidded_highlights").delete().eq("highlight_id", highlightId),
     supabase.from("news").delete().eq("id", highlightId).eq("user_email", cleanEmail),
@@ -284,33 +306,87 @@ export async function handleReportAd(
     supabase.from("addsactive").select("user_email").eq("id", adId).maybeSingle(),
     supabase.from("newsactive").select("user_email").eq("id", adId).maybeSingle(),
   ]);
-  const targetAdvertiser = String(adRow?.user_email || hlRow?.user_email || "").toLowerCase().trim();
+  let targetAdvertiser = String(adRow?.user_email || hlRow?.user_email || "").toLowerCase().trim();
+  if (!targetAdvertiser) {
+    const { data: fallbackAd } = await supabase
+      .from("adds")
+      .select("user_email")
+      .eq("id", adId)
+      .maybeSingle();
+    if (fallbackAd?.user_email) {
+      targetAdvertiser = String(fallbackAd.user_email).toLowerCase().trim();
+    }
+  }
   if (!targetAdvertiser && normalizedType === "advertiser") {
     return errorResponse("Campaign not found for advertiser report.", 404);
   }
 
+  if (normalizedType === "advertiser" && !targetAdvertiser) {
+    return errorResponse("Advertiser not found for this campaign.", 404);
+  }
+
+  let alreadyReported = false;
   if (normalizedType === "ad" || normalizedType === "advertiser") {
-    await supabase.from("ad_reports").insert({
-      reporter_email: cleanEmail,
-      ad_id: adId,
-      advertiser_email: targetAdvertiser,
-      report_type: normalizedType,
-      reason,
-      status: "pending",
-    });
+    const { data: existingReport } = await supabase
+      .from("ad_reports")
+      .select("id")
+      .eq("reporter_email", cleanEmail)
+      .eq("ad_id", adId)
+      .eq("report_type", normalizedType)
+      .maybeSingle();
+
+    if (existingReport?.id) {
+      alreadyReported = true;
+    } else {
+      const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const { data: recentReports } = await supabase
+        .from("ad_reports")
+        .select("id")
+        .eq("reporter_email", cleanEmail)
+        .gte("created_at", sinceIso)
+        .limit(4);
+      if (Array.isArray(recentReports) && recentReports.length >= 4) {
+        return errorResponse("Limit reached, try again later.", 429);
+      }
+
+      const { error: reportErr } = await supabase.from("ad_reports").insert({
+        reporter_email: cleanEmail,
+        ad_id: adId,
+        advertiser_email: targetAdvertiser || null,
+        report_type: normalizedType,
+        reason,
+        status: "pending",
+      });
+      if (reportErr) {
+        if (reportErr.code === "23505") {
+          alreadyReported = true;
+        } else {
+          return errorResponse("Unable to submit report right now. Please try again.", 500);
+        }
+      }
+    }
   }
 
   if (normalizedType === "ad" || normalizedType === "dont_show") {
-    await supabase.from("blocked_ads").upsert(
+    const { error: blockErr } = await supabase.from("blocked_ads").upsert(
       { reporter_email: cleanEmail, ad_id: adId },
       { onConflict: "reporter_email,ad_id" },
     );
+    if (blockErr) return errorResponse("Failed to save ad block preference.", 500);
   } else if (normalizedType === "advertiser" && targetAdvertiser) {
-    await supabase.from("blocked_advertisers").upsert(
+    const { error: blockAdvErr } = await supabase.from("blocked_advertisers").upsert(
       { reporter_email: cleanEmail, advertiser_email: targetAdvertiser },
       { onConflict: "reporter_email,advertiser_email" },
     );
+    if (blockAdvErr) return errorResponse("Failed to save advertiser block preference.", 500);
   }
 
-  return jsonResponse({ success: true, message: "Report submitted successfully." });
+  return jsonResponse({
+    success: true,
+    alreadyReported,
+    reportType: normalizedType,
+    message: alreadyReported
+      ? "This report was already submitted and the campaign remains hidden from your feed."
+      : "Report submitted successfully.",
+  });
 }

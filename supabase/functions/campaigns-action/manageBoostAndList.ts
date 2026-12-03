@@ -40,12 +40,28 @@ export async function handleBoostCampaignOrHighlight(
   if (stmt.startsWith("REJECTED:") || stmt.startsWith("BLOCKED:")) {
     return errorResponse("Moderated or blocked campaigns cannot be boosted.", 403);
   }
-  const { count: escalatedReports } = await supabase
+  const modReportsQuery = supabase
     .from("ad_reports")
-    .select("id", { count: "exact", head: true })
+    .select("id, status, reporter_email")
     .eq("ad_id", targetId)
-    .in("status", ["suspended", "rejected", "removed", "banned"]);
-  if ((escalatedReports || 0) > 0) {
+    .in("status", ["pending", "action_taken", "suspended", "rejected", "removed", "banned"]);
+  const { data: moderationReports } =
+    typeof modReportsQuery?.limit === "function"
+      ? await modReportsQuery.limit(20)
+      : await modReportsQuery;
+  const reportRows = Array.isArray(moderationReports) ? moderationReports : [];
+  const hasEscalatedReport = reportRows.some((r: { status?: string }) =>
+    ["action_taken", "suspended", "rejected", "removed", "banned"].includes(String(r?.status || "").toLowerCase())
+  );
+  const distinctPendingReporters = new Set(
+    reportRows
+      .filter((r: { status?: string }) => String(r?.status || "").toLowerCase() === "pending")
+      .map((r: { reporter_email?: string; id?: string }) =>
+        String(r?.reporter_email || r?.id || "").trim().toLowerCase()
+      )
+      .filter(Boolean)
+  );
+  if (hasEscalatedReport || distinctPendingReporters.size >= 3) {
     return errorResponse("This campaign has active moderation holds and cannot be boosted.", 403);
   }
 
@@ -64,7 +80,7 @@ export async function handleBoostCampaignOrHighlight(
     const boostRef = `BOOST-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
     const baseCallback = String(body?.callbackUrl || "xea-auth://payment-callback").trim();
     const sep = baseCallback.includes("?") ? "&" : "?";
-    const fullCallback = `${baseCallback}${sep}boost_ref=${encodeURIComponent(boostRef)}${
+    const fullCallback = `${baseCallback}${sep}boost_ref=${encodeURIComponent(boostRef)}&payment_ref=${encodeURIComponent(boostRef)}${
       action === "boost_highlight" ? "&type=boost_highlight&tab=highlights" : "&type=boost_campaign"
     }`;
     const boostMeta: Record<string, unknown> = {
@@ -76,7 +92,20 @@ export async function handleBoostCampaignOrHighlight(
       additional_impressions: addImpNum,
       additional_days: addDays,
       cost_per_impression: effectiveCostPerUnit,
-      ...(action === "boost_highlight" ? { newBidPrice: effectiveCostPerUnit } : {}),
+      ...(action === "boost_highlight"
+        ? {
+            newBidPrice: effectiveCostPerUnit,
+            daily_retarget_cap: updateFields.daily_retarget_cap,
+            dailyRetargetCap: updateFields.daily_retarget_cap,
+            ...(body?.customPriorityBid ?? body?.custom_priority_bid
+              ? { customPriorityBid: Number(body?.customPriorityBid ?? body?.custom_priority_bid) }
+              : {}),
+            ...(body?.country !== undefined ? { country: body.country } : {}),
+            ...(body?.state !== undefined ? { state: body.state } : {}),
+            ...(body?.province !== undefined ? { province: body.province } : {}),
+            ...(body?.interest !== undefined ? { interest: body.interest } : {}),
+          }
+        : {}),
       ...(action === "boost_ad" && normalizedBoostFreqCap !== undefined
         ? { user_frequency_cap: normalizedBoostFreqCap }
         : {}),
@@ -133,17 +162,19 @@ export async function handleBoostCampaignOrHighlight(
     });
   }
 
-  const pin = body?.pin ?? body?.walletPin ?? body?.transactionPin;
-  const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin);
-  if (!pinCheck.valid) {
-    return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
-      attemptsLeft: pinCheck.attemptsLeft,
-      retryAfter: pinCheck.retryAfter,
-    });
+  const effectiveCost = isAdmin && totalCost === 0 ? 0 : totalCost;
+  if (!(isAdmin && effectiveCost <= 0)) {
+    const pin = body?.pin ?? body?.walletPin ?? body?.transactionPin;
+    const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin);
+    if (!pinCheck.valid) {
+      return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
+        attemptsLeft: pinCheck.attemptsLeft,
+        retryAfter: pinCheck.retryAfter,
+      });
+    }
   }
 
   const boostRef = `boost_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-  const effectiveCost = isAdmin && totalCost === 0 ? 0 : totalCost;
   let newBalance: number | undefined = undefined;
   if (effectiveCost > 0) {
     const deduction = await deductWalletAtomic(supabase, cleanEmail, effectiveCost, action, boostRef);
@@ -245,8 +276,8 @@ export async function handleListCampaigns(
     advBlockRes,
     boostPaymentsRes,
   ] = await Promise.all([
-    supabase.from("adds").select("*").eq("user_email", cleanEmail).is("completed_at", null).order("created_at", { ascending: false }),
-    supabase.from("addsactive").select("*").eq("user_email", cleanEmail).order("created_at", { ascending: false }),
+    supabase.from("adds").select("*").eq("user_email", cleanEmail).is("completed_at", null).order("created_at", { ascending: false }).limit(100),
+    supabase.from("addsactive").select("*").eq("user_email", cleanEmail).order("created_at", { ascending: false }).limit(100),
     supabase
       .from("completed_ads")
       .select("*")
@@ -261,9 +292,9 @@ export async function handleListCampaigns(
       .gte("completed_at", seventyTwoHoursAgo)
       .order("completed_at", { ascending: false })
       .limit(100),
-    supabase.from("news").select("*").eq("user_email", cleanEmail).order("created_at", { ascending: false }),
-    supabase.from("newsactive").select("*").eq("user_email", cleanEmail).order("created_at", { ascending: false }),
-    supabase.from("completed_ads_ratings").select("ad_id").eq("advertiser_email", cleanEmail),
+    supabase.from("news").select("*").eq("user_email", cleanEmail).order("created_at", { ascending: false }).limit(100),
+    supabase.from("newsactive").select("*").eq("user_email", cleanEmail).order("created_at", { ascending: false }).limit(100),
+    supabase.from("completed_ads_ratings").select("ad_id").eq("advertiser_email", cleanEmail).limit(200),
     supabase
       .from("blocked_advertisers")
       .select("id", { count: "exact", head: true })

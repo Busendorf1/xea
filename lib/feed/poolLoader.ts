@@ -70,8 +70,25 @@ export async function loadSharedActiveAdsForCountry(viewerCountryRaw: string): P
         if (poolKey !== "__global__") {
           const safeCountry = cleanCountry.replace(/[,()*%\\'"]/g, "").trim();
           if (safeCountry) {
+            const titleCountry = safeCountry
+              .split(/\s+/)
+              .map((w) => (w ? w[0].toUpperCase() + w.slice(1).toLowerCase() : ""))
+              .join(" ");
+            const countryVariants = Array.from(
+              new Set([
+                safeCountry,
+                safeCountry.toLowerCase(),
+                safeCountry.toUpperCase(),
+                titleCountry,
+                "all",
+                "All",
+                "ALL",
+                "global",
+                "Global",
+              ].filter(Boolean))
+            );
             q = q.or(
-              `targeting_all.eq.true,is_admin_post.eq.true,country.is.null,country.eq.,country.ilike.%${safeCountry}%,country.ilike.%all%`
+              `targeting_all.eq.true,is_admin_post.eq.true,country.is.null,country.eq.,country.in.(${countryVariants.join(",")})`
             );
           }
         }

@@ -86,6 +86,8 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   let milestoneNotified = false;
   let monetizationUnlocked = false;
   let atwUpgraded = false;
+  let fallbackTxRef: string | null = null;
+  let fallbackEarningMeta: Record<string, any> | null = null;
 
   const earnedSetKey = `earned:ads:${emailKey}`;
 
@@ -232,6 +234,8 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     milestoneNotified = fb.milestoneNotified;
     monetizationUnlocked = fb.monetizationUnlocked;
     atwUpgraded = fb.atwUpgraded;
+    fallbackTxRef = fb.transactionReference ?? null;
+    fallbackEarningMeta = fb.earningMetadata ?? null;
   } else if (atomicResult && !atomicResult.success) {
     console.warn("⚠️ [POST /api/earn] Atomic DB claim rejected:", atomicResult);
     if (atomicResult.code === "ALREADY_EARNED" && isRedisReady()) {
@@ -312,6 +316,16 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   }
 
   // 3. Agent commission deduction & direct referrer credit
+  const txRef: string | null =
+    (typeof atomicResult?.transaction_reference === "string" && atomicResult.transaction_reference.trim()
+      ? atomicResult.transaction_reference.trim()
+      : null) || fallbackTxRef;
+  const resolvedEarningMeta =
+    (atomicResult?.earning_metadata && typeof atomicResult.earning_metadata === "object"
+      ? atomicResult.earning_metadata
+      : null) || fallbackEarningMeta;
+  let agentDeductedForLedger = 0;
+
   if (
     !atomicResult?.agent_commission_applied &&
     isEarnerNowMonetized &&
@@ -328,12 +342,60 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
         adId,
       });
       if ((agentSplit?.deductedAmount || 0) > 0) {
+        agentDeductedForLedger = agentSplit.deductedAmount;
         earnedRateNumber = agentSplit.netEarnerAmount;
         updatedBalance = agentSplit.adjustedEarnerBalance;
       }
     } catch (agentSplitErr) {
       console.warn("⚠️ Agent earning split warning in /api/earn:", agentSplitErr);
     }
+  }
+
+  // Synchronize earning statement ledger row when agent commission applied or brand fell back to "Advertiser"
+  if (txRef && (agentDeductedForLedger > 0 || resolvedEarningMeta?.brand_name === "Advertiser")) {
+    try {
+      const baseMeta = resolvedEarningMeta ? { ...resolvedEarningMeta } : {};
+      let resolvedBrand = typeof baseMeta.brand_name === "string" ? baseMeta.brand_name : "Advertiser";
+      if (resolvedBrand === "Advertiser" && typeof baseMeta.advertiser_email === "string" && baseMeta.advertiser_email) {
+        try {
+          const { data: advRow } = await supabaseAdmin
+            .from("users")
+            .select('business_name, "firstName", username')
+            .eq("email", baseMeta.advertiser_email.toLowerCase().trim())
+            .maybeSingle();
+          if (advRow) {
+            const { decryptSensitiveField } = await import("@/lib/security/piiCrypto");
+            const decFirst = decryptSensitiveField(advRow.firstName);
+            const candidate =
+              (advRow.business_name && !/^enc:v[12]:/.test(String(advRow.business_name)) ? String(advRow.business_name).trim() : "") ||
+              (decFirst && !/^enc:v[12]:/.test(decFirst) ? decFirst.trim() : "") ||
+              (advRow.username ? String(advRow.username).replace(/^@+/, "").trim() : "");
+            if (candidate) resolvedBrand = candidate;
+          }
+        } catch {}
+      }
+      const nextMeta = {
+        ...baseMeta,
+        brand_name: resolvedBrand,
+        ...(agentDeductedForLedger > 0
+          ? {
+              agent_commission_deducted: agentDeductedForLedger,
+              net_amount: earnedRateNumber,
+            }
+          : {}),
+      };
+      const sourceLabel = typeof nextMeta.earning_source_label === "string" ? nextMeta.earning_source_label : "Ad View";
+      const categoryLabel = typeof nextMeta.ad_category_label === "string" ? nextMeta.ad_category_label : "Business";
+      await supabaseAdmin
+        .from("payments")
+        .update({
+          ...(agentDeductedForLedger > 0 ? { amount: earnedRateNumber } : {}),
+          description: `Earned from ${resolvedBrand} (${categoryLabel} • ${sourceLabel})`,
+          metadata: nextMeta,
+        })
+        .eq("reference", txRef)
+        .eq("user_email", emailKey);
+    } catch {}
   }
 
   // Capture pre-update cached profile metadata before syncPostEarnCaches overwrites it

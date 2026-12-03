@@ -41,7 +41,7 @@ export async function resolveLightweightUplineForEarner(earnerEmail: string): Pr
     const { data: refRow } = await supabaseAdmin
       .from("referrals")
       .select("referrer_email, status, opt_out_status")
-      .ilike("referee_email", earnerEmail)
+      .eq("referee_email", earnerEmail)
       .maybeSingle();
 
     if (
@@ -84,7 +84,7 @@ export async function resolveLightweightUplineForEarner(earnerEmail: string): Pr
     supabaseAdmin
       .from("users")
       .select("monetized, monetization_clicks")
-      .ilike("email", earnerEmail)
+      .eq("email", earnerEmail)
       .maybeSingle(),
   ]);
 
@@ -154,11 +154,11 @@ export async function creditAgentWalletAndEdge({
     publishLiveBalanceUpdate(cleanAgent, { delta: creditToWallet, newBalance: newBal }).catch(() => {});
   } else {
     // Fallback if migration is pending in current environment
-    const { data: agentUser } = await supabaseAdmin.from("users").select("balance").ilike("email", cleanAgent).maybeSingle();
+    const { data: agentUser } = await supabaseAdmin.from("users").select("balance").eq("email", cleanAgent).maybeSingle();
     if (agentUser) {
       const prevBal = Number(agentUser.balance) || 0;
       newBal = Math.round((prevBal + creditToWallet) * 100) / 100;
-      await supabaseAdmin.from("users").update({ balance: newBal }).ilike("email", cleanAgent);
+      await supabaseAdmin.from("users").update({ balance: newBal }).eq("email", cleanAgent);
       invalidateCachedProfile(cleanAgent).catch(() => {});
       publishLiveBalanceUpdate(cleanAgent, { delta: creditToWallet, newBalance: newBal }).catch(() => {});
     }
@@ -185,8 +185,8 @@ export async function creditAgentWalletAndEdge({
     const { data: refRow } = await supabaseAdmin
       .from("referrals")
       .select("id, total_commission_earned")
-      .ilike("referee_email", cleanReferee)
-      .ilike("referrer_email", cleanAgent)
+      .eq("referee_email", cleanReferee)
+      .eq("referrer_email", cleanAgent)
       .maybeSingle();
 
     if (refRow) {

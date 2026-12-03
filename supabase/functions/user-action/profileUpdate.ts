@@ -11,6 +11,7 @@ import {
   decryptSensitiveFieldEdge,
   encryptSensitiveFieldEdge,
 } from "../_shared/crypto.ts";
+import { getUserCurrencyEdge } from "../_shared/adPricing.ts";
 import { sanitizePostgrestValue, validateSafeMediaUrl } from "../_shared/urlValidation.ts";
 import { getDeactivationState, isDeactivatedEmail } from "./profileRead.ts";
 
@@ -108,15 +109,9 @@ export async function handleUpdateProfile(
   if (body.username !== undefined && String(body.username || "").trim() !== "") {
     const rawUname = String(body.username || "").trim();
     const cleanUname = rawUname.toLowerCase().replace(/^@/, "");
-    if (cleanUname.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(rawUname)) {
-      return errorResponse(
-        "Email addresses cannot be used as your username. Please choose a unique handle without '@'.",
-        400,
-      );
-    }
     if (cleanUname.length < 3 || !/^[a-z0-9_-]{3,30}$/.test(cleanUname)) {
       return errorResponse(
-        "Username must be 3-30 chars (letters, numbers, underscores, or hyphens — no email addresses).",
+        "Username must be 3-30 chars (letters, numbers, underscores, or hyphens).",
         400,
       );
     }
@@ -182,7 +177,7 @@ export async function handleUpdateProfile(
           (existingUser.has_updated_profile && digits !== existingDigits)),
     );
 
-    if (digits !== existingDigits || !existingUser.phone?.startsWith("enc:v1:")) {
+    if (digits !== existingDigits || !/^enc:v[12]:/.test(String(existingUser.phone || ""))) {
       nextPhone = await encryptSensitiveFieldEdge(rawPhone);
     }
     nextPhoneHash = phoneHash;
@@ -198,20 +193,54 @@ export async function handleUpdateProfile(
     const safeToken = sanitizePostgrestValue(rawInvite).replace(/^@/, "");
     if (safeToken) {
       let refUser: { email?: string; referral_code?: string; username?: string } | null = null;
-      const { data: byCode } = await supabase
+      const upperCode = safeToken.toUpperCase();
+      const lowerUser = safeToken.toLowerCase();
+      const { data: exactCode } = await supabase
         .from("users")
         .select("email, referral_code, username")
-        .ilike("referral_code", safeToken)
+        .eq("referral_code", upperCode)
         .maybeSingle();
-      if (byCode) {
-        refUser = byCode;
+      if (exactCode) {
+        refUser = exactCode;
       } else {
-        const { data: byUser } = await supabase
-          .from("users")
-          .select("email, referral_code, username")
-          .ilike("username", safeToken)
-          .maybeSingle();
-        if (byUser) refUser = byUser;
+        const codeVariants = Array.from(
+          new Set([safeToken, lowerUser].filter((v) => v && v !== upperCode)),
+        );
+        let byCode: { email?: string; referral_code?: string; username?: string } | null = null;
+        if (codeVariants.length > 0) {
+          const codeQ = supabase.from("users").select("email, referral_code, username");
+          const codeRes = await (
+            codeVariants.length === 1
+              ? codeQ.eq("referral_code", codeVariants[0])
+              : codeQ.in("referral_code", codeVariants)
+          ).maybeSingle();
+          byCode = codeRes.data;
+        }
+        if (byCode) {
+          refUser = byCode;
+        } else {
+          const { data: exactUser } = await supabase
+            .from("users")
+            .select("email, referral_code, username")
+            .eq("username", lowerUser)
+            .maybeSingle();
+          if (exactUser) {
+            refUser = exactUser;
+          } else {
+            const userVariants = Array.from(
+              new Set([safeToken, `@${lowerUser}`, `@${safeToken}`].filter((v) => v && v !== lowerUser)),
+            );
+            if (userVariants.length > 0) {
+              const userQ = supabase.from("users").select("email, referral_code, username");
+              const userRes = await (
+                userVariants.length === 1
+                  ? userQ.eq("username", userVariants[0])
+                  : userQ.in("username", userVariants)
+              ).maybeSingle();
+              if (userRes.data) refUser = userRes.data;
+            }
+          }
+        }
       }
 
       if (refUser?.email) {
@@ -304,6 +333,31 @@ export async function handleUpdateProfile(
 
   if (updErr) {
     return errorResponse(updErr.message || "Failed to update profile.", 400);
+  }
+
+  if (!existingUser.has_updated_profile) {
+    try {
+      const { data: existingWelcome } = await supabase
+        .from("notifications")
+        .select("id")
+        .eq("user_email", cleanEmail)
+        .eq("title", "Welcome to Paayh")
+        .limit(1)
+        .maybeSingle();
+
+      if (!existingWelcome) {
+        const resolvedCountry = String(updatePayload.country || existingUser.country || "").trim();
+        const priceLabel = getUserCurrencyEdge(resolvedCountry || null) === "USD" ? "$1" : "₦1,500";
+        await supabase.from("notifications").insert({
+          user_email: cleanEmail,
+          title: "Welcome to Paayh",
+          message: `Hold tight. When offers matched to your interests and location go live, you'll be among the first to see them. Own a business? Reach your first 100 people from ${priceLabel} to start selling.`,
+          is_read: false,
+        });
+      }
+    } catch {
+      // Non-blocking welcome notification
+    }
   }
 
   if (phoneChangedHoldUntil) {

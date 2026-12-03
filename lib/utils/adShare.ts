@@ -13,6 +13,7 @@ export interface ShareableAdSummary {
   ad_content?: string | null;
   product_name?: string | null;
   custom_sponsor_name?: string | null;
+  country?: string | null;
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -257,6 +258,88 @@ export async function shareAdToDeviceOrClipboard(
   }
 }
 
+const COUNTRY_CALLING_CODES: Record<string, string> = {
+  nigeria: "234",
+  ghana: "233",
+  kenya: "254",
+  "south africa": "27",
+  "united kingdom": "44",
+  uk: "44",
+  "united states": "1",
+  usa: "1",
+  us: "1",
+  canada: "1",
+  india: "91",
+  "united arab emirates": "971",
+  uae: "971",
+  cameroon: "237",
+  uganda: "256",
+  tanzania: "255",
+  rwanda: "250",
+  egypt: "20",
+  france: "33",
+  germany: "49",
+  spain: "34",
+  italy: "39",
+  netherlands: "31",
+  australia: "61",
+  brazil: "55",
+  mexico: "52",
+  pakistan: "92",
+  philippines: "63",
+  indonesia: "62",
+};
+
+/**
+ * Validates that a WhatsApp number includes an international country code (`+<country><number>`, E.164 7-15 digits).
+ */
+export function isValidInternationalWhatsApp(raw: string | null | undefined): boolean {
+  if (!raw || typeof raw !== "string") return false;
+  const compact = raw.trim().replace(/[\s\-().]/g, "");
+  return /^\+[1-9]\d{6,14}$/.test(compact);
+}
+
+/**
+ * Normalizes a WhatsApp phone number into digits-only international format (no `+`, no leading `0`)
+ * suitable for `https://wa.me/<digits>`. Preserves explicit country codes for all countries and
+ * gracefully repairs legacy local `0...` numbers using the ad's country hint.
+ */
+export function normalizeWhatsAppDigits(raw: string, countryHint?: string | null): string {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+
+  // Extract phone from existing wa.me or api.whatsapp.com URLs if stored as a URL
+  const waUrlMatch = trimmed.match(/(?:wa\.me\/|phone=)\+?(\d{7,15})/i);
+  if (waUrlMatch?.[1]) {
+    return waUrlMatch[1];
+  }
+
+  const compact = trimmed.replace(/[\s\-().]/g, "");
+  if (compact.startsWith("+")) {
+    return compact.slice(1).replace(/\D/g, "");
+  }
+
+  const digits = compact.replace(/\D/g, "");
+  if (!digits) return "";
+
+  if (digits.startsWith("00") && digits.length >= 9) {
+    return digits.slice(2);
+  }
+
+  if (digits.startsWith("0")) {
+    const countryKey = String(countryHint || "").trim().toLowerCase();
+    const mappedCode = COUNTRY_CALLING_CODES[countryKey];
+    if (mappedCode) {
+      return `${mappedCode}${digits.replace(/^0+/, "")}`;
+    }
+    if (/^0[789][01]\d{8}$/.test(digits)) {
+      return `234${digits.slice(1)}`;
+    }
+  }
+
+  return digits;
+}
+
 /**
  * Formats CTA hrefs cleanly so WhatsApp & Email carry the ad context + link.
  */
@@ -268,7 +351,8 @@ export function buildAdActionHref(
   if (!value) return "#";
 
   if (type === "action_whatsapp") {
-    const cleanPhone = value.replace(/[^0-9+]/g, "");
+    const cleanPhone = normalizeWhatsAppDigits(value, ad?.country);
+    if (!cleanPhone) return "#";
     const message = buildAdInquiryMessage(ad);
     return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
   }

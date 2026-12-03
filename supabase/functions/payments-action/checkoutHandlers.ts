@@ -38,9 +38,6 @@ function preserveCheckoutMetadata(
   const highlightId = metadata.highlight_id ?? metadata.highlightId;
   if (highlightId) cleanMeta.highlight_id = String(highlightId).slice(0, 64);
 
-  const subscriberId = metadata.subscriber_id ?? metadata.brand_id;
-  if (subscriberId) cleanMeta.subscriber_id = String(subscriberId).slice(0, 64);
-
   const editingId = metadata.editingId ?? metadata.editing_id;
   if (editingId) cleanMeta.editingId = String(editingId).slice(0, 64);
 
@@ -70,6 +67,23 @@ function preserveCheckoutMetadata(
   const newBid = metadata.newBidPrice ?? metadata.new_bid_price;
   if (newBid !== undefined && newBid !== null && newBid !== "") {
     cleanMeta.newBidPrice = Number(newBid);
+  }
+
+  const hlType = metadata.highlight_type ?? metadata.highlightType;
+  if (hlType !== undefined && hlType !== null && hlType !== "") {
+    cleanMeta.highlight_type = String(hlType);
+    cleanMeta.highlightType = String(hlType);
+  }
+
+  const retargetCap = metadata.daily_retarget_cap ?? metadata.dailyRetargetCap;
+  if (retargetCap !== undefined && retargetCap !== null && retargetCap !== "") {
+    cleanMeta.daily_retarget_cap = Number(retargetCap);
+    cleanMeta.dailyRetargetCap = Number(retargetCap);
+  }
+
+  const customPriority = metadata.customPriorityBid ?? metadata.custom_priority_bid;
+  if (customPriority !== undefined && customPriority !== null && customPriority !== "") {
+    cleanMeta.customPriorityBid = Number(customPriority);
   }
 
   const freqCap = metadata.user_frequency_cap ?? metadata.userFrequencyCap;
@@ -116,7 +130,7 @@ export async function handleInitialize(
 
   if (!payType || payType === "wallet_fund") {
     return errorResponse(
-      "Direct wallet funding is disabled. Please select a campaign or subscription to pay for.",
+      "Direct wallet funding is disabled. Please select a campaign to pay for.",
       400,
     );
   }
@@ -320,7 +334,15 @@ export async function handleVerify(
     // Optional column in legacy schemas
   }
 
-  const verified = await verifyPaymentWithProvider(targetGatewayRef, "kora");
+  const candidateGatewayRefs = Array.from(new Set([targetGatewayRef, canonicalRef].filter(Boolean)));
+  let verified = await verifyPaymentWithProvider(candidateGatewayRefs[0], "kora");
+  for (let i = 1; i < candidateGatewayRefs.length && !verified.success && verified.status === "pending"; i++) {
+    const alt = await verifyPaymentWithProvider(candidateGatewayRefs[i], "kora");
+    if (alt.success || alt.status !== "pending") {
+      verified = alt;
+      break;
+    }
+  }
   if (!verified.success || verified.status !== "success") {
     if (verified.status === "pending") {
       return jsonResponse({

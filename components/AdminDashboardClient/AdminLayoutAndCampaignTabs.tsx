@@ -20,7 +20,6 @@ import {
   Wallet,
   BarChart3,
   FolderLock,
-  Building2,
   RefreshCw,
   CheckCircle,
   Network,
@@ -43,7 +42,7 @@ export type AdminTab =
   | "payout-management"
   | "master-statement"
   | "reconciliation"
-  | "brand-subscribers";
+  | "campaign-insights";
 
 export const AdminHeader = React.memo(function AdminHeader({
   email,
@@ -97,7 +96,6 @@ export const AdminSidebar = React.memo(function AdminSidebar({
   stats,
   helpTicketsCount,
   reportedAdsCount,
-  pendingSubscribersCount,
   handleRefresh,
   refreshing,
   loading,
@@ -107,7 +105,6 @@ export const AdminSidebar = React.memo(function AdminSidebar({
   stats: any;
   helpTicketsCount: number;
   reportedAdsCount: number;
-  pendingSubscribersCount: number;
   handleRefresh: () => void;
   refreshing: boolean;
   loading: boolean;
@@ -189,9 +186,9 @@ export const AdminSidebar = React.memo(function AdminSidebar({
         <span>Financial Reconciliation</span>
       </button>
 
-      <button onClick={() => handleTabChange("brand-subscribers")} className={`${styles.tabButton} ${activeTab === "brand-subscribers" ? styles.tabButtonActive : ""}`}>
-        <Building2 size={18} />
-        <span suppressHydrationWarning>Brand Subscribers {pendingSubscribersCount > 0 ? `(${pendingSubscribersCount})` : ""}</span>
+      <button onClick={() => handleTabChange("campaign-insights")} className={`${styles.tabButton} ${activeTab === "campaign-insights" ? styles.tabButtonActive : ""}`}>
+        <BarChart3 size={18} />
+        <span>Ad Outcome Learning</span>
       </button>
 
       <div className={styles.adminCls_39}>

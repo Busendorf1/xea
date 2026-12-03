@@ -55,11 +55,27 @@ export async function POST(req: NextRequest) {
     const cleanSender = senderEmail.toLowerCase().trim();
 
     // Verify Sender 4-Digit Wallet PIN (fail closed when unset) & 24h PIN-reset security hold
-    const { data: senderPinData } = await supabaseAdmin
+    const senderPinRes = await supabaseAdmin
       .from("users")
       .select("username, wallet_pin_hash, passphrase, security_hold_until")
       .eq("email", cleanSender)
       .maybeSingle();
+    let senderPinData = senderPinRes.data;
+    const senderPinErr = senderPinRes.error;
+
+    if (
+      senderPinErr &&
+      (senderPinErr.code === "42703" ||
+        String(senderPinErr.message || "").includes("wallet_pin_hash") ||
+        String(senderPinErr.message || "").includes("security_hold_until"))
+    ) {
+      const fb = await supabaseAdmin
+        .from("users")
+        .select("username, passphrase")
+        .eq("email", cleanSender)
+        .maybeSingle();
+      senderPinData = fb.data as any;
+    }
 
     const senderHoldMs = (senderPinData as any)?.security_hold_until
       ? Date.parse(String((senderPinData as any).security_hold_until))

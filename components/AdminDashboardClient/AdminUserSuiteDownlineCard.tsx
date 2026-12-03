@@ -64,7 +64,7 @@ export function AdminUserSuiteDownlineCard({
               </h4>
               {isAgentBanned ? (
                 <span className={`${styles.userBadge} ${styles.btnDanger} ${styles.fontSm} ${styles.commissionRateBadge}`}>
-                  🚨 AGENT BANNED ({activeUser.agent_banned_until && new Date(activeUser.agent_banned_until).getFullYear() > 2090 ? "Permanent" : "Temporary"})
+                  AGENT BANNED ({activeUser.agent_banned_until && new Date(activeUser.agent_banned_until).getFullYear() > 2090 ? "Permanent" : "Temporary"})
                 </span>
               ) : isAgent ? (
                 <span className={`${styles.userBadge} ${styles.monetizedYes} ${styles.fontSm} ${styles.commissionRateBadge}`}>

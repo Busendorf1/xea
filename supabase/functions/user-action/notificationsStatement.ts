@@ -6,30 +6,48 @@ export async function fetchUnreadNotificationsCount(
   cleanEmail: string,
 ): Promise<number> {
   try {
-    const [{ count: unreadNotifCount }, { data: announcements }, { data: readAnn }] =
+    const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
+    const [{ count: unreadNotifCount }, { data: announcements }, { data: readAnn }, { data: viewer }] =
       await Promise.all([
         supabase
           .from("notifications")
           .select("id", { count: "exact", head: true })
           .eq("user_email", cleanEmail)
-          .eq("is_read", false),
+          .eq("read", false)
+          .gte("created_at", fifteenDaysAgo),
         supabase
-          .from("announcements")
-          .select("id")
-          .eq("is_active", true)
-          .limit(20),
+          .from("global_announcements")
+          .select("id, target, created_at")
+          .gte("created_at", fifteenDaysAgo)
+          .order("created_at", { ascending: false })
+          .limit(30),
         supabase
           .from("read_announcements")
           .select("announcement_id")
-          .eq("user_email", cleanEmail),
+          .eq("user_email", cleanEmail)
+          .limit(200),
+        supabase
+          .from("users")
+          .select("created_at, monetized")
+          .eq("email", cleanEmail)
+          .maybeSingle(),
       ]);
+
+    const userSignupTime = viewer?.created_at ? new Date(String(viewer.created_at)).getTime() : 0;
+    const isMonetized =
+      viewer?.monetized === true ||
+      ["true", "yes", "1", "t"].includes(String(viewer?.monetized || "").toLowerCase().trim());
 
     const readSet = new Set(
       (readAnn || []).map((r: { announcement_id: string }) => String(r.announcement_id)),
     );
-    const unreadAnnouncements = (announcements || []).filter(
-      (a: { id: string | number }) => !readSet.has(String(a.id)),
-    ).length;
+    const unreadAnnouncements = (announcements || []).filter((a: Record<string, unknown>) => {
+      const aTime = a?.created_at ? new Date(String(a.created_at)).getTime() : 0;
+      if (userSignupTime > 0 && aTime < userSignupTime - 60_000) return false;
+      const target = String(a?.target || "all").toLowerCase().trim();
+      const targetOk = isMonetized ? target === "all" || target === "monetized" : target === "all";
+      return targetOk && !readSet.has(String(a.id));
+    }).length;
 
     return Number(unreadNotifCount || 0) + unreadAnnouncements;
   } catch {
@@ -42,43 +60,71 @@ export async function handleGetNotifications(
   supabase: any,
   cleanEmail: string,
 ): Promise<Response> {
-  const [{ data: userNotifs }, { data: announcements }, { data: readAnn }] =
+  const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
+  const [{ data: userNotifs }, { data: announcements }, { data: readAnn }, { data: viewer }] =
     await Promise.all([
       supabase
         .from("notifications")
-        .select("*")
+        .select("id, user_email, title, message, read, created_at")
         .eq("user_email", cleanEmail)
+        .gte("created_at", fifteenDaysAgo)
         .order("created_at", { ascending: false })
         .limit(60),
       supabase
-        .from("announcements")
-        .select("*")
-        .eq("is_active", true)
+        .from("global_announcements")
+        .select("id, title, message, target, created_at")
+        .gte("created_at", fifteenDaysAgo)
         .order("created_at", { ascending: false })
-        .limit(20),
+        .limit(30),
       supabase
         .from("read_announcements")
         .select("announcement_id")
-        .eq("user_email", cleanEmail),
+        .eq("user_email", cleanEmail)
+        .limit(200),
+      supabase
+        .from("users")
+        .select("created_at, monetized")
+        .eq("email", cleanEmail)
+        .maybeSingle(),
     ]);
+
+  const userSignupTime = viewer?.created_at ? new Date(String(viewer.created_at)).getTime() : 0;
+  const isMonetized =
+    viewer?.monetized === true ||
+    ["true", "yes", "1", "t"].includes(String(viewer?.monetized || "").toLowerCase().trim());
 
   const readSet = new Set(
     (readAnn || []).map((r: { announcement_id: string }) => String(r.announcement_id)),
   );
 
-  const formattedAnnouncements = (announcements || []).map(
-    (a: Record<string, unknown>) => ({
-      id: `ann_${a.id}`,
+  const formattedPrivate = (userNotifs || []).map((n: Record<string, unknown>) => ({
+    id: n.id,
+    user_email: n.user_email,
+    title: n.title,
+    message: n.message,
+    read: Boolean(n.read),
+    created_at: n.created_at,
+    is_global: false,
+  }));
+
+  const formattedAnnouncements = (announcements || [])
+    .filter((a: Record<string, unknown>) => {
+      const aTime = a?.created_at ? new Date(String(a.created_at)).getTime() : 0;
+      if (userSignupTime > 0 && aTime < userSignupTime - 60_000) return false;
+      const target = String(a?.target || "all").toLowerCase().trim();
+      return isMonetized ? target === "all" || target === "monetized" : target === "all";
+    })
+    .map((a: Record<string, unknown>) => ({
+      id: a.id,
       user_email: cleanEmail,
       title: a.title || "Platform Announcement",
-      message: a.message || a.content || "",
-      type: "announcement",
-      is_read: readSet.has(String(a.id)),
+      message: a.message || "",
+      read: readSet.has(String(a.id)),
       created_at: a.created_at,
-    }),
-  );
+      is_global: true,
+    }));
 
-  const combined = [...(userNotifs || []), ...formattedAnnouncements].sort(
+  const combined = [...formattedPrivate, ...formattedAnnouncements].sort(
     (a: Record<string, unknown>, b: Record<string, unknown>) =>
       new Date(String(b.created_at || 0)).getTime() -
       new Date(String(a.created_at || 0)).getTime(),
@@ -121,23 +167,57 @@ export async function handleMarkNotificationsRead(
   const all = Boolean(body?.all);
 
   if (all) {
-    await supabase
-      .from("notifications")
-      .update({ is_read: true })
-      .eq("user_email", cleanEmail);
+    const [, { data: viewer }] = await Promise.all([
+      supabase
+        .from("notifications")
+        .update({ read: true })
+        .eq("user_email", cleanEmail),
+      supabase
+        .from("users")
+        .select("created_at, monetized")
+        .eq("email", cleanEmail)
+        .maybeSingle(),
+    ]);
+
+    if (viewer?.created_at) {
+      const graceIso = new Date(new Date(String(viewer.created_at)).getTime() - 60_000).toISOString();
+      const isMonetized =
+        viewer.monetized === true ||
+        ["true", "yes", "1", "t"].includes(String(viewer.monetized || "").toLowerCase().trim());
+      let annQ = supabase.from("global_announcements").select("id").gte("created_at", graceIso);
+      annQ = isMonetized ? annQ.in("target", ["all", "monetized"]) : annQ.eq("target", "all");
+      const { data: activeAnns } = await annQ.limit(100);
+      if (Array.isArray(activeAnns) && activeAnns.length > 0) {
+        await supabase
+          .from("read_announcements")
+          .upsert(
+            activeAnns.map((a: { id: string | number }) => ({
+              user_email: cleanEmail,
+              announcement_id: a.id,
+            })),
+            { onConflict: "user_email,announcement_id" },
+          );
+      }
+    }
   } else if (notificationId) {
-    if (String(notificationId).startsWith("ann_")) {
-      const rawAnnId = String(notificationId).replace(/^ann_/, "");
+    const rawId = String(notificationId).replace(/^ann_/, "").trim();
+    const { data: globalRow } = await supabase
+      .from("global_announcements")
+      .select("id")
+      .eq("id", rawId)
+      .maybeSingle();
+
+    if (globalRow?.id || String(notificationId).startsWith("ann_")) {
       await supabase
         .from("read_announcements")
         .upsert(
-          [{ user_email: cleanEmail, announcement_id: rawAnnId }],
+          [{ user_email: cleanEmail, announcement_id: rawId }],
           { onConflict: "user_email,announcement_id" },
         );
     } else {
       await supabase
         .from("notifications")
-        .update({ is_read: true })
+        .update({ read: true })
         .eq("id", notificationId)
         .eq("user_email", cleanEmail);
     }
@@ -157,16 +237,48 @@ export async function handleDeleteNotifications(
 
   if (all) {
     await supabase.from("notifications").delete().eq("user_email", cleanEmail);
+    const { data: activeAnns } = await supabase
+      .from("global_announcements")
+      .select("id")
+      .limit(50);
+    if (Array.isArray(activeAnns) && activeAnns.length > 0) {
+      await supabase
+        .from("read_announcements")
+        .upsert(
+          activeAnns.map((a: { id: string | number }) => ({
+            user_email: cleanEmail,
+            announcement_id: a.id,
+          })),
+          { onConflict: "user_email,announcement_id" },
+        );
+    }
   } else if (Array.isArray(notificationIds) && notificationIds.length > 0) {
-    const regularIds = notificationIds.filter(
-      (id: unknown) => !String(id).startsWith("ann_"),
-    );
-    if (regularIds.length > 0) {
+    const normalizedIds = notificationIds
+      .map((id: unknown) => String(id || "").replace(/^ann_/, "").trim())
+      .filter(Boolean);
+    if (normalizedIds.length > 0) {
       await supabase
         .from("notifications")
         .delete()
-        .in("id", regularIds)
+        .in("id", normalizedIds)
         .eq("user_email", cleanEmail);
+
+      const { data: matchingGlobals } = await supabase
+        .from("global_announcements")
+        .select("id")
+        .in("id", normalizedIds.slice(0, 100))
+        .limit(100);
+      if (Array.isArray(matchingGlobals) && matchingGlobals.length > 0) {
+        await supabase
+          .from("read_announcements")
+          .upsert(
+            matchingGlobals.map((g: { id: string | number }) => ({
+              user_email: cleanEmail,
+              announcement_id: g.id,
+            })),
+            { onConflict: "user_email,announcement_id" },
+          );
+      }
     }
   }
 

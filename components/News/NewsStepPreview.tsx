@@ -13,6 +13,11 @@ import {
   resolvePublisherHandle,
   type ProfileDisplayLike,
 } from "../../lib/utils/profileDisplay";
+import { formatCurrency } from "@/lib/utils/currency";
+import {
+  computeFeedRetargetDailyCost,
+  getHighlightDailyFloorRateNgn,
+} from "@/lib/highlights/highlightLifecycle";
 
 export type NewsPreviewUserProfile = ProfileDisplayLike;
 
@@ -23,8 +28,11 @@ export interface NewsStepPreviewProps {
   title: string;
   content: string;
   country: string;
+  billingCountry?: string | null;
   state: string;
   campaignDays: number;
+  highlightType?: "status" | "feed";
+  dailyRetargetCap?: 1 | 2 | 3;
   isBiddingEnabled: boolean;
   bidPrice: number;
   isAdmin: boolean;
@@ -52,8 +60,11 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
   title,
   content,
   country,
+  billingCountry,
   state,
   campaignDays,
+  highlightType = "status",
+  dailyRetargetCap = 1,
   isBiddingEnabled,
   bidPrice,
   isAdmin,
@@ -85,6 +96,16 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
   const isVerified = isProfileMonetizedBadgeEligible(
     userProfile ? { ...userProfile, email: resolvedEmail } : resolvedEmail ? { email: resolvedEmail } : null
   );
+
+  const pricingCountry = billingCountry || country;
+  const baseFloor = getHighlightDailyFloorRateNgn(highlightType, pricingCountry);
+  const tierFloor =
+    highlightType === "feed"
+      ? computeFeedRetargetDailyCost(dailyRetargetCap, baseFloor)
+      : baseFloor;
+  const dailyRate = isBiddingEnabled ? Math.max(tierFloor, Number(bidPrice || 0)) : tierFloor;
+  const safeDays = Math.max(1, Number(campaignDays) || 1);
+  const totalCostNgn = dailyRate * safeDays;
 
   return (
     <motion.div
@@ -132,34 +153,92 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
           <h3 className={styles.previewTitle}>{capitalizeFirst(title)}</h3>
           <p className={styles.previewText}>{content}</p>
           <div className={styles.previewTargeting}>
-            Targeting: {country} {state ? `· ${state}` : ""} · {campaignDays}{" "}
-            {campaignDays === 1 ? "Day" : "Days"}{" "}
-            {isBiddingEnabled ? `· Bidded (₦${bidPrice}/day)` : ""}
+            {highlightType === "feed"
+              ? `Feed Highlight (${dailyRetargetCap}x/day)`
+              : "Flash Highlights (Tray)"}{" "}
+            · {country} {state ? `· ${state}` : ""} · {safeDays}{" "}
+            {safeDays === 1 ? "Day" : "Days"} ·{" "}
+            {`${formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}/day${isBiddingEnabled ? " (Priority)" : ""}`}
           </div>
+        </div>
+      </div>
+
+      {/* Flush Apple Cost Breakdown on Review & Submit */}
+      <div
+        data-testid="highlight-review-cost"
+        style={{
+          padding: "14px 0",
+          borderTop: "1px solid var(--divider-hairline)",
+          borderBottom: "1px solid var(--divider-hairline)",
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+          fontSize: "0.875rem",
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span style={{ color: "var(--text-muted)" }}>Placement</span>
+          <strong style={{ color: "var(--foreground)", fontWeight: 600 }}>
+            {highlightType === "feed" ? `Feed (${dailyRetargetCap}x/day)` : "Flash Highlights (Tray)"}
+          </strong>
+        </div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span style={{ color: "var(--text-muted)" }}>Daily Rate</span>
+          <strong style={{ color: "var(--foreground)", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+            {formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}/day
+          </strong>
+        </div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span style={{ color: "var(--text-muted)" }}>Duration</span>
+          <strong style={{ color: "var(--foreground)", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+            {safeDays} {safeDays === 1 ? "day" : "days"}
+          </strong>
+        </div>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            paddingTop: "10px",
+            marginTop: "2px",
+            borderTop: "1px solid var(--divider-hairline)",
+          }}
+        >
+          <span style={{ color: "var(--foreground)", fontWeight: 600 }}>
+            {isAdmin ? "Total (Admin Free)" : "Total (Pay on Approval)"}
+          </span>
+          <strong
+            style={{
+              color: "var(--foreground)",
+              fontSize: "1.125rem",
+              fontWeight: 700,
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {isAdmin ? formatCurrency(0, pricingCountry) : formatCurrency(totalCostNgn, pricingCountry, { convertFromNgn: true })}
+          </strong>
         </div>
       </div>
 
       {isAdmin ? (
         <div className={styles.adminPrivilegeBox}>
-          <h4 className={styles.adminPrivilegeHeading}>Admin: Free Publishing</h4>
-          <p className={styles.adminPrivilegeSubtext}>
-            No payment gateway or wallet balance deduction required.
-          </p>
+          <h4 className={styles.adminPrivilegeHeading}>Admin Publishing</h4>
+          <p className={styles.adminPrivilegeSubtext}>No payment required.</p>
         </div>
       ) : (
-        <div style={{ margin: "1.25rem 0 1rem", textAlign: "left" }}>
+        <div style={{ margin: "0.75rem 0", textAlign: "left" }}>
           <h4
             style={{
-              margin: "0 0 0.35rem",
-              fontSize: "0.95rem",
+              margin: "0 0 0.25rem",
+              fontSize: "0.9375rem",
               fontWeight: 600,
               color: "var(--foreground)",
             }}
           >
-            Review First • Pay on Approval
+            Pay on Approval
           </h4>
-          <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--text-muted)", lineHeight: 1.5 }}>
-            No payment now. Once approved, click Publish &amp; Pay on My Ads to launch.
+          <p style={{ margin: 0, fontSize: "0.8125rem", color: "var(--text-muted)", lineHeight: 1.45 }}>
+            No charge now. Pay from My Ads after approval.
           </p>
         </div>
       )}
@@ -167,7 +246,7 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
       <div className={styles.aiDisclosureBox}>
         <div className={styles.aiDisclosureTextContainer}>
           <span className={styles.aiDisclosureTitle}>AI-generated content</span>
-          <span className={styles.aiDisclosureDesc}>Enable if content is AI-generated.</span>
+          <span className={styles.aiDisclosureDesc}>Toggle if AI-assisted.</span>
         </div>
         <label className={styles.aiSwitch}>
           <input
@@ -194,14 +273,14 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
         id="newsTermsPolicyCheckbox"
         checked={agreedToPolicy}
         onChange={setAgreedToPolicy}
-        instruction="Please read and review the highlight terms and policies below, and tick the box if you accept:"
+        instruction="Accept Highlight Terms to submit:"
         terms={[
-          { label: "Terms of Service", href: "/terms" },
-          { label: "Advertising Guidelines", href: "/advertiser-guidelines" },
-          { label: "Non-Refundable Policy", href: "/terms" },
-          { label: "Privacy Policy", href: "/privacy" },
+          { label: "Terms", href: "/terms" },
+          { label: "Ad Guidelines", href: "/advertiser-guidelines" },
+          { label: "Non-Refundable", href: "/terms" },
+          { label: "Privacy", href: "/privacy" },
         ]}
-        checkboxLabel="I have read, reviewed, and accept the Highlight Promotion Policies and Non-Refundable Terms."
+        checkboxLabel="I accept the Highlight Terms and Non-Refundable Policy."
         required
       />
 

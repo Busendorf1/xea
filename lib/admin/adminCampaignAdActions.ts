@@ -131,6 +131,26 @@ export async function handleAdminAdCampaignAction(
       });
     }
 
+    const advertiserEmail = String(pendingAd.user_email || "").toLowerCase().trim();
+    if (advertiserEmail) {
+      const { data: existingQueue } = await supabaseAdmin
+        .from("adds")
+        .select("id, admin_statement, completed_at")
+        .eq("user_email", advertiserEmail)
+        .is("completed_at", null);
+      const { evaluateCampaignQueueLimits } = await import("@/lib/ads/queueLimits");
+      const queueState = evaluateCampaignQueueLimits(existingQueue, "ad", id);
+      if (!queueState.canApproveMore) {
+        return NextResponse.json(
+          {
+            error:
+              "Advertiser already has 2 approved unpaid ads awaiting payment. They must pay or delete one before another can be approved.",
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     const approvedStatement = `APPROVED:${now}`;
     await supabaseAdmin
       .from("adds")

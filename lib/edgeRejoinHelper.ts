@@ -26,12 +26,12 @@ export async function isEmailPermanentlyBannedEdge(email: string): Promise<boole
       supabaseAdmin
         .from("deactivated_users")
         .select("email, reason")
-        .ilike("email", cleanEmail)
+        .eq("email", cleanEmail)
         .maybeSingle(),
       supabaseAdmin
         .from("users")
         .select("ad_account_status")
-        .ilike("email", cleanEmail)
+        .eq("email", cleanEmail)
         .maybeSingle(),
     ]);
 
@@ -63,12 +63,12 @@ export async function clearSelfDeactivationForRejoinEdge(
   }
 
   try {
-    await supabaseAdmin.from("deactivated_users").delete().ilike("email", cleanEmail);
+    await supabaseAdmin.from("deactivated_users").delete().eq("email", cleanEmail);
 
     const { data: leftoverUser } = await supabaseAdmin
       .from("users")
       .select("id, ad_account_status")
-      .ilike("email", cleanEmail)
+      .eq("email", cleanEmail)
       .maybeSingle();
 
     if (leftoverUser && leftoverUser.ad_account_status === "deactivated") {

@@ -144,10 +144,14 @@ function createCountMockSupabase(
         const builder: any = {
           select: vi.fn(() => builder),
           or: vi.fn(() => builder),
-          eq: vi.fn(() => builder),
-          ilike: vi.fn((col: string) => {
+          eq: vi.fn((col: string) => {
             if (col === "country") filters.hasCountry = true;
-            else filters.hasStrict = true;
+            else if (col === "state" || col === "gender") filters.hasStrict = true;
+            return builder;
+          }),
+          in: vi.fn((col: string) => {
+            if (col === "country") filters.hasCountry = true;
+            else if (col === "state" || col === "gender") filters.hasStrict = true;
             return builder;
           }),
           overlaps: vi.fn(() => {
@@ -807,6 +811,9 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
                 ilike: () => ({
                   maybeSingle: async () => ({ data: { ad_account_status: "active", country: "Nigeria" }, error: null }),
                 }),
+                eq: () => ({
+                  maybeSingle: async () => ({ data: { ad_account_status: "active", country: "Nigeria" }, error: null }),
+                }),
               };
             },
           };
@@ -962,15 +969,24 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     expect(fromSpy).not.toHaveBeenCalled();
   });
 
-  it("uses concise <100 copy and escapes LIKE wildcards in fallback queries", async () => {
-    const ilikeArgs: Array<{ col: string; pattern: string }> = [];
+  it("uses concise <100 copy and uses exact B-tree .in()/.eq() case variants (never .ilike) in fallback queries", async () => {
+    const exactArgs: Array<{ op: string; col: string; vals: unknown }> = [];
+    const ilikeCalls: string[] = [];
     const fallbackClient = {
       from: vi.fn(() => {
         const builder: any = {
           select: vi.fn(() => builder),
           or: vi.fn(() => builder),
-          ilike: vi.fn((col: string, pattern: string) => {
-            ilikeArgs.push({ col, pattern });
+          eq: vi.fn((col: string, val: unknown) => {
+            exactArgs.push({ op: "eq", col, vals: val });
+            return builder;
+          }),
+          in: vi.fn((col: string, vals: unknown) => {
+            exactArgs.push({ op: "in", col, vals });
+            return builder;
+          }),
+          ilike: vi.fn((col: string) => {
+            ilikeCalls.push(col);
             return builder;
           }),
           overlaps: vi.fn(() => builder),
@@ -1000,8 +1016,98 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     expect(res.message).not.toMatch(/\d/);
     expect(res.message.toLowerCase()).toContain("broaden");
     expect(res.message.toLowerCase()).toContain("frequency");
-    expect(ilikeArgs.some((a) => a.col === "country" && a.pattern === "100\\%\\_test")).toBe(true);
-    expect(ilikeArgs.some((a) => a.col === "state" && a.pattern === "%a\\_b\\%c\\\\d%")).toBe(true);
+    expect(ilikeCalls).toHaveLength(0);
+    expect(
+      exactArgs.some(
+        (a) =>
+          a.col === "country" &&
+          (a.vals === "100%_test" || (Array.isArray(a.vals) && a.vals.includes("100%_test")))
+      )
+    ).toBe(true);
+    expect(
+      exactArgs.some(
+        (a) =>
+          a.col === "state" &&
+          (a.vals === "a_b%c\\d" || (Array.isArray(a.vals) && a.vals.includes("a_b%c\\d")))
+      )
+    ).toBe(true);
+
+    // Also verify TitleCase + lowercase variants on standard country/state/gender inputs
+    exactArgs.length = 0;
+    await assessAdDeliveryCapacity(fallbackClient, {
+      requestedImpressions: 100,
+      userFrequencyCap: 1,
+      campaignDays: 1,
+      targetingAll: false,
+      country: "united states",
+      state: "new york",
+      gender: "female",
+      advertiserEmail: "brand@paayh.com",
+    });
+    expect(ilikeCalls).toHaveLength(0);
+    expect(
+      exactArgs.some(
+        (a) =>
+          a.col === "country" &&
+          a.op === "in" &&
+          Array.isArray(a.vals) &&
+          a.vals.includes("united states") &&
+          a.vals.includes("United States")
+      )
+    ).toBe(true);
+    expect(
+      exactArgs.some(
+        (a) =>
+          a.col === "state" &&
+          a.op === "in" &&
+          Array.isArray(a.vals) &&
+          a.vals.includes("new york") &&
+          a.vals.includes("New York")
+      )
+    ).toBe(true);
+    expect(
+      exactArgs.some(
+        (a) =>
+          a.col === "gender" &&
+          a.op === "in" &&
+          Array.isArray(a.vals) &&
+          a.vals.includes("female") &&
+          a.vals.includes("Female")
+      )
+    ).toBe(true);
+
+    // Also verify uppercase acronyms (e.g. USA, FCT) are included despite normalizeToken lowercasing
+    exactArgs.length = 0;
+    await assessAdDeliveryCapacity(fallbackClient, {
+      requestedImpressions: 100,
+      userFrequencyCap: 1,
+      campaignDays: 1,
+      targetingAll: false,
+      country: "USA",
+      state: "FCT",
+      advertiserEmail: "brand@paayh.com",
+    });
+    expect(ilikeCalls).toHaveLength(0);
+    expect(
+      exactArgs.some(
+        (a) =>
+          a.col === "country" &&
+          a.op === "in" &&
+          Array.isArray(a.vals) &&
+          a.vals.includes("usa") &&
+          a.vals.includes("USA")
+      )
+    ).toBe(true);
+    expect(
+      exactArgs.some(
+        (a) =>
+          a.col === "state" &&
+          a.op === "in" &&
+          Array.isArray(a.vals) &&
+          a.vals.includes("fct") &&
+          a.vals.includes("FCT")
+      )
+    ).toBe(true);
   });
 
   it("removes [500,1000,2500,5000] preset buttons, fits capacity containers to content, and ships 500M RPC SQL", async () => {

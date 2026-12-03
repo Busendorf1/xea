@@ -204,7 +204,7 @@ export default function AdvertiserHoverCard({
     if (resolved) return resolved;
     if (
       profile?.firstName &&
-      !profile.firstName.startsWith("enc:v1:") &&
+      !/^enc:v[12]:/.test(profile.firstName) &&
       !isEmailLikeString(profile.firstName)
     ) {
       const cleanFirst = profile.firstName.trim().replace(/^@+/, "").toLowerCase().replace(/\s+/g, "");

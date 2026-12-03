@@ -37,7 +37,8 @@ export function isAdminEmail(email?: string | null): boolean {
   const clean = email.trim().toLowerCase();
   if (DEFAULT_ADMIN_EMAILS.includes(clean)) return true;
 
-  const adminEmails = (process.env.ADMIN_EMAILS || "")
+  const adminEmails = [process.env.ADMIN_EMAILS || "", process.env.NEXT_PUBLIC_ADMIN_EMAILS || ""]
+    .join(",")
     .split(",")
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);

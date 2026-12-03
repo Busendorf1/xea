@@ -46,7 +46,7 @@ const BUTTON_META_MAP: Record<string, ButtonMeta> = {
     icon: <MessageCircle size={18} />,
     previewLabel: "WhatsApp",
     inputType: "tel",
-    placeholder: "e.g. 234904567890 (no plus or spaces)",
+    placeholder: "e.g. +2348012345678 or +14155552671 (include country code)",
   },
   phone: {
     title: "Direct Phone Call",

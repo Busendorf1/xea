@@ -6,6 +6,24 @@ import { isMonetizedFlag } from "../utils/monetizationStatus";
 import { isEmailLikeString } from "../utils/profileDisplay";
 import type { AdvertiserProfile } from "@/types/ads";
 
+function deriveSafeHandleFromEmail(email: string | null | undefined): string {
+  const lower = String(email || "").toLowerCase().trim();
+  if (!lower || !lower.includes("@")) return "";
+  const local = lower.split("@")[0].split("+")[0] || "";
+  const cleaned = local.replace(/[^a-z0-9._-]/g, "").replace(/^[._-]+|[._-]+$/g, "").slice(0, 24);
+  return cleaned || "";
+}
+
+function formatHandleAsDisplayName(handle: string): string {
+  if (!handle) return "";
+  return handle
+    .split(/[._-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ")
+    .trim();
+}
+
 export function getOpaquePublisherKey(email: string | null | undefined): string {
   const normalized = String(email || "").toLowerCase().trim();
   if (!normalized) return "";
@@ -24,7 +42,7 @@ export function sanitizePublicPublisherProfile(
   const rawBiz = typeof profile?.business_name === "string" ? profile.business_name.trim() : "";
   const safeBiz = rawBiz && !isEmailLikeString(rawBiz) ? rawBiz : "";
   const rawFirst =
-    typeof profile?.firstName === "string" && !profile.firstName.startsWith("enc:v1:")
+    typeof profile?.firstName === "string" && !/^enc:v[12]:/.test(profile.firstName)
       ? profile.firstName.trim()
       : "";
   const safeFirst = rawFirst && !isEmailLikeString(rawFirst) ? rawFirst : "";
@@ -108,6 +126,44 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
     delete cloned.email;
     delete cloned.mutual_targets;
     if (pubKey) cloned.publisher_key = pubKey;
+
+    const cleanProfile = matchedProfile
+      ? sanitizePublicPublisherProfile(matchedProfile, pubKey || undefined)
+      : null;
+    const hasCleanProfileName = Boolean(
+      cleanProfile?.business_name || cleanProfile?.firstName || cleanProfile?.username
+    );
+    const resolvedName =
+      cleanProfile?.business_name ||
+      cleanProfile?.firstName ||
+      cleanProfile?.username ||
+      (typeof item?.author_name === "string" &&
+      !isEmailLikeString(item.author_name) &&
+      !/^enc:v[12]:/.test(item.author_name)
+        ? item.author_name.trim()
+        : "") ||
+      formatHandleAsDisplayName(deriveSafeHandleFromEmail(rawEmail));
+    const resolvedHandle =
+      cleanProfile?.username ||
+      (typeof item?.author_handle === "string" &&
+      !isEmailLikeString(item.author_handle) &&
+      !/^enc:v[12]:/.test(item.author_handle)
+        ? item.author_handle.trim().replace(/^@+/, "")
+        : "") ||
+      (!hasCleanProfileName ? deriveSafeHandleFromEmail(rawEmail) : "");
+
+    if (resolvedName && !cloned.author_name) cloned.author_name = resolvedName;
+    if (resolvedHandle && !cloned.author_handle) cloned.author_handle = resolvedHandle;
+    if (cleanProfile?.profileImage && !cloned.author_avatar) {
+      cloned.author_avatar = cleanProfile.profileImage;
+    }
+    if (typeof cleanProfile?.monetized === "boolean" && cloned.author_verified === undefined) {
+      cloned.author_verified = cleanProfile.monetized;
+    }
+    if (cleanProfile?.gender && !cloned.author_gender) {
+      cloned.author_gender = cleanProfile.gender;
+    }
+
     cloned.is_own_ad = isOwnAd;
     cloned.is_platform_post = isPlatformPost;
     cloned.is_mutual = isMutual;
@@ -136,10 +192,6 @@ export function formatPublisherProfile(p: any): AdvertiserProfile {
     typeof p.firstName === "string"
       ? (decryptSensitiveField(p.firstName) || "").trim()
       : "";
-  const rawLast =
-    typeof p.lastName === "string"
-      ? (decryptSensitiveField(p.lastName) || "").trim()
-      : "";
   const isExempt = isExemptFromBarriersAndInactivity(p.email, p);
   const hasCancelled = Boolean(p.has_cancelled_monetization);
   const clicks = Number(p.monetization_clicks || 0);
@@ -149,10 +201,12 @@ export function formatPublisherProfile(p: any): AdvertiserProfile {
   const safeUsername = rawUsername && !isEmailLikeString(rawUsername) ? rawUsername : "";
   const rawBiz = typeof p.business_name === "string" ? p.business_name.trim() : "";
   const safeBiz = rawBiz && !isEmailLikeString(rawBiz) ? rawBiz : "";
-  const safeFirst = rawFirst && !isEmailLikeString(rawFirst) ? rawFirst : "";
+  const decryptedFirst = rawFirst && !/^enc:v[12]:/.test(rawFirst) && !isEmailLikeString(rawFirst) ? rawFirst : "";
+  const fallbackHandle = !safeUsername && !safeBiz && !decryptedFirst ? deriveSafeHandleFromEmail(p.email) : "";
+  const safeFirst = decryptedFirst || formatHandleAsDisplayName(fallbackHandle);
   return {
     publisher_key: getOpaquePublisherKey(p.email),
-    username: safeUsername,
+    username: safeUsername || fallbackHandle,
     business_name: safeBiz,
     firstName: safeFirst,
     profileImage: p.profileImage || "",

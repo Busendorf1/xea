@@ -310,6 +310,7 @@ export function AdminMasterStatementFilters({
               style={inputStyle}
             >
               <option value="all">All Types</option>
+              <option value="earning">Earnings</option>
               <option value="withdrawal">Withdrawals</option>
               <option value="campaigns">Ads & Highlights</option>
               <option value="transfers">P2P Transfers</option>

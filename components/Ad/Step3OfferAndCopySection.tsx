@@ -1,14 +1,12 @@
 "use client";
 
 import React from "react";
-import Link from "next/link";
 import { ShieldCheck } from "lucide-react";
 import CustomSelect from "@/components/ui/CustomSelect";
 import {
   AdFormSelections,
   getCtaIcon,
   containsLink,
-  isSubsidizedLink,
 } from "./types";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
 import styles from "./page.module.css";
@@ -241,9 +239,6 @@ export default function Step3OfferAndCopySection({
             <div className={styles.formGroup}>
               <div className={styles.ctaLabelRow}>
                 <label className={styles.fieldLabelBold}>Target URL (https://)</label>
-                <Link href="/business/subscribe" className={styles.premiumLink}>
-                  E-commerce platform? Become a Premium Subscriber
-                </Link>
               </div>
               <input
                 type="text"
@@ -261,11 +256,6 @@ export default function Step3OfferAndCopySection({
                     : ""
                 }`}
               />
-              {formSelections.productCtaLink && isSubsidizedLink(formSelections.productCtaLink) && (
-                <div className={styles.subsidyBanner}>
-                  <span>30% Baggyt discount applied.</span>
-                </div>
-              )}
               {formSelections.productCtaLink && !formSelections.productCtaLink.startsWith("https://") && (
                 <p className={styles.error}>The link must be a secure link starting with https://</p>
               )}

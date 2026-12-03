@@ -24,7 +24,12 @@ export default function AccountBlockedNotice({ blocked }: AccountBlockedNoticePr
   const message = blocked.message || fallbackMessage;
 
   const handleSignOut = () => {
-    window.location.href = "/auth/logout";
+    import("@/lib/utils/clientLogout")
+      .then((m) => m.clearClientAuthCaches())
+      .catch(() => {})
+      .finally(() => {
+        window.location.href = "/auth/logout";
+      });
   };
 
   return (

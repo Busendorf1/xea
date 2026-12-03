@@ -946,6 +946,19 @@ export async function bufferAdClick(adId: string, clickType: CanonicalClickType)
   }
 }
 
+let l1HighlightFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleHighlightRedisFlush(): void {
+  if (l1HighlightFlushTimer) return;
+  l1HighlightFlushTimer = setTimeout(() => {
+    l1HighlightFlushTimer = null;
+    flushHighlightImpressionsBufferToDB().catch(() => 0);
+  }, 8000);
+  if (typeof (l1HighlightFlushTimer as any).unref === "function") {
+    (l1HighlightFlushTimer as any).unref();
+  }
+}
+
 /**
  * Record a campaign-level highlight impression asynchronously in Redis (with direct DB fallback).
  */
@@ -956,7 +969,12 @@ export async function bufferHighlightImpression(highlightId: string, count: numb
 
   try {
     if (isRedisAvailable() && typeof (redisConnection as any).hincrby === "function") {
-      await redisConnection.hincrby(REDIS_KEY_HIGHLIGHT_IMPRESSIONS, cleanId, safeCount);
+      const bufferedVal = await redisConnection.hincrby(REDIS_KEY_HIGHLIGHT_IMPRESSIONS, cleanId, safeCount);
+      if (Number(bufferedVal) >= 50 && Number(bufferedVal) % 50 === 0) {
+        await flushHighlightImpressionsBufferToDB().catch(() => 0);
+      } else {
+        scheduleHighlightRedisFlush();
+      }
       return;
     }
   } catch (e) {

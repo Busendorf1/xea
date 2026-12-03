@@ -6,6 +6,37 @@ import { runRolloverSweep } from "../../../../lib/services/rolloverService";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import { flushPendingAffiliateYield } from "@/lib/affiliateEngine";
 
+const CRON_DELETE_BATCH_SIZE = 500;
+const CRON_DELETE_MAX_BATCHES = 5;
+
+async function deleteTableRowsInBoundedBatches(
+  table: string,
+  applyFilters: (query: any) => any,
+  batchSize = CRON_DELETE_BATCH_SIZE,
+  maxBatches = CRON_DELETE_MAX_BATCHES
+): Promise<number> {
+  let totalDeleted = 0;
+  for (let batch = 0; batch < maxBatches; batch++) {
+    let selectQ = supabaseAdmin.from(table).select("id");
+    selectQ = applyFilters(selectQ);
+    const { data: rows, error: selectErr } = await selectQ.limit(batchSize);
+    if (selectErr || !Array.isArray(rows) || rows.length === 0) {
+      break;
+    }
+    const ids = rows.map((r: any) => r?.id).filter(Boolean);
+    if (ids.length === 0) break;
+
+    const { error: delErr } = await supabaseAdmin.from(table).delete().in("id", ids);
+    if (delErr) {
+      console.warn(`⚠️ Cron bounded delete error on ${table}:`, delErr.message || delErr);
+      break;
+    }
+    totalDeleted += ids.length;
+    if (rows.length < batchSize) break;
+  }
+  return totalDeleted;
+}
+
 export async function GET(req: NextRequest) {
   return handleCron(req);
 }
@@ -67,36 +98,115 @@ async function handleCron(req: NextRequest) {
       console.error("❌ Cron: Unexpected error archiving platform ads:", err.message || err);
     }
 
-    // 3. Purge completed ads older than 48 hours from historical archive and active tables
+    // 3. Classify & copy expired completed ads (>=75% -> successful_ads, <=25% -> unsuccessful_ads, 26-74% -> archived_ads)
+    // in bounded batches across completed_ads, addsactive, and adds, deleting ONLY exact IDs successfully archived in each batch.
     try {
-      console.log("🧹 Cron: Purging expired completed ads from archive...");
-      const { error: errAds } = await supabaseAdmin.rpc("delete_expired_completed_ads");
-      if (errAds) {
-        console.warn("⚠️ Cron: RPC delete_expired_completed_ads failed, executing direct fallback:", errAds.message);
+      console.log("🧹 Cron: Archiving and classifying expired completed ads in bounded batches...");
+      const seventyTwoHoursAgo = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
+      const { buildInsightArchivalRecord } = await import("@/lib/ads/campaignReport");
+      const sourceTables = ["completed_ads", "addsactive", "adds"] as const;
+      let purgedActiveAds = 0;
+
+      for (const sourceTable of sourceTables) {
+        for (let batch = 0; batch < CRON_DELETE_MAX_BATCHES; batch++) {
+          const { data: batchRows, error: fetchErr } = await supabaseAdmin
+            .from(sourceTable)
+            .select("*")
+            .not("completed_at", "is", null)
+            .lt("completed_at", seventyTwoHoursAgo)
+            .limit(CRON_DELETE_BATCH_SIZE);
+
+          if (fetchErr) {
+            console.warn(`⚠️ Cron: Failed reading expired batch from ${sourceTable}:`, fetchErr.message);
+            break;
+          }
+          if (!Array.isArray(batchRows) || batchRows.length === 0) break;
+
+          const successfulBatch: any[] = [];
+          const unsuccessfulBatch: any[] = [];
+          const archivedBatch: any[] = [];
+          const successfulIds: string[] = [];
+          const unsuccessfulIds: string[] = [];
+          const archivedIds: string[] = [];
+          const seenBatchIds = new Set<string>();
+
+          for (const row of batchRows) {
+            const sid = String(row?.id || "").trim();
+            if (!sid || seenBatchIds.has(sid)) continue;
+            seenBatchIds.add(sid);
+            const rec = buildInsightArchivalRecord(row, "expired_exit");
+            if (rec.outcome_bucket === "successful") {
+              successfulBatch.push(rec);
+              successfulIds.push(sid);
+            } else if (rec.outcome_bucket === "unsuccessful") {
+              unsuccessfulBatch.push(rec);
+              unsuccessfulIds.push(sid);
+            } else {
+              archivedBatch.push(rec);
+              archivedIds.push(sid);
+            }
+          }
+
+          const verifiedArchivedIds: string[] = [];
+          if (successfulBatch.length > 0) {
+            const { error } = await supabaseAdmin
+              .from("successful_ads")
+              .upsert(successfulBatch, { onConflict: "source_ad_id" });
+            if (error) {
+              console.warn("⚠️ Cron: successful_ads upsert error:", error.message);
+            } else {
+              verifiedArchivedIds.push(...successfulIds);
+            }
+          }
+          if (unsuccessfulBatch.length > 0) {
+            const { error } = await supabaseAdmin
+              .from("unsuccessful_ads")
+              .upsert(unsuccessfulBatch, { onConflict: "source_ad_id" });
+            if (error) {
+              console.warn("⚠️ Cron: unsuccessful_ads upsert error:", error.message);
+            } else {
+              verifiedArchivedIds.push(...unsuccessfulIds);
+            }
+          }
+          if (archivedBatch.length > 0) {
+            const { error } = await supabaseAdmin
+              .from("archived_ads")
+              .upsert(archivedBatch, { onConflict: "source_ad_id" });
+            if (error) {
+              console.warn("⚠️ Cron: archived_ads upsert error:", error.message);
+            } else {
+              verifiedArchivedIds.push(...archivedIds);
+            }
+          }
+
+          if (verifiedArchivedIds.length === 0) {
+            break;
+          }
+
+          const { error: delErr } = await supabaseAdmin
+            .from(sourceTable)
+            .delete()
+            .in("id", verifiedArchivedIds);
+          if (delErr) {
+            console.warn(`⚠️ Cron: Exact-ID delete error on ${sourceTable}:`, delErr.message);
+            break;
+          }
+          if (sourceTable === "addsactive") {
+            purgedActiveAds += verifiedArchivedIds.length;
+          }
+          if (verifiedArchivedIds.length < seenBatchIds.size || batchRows.length < CRON_DELETE_BATCH_SIZE) {
+            break;
+          }
+        }
       }
-      const fortyEightHoursAgo = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
 
-      const { data: expiredAds } = await supabaseAdmin
-        .from("adds")
-        .select("ad_media, ad_media_url")
-        .not("completed_at", "is", null)
-        .lt("completed_at", fortyEightHoursAgo);
-
-      if (expiredAds && expiredAds.length > 0) {
-        const mediaList: string[] = [];
-        expiredAds.forEach((ad: any) => {
-          if (ad.ad_media) mediaList.push(ad.ad_media);
-          if (ad.ad_media_url) mediaList.push(ad.ad_media_url);
-        });
-        await purgeStorageMedia(mediaList, "ad-media");
+      if (purgedActiveAds > 0) {
+        try {
+          const { evictAdFromL1FeedCaches } = await import("@/lib/utils/cache");
+          evictAdFromL1FeedCaches();
+        } catch {}
       }
-
-      await Promise.all([
-        supabaseAdmin.from("addsactive").delete().not("completed_at", "is", null).lt("completed_at", fortyEightHoursAgo),
-        supabaseAdmin.from("adds").delete().not("completed_at", "is", null).lt("completed_at", fortyEightHoursAgo),
-        supabaseAdmin.from("completed_ads").delete().lt("completed_at", fortyEightHoursAgo),
-      ]);
-      console.log("✅ Cron: Completed ads purged successfully.");
+      console.log("✅ Cron: Completed ads archived & purged by exact ID successfully.");
     } catch (err: any) {
       console.error("❌ Cron: Unexpected error purging completed ads:", err.message || err);
     }
@@ -104,6 +214,18 @@ async function handleCron(req: NextRequest) {
     // 4. Purge highlights past their actual expires_at / scheduled_end_at / campaign_days
     try {
       console.log("🧹 Cron: Purging expired highlights...");
+      const nowIsoPre = new Date().toISOString();
+      const { data: preExpiredNews } = await supabaseAdmin
+        .from("newsactive")
+        .select("image_url")
+        .or(`expires_at.lt.${nowIsoPre},scheduled_end_at.lt.${nowIsoPre}`)
+        .limit(500);
+      if (Array.isArray(preExpiredNews) && preExpiredNews.length > 0) {
+        const preImgs = preExpiredNews.map((n: any) => n.image_url).filter(Boolean);
+        if (preImgs.length > 0) {
+          await purgeStorageMedia(preImgs, "news");
+        }
+      }
       const { error: errNews } = await supabaseAdmin.rpc("delete_expired_news");
       if (errNews) {
         console.warn("⚠️ Cron: RPC delete_expired_news failed, executing duration-aware fallback deletion:", errNews.message);
@@ -131,16 +253,76 @@ async function handleCron(req: NextRequest) {
           const imgList = expiredRows.map((n: any) => n.image_url).filter(Boolean);
           await purgeStorageMedia(imgList, "news");
           const expiredIds = expiredRows.map((n: any) => n.id).filter(Boolean);
-          if (expiredIds.length > 0) {
-            await supabaseAdmin.from("newsactive").delete().in("id", expiredIds);
+          for (let i = 0; i < expiredIds.length; i += CRON_DELETE_BATCH_SIZE) {
+            const chunk = expiredIds.slice(i, i + CRON_DELETE_BATCH_SIZE);
+            await supabaseAdmin.from("newsactive").delete().in("id", chunk);
           }
+          try {
+            const { invalidateAllHighlights } = await import("@/lib/utils/cache");
+            await invalidateAllHighlights();
+          } catch {}
         }
       } else {
+        try {
+          const { invalidateAllHighlights } = await import("@/lib/utils/cache");
+          await invalidateAllHighlights();
+        } catch {}
         console.log("✅ Cron: Expired highlights purged successfully.");
       }
     } catch (err: any) {
       console.error("❌ Cron: Unexpected error purging highlights:", err.message || err);
     }
+
+    // 4.5. Advance active highlight broadening_stage (0 -> 1 at >=50%, 1 -> 2 at >=80%) in a bounded batch
+    try {
+      const { data: activeHlBatch } = await supabaseAdmin
+        .from("newsactive")
+        .select("id, created_at, scheduled_start_at, scheduled_end_at, expires_at, campaign_days, broadening_stage")
+        .or("is_paused.eq.false,is_paused.is.null")
+        .lt("broadening_stage", 2)
+        .limit(CRON_DELETE_BATCH_SIZE);
+
+      if (Array.isArray(activeHlBatch) && activeHlBatch.length > 0) {
+        const nowBroadMs = Date.now();
+        const stage1Ids: string[] = [];
+        const stage2Ids: string[] = [];
+        for (const hl of activeHlBatch) {
+          if (!hl?.id) continue;
+          const createdMs = hl.created_at ? new Date(hl.created_at).getTime() : nowBroadMs;
+          const schedStartMs = hl.scheduled_start_at ? new Date(hl.scheduled_start_at).getTime() : NaN;
+          const startMs = !isNaN(schedStartMs) && schedStartMs > 0 ? Math.max(createdMs, schedStartMs) : createdMs;
+          if (nowBroadMs < startMs) continue;
+          const explicitEndMs = hl.expires_at
+            ? new Date(hl.expires_at).getTime()
+            : hl.scheduled_end_at
+            ? new Date(hl.scheduled_end_at).getTime()
+            : NaN;
+          const days = Math.max(1, Math.min(90, Number(hl.campaign_days || 1)));
+          const endMs = !isNaN(explicitEndMs) && explicitEndMs > startMs ? explicitEndMs : startMs + days * 86_400_000;
+          if (nowBroadMs > endMs) continue;
+          const totalMs = Math.max(3_600_000, endMs - startMs);
+          const elapsedRatio = Math.max(0, nowBroadMs - startMs) / totalMs;
+          const curStage = Number(hl.broadening_stage || 0);
+          if (elapsedRatio >= 0.8 && curStage < 2) {
+            stage2Ids.push(String(hl.id));
+          } else if (elapsedRatio >= 0.5 && curStage < 1) {
+            stage1Ids.push(String(hl.id));
+          }
+        }
+        if (stage1Ids.length > 0) {
+          await supabaseAdmin.from("newsactive").update({ broadening_stage: 1 }).in("id", stage1Ids);
+        }
+        if (stage2Ids.length > 0) {
+          await supabaseAdmin.from("newsactive").update({ broadening_stage: 2 }).in("id", stage2Ids);
+        }
+        if (stage1Ids.length > 0 || stage2Ids.length > 0) {
+          try {
+            const { invalidateAllHighlights } = await import("@/lib/utils/cache");
+            await invalidateAllHighlights();
+          } catch {}
+        }
+      }
+    } catch {}
 
     // 5. Purge resolved help tickets older than 24 hours
     try {
@@ -149,11 +331,9 @@ async function handleCron(req: NextRequest) {
       if (errTickets) {
         console.warn("⚠️ Cron: RPC delete_resolved_help_tickets failed, executing direct fallback deletion:", errTickets.message);
         const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-        await supabaseAdmin
-          .from("help_tickets")
-          .delete()
-          .not("resolved_at", "is", null)
-          .lt("resolved_at", twentyFourHoursAgo);
+        await deleteTableRowsInBoundedBatches("help_tickets", (q) =>
+          q.not("resolved_at", "is", null).lt("resolved_at", twentyFourHoursAgo)
+        );
       } else {
         console.log("✅ Cron: Resolved help tickets purged successfully.");
       }
@@ -161,35 +341,56 @@ async function handleCron(req: NextRequest) {
       console.error("❌ Cron: Unexpected error purging help tickets:", err.message || err);
     }
 
-    // 6. Purge notifications older than 15 days
+    // 6. Purge notifications older than 15 days & read_announcements older than 16 days (bounded batches)
     try {
       console.log("🧹 Cron: Purging notifications older than 15 days...");
       const { error: errNotifs } = await supabaseAdmin.rpc("delete_expired_notifications");
+      const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
+      const sixteenDaysAgo = new Date(Date.now() - 16 * 24 * 60 * 60 * 1000).toISOString();
       if (errNotifs) {
         console.warn("⚠️ Cron: RPC delete_expired_notifications failed, executing direct fallback deletion:", errNotifs.message);
-        const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
         await Promise.all([
-          supabaseAdmin.from("notifications").delete().lt("created_at", fifteenDaysAgo),
-          supabaseAdmin.from("global_announcements").delete().lt("created_at", fifteenDaysAgo),
+          deleteTableRowsInBoundedBatches("notifications", (q) => q.lt("created_at", fifteenDaysAgo)),
+          deleteTableRowsInBoundedBatches("global_announcements", (q) => q.lt("created_at", fifteenDaysAgo)),
         ]);
       } else {
         console.log("✅ Cron: Expired notifications purged successfully.");
       }
+
+      // Prune read_announcements logs older than 16 days in bounded chunks by announcement_id
+      try {
+        for (let batch = 0; batch < CRON_DELETE_MAX_BATCHES; batch++) {
+          const { data: oldReads } = await supabaseAdmin
+            .from("read_announcements")
+            .select("announcement_id")
+            .lt("created_at", sixteenDaysAgo)
+            .limit(CRON_DELETE_BATCH_SIZE);
+          if (!Array.isArray(oldReads) || oldReads.length === 0) break;
+          const annIds = Array.from(new Set(oldReads.map((r: any) => r?.announcement_id).filter(Boolean)));
+          if (annIds.length === 0) break;
+          await supabaseAdmin
+            .from("read_announcements")
+            .delete()
+            .in("announcement_id", annIds)
+            .lt("created_at", sixteenDaysAgo);
+          if (oldReads.length < CRON_DELETE_BATCH_SIZE) break;
+        }
+      } catch {}
     } catch (err: any) {
       console.error("❌ Cron: Unexpected error purging notifications:", err.message || err);
     }
 
-    // 7. Reset 7-day inactive monetized users (Exempts Admin, Career, and Affiliate accounts)
+    // 7. Reset 30-day inactive monetized users (Exempts Admin, Career, and Affiliate accounts)
     try {
-      console.log("🧹 Cron: Resetting 7-day inactive monetized users...");
+      console.log("🧹 Cron: Resetting 30-day inactive monetized users...");
       const { data: resetCnt, error: errReset } = await supabaseAdmin.rpc("reset_inactive_monetized_users");
       if (errReset) {
         console.warn("⚠️ Cron: RPC reset_inactive_monetized_users failed, executing direct fallback:", errReset.message);
-        const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
         const { data: candidates } = await supabaseAdmin
           .from("users")
           .select("id, email, is_affiliate, is_career")
-          .lt("last_active_at", sevenDaysAgo)
+          .lt("last_active_at", thirtyDaysAgo)
           .or("monetized.eq.true,monetized.eq.yes,monetization_clicks.gt.0")
           .limit(500);
 
@@ -209,7 +410,7 @@ async function handleCron(req: NextRequest) {
             .in("id", resetIds);
         }
       } else {
-        console.log(`✅ Cron: 7-day inactive monetized users reset successfully (Count: ${resetCnt ?? 0}).`);
+        console.log(`✅ Cron: 30-day inactive monetized users reset successfully (Count: ${resetCnt ?? 0}).`);
       }
     } catch (err: any) {
       console.error("❌ Cron: Unexpected error resetting inactive users:", err.message || err);

@@ -6,6 +6,7 @@ import { motion } from "framer-motion";
 import { RotateCw, Plus } from "lucide-react";
 import { Session } from "./types";
 import { exportHighlightToCsv, HIGHLIGHTS_PER_PAGE } from "./newsDashboardUtils";
+import { isAdminEmail } from "@/lib/adminHelper";
 import { clearUserCampaignsCache } from "@/lib/campaignsClient";
 import HighlightKpiSummary from "./HighlightKpiSummary";
 import MyHighlightCard from "./MyHighlightCard";
@@ -94,7 +95,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
         <div className={styles.headerTitleGroup}>
           <h2 className={styles.headerTitle}>Highlights</h2>
           <p className={styles.headerSubtitle}>
-            Status, 1–90 day scheduled expiry, and spotlight placement.
+            Flash highlights, 1–90 day scheduled expiry, and spotlight placement.
           </p>
         </div>
 
@@ -343,6 +344,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
         onClose={() => setBoosterHighlight(null)}
         userBalance={userWalletBalance}
         userCountry={userCountry}
+        isAdmin={isAdminEmail(session?.user?.email)}
         onSuccess={(msg) => {
           setBoosterHighlight(null);
           setNoticeModal({
@@ -362,6 +364,8 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
         onClose={() => setPublishingHighlight(null)}
         item={publishingHighlight}
         userBalance={userWalletBalance}
+        userCountry={userCountry}
+        isAdmin={isAdminEmail(session?.user?.email)}
         onSuccess={(_publishedHl) => {
           setPublishingHighlight(null);
           setNoticeModal({

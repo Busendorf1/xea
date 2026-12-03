@@ -318,6 +318,21 @@ export function validateAdCtasForCategory(input: AdCtaValidationInput): AdCtaVal
     }
   }
 
+  const rawWhatsapp = input.actionWhatsapp ?? (input.actionDetails && typeof input.actionDetails === "object" ? input.actionDetails.whatsapp : undefined);
+  if (hasNonEmptyValue(rawWhatsapp)) {
+    const waCompact = String(rawWhatsapp).trim().replace(/[\s\-().]/g, "");
+    if (!/^\+[1-9]\d{6,14}$/.test(waCompact)) {
+      return {
+        ok: false,
+        status: 400,
+        error:
+          "WhatsApp number must include an international country code (e.g. +2348012345678, +14155550199, +447911123456).",
+        disallowedButtons: [],
+        disallowedFields: ["action_whatsapp"],
+      };
+    }
+  }
+
   const cat = normalizeCategory(input.adType);
   const allowed = CATEGORY_ALLOWED_BUTTONS[cat];
   if (!allowed) {

@@ -36,6 +36,7 @@ export default function AgentNetworkModal({
   formatCurrency,
   onClose,
   onTriggerOptOut,
+  onRegisterAgent,
   onNavigateToAgentPage,
   onRefresh,
   onLoadMoreInvites,
@@ -71,11 +72,20 @@ export default function AgentNetworkModal({
   }, [onClose]);
 
   const handleBecomeAgentClick = () => {
+    const isAlreadyOnAgentView =
+      typeof window !== "undefined" &&
+      (window.location.search.includes("view=agent") ||
+        window.location.pathname === "/agent" ||
+        sessionStorage.getItem("paayh_active_tab") === "agent");
+    if (isAlreadyOnAgentView && onRegisterAgent) {
+      void onRegisterAgent();
+      return;
+    }
     if (onNavigateToAgentPage) {
       onNavigateToAgentPage();
     } else if (typeof window !== "undefined") {
       onClose();
-      if (window.location.pathname === "/logged-in") {
+      if (window.location.pathname === "/logged-in" || window.location.pathname === "/user/logged-in") {
         sessionStorage.setItem("paayh_active_tab", "agent");
         window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "agent" } }));
       } else {

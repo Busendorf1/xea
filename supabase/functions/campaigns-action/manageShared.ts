@@ -75,3 +75,55 @@ export async function handleCheckCapacity(
 
   return jsonResponse(toPublicEdgeCapacityResponse(capacity), 200);
 }
+
+export async function checkCampaignQueueLimitEdge(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  cleanEmail: string,
+  kind: "ad" | "highlight",
+): Promise<{ ok: boolean; error?: string }> {
+  if (isAdminEmail(cleanEmail)) return { ok: true };
+  const table = kind === "highlight" ? "news" : "adds";
+  const selectCols = kind === "highlight" ? "id, admin_statement" : "id, admin_statement, completed_at";
+  const { data: rows, error } = await supabase
+    .from(table)
+    .select(selectCols)
+    .eq("user_email", cleanEmail);
+
+  if (error || !Array.isArray(rows)) return { ok: true };
+
+  const nowMs = Date.now();
+  const activeRows = rows.filter((r: Record<string, unknown>) => {
+    if (r?.completed_at) return false;
+    const stmt = typeof r?.admin_statement === "string" ? r.admin_statement : "";
+    if (stmt.startsWith("APPROVED:")) {
+      const tsPart = stmt.split("APPROVED:")[1]?.trim();
+      if (tsPart) {
+        const ms = new Date(tsPart).getTime();
+        if (!isNaN(ms) && nowMs - ms > 72 * 60 * 60 * 1000) return false;
+      }
+    }
+    return true;
+  });
+
+  const approvedUnpaidCount = activeRows.filter(
+    (r: Record<string, unknown>) =>
+      typeof r?.admin_statement === "string" && r.admin_statement.startsWith("APPROVED:"),
+  ).length;
+  const inReviewCount = activeRows.length - approvedUnpaidCount;
+  const nounPlural = kind === "highlight" ? "highlights" : "ads";
+
+  if (approvedUnpaidCount >= 2) {
+    return {
+      ok: false,
+      error: `You have 2 approved ${nounPlural} awaiting payment. Pay or delete one in My Ads before submitting another.`,
+    };
+  }
+  if (inReviewCount >= 3 || activeRows.length >= 3) {
+    return {
+      ok: false,
+      error: `Max 3 ${nounPlural} in review reached. Wait for review or delete one in My Ads.`,
+    };
+  }
+  return { ok: true };
+}

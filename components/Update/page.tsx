@@ -144,15 +144,8 @@ export default function Update({ email }: Props) {
       // Step 0: Location and username
       const candidateUsername = String(formData.username ?? dbProfile.username ?? "").trim();
       const cleanedCandidate = candidateUsername.toLowerCase().replace(/^@+/, "");
-      if (
-        cleanedCandidate &&
-        (cleanedCandidate.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(candidateUsername))
-      ) {
-        setStatus("Email addresses cannot be used as your username. Please choose a unique handle without '@'.");
-        return false;
-      }
       if (cleanedCandidate && !/^[a-z0-9_-]{3,30}$/.test(cleanedCandidate)) {
-        setStatus("Username must be 3–30 characters using only letters, numbers, underscores, or hyphens (no email addresses).");
+        setStatus("Username must be 3–30 characters using only letters, numbers, underscores, or hyphens.");
         return false;
       }
       const resolvedCountry = formData.country ? formData.country : dbProfile.country;
@@ -344,16 +337,8 @@ export default function Update({ email }: Props) {
 
     const resolvedUsernameRaw = (formData.username?.trim() ? formData.username.trim() : dbProfile.username || "").trim();
     const resolvedUsernameClean = resolvedUsernameRaw.toLowerCase().replace(/^@+/, "");
-    if (
-      resolvedUsernameClean &&
-      (resolvedUsernameClean.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(resolvedUsernameRaw))
-    ) {
-      setStatus("Email addresses cannot be used as your username. Please choose a unique handle without '@'.");
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      return;
-    }
     if (resolvedUsernameClean && !/^[a-z0-9_-]{3,30}$/.test(resolvedUsernameClean)) {
-      setStatus("Username must be 3–30 characters using only letters, numbers, underscores, or hyphens (no email addresses).");
+      setStatus("Username must be 3–30 characters using only letters, numbers, underscores, or hyphens.");
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }

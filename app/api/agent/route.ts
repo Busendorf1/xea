@@ -58,7 +58,7 @@ export async function GET(req: NextRequest) {
   } catch (err: any) {
     console.error("❌ Error in GET /api/agent:", err);
     return NextResponse.json(
-      { error: err.message || "Failed to load Agent network data" },
+      { error: "Something went wrong, please try again." },
       { status: 500 }
     );
   }
@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { action, referralCode, optOutAction, refereeEmail } = body || {};
 
-    if (action === "register") {
+    if (action === "register" || action === "agent_register") {
       const rateCheck = await checkAgencyStatusChangeRateLimit(emailLower);
       if (!rateCheck.allowed) {
         return NextResponse.json({ error: rateCheck.cooldownMessage }, { status: 429 });
@@ -131,7 +131,7 @@ export async function POST(req: NextRequest) {
       return response;
     }
 
-    if (action === "opt_out") {
+    if (action === "opt_out" || action === "agent_opt_out") {
       const validActions = [
         "request",
         "cancel_request",

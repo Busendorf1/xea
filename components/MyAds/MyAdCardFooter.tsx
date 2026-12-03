@@ -52,6 +52,8 @@ interface MyAdCardFooterProps {
   onExportCsv: (ad: Ad) => void;
   onShowNotice: (title: string, message: string, adId?: string) => void;
   onPublish?: (ad: Ad) => void;
+  onContinue?: (ad: Ad) => void;
+  isUnsuccessful?: boolean;
 }
 
 export default function MyAdCardFooter({
@@ -77,6 +79,8 @@ export default function MyAdCardFooter({
   onExportCsv,
   onShowNotice,
   onPublish,
+  onContinue,
+  isUnsuccessful = false,
 }: MyAdCardFooterProps) {
   return (
     <div className={styles.rowFooter}>
@@ -290,6 +294,66 @@ export default function MyAdCardFooter({
               title="Stop and cancel campaign"
             >
               Cancel
+            </button>
+          </>
+        )}
+
+        {status === "active" && isCompleted && (
+          <>
+            {onContinue && (
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => onContinue(ad)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  backgroundColor: "#10b981",
+                  color: "#ffffff",
+                  border: "none",
+                  borderRadius: "8px",
+                  padding: "0.42rem 0.95rem",
+                  fontSize: "0.82rem",
+                  fontWeight: 600,
+                  cursor: actionLoading ? "not-allowed" : "pointer",
+                  opacity: actionLoading ? 0.65 : 1,
+                  boxShadow: "0 2px 8px rgba(16, 185, 129, 0.35)",
+                }}
+                title="Campaign already approved — make payment to continue and relaunch"
+              >
+                {Number(ad.total_cost || 0) <= 0 || ad.is_admin_post ? "Continue" : "Continue & Pay"}
+              </button>
+            )}
+            {isUnsuccessful && (
+              <a
+                href="/logged-in"
+                className={`${styles.shareAdBtn} ${styles.editAdBtn}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (!actionLoading) onEdit(ad.id);
+                }}
+                title="Review offer, creative, ad category, or targeting and adjust"
+              >
+                <Pencil size={12} /> Adjust
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => onExportCsv(ad)}
+              className={styles.shareAdBtn}
+              title="Download CSV Performance Report"
+            >
+              CSV
+            </button>
+            <button
+              type="button"
+              disabled={actionLoading}
+              onClick={() => onShare(ad.id)}
+              className={styles.shareAdBtn}
+              title="Copy campaign share link"
+            >
+              Share
             </button>
           </>
         )}

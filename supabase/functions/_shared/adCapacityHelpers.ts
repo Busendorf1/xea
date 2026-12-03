@@ -122,8 +122,32 @@ export function isConcreteTargetingValue(val: unknown): boolean {
     .some((tok) => tok.length > 0 && !CAPACITY_WILDCARDS.has(tok));
 }
 
-export function escapeLikePattern(val: string): string {
-  return val.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+export function buildCaseVariants(val: string): string[] {
+  const trimmed = String(val ?? "").trim();
+  if (!trimmed) return [];
+  const lower = trimmed.toLowerCase();
+  const titleCase = lower.replace(/\b([a-z])/g, (ch) => ch.toUpperCase());
+  const upper = trimmed.toUpperCase();
+  return Array.from(new Set([trimmed, lower, titleCase, upper]));
+}
+
+export function applyExactCaseFilter(
+  // deno-lint-ignore no-explicit-any
+  query: any,
+  col: string,
+  rawVal: string,
+  // deno-lint-ignore no-explicit-any
+): any {
+  const variants = buildCaseVariants(rawVal);
+  if (variants.length === 0) return query;
+  if (variants.length === 1) {
+    if (typeof query?.eq === "function") return query.eq(col, variants[0]);
+    if (typeof query?.in === "function") return query.in(col, variants);
+    return query;
+  }
+  if (typeof query?.in === "function") return query.in(col, variants);
+  if (typeof query?.eq === "function") return query.eq(col, variants[0]);
+  return query;
 }
 
 export function normalizeTokenList(val: unknown): string[] {

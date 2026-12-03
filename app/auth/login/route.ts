@@ -50,6 +50,11 @@ export async function GET(req: NextRequest) {
   }
   if (rawPrompt && ALLOWED_PROMPTS.has(rawPrompt)) {
     authorizationParameters.prompt = rawPrompt;
+  } else {
+    // Always ask the user which account to sign in with instead of silently reusing
+    // the previous browser/provider SSO account.
+    authorizationParameters.prompt =
+      rawConnection === "google-oauth2" ? "select_account" : "login";
   }
   if (rawLoginHint && rawLoginHint.length <= 254 && rawLoginHint.includes("@")) {
     authorizationParameters.login_hint = rawLoginHint;

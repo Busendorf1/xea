@@ -17,7 +17,6 @@ import {
   getAdCategoryLabel,
   getLocalizedAdFloorRate,
   isValidAdCategory,
-  applyProductSalesSubsidy,
 } from "../utils/currency";
 import {
   ALL_AD_ACTION_BUTTONS,
@@ -118,8 +117,6 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       expect(LEGACY_USD_AD_RATES.religion).toBe(1.8);
       expect(getLocalizedAdFloorRate("religion", "Nigeria")).toBe(675);
       expect(getLocalizedAdFloorRate("religion", "United States")).toBe(1.8);
-      expect(applyProductSalesSubsidy(48)).toBe(33.6);
-      expect(applyProductSalesSubsidy(0.13)).toBe(0.091);
     });
 
     it("enforces creators_and_artist floor rates and rejects religion on POST /api/campaigns/submit", async () => {

@@ -95,7 +95,7 @@ export function getPinResetAttemptBucket(email: string): string {
 
 /**
  * Resolves the stored Wallet PIN hash from either `wallet_pin_hash` or the zero-downtime
- * `passphrase` fallback (`pin:v1:...`), keeping the `pin:v1:` prefix intact for verification.
+ * `passphrase` fallback (`pin:v2:...` or `pin:v1:...`), keeping the version prefix intact.
  */
 export function resolveStoredWalletPinHash(
   userRow?: { wallet_pin_hash?: string | null; passphrase?: string | null } | null
@@ -104,7 +104,13 @@ export function resolveStoredWalletPinHash(
   const direct = typeof userRow.wallet_pin_hash === "string" ? userRow.wallet_pin_hash.trim() : "";
   if (direct) return direct;
   const fallbackPass = typeof userRow.passphrase === "string" ? userRow.passphrase.trim() : "";
-  if (fallbackPass.startsWith("pin:v1:")) return fallbackPass;
+  if (
+    fallbackPass.startsWith("pin:v2:") ||
+    fallbackPass.startsWith("pin:v1:") ||
+    fallbackPass.startsWith("hash:v1:")
+  ) {
+    return fallbackPass;
+  }
   return null;
 }
 

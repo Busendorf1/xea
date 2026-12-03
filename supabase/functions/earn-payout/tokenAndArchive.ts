@@ -17,7 +17,7 @@ export async function signHmacToken(
   const key = await crypto.subtle.importKey(
     "raw",
     encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
+    { name: "HMAC", hash: "SHA-384" },
     false,
     ["sign"],
   );
@@ -34,15 +34,23 @@ export async function verifyHmacToken(
 ): Promise<boolean> {
   try {
     const encoder = new TextEncoder();
+    const clean = String(token || "").trim();
+    const hashAlgo =
+      /^[0-9a-fA-F]{96}$/.test(clean)
+        ? "SHA-384"
+        : /^[0-9a-fA-F]{64}$/.test(clean)
+        ? "SHA-256"
+        : null;
+    if (!hashAlgo) return false;
+    const hexMatch = clean.match(/.{2}/g);
+    if (!hexMatch) return false;
     const key = await crypto.subtle.importKey(
       "raw",
       encoder.encode(secret),
-      { name: "HMAC", hash: "SHA-256" },
+      { name: "HMAC", hash: hashAlgo },
       false,
       ["verify"],
     );
-    const hexMatch = token.match(/.{1,2}/g);
-    if (!hexMatch || hexMatch.length !== 32) return false;
     const sigBytes = new Uint8Array(hexMatch.map((byte) => parseInt(byte, 16)));
     return await crypto.subtle.verify("HMAC", key, sigBytes, encoder.encode(payload));
   } catch {

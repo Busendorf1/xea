@@ -100,8 +100,8 @@ export default function TermsEligibilityAndEarnSections() {
           promotional content, campaigns, or highlights is voluntary. Consumable service fees at category floor rates
           or competitive bids cover algorithmic queueing, infrastructure provisioning, and guaranteed mandatory watch time
           delivery (16 seconds baseline focus, up to 32 seconds) in front of Listeners who chose your category. Paayh
-          guarantees watch time, visibility, and exposure, never sales, conversions, or financial returns; the
-          Promoter&apos;s offer and creative govern audience response.
+          guarantees human watch time, visibility, and exposure, and all our engineering is built to deliver measurable,
+          predictable sales per attention reach alongside the Promoter&apos;s offer and creative.
           <br />
           <strong>(b) Interest Matched Discovery &amp; Voluntary Attention Rewards:</strong> Viewing content is voluntary
           and matched strictly to categories Listeners select during onboarding so ads stay relevant and never a burden.
@@ -363,7 +363,7 @@ export default function TermsEligibilityAndEarnSections() {
           </div>
           <ul className={styles.list}>
             <li className={styles.listItem}>
-              <strong>7 Day Monetization Reset:</strong> If an account records zero engagement for seven (7) consecutive
+              <strong>30 Day Monetization Reset:</strong> If an account records zero engagement for thirty (30) consecutive
               calendar days, monetization status is automatically revoked and monetization clicks reset to zero. Unserved
               campaign queues allocated to inactive accounts are dynamically reassigned to active Listeners. Accrued
               wallet balances remain fully untouched and preserved. The user may requalify under prevailing criteria

@@ -1,11 +1,26 @@
-const ENCRYPTION_PREFIX = "enc:v1:";
-const ONE_WAY_HASH_PREFIX = "hash:v1:";
-const WALLET_PIN_PREFIX = "pin:v1:";
-const PBKDF2_ITERATIONS = 100000;
-const PBKDF2_KEYLEN_BYTES = 32;
+import {
+  CNSA2_HKDF_INFO_PII_V2,
+  CNSA2_HKDF_INFO_PIN_SALT_V2,
+  ENCRYPTION_PREFIX_V1,
+  ENCRYPTION_PREFIX_V2,
+  hkdfSha384Edge,
+  isEncryptedFieldValueEdge,
+  isWalletPinHashValueEdge,
+  ONE_WAY_HASH_PREFIX_V1,
+  WALLET_PIN_PREFIX_V1,
+  WALLET_PIN_PREFIX_V2,
+} from "./cnsa2Crypto.ts";
+
+const PBKDF2_V1_ITERATIONS = 100_000;
+const PBKDF2_V1_KEYLEN_BYTES = 32;
+const PBKDF2_V2_ITERATIONS = 210_000;
+const PBKDF2_V2_KEYLEN_BYTES = 48; // 384-bit CNSA 2.0 derived key
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const PII_V2_AAD = encoder.encode(ENCRYPTION_PREFIX_V2);
+
+export { isEncryptedFieldValueEdge, isWalletPinHashValueEdge };
 
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -32,7 +47,16 @@ function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-async function getMasterKeyBytes(): Promise<Uint8Array> {
+export function hasMasterSecretConfiguredEdge(): boolean {
+  const rawSecret =
+    Deno.env.get("PII_ENCRYPTION_KEY") ||
+    Deno.env.get("EARN_TOKEN_SECRET") ||
+    Deno.env.get("AUTH0_SECRET") ||
+    "";
+  return rawSecret.trim().length >= 16;
+}
+
+function getRawMasterSecretEdge(): string {
   // Security (C-10): Fail closed — NEVER fall back to a hardcoded static encryption key
   const rawSecret =
     Deno.env.get("PII_ENCRYPTION_KEY") ||
@@ -44,7 +68,12 @@ async function getMasterKeyBytes(): Promise<Uint8Array> {
     throw new Error("CRITICAL: PII_ENCRYPTION_KEY is not configured in Edge Function environment.");
   }
 
-  const data = encoder.encode(`xea-aes256gcm:${rawSecret.trim()}`);
+  return rawSecret.trim();
+}
+
+async function getLegacyMasterKeyBytesV1(): Promise<Uint8Array> {
+  const rawSecret = getRawMasterSecretEdge();
+  const data = encoder.encode(`xea-aes256gcm:${rawSecret}`);
   const digest = await crypto.subtle.digest("SHA-256", data);
   return new Uint8Array(digest);
 }
@@ -61,8 +90,9 @@ export function maskPhoneNumberEdge(phone: string | null | undefined): string {
 }
 
 /**
- * Encrypts a sensitive string using AES-256-GCM (100% compatible with Node.js `lib/security/piiCrypto.ts`).
- * Format: `enc:v1:<iv_hex>:<auth_tag_hex>:<ciphertext_hex>`
+ * Encrypts a sensitive string using NSA CNSA 2.0 standards (HKDF-SHA-384 per-record salt +
+ * AES-256-GCM + AAD version binding), 100% compatible with Node.js `lib/security/piiCrypto.ts`.
+ * Format: `enc:v2:<salt_hex>:<iv_hex>:<auth_tag_hex>:<ciphertext_hex>`
  * Security (C-10): Fails closed (throws) on encryption failure — never returns plaintext.
  */
 export async function encryptSensitiveFieldEdge(
@@ -71,14 +101,13 @@ export async function encryptSensitiveFieldEdge(
   if (plaintext === null || plaintext === undefined) return null;
   const trimmed = String(plaintext).trim();
   if (!trimmed) return "";
-  if (
-    trimmed.startsWith(ENCRYPTION_PREFIX) ||
-    trimmed.startsWith("PLACEHOLDER")
-  ) {
+  if (isEncryptedFieldValueEdge(trimmed) || trimmed.startsWith("PLACEHOLDER")) {
     return trimmed;
   }
 
-  const keyBytes = await getMasterKeyBytes();
+  const rawSecret = getRawMasterSecretEdge();
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const keyBytes = await hkdfSha384Edge(rawSecret, salt, CNSA2_HKDF_INFO_PII_V2, 32);
   const cryptoKey = await crypto.subtle.importKey(
     "raw",
     keyBytes,
@@ -89,22 +118,21 @@ export async function encryptSensitiveFieldEdge(
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encoded = encoder.encode(trimmed);
   const encryptedBuf = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, tagLength: 128 },
+    { name: "AES-GCM", iv, additionalData: PII_V2_AAD, tagLength: 128 },
     cryptoKey,
     encoded
   );
   const fullBytes = new Uint8Array(encryptedBuf);
-  // WebCrypto AES-GCM appends the 16-byte authentication tag at the end
   const cipherBytes = fullBytes.slice(0, fullBytes.length - 16);
   const authTagBytes = fullBytes.slice(fullBytes.length - 16);
 
-  return `${ENCRYPTION_PREFIX}${bytesToHex(iv)}:${bytesToHex(
+  return `${ENCRYPTION_PREFIX_V2}${bytesToHex(salt)}:${bytesToHex(iv)}:${bytesToHex(
     authTagBytes
   )}:${bytesToHex(cipherBytes)}`;
 }
 
 /**
- * Decrypts an `enc:v1:<iv_hex>:<auth_tag_hex>:<ciphertext_hex>` string back to plaintext.
+ * Decrypts either a CNSA 2.0 `enc:v2:...` or legacy `enc:v1:...` string back to plaintext.
  * Backwards-compatible: returns unprefixed strings as-is.
  */
 export async function decryptSensitiveFieldEdge(
@@ -112,43 +140,82 @@ export async function decryptSensitiveFieldEdge(
 ): Promise<string | null> {
   if (value === null || value === undefined) return null;
   const raw = String(value);
-  if (!raw.startsWith(ENCRYPTION_PREFIX)) return raw;
 
-  try {
-    const parts = raw.slice(ENCRYPTION_PREFIX.length).split(":");
-    if (parts.length !== 3) return null;
-    const [ivHex, authTagHex, cipherHex] = parts;
-    const iv = hexToBytes(ivHex);
-    const authTag = hexToBytes(authTagHex);
-    const cipherBytes = hexToBytes(cipherHex);
+  if (raw.startsWith(ENCRYPTION_PREFIX_V2)) {
+    try {
+      const parts = raw.slice(ENCRYPTION_PREFIX_V2.length).split(":");
+      if (parts.length !== 4) return null;
+      const [saltHex, ivHex, authTagHex, cipherHex] = parts;
+      const salt = hexToBytes(saltHex);
+      const iv = hexToBytes(ivHex);
+      const authTag = hexToBytes(authTagHex);
+      const cipherBytes = hexToBytes(cipherHex);
+      if (salt.length !== 16 || iv.length !== 12 || authTag.length !== 16) return null;
 
-    const combined = new Uint8Array(cipherBytes.length + authTag.length);
-    combined.set(cipherBytes, 0);
-    combined.set(authTag, cipherBytes.length);
+      const combined = new Uint8Array(cipherBytes.length + authTag.length);
+      combined.set(cipherBytes, 0);
+      combined.set(authTag, cipherBytes.length);
 
-    const keyBytes = await getMasterKeyBytes();
-    const cryptoKey = await crypto.subtle.importKey(
-      "raw",
-      keyBytes,
-      { name: "AES-GCM" },
-      false,
-      ["decrypt"]
-    );
+      const rawSecret = getRawMasterSecretEdge();
+      const keyBytes = await hkdfSha384Edge(rawSecret, salt, CNSA2_HKDF_INFO_PII_V2, 32);
+      const cryptoKey = await crypto.subtle.importKey(
+        "raw",
+        keyBytes,
+        { name: "AES-GCM" },
+        false,
+        ["decrypt"]
+      );
 
-    const decryptedBuf = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv, tagLength: 128 },
-      cryptoKey,
-      combined
-    );
-    return decoder.decode(decryptedBuf);
-  } catch {
-    return null;
+      const decryptedBuf = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv, additionalData: PII_V2_AAD, tagLength: 128 },
+        cryptoKey,
+        combined
+      );
+      return decoder.decode(decryptedBuf);
+    } catch {
+      return null;
+    }
   }
+
+  if (raw.startsWith(ENCRYPTION_PREFIX_V1)) {
+    try {
+      const parts = raw.slice(ENCRYPTION_PREFIX_V1.length).split(":");
+      if (parts.length !== 3) return null;
+      const [ivHex, authTagHex, cipherHex] = parts;
+      const iv = hexToBytes(ivHex);
+      const authTag = hexToBytes(authTagHex);
+      const cipherBytes = hexToBytes(cipherHex);
+
+      const combined = new Uint8Array(cipherBytes.length + authTag.length);
+      combined.set(cipherBytes, 0);
+      combined.set(authTag, cipherBytes.length);
+
+      const keyBytes = await getLegacyMasterKeyBytesV1();
+      const cryptoKey = await crypto.subtle.importKey(
+        "raw",
+        keyBytes,
+        { name: "AES-GCM" },
+        false,
+        ["decrypt"]
+      );
+
+      const decryptedBuf = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv, tagLength: 128 },
+        cryptoKey,
+        combined
+      );
+      return decoder.decode(decryptedBuf);
+    } catch {
+      return null;
+    }
+  }
+
+  return raw;
 }
 
 /**
  * Decrypts PII fields (`phone`, `firstName`, `lastName`) on a user profile row
- * and computes `has_wallet_pin` before stripping sensitive hashes.
+ * (`enc:v2:` and legacy `enc:v1:`) and computes `has_wallet_pin` before stripping sensitive hashes.
  */
 export async function decryptProfilePIIEdge<T extends Record<string, any>>(
   user: T | null,
@@ -157,10 +224,7 @@ export async function decryptProfilePIIEdge<T extends Record<string, any>>(
   if (!user) return null;
   const copy: Record<string, any> = { ...user };
 
-  if (
-    typeof copy.phone === "string" &&
-    copy.phone.startsWith(ENCRYPTION_PREFIX)
-  ) {
+  if (isEncryptedFieldValueEdge(copy.phone)) {
     copy.phone = (await decryptSensitiveFieldEdge(copy.phone)) || "";
   }
   const hasRealPhone = Boolean(
@@ -173,24 +237,16 @@ export async function decryptProfilePIIEdge<T extends Record<string, any>>(
     copy.phone_masked = maskPhoneNumberEdge(copy.phone);
     copy.phone = copy.phone_masked;
   }
-  if (
-    typeof copy.firstName === "string" &&
-    copy.firstName.startsWith(ENCRYPTION_PREFIX)
-  ) {
+  if (isEncryptedFieldValueEdge(copy.firstName)) {
     copy.firstName = (await decryptSensitiveFieldEdge(copy.firstName)) || "";
   }
-  if (
-    typeof copy.lastName === "string" &&
-    copy.lastName.startsWith(ENCRYPTION_PREFIX)
-  ) {
+  if (isEncryptedFieldValueEdge(copy.lastName)) {
     copy.lastName = (await decryptSensitiveFieldEdge(copy.lastName)) || "";
   }
 
-  const fallbackPassphrasePin =
-    typeof copy.passphrase === "string" &&
-    copy.passphrase.startsWith(WALLET_PIN_PREFIX)
-      ? copy.passphrase
-      : "";
+  const fallbackPassphrasePin = isWalletPinHashValueEdge(copy.passphrase)
+    ? copy.passphrase
+    : "";
 
   if ("wallet_pin_hash" in copy || fallbackPassphrasePin) {
     const effectiveHash = copy.wallet_pin_hash || fallbackPassphrasePin;
@@ -206,11 +262,33 @@ export async function decryptProfilePIIEdge<T extends Record<string, any>>(
   return copy as T;
 }
 
-async function computeCompositeSalt(
+async function computeCompositeSaltV2(
   cleanEmail: string,
   randomSalt: Uint8Array
 ): Promise<Uint8Array> {
-  const masterKeyBytes = await getMasterKeyBytes();
+  const rawSecret = getRawMasterSecretEdge();
+  const pinSaltKey = await hkdfSha384Edge(rawSecret, randomSalt, CNSA2_HKDF_INFO_PIN_SALT_V2, 48);
+  const hmacKey = await crypto.subtle.importKey(
+    "raw",
+    pinSaltKey,
+    { name: "HMAC", hash: "SHA-384" },
+    false,
+    ["sign"]
+  );
+  const prefixBytes = encoder.encode(`wallet-pin-salt-v2:${cleanEmail}:`);
+  const message = new Uint8Array(prefixBytes.length + randomSalt.length);
+  message.set(prefixBytes, 0);
+  message.set(randomSalt, prefixBytes.length);
+
+  const sig = await crypto.subtle.sign("HMAC", hmacKey, message);
+  return new Uint8Array(sig);
+}
+
+async function computeCompositeSaltV1(
+  cleanEmail: string,
+  randomSalt: Uint8Array
+): Promise<Uint8Array> {
+  const masterKeyBytes = await getLegacyMasterKeyBytesV1();
   const hmacKey = await crypto.subtle.importKey(
     "raw",
     masterKeyBytes,
@@ -228,7 +306,7 @@ async function computeCompositeSalt(
 }
 
 /**
- * Hashes a 4-digit Wallet PIN using PBKDF2-HMAC-SHA256 (100,000 iterations),
+ * Hashes a 4-digit Wallet PIN using CNSA 2.0 PBKDF2-HMAC-SHA-512 (210,000 iterations, 384-bit key),
  * 100% compatible with Node.js `hashWalletPinAsync`.
  */
 export async function hashWalletPinEdge(
@@ -241,11 +319,11 @@ export async function hashWalletPinEdge(
   }
   const cleanEmail = String(email).trim().toLowerCase();
   const randomSalt = crypto.getRandomValues(new Uint8Array(16));
-  const compositeSalt = await computeCompositeSalt(cleanEmail, randomSalt);
+  const compositeSalt = await computeCompositeSaltV2(cleanEmail, randomSalt);
 
   const baseKey = await crypto.subtle.importKey(
     "raw",
-    encoder.encode(`pin:${cleanEmail}:${cleanPin}`),
+    encoder.encode(`pin:v2:${cleanEmail}:${cleanPin}`),
     "PBKDF2",
     false,
     ["deriveBits"]
@@ -255,20 +333,21 @@ export async function hashWalletPinEdge(
     {
       name: "PBKDF2",
       salt: compositeSalt,
-      iterations: PBKDF2_ITERATIONS,
-      hash: "SHA-256",
+      iterations: PBKDF2_V2_ITERATIONS,
+      hash: "SHA-512",
     },
     baseKey,
-    PBKDF2_KEYLEN_BYTES * 8
+    PBKDF2_V2_KEYLEN_BYTES * 8
   );
 
-  return `${WALLET_PIN_PREFIX}${bytesToHex(randomSalt)}:${bytesToHex(
+  return `${WALLET_PIN_PREFIX_V2}${bytesToHex(randomSalt)}:${bytesToHex(
     new Uint8Array(derivedBits)
   )}`;
 }
 
 /**
- * Verifies a 4-digit Wallet PIN in constant time against `pin:v1:...` or `hash:v1:...`.
+ * Verifies a 4-digit Wallet PIN in constant time against CNSA 2.0 `pin:v2:...`,
+ * legacy `pin:v1:...`, or legacy `hash:v1:...`.
  */
 export async function verifyWalletPinEdge(
   pin: string | null | undefined,
@@ -283,20 +362,56 @@ export async function verifyWalletPinEdge(
   const rawStored = String(storedHash).trim();
 
   try {
-    if (rawStored.startsWith(WALLET_PIN_PREFIX)) {
-      const parts = rawStored.slice(WALLET_PIN_PREFIX.length).split(":");
+    if (rawStored.startsWith(WALLET_PIN_PREFIX_V2)) {
+      const parts = rawStored.slice(WALLET_PIN_PREFIX_V2.length).split(":");
       if (parts.length !== 2) return false;
       const [saltHex, expectedHex] = parts;
       const randomSalt = hexToBytes(saltHex);
       const expectedBytes = hexToBytes(expectedHex);
       if (
         randomSalt.length !== 16 ||
-        expectedBytes.length !== PBKDF2_KEYLEN_BYTES
+        expectedBytes.length !== PBKDF2_V2_KEYLEN_BYTES
       ) {
         return false;
       }
 
-      const compositeSalt = await computeCompositeSalt(cleanEmail, randomSalt);
+      const compositeSalt = await computeCompositeSaltV2(cleanEmail, randomSalt);
+      const baseKey = await crypto.subtle.importKey(
+        "raw",
+        encoder.encode(`pin:v2:${cleanEmail}:${cleanPin}`),
+        "PBKDF2",
+        false,
+        ["deriveBits"]
+      );
+
+      const derivedBits = await crypto.subtle.deriveBits(
+        {
+          name: "PBKDF2",
+          salt: compositeSalt,
+          iterations: PBKDF2_V2_ITERATIONS,
+          hash: "SHA-512",
+        },
+        baseKey,
+        PBKDF2_V2_KEYLEN_BYTES * 8
+      );
+
+      return timingSafeEqualBytes(new Uint8Array(derivedBits), expectedBytes);
+    }
+
+    if (rawStored.startsWith(WALLET_PIN_PREFIX_V1)) {
+      const parts = rawStored.slice(WALLET_PIN_PREFIX_V1.length).split(":");
+      if (parts.length !== 2) return false;
+      const [saltHex, expectedHex] = parts;
+      const randomSalt = hexToBytes(saltHex);
+      const expectedBytes = hexToBytes(expectedHex);
+      if (
+        randomSalt.length !== 16 ||
+        expectedBytes.length !== PBKDF2_V1_KEYLEN_BYTES
+      ) {
+        return false;
+      }
+
+      const compositeSalt = await computeCompositeSaltV1(cleanEmail, randomSalt);
       const baseKey = await crypto.subtle.importKey(
         "raw",
         encoder.encode(`pin:${cleanEmail}:${cleanPin}`),
@@ -309,18 +424,18 @@ export async function verifyWalletPinEdge(
         {
           name: "PBKDF2",
           salt: compositeSalt,
-          iterations: PBKDF2_ITERATIONS,
+          iterations: PBKDF2_V1_ITERATIONS,
           hash: "SHA-256",
         },
         baseKey,
-        PBKDF2_KEYLEN_BYTES * 8
+        PBKDF2_V1_KEYLEN_BYTES * 8
       );
 
       return timingSafeEqualBytes(new Uint8Array(derivedBits), expectedBytes);
     }
 
-    if (rawStored.startsWith(ONE_WAY_HASH_PREFIX)) {
-      const expectedHex = rawStored.slice(ONE_WAY_HASH_PREFIX.length);
+    if (rawStored.startsWith(ONE_WAY_HASH_PREFIX_V1)) {
+      const expectedHex = rawStored.slice(ONE_WAY_HASH_PREFIX_V1.length);
       const expectedBytes = hexToBytes(expectedHex);
       const digest = await crypto.subtle.digest(
         "SHA-256",

@@ -179,79 +179,6 @@ describe("Withdrawals, Fee Tiers & Keyset History", () => {
     );
   });
 
-  it("POST /api/business/subscribe/pay enforces mandatory Wallet PIN before wallet deduction", async () => {
-    const spendSpy = vi.fn().mockResolvedValue({ success: true, newBalance: 10000 });
-    vi.doMock("@/lib/authHelper", () => ({
-      getAuthenticatedEmail: vi.fn().mockResolvedValue("brand@paayh.com"),
-      isAdminEmail: vi.fn().mockReturnValue(false),
-    }));
-    vi.doMock("@/lib/redis", () => ({
-      default: { set: vi.fn().mockResolvedValue("OK"), del: vi.fn().mockResolvedValue(1) },
-    }));
-    vi.doMock("@/lib/utils/cache", () => ({
-      invalidateCachedProfile: vi.fn().mockResolvedValue(undefined),
-    }));
-    vi.doMock("@/lib/payment/payoutProvider", () => ({
-      PayoutProvider: {},
-    }));
-    vi.doMock("@/lib/services/payoutSettlementService", () => ({
-      spendWalletBalanceAtomic: spendSpy,
-      refundWalletDeductionAtomic: vi.fn().mockResolvedValue({ success: true }),
-    }));
-    vi.doMock("@/lib/security/walletPinHelper", async () => await import("../security/walletPinHelper"));
-
-    const subChain: any = {
-      select: vi.fn(() => subChain),
-      eq: vi.fn(() => subChain),
-      maybeSingle: vi.fn().mockResolvedValue({
-        data: {
-          id: "sub-1",
-          user_email: "brand@paayh.com",
-          status: "approved",
-          payment_status: "unpaid",
-          amount: 150000,
-          currency: "NGN",
-          business_name: "Acme",
-          domain: "acme.com",
-        },
-        error: null,
-      }),
-    };
-    const payerChain: any = {
-      select: vi.fn(() => payerChain),
-      eq: vi.fn(() => payerChain),
-      ilike: vi.fn(() => payerChain),
-      maybeSingle: vi.fn().mockResolvedValue({
-        data: {
-          wallet_pin_hash: null,
-          passphrase: null,
-          is_banned: false,
-          ad_account_status: "active",
-        },
-        error: null,
-      }),
-    };
-
-    vi.doMock("@/lib/utils/dbAdmin", () => ({
-      default: {
-        from: vi.fn((table: string) => (table === "premium_subscribers" ? subChain : payerChain)),
-      },
-    }));
-
-    const { POST } = await import("../../app/api/business/subscribe/pay/route");
-    const res = await POST(
-      new NextRequest("https://paayh.com/api/business/subscribe/pay", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ subscriber_id: "sub-1", payment_method: "wallet" }),
-      })
-    );
-    const json = await res.json();
-    expect(res.status).toBe(403);
-    expect(json.code).toBe("PIN_NOT_SET");
-    expect(spendSpy).not.toHaveBeenCalled();
-  });
-
   it("GET /api/payments/history supports keyset cursor pagination and fee normalization", async () => {
     const getSpy = vi.fn().mockImplementation((key: string) => {
       if (key.startsWith("statement:ver:")) return Promise.resolve("3");
@@ -493,6 +420,7 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
             return {
               select: vi.fn().mockReturnThis(),
               ilike: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockReturnThis(),
               maybeSingle: vi.fn().mockResolvedValue({
                 data: { referrer_email: "agent@paayh.com", status: "qualified", opt_out_status: "none" },
                 error: null,
@@ -503,6 +431,7 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
             return {
               select: vi.fn().mockReturnThis(),
               ilike: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockReturnThis(),
               maybeSingle: vi.fn().mockResolvedValue({
                 data: { is_agent: true, monetized: true, monetization_clicks: 350 },
                 error: null,
@@ -512,6 +441,7 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
           return {
             select: vi.fn().mockReturnThis(),
             ilike: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
             maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
           };
         }),
@@ -526,12 +456,16 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
     expect(meta.uplineOfUplineEmail).toBeNull();
   });
 
-  it("handleAgentOptOut force uses case-insensitive .ilike and chunked updates; bindUserToAgentByCode does not overwrite registeredAt", async () => {
-    const ilikeSpy = vi.fn();
+  it("handleAgentOptOut force uses normalized indexed .eq and chunked updates; bindUserToAgentByCode does not overwrite registeredAt", async () => {
+    const filterSpy = vi.fn();
     const referralsChain: any = {
       select: vi.fn(() => referralsChain),
       ilike: vi.fn((...args: any[]) => {
-        ilikeSpy("referrals", ...args);
+        filterSpy("referrals", ...args);
+        return referralsChain;
+      }),
+      eq: vi.fn((...args: any[]) => {
+        filterSpy("referrals", ...args);
         return referralsChain;
       }),
       neq: vi.fn(() => referralsChain),
@@ -543,7 +477,11 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
     const usersChain: any = {
       select: vi.fn(() => usersChain),
       ilike: vi.fn((...args: any[]) => {
-        ilikeSpy("users", ...args);
+        filterSpy("users", ...args);
+        return usersChain;
+      }),
+      eq: vi.fn((...args: any[]) => {
+        filterSpy("users", ...args);
         return usersChain;
       }),
       in: vi.fn(() => Promise.resolve({ error: null })),
@@ -573,7 +511,7 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
     const { handleAgentOptOut } = await import("../agent/agentOptOut");
     const optRes = await handleAgentOptOut({ actorEmail: "MixedCase@Paayh.Com", action: "force" });
     expect(optRes.success).toBe(true);
-    expect(ilikeSpy).toHaveBeenCalledWith("users", "referred_by", "mixedcase@paayh.com");
+    expect(filterSpy).toHaveBeenCalledWith("users", "referred_by", "mixedcase@paayh.com");
   });
 
   it("GET /api/referrals scrubs referee_email and POST /api/helpcenter requires authentication", async () => {
@@ -587,6 +525,7 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
     const usersChain: any = {
       select: vi.fn(() => usersChain),
       ilike: vi.fn(() => usersChain),
+      eq: vi.fn(() => usersChain),
       maybeSingle: vi.fn().mockResolvedValue({
         data: {
           referral_code: "PA123456",
@@ -696,6 +635,7 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
                 return refChain;
               }),
               ilike: vi.fn(() => refChain),
+              eq: vi.fn(() => refChain),
               neq: vi.fn(() => refChain),
               order: vi.fn(() => refChain),
               limit: vi.fn().mockResolvedValue({
@@ -739,31 +679,37 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
             return deactChain;
           }
 
-          // users table
+          // users table — exact B-tree .in("email", ...) without full-table .ilike / .or scans
           const usersChain: any = {
             select: vi.fn(() => usersChain),
-            ilike: vi.fn(() => usersChain),
+            ilike: vi.fn(() => {
+              usersOrSpy("unexpected_ilike");
+              return usersChain;
+            }),
+            eq: vi.fn(() => usersChain),
             in: vi.fn((_col: string, vals: string[]) => {
               usersInSpy(vals);
-              // Simulate exact-case Postgres miss because stored email is mixed-case
+              if (vals.includes("mixeduser@example.com")) {
+                return Promise.resolve({
+                  data: [
+                    {
+                      email: "MixedUser@example.com",
+                      username: "mixeduser",
+                      firstName: "Mixed",
+                      lastName: "User",
+                      monetized: false,
+                      monetization_clicks: 0,
+                      is_agent: false,
+                    },
+                  ],
+                  error: null,
+                });
+              }
               return Promise.resolve({ data: [], error: null });
             }),
             or: vi.fn((filter: string) => {
               usersOrSpy(filter);
-              return Promise.resolve({
-                data: [
-                  {
-                    email: "MixedUser@example.com",
-                    username: "mixeduser",
-                    firstName: "Mixed",
-                    lastName: "User",
-                    monetized: false,
-                    monetization_clicks: 0,
-                    is_agent: false,
-                  },
-                ],
-                error: null,
-              });
+              return Promise.resolve({ data: [], error: null });
             }),
             update: vi.fn(() => usersChain),
             maybeSingle: vi.fn().mockResolvedValue({
@@ -787,7 +733,7 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
     const network = await getAgentNetworkData("host@paayh.com", true);
 
     expect(usersInSpy).toHaveBeenCalled();
-    expect(usersOrSpy).toHaveBeenCalled();
+    expect(usersOrSpy).not.toHaveBeenCalled();
     expect(network.invites).toHaveLength(1);
     expect(network.invitesCount).toBe(1);
     expect(network.invites[0].username).toBe("mixeduser");

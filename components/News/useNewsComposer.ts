@@ -4,6 +4,12 @@ import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { isAdminEmail } from "@/lib/adminHelper";
 import { clearUserCampaignsCache } from "@/lib/campaignsClient";
+import {
+  clampDailyRetargetCap,
+  computeFeedRetargetDailyCost,
+  getHighlightDailyFloorRateNgn,
+} from "@/lib/highlights/highlightLifecycle";
+import { convertUsdToNgn, getUserCurrency } from "@/lib/utils/currency";
 import { globalFormatCurrency } from "./newsCurrencyHelper";
 import { NoticeModalData } from "@/components/MyAds/NoticeModal";
 import { NewsSession } from "./newsUtils";
@@ -42,9 +48,11 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
   const [state, setState] = useState("");
   const [province, setProvince] = useState("");
   const [campaignDays, setCampaignDays] = useState(1);
+  const [highlightType, setHighlightType] = useState<"status" | "feed">("status");
+  const [dailyRetargetCap, setDailyRetargetCap] = useState<1 | 2 | 3>(1);
   const [scheduledStartAt, setScheduledStartAt] = useState("");
   const [isBiddingEnabled, setIsBiddingEnabled] = useState(false);
-  const [bidPrice, setBidPrice] = useState(1500);
+  const [bidPrice, setBidPrice] = useState(1000);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isLoadingEdit, setIsLoadingEdit] = useState<boolean>(false);
@@ -84,7 +92,16 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
 
   const { pendingLimitReached, setPendingLimitReached } = usePendingHighlightLimit(editingId);
   const { userProfile, adAccountRestriction } = useNewsProfileStatus(effectiveEmail, initialProfile);
-  const highestBid = useHighestBidSync(interest, preservedBidInterestRef, setBidPrice);
+  const billingCountry = userProfile?.country || country;
+  const userProfileCountryRef = useRef<string | null | undefined>(userProfile?.country);
+  userProfileCountryRef.current = userProfile?.country;
+  const highestBid = useHighestBidSync(
+    interest,
+    preservedBidInterestRef,
+    setBidPrice,
+    highlightType,
+    billingCountry
+  );
 
   const loadHighlightForEdit = useCallback(async (targetId: string) => {
     if (!targetId) return;
@@ -95,12 +112,38 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
       setStepState(0);
       const { highlight: hl, isDeliveringActive: active, originalTotalCost: origCost } =
         await fetchHighlightDetailsForEdit(targetId);
+      const loadedType = String((hl as any).highlight_type || "").toLowerCase() === "feed" ? "feed" : "status";
+      const loadedCap = loadedType === "feed" ? clampDailyRetargetCap((hl as any).daily_retarget_cap) : 1;
+      const effectiveBillingCountry = userProfileCountryRef.current || hl.country || "Nigeria";
+      const baseFloorNgn = getHighlightDailyFloorRateNgn(loadedType, effectiveBillingCountry);
+      const tierFloorNgn =
+        loadedType === "feed" ? computeFeedRetargetDailyCost(loadedCap, baseFloorNgn) : baseFloorNgn;
+      const isUsdUser = getUserCurrency(effectiveBillingCountry) === "USD";
+      const usdThreshold = loadedType === "feed" ? 2000 : 500;
+      const rawBidNum = Number(hl.bid_price || 0);
+      const normalizedBidNgn =
+        rawBidNum > 0
+          ? isUsdUser && rawBidNum < usdThreshold
+            ? convertUsdToNgn(rawBidNum)
+            : rawBidNum
+          : tierFloorNgn;
+      const loadedDays = Math.max(1, Math.min(90, Number(hl.campaign_days || 1)));
+      const resolvedOrigCost =
+        Number((hl as any).total_cost || 0) > 0
+          ? Number((hl as any).total_cost)
+          : Math.max(
+              origCost,
+              loadedDays * (hl.is_bidded ? Math.max(tierFloorNgn, normalizedBidNgn) : tierFloorNgn)
+            );
+
       setIsDeliveringActive(active);
-      setOriginalTotalCost(origCost);
+      setOriginalTotalCost(resolvedOrigCost);
       setTitle(hl.title || "");
       setContent(hl.content || "");
+      setHighlightType(loadedType);
+      setDailyRetargetCap(loadedCap);
       if (hl.interest) {
-        if (hl.is_bidded && hl.bid_price) preservedBidInterestRef.current = hl.interest;
+        if (hl.is_bidded && rawBidNum > 0) preservedBidInterestRef.current = hl.interest;
         setInterest(hl.interest);
       } else {
         setInterest("");
@@ -108,11 +151,14 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
       if (hl.country) setCountry(hl.country);
       if (hl.state) setState(hl.state);
       if (hl.province) setProvince(hl.province);
-      if (hl.campaign_days) setCampaignDays(Math.max(1, Math.min(90, Number(hl.campaign_days))));
+      if (hl.campaign_days) setCampaignDays(loadedDays);
       if (hl.scheduled_start_at) setScheduledStartAt(String(hl.scheduled_start_at).slice(0, 10));
       if (hl.is_bidded) {
         setIsBiddingEnabled(true);
-        if (hl.bid_price) setBidPrice(Number(hl.bid_price));
+        setBidPrice(Math.max(tierFloorNgn, normalizedBidNgn));
+      } else {
+        setIsBiddingEnabled(false);
+        setBidPrice(tierFloorNgn);
       }
       if (hl.custom_sponsor_name) setCustomSponsorName(hl.custom_sponsor_name);
       if (hl.custom_sponsor_handle) setCustomSponsorHandle(hl.custom_sponsor_handle);
@@ -149,6 +195,12 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
     if (draft.state) setState(draft.state);
     if (draft.province) setProvince(draft.province);
     if (draft.campaignDays) setCampaignDays(Math.max(1, Math.min(90, Number(draft.campaignDays))));
+    if (draft.highlightType === "feed" || draft.highlightType === "status") {
+      setHighlightType(draft.highlightType);
+    }
+    if (draft.dailyRetargetCap) {
+      setDailyRetargetCap(clampDailyRetargetCap(draft.dailyRetargetCap));
+    }
     if (typeof draft.scheduledStartAt === "string") setScheduledStartAt(draft.scheduledStartAt);
     if (typeof draft.isBiddingEnabled === "boolean") setIsBiddingEnabled(draft.isBiddingEnabled);
     if (typeof draft.bidPrice === "number" && Number.isFinite(draft.bidPrice)) setBidPrice(draft.bidPrice);
@@ -182,9 +234,11 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
     setState("");
     setProvince("");
     setCampaignDays(1);
+    setHighlightType("status");
+    setDailyRetargetCap(1);
     setScheduledStartAt("");
     setIsBiddingEnabled(false);
-    setBidPrice(1500);
+    setBidPrice(1000);
     setIsAiContent(false);
     setCustomSponsorName("");
     setCustomSponsorHandle("");
@@ -204,6 +258,8 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
     state,
     province,
     campaignDays,
+    highlightType,
+    dailyRetargetCap,
     scheduledStartAt,
     isBiddingEnabled,
     bidPrice,
@@ -300,6 +356,8 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
         state,
         province,
         campaignDays: validation.clampedDays,
+        highlightType,
+        dailyRetargetCap,
         scheduledStartAt,
         isBiddingEnabled,
         bidPrice,
@@ -375,12 +433,17 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
       return;
     }
 
-    const currentRate = isBiddingEnabled && bidPrice ? Number(bidPrice) : 1000;
+    const baseFloorNgn = getHighlightDailyFloorRateNgn(highlightType, billingCountry);
+    const floorRate =
+      highlightType === "feed"
+        ? computeFeedRetargetDailyCost(dailyRetargetCap, baseFloorNgn)
+        : baseFloorNgn;
+    const currentRate = isBiddingEnabled && bidPrice ? Math.max(floorRate, Number(bidPrice)) : floorRate;
     const currentTotalCost = currentRate * validation.clampedDays;
     if (isDeliveringActive && currentTotalCost < originalTotalCost) {
       setNoticeModal({
         title: "Budget Reduction Notice",
-        message: `You are reducing your highlight budget from ${globalFormatCurrency(originalTotalCost, country)} to ${globalFormatCurrency(currentTotalCost, country)}. Because advertising payments are strictly non-refundable, reducing your budget will not result in a refund of previously paid funds. Your highlight will continue delivering under the updated settings until complete, after which it will be archived.`,
+        message: `You are reducing your highlight budget from ${globalFormatCurrency(originalTotalCost, billingCountry, { convertFromNgn: true })} to ${globalFormatCurrency(currentTotalCost, billingCountry, { convertFromNgn: true })}. Because advertising payments are strictly non-refundable, reducing your budget will not result in a refund of previously paid funds. Your highlight will continue delivering under the updated settings until complete, after which it will be archived.`,
         confirmText: "Proceed",
         cancelText: "Not Now",
         onConfirm: async () => {
@@ -437,6 +500,10 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
     setProvince,
     campaignDays,
     setCampaignDays,
+    highlightType,
+    setHighlightType,
+    dailyRetargetCap,
+    setDailyRetargetCap,
     scheduledStartAt,
     setScheduledStartAt,
     isBiddingEnabled,

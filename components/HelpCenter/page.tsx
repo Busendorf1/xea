@@ -206,7 +206,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
         setTimeout(() => setSuccess(false), 5000);
       }
     } catch (insertErr: any) {
-      setError("Failed to submit. Please check your connection and try again.");
+      setError("Something went wrong, please try again.");
       console.error(insertErr);
     } finally {
       setSubmitting(false);

@@ -118,10 +118,10 @@ export async function handleGetFeed(
           .maybeSingle()
       : Promise.resolve({ data: null }),
     viewerEmail
-      ? supabase.from("blocked_ads").select("ad_id").eq("reporter_email", viewerEmail)
+      ? supabase.from("blocked_ads").select("ad_id").eq("reporter_email", viewerEmail).limit(500)
       : Promise.resolve({ data: [] }),
     viewerEmail
-      ? supabase.from("blocked_advertisers").select("advertiser_email").eq("reporter_email", viewerEmail)
+      ? supabase.from("blocked_advertisers").select("advertiser_email").eq("reporter_email", viewerEmail).limit(500)
       : Promise.resolve({ data: [] }),
   ]);
 
@@ -171,8 +171,25 @@ export async function handleGetFeed(
     if (hasViewerCountry) {
       const safeCountry = viewerCountry.replace(/[,()*%\\'"]/g, "").trim();
       if (safeCountry) {
+        const titleCountry = safeCountry
+          .split(/\s+/)
+          .map((w) => (w ? w[0].toUpperCase() + w.slice(1).toLowerCase() : ""))
+          .join(" ");
+        const countryVariants = Array.from(
+          new Set([
+            safeCountry,
+            safeCountry.toLowerCase(),
+            safeCountry.toUpperCase(),
+            titleCountry,
+            "all",
+            "All",
+            "ALL",
+            "global",
+            "Global",
+          ].filter(Boolean))
+        );
         q = q.or(
-          `targeting_all.eq.true,is_admin_post.eq.true,country.is.null,country.eq.,country.ilike.%${safeCountry}%,country.ilike.%all%`,
+          `targeting_all.eq.true,is_admin_post.eq.true,country.is.null,country.eq.,country.in.(${countryVariants.join(",")})`,
         );
       }
     }
@@ -232,7 +249,8 @@ export async function handleGetFeed(
           .from("ad_impressions")
           .select("ad_id, view_count, today_view_count, last_viewed_at")
           .eq("user_email", viewerEmail)
-          .in("ad_id", chunk);
+          .in("ad_id", chunk)
+          .limit(CHUNK);
         return Array.isArray(data) ? data : [];
       }),
     );
@@ -241,7 +259,7 @@ export async function handleGetFeed(
 
   const [deactOwnersRes, impressionRows, redisFreq] = await Promise.all([
     candidateOwners.length > 0
-      ? supabase.from("deactivated_users").select("email").in("email", candidateOwners.slice(0, 200))
+      ? supabase.from("deactivated_users").select("email").in("email", candidateOwners.slice(0, 200)).limit(200)
       : Promise.resolve({ data: [] }),
     fetchAllCandidateImpressions(),
     fetchEdgeRedisViewerFreq(viewerEmail, todayDate),
@@ -403,7 +421,8 @@ export async function handleGetFeed(
         .from("ad_poll_votes")
         .select("ad_id, option_index")
         .eq("user_email", viewerEmail)
-        .in("ad_id", pollAdIds);
+        .in("ad_id", pollAdIds.slice(0, 200))
+        .limit(200);
       for (const row of voteRows || []) {
         const vAdId = String(row?.ad_id || "");
         const optIdx = Number(row?.option_index);
@@ -483,6 +502,7 @@ export async function handleGetFeed(
     ranked as Array<Record<string, unknown>>,
     viewerEmail,
     viewerMutuals,
+    profiles,
   );
 
   return jsonResponse({ ads: sanitizedAds, profiles, count: sanitizedAds.length });

@@ -32,7 +32,10 @@ const NAV_ITEMS = [
 /** Account navigation links rendered in both the desktop drawer and mobile profile drawer. */
 export default function AccountNavLinks({ onSelectTab }: AccountNavLinksProps) {
   const handleMenuLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, tab: string) => {
-    if (typeof window !== "undefined" && window.location.pathname === "/logged-in") {
+    if (
+      typeof window !== "undefined" &&
+      (window.location.pathname === "/logged-in" || window.location.pathname === "/user/logged-in")
+    ) {
       e.preventDefault();
     }
     onSelectTab(tab);

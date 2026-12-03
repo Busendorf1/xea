@@ -121,8 +121,8 @@
 
 .interestTag {
   align-self: flex-start;
-  background-color: var(--sidebar-bg); /* Slate 100 */
-  color: var(--text-muted); /* Slate 600 */
+  background-color: transparent;
+  color: var(--text-muted);
   border-radius: 4px;
   padding: 0.2rem 0.45rem;
   font-size: 0.65rem;

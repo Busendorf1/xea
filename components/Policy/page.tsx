@@ -146,13 +146,16 @@ export default function PolicyPage() {
           </p>
           <ul className={styles.list}>
             <li className={styles.listItem}>
-              <strong>7 Day Inactivity:</strong> Inactivity for 7 consecutive days resets monetization status and verified seen/click progress (toward the 500 interaction threshold) to zero; account data and wallet balances remain intact.
+              <strong>30 Day Inactivity:</strong> Inactivity for 30 consecutive days resets monetization status and verified seen/click progress (toward the 500 interaction threshold) to zero; account data and wallet balances remain intact.
             </li>
             <li className={styles.listItem}>
               <strong>60 Day Dormant Account Deactivation &amp; Platform Payment Rail &amp; Maintenance Fee:</strong> Accounts inactive for 60 consecutive days are deactivated (regardless of balance), and any remaining unredeemed promotional credits (including Follower and Agent earnings) are forfeited to Paayh under the <strong>Paayh Platform Payment Rail &amp; Maintenance Fee</strong> to cover payment rail costs and platform liquidity.
             </li>
             <li className={styles.listItem}>
               <strong>Deleted, Deactivated, or Banned Accounts &amp; 5 Year AML Financial Pseudonymisation:</strong> Active profile PII, media assets, social graphs, and prior auth sessions are permanently purged upon voluntary deletion with zero recovery of prior data or balances, and any remaining unredeemed balance upon deletion, deactivation, or permanent ban is forfeited to Paayh under the <strong>Paayh Platform Payment Rail &amp; Maintenance Fee</strong>. Returning non blocked users who sign in with fresh OAuth credentials start a brand new blank account through profile setup (administratively blocked or banned accounts remain restricted). Financial settlement, withdrawal, and compliance audit ledgers are pseudonymised and retained for five (5) years strictly as mandated by Nigerian AML/SCUML financial recordkeeping laws.
+            </li>
+            <li className={styles.listItem}>
+              <strong>Campaign Rollover, Performance Reports &amp; Outcome Learning Retention:</strong> When scheduled campaign days expire before paid attentions are exhausted, campaigns automatically roll over and gradually broaden audience delivery so your paid attentions are fulfilled. Completed campaigns remain accessible for seventy-two (72) hours for performance review, direct continuation (pre-approved relaunch upon payment), or adjustment before automatic queue exit. Upon exit, campaigns performing at &ge;75% (successful) or &le;25% (unsuccessful) are retained in dedicated platform outcome tables alongside archived campaigns (26%&ndash;74%) strictly to generate advertiser improvement reports and train platform-level ad quality and delivery improvements until archived or permanently deleted by administrators.
             </li>
           </ul>
         </section>

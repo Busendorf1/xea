@@ -32,6 +32,8 @@ interface Step2BudgetProps {
   capacity?: AdCapacityAssessment | null;
   checkingCapacity?: boolean;
   onRetryCapacity?: () => void;
+  hasSetAttentions?: boolean;
+  onAttentionsTouched?: () => void;
 }
 
 export default function Step2Budget({
@@ -42,6 +44,8 @@ export default function Step2Budget({
   capacity,
   checkingCapacity,
   onRetryCapacity,
+  hasSetAttentions = true,
+  onAttentionsTouched,
 }: Step2BudgetProps) {
   const [freqInputText, setFreqInputText] = useState<string>(
     String(clampFrequencyCap(formSelections.userFrequencyCap, 1))
@@ -95,76 +99,78 @@ export default function Step2Budget({
           </span>
         </div>
         <div className={styles.modernSectionBody}>
-          <div className={styles.formGroup}>
-            <label className={styles.fieldLabelBold}>Gender</label>
-            <div className={styles.genderSegmentGroup}>
-              {[
-                { value: "", label: "All Genders" },
-                { value: "male", label: "Male Only" },
-                { value: "female", label: "Female Only" },
-              ].map((g) => {
-                const isSelected = formSelections.gender === g.value;
-                return (
-                  <button
-                    key={g.value}
-                    type="button"
-                    onClick={() =>
-                      setFormSelections((prev) => ({
-                        ...prev,
-                        gender: g.value,
-                      }))
-                    }
-                    className={`${styles.genderSegmentBtn} ${isSelected ? styles.genderSegmentBtnActive : ""}`}
-                  >
-                    <span>{g.label}</span>
-                  </button>
-                );
-              })}
+          <div className={styles.compactFormGrid2}>
+            <div className={styles.formGroup}>
+              <label className={styles.fieldLabelBold}>Gender</label>
+              <div className={styles.genderSegmentGroup}>
+                {[
+                  { value: "", label: "All" },
+                  { value: "male", label: "Male" },
+                  { value: "female", label: "Female" },
+                ].map((g) => {
+                  const isSelected = formSelections.gender === g.value;
+                  return (
+                    <button
+                      key={g.value}
+                      type="button"
+                      onClick={() =>
+                        setFormSelections((prev) => ({
+                          ...prev,
+                          gender: g.value,
+                        }))
+                      }
+                      className={`${styles.genderSegmentBtn} ${isSelected ? styles.genderSegmentBtnActive : ""}`}
+                    >
+                      <span>{g.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
 
-          <div className={styles.ageRangeRow}>
-            <div className={styles.ageRangeField}>
-              <label className={`${styles.ageRangeLabel} ${styles.fieldLabelBold}`}>Min Age</label>
-              <CustomSelect
-                value={String(formSelections.ageRange[0])}
-                onChange={(val) => {
-                  const min = parseInt(val, 10);
-                  setFormSelections((prev) => {
-                    const max = Math.max(min, prev.ageRange[1]);
-                    return {
-                      ...prev,
-                      ageRange: [min, max],
-                    };
-                  });
-                }}
-                options={Array.from({ length: 83 }, (_, i) => ({
-                  value: String(i + 18),
-                  label: `${i + 18} years`,
-                }))}
-                placeholder="Min Age"
-              />
-            </div>
-            <div className={styles.ageRangeField}>
-              <label className={`${styles.ageRangeLabel} ${styles.fieldLabelBold}`}>Max Age</label>
-              <CustomSelect
-                value={String(formSelections.ageRange[1])}
-                onChange={(val) => {
-                  const max = parseInt(val, 10);
-                  setFormSelections((prev) => {
-                    const min = Math.min(max, prev.ageRange[0]);
-                    return {
-                      ...prev,
-                      ageRange: [min, max],
-                    };
-                  });
-                }}
-                options={Array.from({ length: 83 }, (_, i) => ({
-                  value: String(i + 18),
-                  label: `${i + 18} years`,
-                }))}
-                placeholder="Max Age"
-              />
+            <div className={styles.ageRangeRow}>
+              <div className={styles.ageRangeField}>
+                <label className={`${styles.ageRangeLabel} ${styles.fieldLabelBold}`}>Min Age</label>
+                <CustomSelect
+                  value={String(formSelections.ageRange[0])}
+                  onChange={(val) => {
+                    const min = parseInt(val, 10);
+                    setFormSelections((prev) => {
+                      const max = Math.max(min, prev.ageRange[1]);
+                      return {
+                        ...prev,
+                        ageRange: [min, max],
+                      };
+                    });
+                  }}
+                  options={Array.from({ length: 83 }, (_, i) => ({
+                    value: String(i + 18),
+                    label: `${i + 18}`,
+                  }))}
+                  placeholder="Min Age"
+                />
+              </div>
+              <div className={styles.ageRangeField}>
+                <label className={`${styles.ageRangeLabel} ${styles.fieldLabelBold}`}>Max Age</label>
+                <CustomSelect
+                  value={String(formSelections.ageRange[1])}
+                  onChange={(val) => {
+                    const max = parseInt(val, 10);
+                    setFormSelections((prev) => {
+                      const min = Math.min(max, prev.ageRange[0]);
+                      return {
+                        ...prev,
+                        ageRange: [min, max],
+                      };
+                    });
+                  }}
+                  options={Array.from({ length: 83 }, (_, i) => ({
+                    value: String(i + 18),
+                    label: `${i + 18}`,
+                  }))}
+                  placeholder="Max Age"
+                />
+              </div>
             </div>
           </div>
 
@@ -222,12 +228,13 @@ export default function Step2Budget({
                 max={10000}
                 step={1}
                 value={Math.max(100, Math.min(10000, formSelections.impressions || 100))}
-                onChange={(e) =>
+                onChange={(e) => {
+                  onAttentionsTouched?.();
                   setFormSelections((prev) => ({
                     ...prev,
                     impressions: parseInt(e.target.value, 10) || 100,
-                  }))
-                }
+                  }));
+                }}
                 className={styles.impressionSliderFull}
               />
               <div className={styles.impressionInputRow}>
@@ -238,6 +245,7 @@ export default function Step2Budget({
                   max={5000000}
                   value={formSelections.impressions || ""}
                   onChange={(e) => {
+                    onAttentionsTouched?.();
                     const raw = e.target.value;
                     if (raw === "") {
                       setFormSelections((prev) => ({ ...prev, impressions: 0 }));
@@ -257,7 +265,7 @@ export default function Step2Budget({
               <p className={styles.hintText}>
                 Minimum 100 attentions.
               </p>
-              {checkingCapacity && !capacity && (
+              {hasSetAttentions && checkingCapacity && !capacity && (
                 <div
                   style={{
                     marginTop: 8,
@@ -275,7 +283,7 @@ export default function Step2Budget({
                   <span>Checking audience availability...</span>
                 </div>
               )}
-              {(() => {
+              {hasSetAttentions && (() => {
                 const safeCap = normalizePrivacySafeCapacity(capacity);
                 if (!safeCap) return null;
                 const isTelemetryOffline = !safeCap.telemetryAvailable;

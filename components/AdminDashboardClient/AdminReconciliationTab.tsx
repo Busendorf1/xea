@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import styles from "./page.module.css";
+import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { AdminReconciliationEmergencyHeader } from "./AdminReconciliationEmergencyHeader";
 import { AdminReconciliationDualAuthQueue } from "./AdminReconciliationDualAuthQueue";
 import { AdminReconciliationForfeituresQueue } from "./AdminReconciliationForfeituresQueue";
@@ -202,10 +203,13 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
       if (!res.ok) {
         throw new Error(data.error || "Failed to resolve forfeited balance.");
       }
-      alert(data.message || `Forfeited balance of ${formattedAmount} successfully credited to platform balance.`);
+      showAppleAlert(
+        data.message || `Forfeited balance of ${formattedAmount} credited to platform balance.`,
+        "success"
+      );
       await fetchReconciliationData(true);
     } catch (err: any) {
-      alert(`Error: ${err.message || "Failed to resolve forfeited balance."}`);
+      showAppleAlert(err.message || "Failed to resolve forfeited balance.", "error");
     } finally {
       setForfeitureActionLoading(null);
     }
@@ -252,7 +256,7 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
       });
       const data = await res.json();
       if (!res.ok || data.error) {
-        alert(data.error || "Failed to approve request.");
+        showAppleAlert(data.error || "Failed to approve request.", "error");
         return;
       }
       setReconciliationMsg(data.message || "Request approved and executed.");
@@ -260,7 +264,7 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
       fetchPendingRequests();
       fetchReconciliationData(true);
     } catch {
-      alert("Network error approving request.");
+      showAppleAlert("Network error approving request.", "error");
     } finally {
       setApprovingRequestId(null);
     }
@@ -279,12 +283,12 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
       });
       const data = await res.json();
       if (!res.ok || data.error) {
-        alert(data.error || "Failed to reject request.");
+        showAppleAlert(data.error || "Failed to reject request.", "error");
         return;
       }
       fetchPendingRequests();
     } catch {
-      alert("Network error rejecting request.");
+      showAppleAlert("Network error rejecting request.", "error");
     } finally {
       setApprovingRequestId(null);
     }

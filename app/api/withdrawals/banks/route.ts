@@ -24,6 +24,6 @@ export async function GET(req: NextRequest) {
     });
   } catch (err: any) {
     console.error("Error in GET /api/withdrawals/banks:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
 }

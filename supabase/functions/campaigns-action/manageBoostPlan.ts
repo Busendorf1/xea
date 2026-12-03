@@ -4,12 +4,10 @@ import {
   toPublicEdgeCapacityResponse,
 } from "../_shared/adCapacity.ts";
 import {
-  applyProductSalesSubsidyEdge,
   convertUsdToNgnEdge,
   getCanonicalHighlightFloorRateNgnEdge,
   getLocalizedAdFloorRateEdge,
   getUserCurrencyEdge,
-  isVerifiedSubscriberProductLinkEdge,
   MAX_AD_DURATION_DAYS,
   MIN_AD_ATTENTIONS,
   resolveUserPricingCountryEdge,
@@ -54,11 +52,7 @@ export async function buildBoostPlan(
     const userCountry = await resolveUserPricingCountryEdge(supabase, cleanEmail);
     const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
     const adCategory = String(item.ad_type || "individual").trim().toLowerCase();
-    const baseFloorLocal = getLocalizedAdFloorRateEdge(adCategory, userCountry);
-    const subsidyQualified = adCategory === "product_sales"
-      ? await isVerifiedSubscriberProductLinkEdge(supabase, item.product_cta_link)
-      : false;
-    const floorLocal = subsidyQualified ? applyProductSalesSubsidyEdge(baseFloorLocal) : baseFloorLocal;
+    const floorLocal = getLocalizedAdFloorRateEdge(adCategory, userCountry);
     const adFloorRate = isUsdUser ? convertUsdToNgnEdge(floorLocal) : floorLocal;
 
     const currentCpi = isAdmin
@@ -167,17 +161,36 @@ export async function buildBoostPlan(
   }
 
   const userCountry = await resolveUserPricingCountryEdge(supabase, cleanEmail);
-  const hlFloorNgn = getCanonicalHighlightFloorRateNgnEdge(userCountry);
+  const hlType = String(item.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
+  const hlFloorNgn = getCanonicalHighlightFloorRateNgnEdge(userCountry, hlType);
   const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
   const addDays = Math.max(0, Math.floor(Number(body?.additionalDays ?? body?.additional_days ?? body?.addDays ?? body?.add_days ?? 0)));
-  const currentDaily = item.is_bidded && Number(item.bid_price || 0) >= hlFloorNgn
+  const currentRetargetCap = hlType === "feed" ? Math.max(1, Math.min(3, Math.floor(Number(item.daily_retarget_cap || 1)))) : 1;
+  const targetRetargetCap = hlType === "feed"
+    ? Math.max(1, Math.min(3, Math.floor(Number(body?.dailyRetargetCap ?? body?.daily_retarget_cap ?? currentRetargetCap))))
+    : 1;
+  const retargetCost = (cap: number) => {
+    let fee = hlFloorNgn;
+    for (let i = 1; i < cap; i++) fee = Number((fee * 2.75).toFixed(2));
+    return fee;
+  };
+  const tierDaily = hlType === "feed" ? retargetCost(targetRetargetCap) : hlFloorNgn;
+  const prevTierDaily = hlType === "feed" ? retargetCost(currentRetargetCap) : hlFloorNgn;
+  const currentDaily = item.is_bidded && Number(item.bid_price || 0) >= prevTierDaily
     ? Number(item.bid_price)
-    : hlFloorNgn;
+    : prevTierDaily;
+  const usdThreshold = hlType === "feed" ? 2000 : 500;
+  const rawCustomPriority = Number(body?.customPriorityBid ?? body?.custom_priority_bid ?? 0);
+  const customPriorityNgn = Number.isFinite(rawCustomPriority) && rawCustomPriority > 0
+    ? (isUsdUser && rawCustomPriority < 2000 ? convertUsdToNgnEdge(rawCustomPriority) : rawCustomPriority)
+    : 0;
   const rawRequestedDaily = Number(body?.newBidPrice ?? body?.newCostPerImpression ?? currentDaily);
-  const requestedDaily = isUsdUser && rawRequestedDaily > 0 && rawRequestedDaily < 500
+  const requestedDaily = isUsdUser && rawRequestedDaily > 0 && rawRequestedDaily < usdThreshold
     ? convertUsdToNgnEdge(rawRequestedDaily)
     : rawRequestedDaily;
-  const effectiveDaily = requestedDaily > currentDaily ? requestedDaily : currentDaily;
+  const effectiveDaily = customPriorityNgn > 0
+    ? Math.round((Math.max(currentDaily, tierDaily) + customPriorityNgn) * 100) / 100
+    : Math.max(tierDaily, requestedDaily > currentDaily ? requestedDaily : currentDaily);
   const explicitIncrease = Number(body?.bidIncrease ?? body?.amount ?? 0);
   const currentDays = Math.max(1, Number(item.campaign_days || 1));
   if (currentDays + addDays > MAX_AD_DURATION_DAYS) {
@@ -187,14 +200,44 @@ export async function buildBoostPlan(
     };
   }
 
-  const rateUpgradeCost = effectiveDaily > currentDaily
+  const retargetUpgradeCost = hlType === "feed" && targetRetargetCap > currentRetargetCap
+    ? (tierDaily - prevTierDaily) * currentDays
+    : 0;
+  const rateUpgradeCost = customPriorityNgn > 0
+    ? customPriorityNgn
+    : effectiveDaily > currentDaily
     ? (effectiveDaily - currentDaily) * currentDays
     : explicitIncrease > 0
-    ? (isUsdUser && explicitIncrease < 500 ? convertUsdToNgnEdge(explicitIncrease) : explicitIncrease)
+    ? (isUsdUser && explicitIncrease < usdThreshold ? convertUsdToNgnEdge(explicitIncrease) : explicitIncrease)
     : 0;
-  const totalCost = isAdmin ? 0 : Math.round((addDays * effectiveDaily + rateUpgradeCost) * 100) / 100;
-  const curExpiry = item.expires_at ? new Date(item.expires_at).getTime() : Date.now();
-  const baseExpiry = Number.isFinite(curExpiry) ? Math.max(curExpiry, Date.now()) : Date.now();
+  const totalUpgradeCost = customPriorityNgn > 0
+    ? retargetUpgradeCost + rateUpgradeCost
+    : Math.max(retargetUpgradeCost, rateUpgradeCost);
+  const totalCost = isAdmin
+    ? 0
+    : Math.round((addDays * (customPriorityNgn > 0 ? tierDaily : effectiveDaily) + totalUpgradeCost) * 100) / 100;
+  const createdMs = item.created_at ? new Date(String(item.created_at)).getTime() : Date.now();
+  const schedStartMs = item.scheduled_start_at ? new Date(String(item.scheduled_start_at)).getTime() : NaN;
+  const startMs =
+    !Number.isNaN(schedStartMs) && schedStartMs > 0
+      ? Math.max(createdMs, schedStartMs)
+      : Number.isNaN(createdMs)
+      ? Date.now()
+      : createdMs;
+  const curExpiry = item.expires_at
+    ? new Date(String(item.expires_at)).getTime()
+    : item.scheduled_end_at
+    ? new Date(String(item.scheduled_end_at)).getTime()
+    : NaN;
+  const derivedExpiry = startMs + currentDays * 86400 * 1000;
+  const baseExpiry = Math.max(
+    Date.now(),
+    Number.isFinite(curExpiry) ? curExpiry : 0,
+    derivedExpiry,
+  );
+  const nextExpiryIso = addDays > 0
+    ? new Date(baseExpiry + addDays * 86400 * 1000).toISOString()
+    : item.expires_at || new Date(baseExpiry).toISOString();
 
   return {
     ok: true,
@@ -205,12 +248,23 @@ export async function buildBoostPlan(
     normalizedBoostFreqCap: undefined,
     updateFields: {
       campaign_days: currentDays + addDays,
-      expires_at: addDays > 0 ? new Date(baseExpiry + addDays * 86400 * 1000).toISOString() : item.expires_at,
+      daily_retarget_cap: targetRetargetCap,
+      expires_at: nextExpiryIso,
+      ...(addDays > 0 || item.scheduled_end_at ? { scheduled_end_at: nextExpiryIso } : {}),
       bid_price: isAdmin ? 0 : Math.max(effectiveDaily, currentDaily),
       is_bidded: !isAdmin && (Boolean(item.is_bidded) || effectiveDaily > hlFloorNgn + 0.01),
       total_cost: isAdmin ? 0 : Number(item.total_cost || 0) + totalCost,
+      is_boosted: true,
+      boosted_amount: isAdmin ? 0 : Number(item.boosted_amount || 0) + totalCost,
+      boosted_at: new Date().toISOString(),
       is_admin_post: isAdmin || Boolean(item.is_admin_post),
       is_paused: false,
+      ...(body?.country !== undefined ? { country: body.country } : {}),
+      ...(body?.state !== undefined ? { state: body.state } : {}),
+      ...(body?.province !== undefined ? { province: body.province } : {}),
+      ...(body?.interest
+        ? { interest: Array.isArray(body.interest) ? body.interest[0] : body.interest }
+        : {}),
     },
   };
 }

@@ -306,15 +306,49 @@ export default function TermsSafetyAndLegalSections() {
       </section>
 
       {/* SECTION 13 */}
+      <section id="rollover-and-outcomes">
+        <h2 className={styles.heading}>
+          13. Campaign Rollover Policy, Performance Reports &amp; Outcome Archival
+        </h2>
+        <p>
+          <strong>13.1 Campaign Rollover &amp; Gradual Exhaustion:</strong> When the scheduled campaign duration
+          (<code>campaign_days</code>) expires before all purchased attentions are exhausted, your campaign
+          automatically enters Rollover mode. To honor your paid delivery goal and avoid stalled budgets, Paayh
+          gradually broadens audience matching step-by-step (narrow niche &rarr; interest &amp; regional expansion
+          &rarr; broader platform audience) while protecting users under strict daily frequency and feed limits (&lt;20%
+          unearnable highlights ceiling and up to 2–3 spaced brand highlight views per 24 hours based on the paid
+          retarget tier).
+        </p>
+        <p>
+          <strong>13.2 Campaign Performance Reports &amp; Ratings:</strong> Upon completion, Paayh generates an
+          actionable Campaign Performance Report showing total attentions reached, success percentage (0%&ndash;100%),
+          clicks exclusively across the CTAs you selected, and a performance rating (<strong>Fair</strong>,{" "}
+          <strong>Good</strong>, <strong>Very Good</strong>, or <strong>Excellent</strong>). Campaigns that complete
+          successfully may use <strong>Continue</strong> to pay and relaunch immediately without waiting for fresh
+          admin review. Low-performing campaigns (&le;25%) receive improvement guidance and an <strong>Adjust</strong>{" "}
+          action to refine offer, creative, ad category, or targeting.
+        </p>
+        <p>
+          <strong>13.3 72-Hour Exit Window &amp; Outcome Learning Archives:</strong> Completed campaigns remain in your
+          My Ads dashboard for seventy-two (72) hours after completion so you can inspect reports, continue, or adjust.
+          If no action is taken before the exit window closes, the campaign automatically exits live/completed queues:
+          campaigns achieving &ge;75% delivery are archived to Paayh&apos;s successful outcome repository, campaigns
+          at &le;25% are archived to the unsuccessful outcome repository, and remaining campaigns (26%&ndash;74%) move to
+          archived records. Paayh uses these records internally to review campaign effectiveness and improve advertiser
+          recommendations and future platform delivery until administrators archive or permanently delete them.
+        </p>
+      </section>
+
+      {/* SECTION 14 */}
       <section>
         <div className={styles.noticeBox} style={{ marginBottom: "1.5rem" }}>
           <strong>APPLE INC. &amp; GOOGLE LLC NON AFFILIATION DISCLAIMER:</strong> Neither Apple Inc. nor Google LLC
           (Alphabet Inc.) is a sponsor of, affiliated with, or responsible for administering or maintaining the Paayh
           application, rewards, promotions, campaigns, or payouts.
         </div>
-        <h2 className={styles.heading}>13. General Provisions</h2>
+        <h2 className={styles.heading}>14. General Provisions</h2>
         <p>
-          <strong>13.1 Modifications &amp; Entire Agreement:</strong> Paayh may update these Terms at any time; continued
+          <strong>14.1 Modifications &amp; Entire Agreement:</strong> Paayh may update these Terms at any time; continued
           use constitutes acceptance. Together with our{" "}
           <Link href="/privacy" className={styles.link}>
             Privacy Policy

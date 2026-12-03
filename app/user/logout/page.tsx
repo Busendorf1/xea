@@ -4,31 +4,13 @@ import { useEffect } from "react";
 import supabase from "@/lib/utils/db";
 import AppleSpinner from "@/components/ui/AppleSpinner";
 import { motion } from "framer-motion";
+import { clearClientAuthCaches } from "@/lib/utils/clientLogout";
 
 export default function LogoutPage() {
   useEffect(() => {
     const logout = async () => {
       try {
-        if (typeof window !== "undefined") {
-          sessionStorage.clear();
-          try {
-            const keysToRemove: string[] = [];
-            for (let i = 0; i < localStorage.length; i++) {
-              const key = localStorage.key(i);
-              if (
-                key &&
-                (key.startsWith("paayh_") ||
-                  key.startsWith("xea_") ||
-                  key.startsWith("my_ads_cache_") ||
-                  key.startsWith("dashboard_"))
-              ) {
-                keysToRemove.push(key);
-              }
-            }
-            keysToRemove.forEach((k) => localStorage.removeItem(k));
-          } catch {}
-          document.cookie = "paayh_active_tab=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
-        }
+        clearClientAuthCaches();
         // Bound Supabase signOut to 600ms max so slow network never blocks Auth0 logout redirect
         await Promise.race([
           supabase.auth.signOut(),

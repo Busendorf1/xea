@@ -28,11 +28,13 @@ export async function POST(req: NextRequest) {
       process.env.KORA_SECRET_KEY,
       process.env.KORAPAY_SECRET_KEY,
       process.env.KORA_SECRET,
-      ...(isProd ? [] : [process.env.KORA_TEST_SECRET_KEY]),
+      process.env.KORA_TEST_SECRET_KEY,
     ]
       .filter((k): k is string => Boolean(k && typeof k === "string" && k.trim().length > 0))
       .map((k) => k.trim())
-      .filter((k) => !(isProd && k.startsWith("sk_test_")));
+      // Allow real Kora Test API keys (sk_test_...) when explicitly configured even in production builds,
+      // while still strictly forbidding synthetic sk_test_mock* keys in production.
+      .filter((k) => !(isProd && k.startsWith("sk_test_mock")));
 
     if (candidateSecrets.length === 0) {
       console.error("❌ Kora Webhook error: KORA_SECRET_KEY is missing from environment variables!");

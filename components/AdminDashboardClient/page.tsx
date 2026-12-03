@@ -23,7 +23,7 @@ const AdminOverviewTab = dynamic(() => import("./AdminOverviewTab"), { ssr: fals
 const AdminDirectPostTab = dynamic(() => import("./AdminDirectPostTab"), { ssr: false });
 const AdminSendNotificationsTab = dynamic(() => import("./AdminSendNotificationsTab"), { ssr: false });
 const AdminQueuesTab = dynamic(() => import("./AdminQueuesTab"), { ssr: false });
-const AdminBrandSubscribersTab = dynamic(() => import("./AdminBrandSubscribersTab"), { ssr: false });
+const AdminCampaignInsightsTab = dynamic(() => import("./AdminCampaignInsightsTab"), { ssr: false });
 
 interface AdminDashboardClientProps {
   session: {
@@ -103,7 +103,6 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
           stats={s.stats}
           helpTicketsCount={s.helpTicketsCount || s.stats.helpTicketsCount}
           reportedAdsCount={s.reportedAdsCount || s.stats.reportedCount}
-          pendingSubscribersCount={s.pendingSubscribersCount}
           handleRefresh={s.handleRefresh}
           refreshing={s.refreshing}
           loading={s.loading}
@@ -330,8 +329,8 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
             <AdminReconciliationTab renderPagination={renderPagination} />
           )}
 
-          {s.activeTab === "brand-subscribers" && (
-            <AdminBrandSubscribersTab renderPagination={renderPagination} />
+          {s.activeTab === "campaign-insights" && (
+            <AdminCampaignInsightsTab renderPagination={renderPagination} />
           )}
         </main>
       </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { AlertCircle, ShieldAlert, ShieldCheck } from "lucide-react";
 import styles from "./page.module.css";
 import FormStepProgress from "@/components/ui/FormStepProgress";
@@ -79,6 +79,13 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
     return Boolean((session?.user as any)?.isAdmin ?? isAdminEmail(effectiveEmail));
   }, [session?.user, effectiveEmail]);
 
+  const [userProfile, setUserProfile] = useState<AdFormUserProfile | null>(() =>
+    normalizeAdInitialProfile(initialProfile, effectiveEmail)
+  );
+
+  const advertiserCountry = userProfile?.country || null;
+  const formatCurrency = (amount: number | string) => globalFormatCurrency(amount, advertiserCountry);
+
   const {
     editingId,
     setEditingId,
@@ -102,7 +109,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
     discardDraft,
     exitEditMode,
     hasDraft,
-  } = useAdFormDraftAndEdit(effectiveEmail);
+  } = useAdFormDraftAndEdit(effectiveEmail, advertiserCountry);
 
   const [agreedToPolicy, setAgreedToPolicy] = useState(false);
   const [showPaymentConfirmModal, setShowPaymentConfirmModal] = useState(false);
@@ -118,13 +125,6 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
     () => TARGETING_DIMENSIONS.filter((dim) => optionsMap[dim]?.length > 0),
     [optionsMap]
   );
-
-  const [userProfile, setUserProfile] = useState<AdFormUserProfile | null>(() =>
-    normalizeAdInitialProfile(initialProfile, effectiveEmail)
-  );
-
-  const advertiserCountry = userProfile?.country || null;
-  const formatCurrency = (amount: number | string) => globalFormatCurrency(amount, advertiserCountry);
 
   const [adAccountRestriction, setAdAccountRestriction] = useState<{
     restricted: boolean;
@@ -246,57 +246,6 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
     });
   };
 
-  const [activeSubscribers, setActiveSubscribers] = useState<string[]>(["baggyt.com"]);
-
-  useEffect(() => {
-    let isMounted = true;
-    const CACHE_KEY = "paayh_active_subscribers_v1";
-    const FIVE_MINS = 5 * 60 * 1000;
-
-    const fetchActiveSubscribers = async () => {
-      try {
-        if (typeof window !== "undefined") {
-          const cachedRaw = sessionStorage.getItem(CACHE_KEY);
-          if (cachedRaw) {
-            const parsed = JSON.parse(cachedRaw);
-            if (parsed?.ts && Date.now() - parsed.ts < FIVE_MINS && Array.isArray(parsed.domains)) {
-              if (isMounted) setActiveSubscribers(parsed.domains);
-              return;
-            }
-          }
-        }
-
-        const res = await fetch("/api/business/subscribe");
-        if (res.ok) {
-          const data = await res.json();
-          if (data.subscribers && Array.isArray(data.subscribers) && isMounted) {
-            const domains = data.subscribers
-              .filter((s: any) => s.status === "active" && (s.payment_status === "paid" || s.domain === "baggyt.com"))
-              .map((s: any) => s.domain.toLowerCase().trim())
-              .filter(Boolean);
-            const deduped = Array.from(new Set(["baggyt.com", ...domains]));
-            setActiveSubscribers(deduped);
-            if (typeof window !== "undefined") {
-              try {
-                sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), domains: deduped }));
-              } catch {}
-            }
-          }
-        }
-      } catch (e) {}
-    };
-    fetchActiveSubscribers();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
-  const isSubsidizedLink = (link?: string) => {
-    if (!link) return false;
-    const cleaned = link.toLowerCase().trim();
-    return activeSubscribers.some((domain) => cleaned.includes(domain));
-  };
-
   const calculateTotalCostPerImpression = () => {
     if (isAdmin) return 0;
     const floorRate = getLocalizedAdFloorRate(adType, advertiserCountry);
@@ -304,11 +253,23 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
     if (isBiddingEnabled && bidPrice > 0) {
       baseRate = Math.max(floorRate, bidPrice);
     }
-    if (adType === "product_sales" && isSubsidizedLink(formSelections.productCtaLink)) {
-      return Number((baseRate * 0.7).toFixed(2)); // 30% discount
-    }
     return baseRate;
   };
+
+  const [hasSetAttentions, setHasSetAttentions] = useState<boolean>(false);
+  const prevEditingIdRef = useRef<string | null>(editingId);
+
+  useEffect(() => {
+    const wasEditing = Boolean(prevEditingIdRef.current);
+    prevEditingIdRef.current = editingId;
+    if (editingId || step >= 3 || (step === 2 && Number(formSelections.impressions) !== 100)) {
+      setHasSetAttentions(true);
+    } else if (wasEditing && !editingId && step < 3 && Number(formSelections.impressions) === 100) {
+      setHasSetAttentions(false);
+    } else if (!editingId && step === 0 && !hasDraft) {
+      setHasSetAttentions(false);
+    }
+  }, [editingId, step, formSelections.impressions, hasDraft]);
 
   const calculateTotalCost = () => {
     if (isAdmin) return 0;
@@ -316,7 +277,10 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
   };
 
   const { capacity, checkingCapacity, retryCapacityCheck } = useAdCapacityCheck({
-    enabled: !isAdmin && (step === 1 || step === 2 || step === 4 || step === 5),
+    enabled:
+      !isAdmin &&
+      ((hasSetAttentions && step === 1) ||
+        (step >= 2 && Number(formSelections.impressions) >= 100)),
     impressions: formSelections.impressions,
     campaignDays: formSelections.campaignDays,
     userFrequencyCap: formSelections.userFrequencyCap,
@@ -367,6 +331,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
     userProfile,
     agreedToPolicy,
     canPublish: isAdmin ? true : normalizedCapacity?.canPublish ?? true,
+    checkingCapacity: isAdmin ? false : checkingCapacity,
     calculateTotalCost,
     calculateTotalCostPerImpression,
     formatCurrency,
@@ -406,21 +371,26 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
         setFraudSummary({ totalIntercepted, campaignCount, loaded: true });
 
         if (!editingId && queueList.length > 0) {
-          const approvedUnpaidCount = queueList.filter((ad: any) => {
-            if (ad.admin_statement?.startsWith("APPROVED:")) {
-              const parts = ad.admin_statement.split("APPROVED:");
-              if (parts[1]) {
-                const approvedTime = new Date(parts[1].trim()).getTime();
-                if (!isNaN(approvedTime) && Date.now() - approvedTime > 72 * 60 * 60 * 1000) {
-                  return false;
+          if (Array.isArray(queueList)) {
+            const unexpired = queueList.filter((ad: any) => {
+              if (ad.admin_statement?.startsWith("APPROVED:")) {
+                const parts = ad.admin_statement.split("APPROVED:");
+                if (parts[1]) {
+                  const approvedTime = new Date(parts[1].trim()).getTime();
+                  if (!isNaN(approvedTime) && Date.now() - approvedTime > 72 * 60 * 60 * 1000) {
+                    return false;
+                  }
                 }
               }
               return true;
+            });
+            const approvedUnpaidCount = unexpired.filter((ad: any) =>
+              ad.admin_statement?.startsWith("APPROVED:")
+            ).length;
+            const inReviewCount = unexpired.length - approvedUnpaidCount;
+            if (approvedUnpaidCount >= 2 || inReviewCount >= 3 || unexpired.length >= 3) {
+              setPendingLimitReached(true);
             }
-            return false;
-          }).length;
-          if (approvedUnpaidCount >= 2) {
-            setPendingLimitReached(true);
           }
         }
       })
@@ -630,9 +600,9 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
             </div>
           )}
 
-          {/* <AdPendingLimitBanner pendingLimitReached={pendingLimitReached} editingId={editingId} />
+          <AdPendingLimitBanner pendingLimitReached={pendingLimitReached} editingId={editingId} />
 
-          {fraudSummary.loaded && fraudSummary.campaignCount > 0 && (
+          {/* {fraudSummary.loaded && fraudSummary.campaignCount > 0 && (
             <div className={styles.fraudShieldBanner}>
               <div className={styles.fraudShieldLeft}>
                 {fraudSummary.totalIntercepted > 0 ? (
@@ -658,7 +628,6 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
           )} */}
 
           
-
           {step === 0 && (
             <Step0Category adType={adType} setAdType={setAdType} formatCurrency={formatCurrency} country={advertiserCountry} />
           )}
@@ -671,8 +640,9 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
               formSelections={formSelections}
               toggleSelection={toggleSelection}
               handleTargetAll={handleTargetAll}
-              capacity={isAdmin ? null : capacity}
-              checkingCapacity={isAdmin ? false : checkingCapacity}
+              capacity={isAdmin || !hasSetAttentions ? null : capacity}
+              checkingCapacity={isAdmin || !hasSetAttentions ? false : checkingCapacity}
+              hasSetAttentions={hasSetAttentions}
             />
           )}
 
@@ -685,6 +655,8 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
               capacity={isAdmin ? null : capacity}
               checkingCapacity={isAdmin ? false : checkingCapacity}
               onRetryCapacity={isAdmin ? undefined : retryCapacityCheck}
+              hasSetAttentions={hasSetAttentions || step >= 2}
+              onAttentionsTouched={() => setHasSetAttentions(true)}
             />
           )}
 
@@ -694,6 +666,9 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
               setFormSelections={setFormSelections}
               adType={adType}
               isAdmin={isAdmin}
+              capacity={isAdmin ? null : capacity}
+              checkingCapacity={isAdmin ? false : checkingCapacity}
+              onRetryCapacity={isAdmin ? undefined : retryCapacityCheck}
             />
           )}
 
@@ -735,6 +710,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
               submitAd={submitAd}
               calculateTotalCost={calculateTotalCost}
               capacity={isAdmin ? null : capacity}
+              checkingCapacity={isAdmin ? false : checkingCapacity}
             />
           )}
 
@@ -757,7 +733,23 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
             {step < 5 && (
               <button
                 onClick={() => {
-                  if (step === 2 && !validateStep2()) return;
+                  if (step === 2) {
+                    setHasSetAttentions(true);
+                    if (!validateStep2()) return;
+                  }
+                  if (step >= 2 && !isAdmin) {
+                    if (checkingCapacity) {
+                      setStepError("Checking audience availability. Please wait a moment.");
+                      return;
+                    }
+                    if (normalizedCapacity?.telemetryAvailable && !normalizedCapacity.canPublish) {
+                      setStepError(
+                        normalizedCapacity.message ||
+                          "Insufficient audience capacity for the requested attentions."
+                      );
+                      return;
+                    }
+                  }
                   if (step === 3 && !validateStep3()) return;
                   setStepError("");
                   setStep(step + 1);

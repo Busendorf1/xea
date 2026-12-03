@@ -146,7 +146,7 @@ export async function freezeUserAccount(
     await supabaseAdmin
       .from("users")
       .update({ suspended_until: suspendedUntil })
-      .ilike("email", cleanEmail);
+      .eq("email", cleanEmail);
 
     // 3. Invalidate user profile cache & revoke sessions
     await invalidateCachedProfile(cleanEmail);
@@ -198,7 +198,7 @@ export async function isUserAccountFrozen(email: string): Promise<{ frozen: bool
     const { data: user } = await supabaseAdmin
       .from("users")
       .select("suspended_until")
-      .ilike("email", cleanEmail)
+      .eq("email", cleanEmail)
       .maybeSingle();
 
     if (user?.suspended_until && new Date(user.suspended_until) > new Date()) {

@@ -22,7 +22,7 @@ const NO_STORE_HEADERS = {
 };
 
 function computeWeakEtag(payload: unknown): string {
-  const hash = crypto.createHash("sha1").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
+  const hash = crypto.createHash("sha384").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
   return `W/"${hash}"`;
 }
 

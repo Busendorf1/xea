@@ -6,6 +6,7 @@ import {
   dispatchFeedDropWebhook,
   getWebhookSecret,
   signWebhookPayload,
+  signWebhookPayloadCnsa2,
 } from "@/lib/webhookDispatcher";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +34,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
     }
 
+    const signatureHeader384 = req.headers.get("x-xea-signature-384") || "";
     const signatureHeader = req.headers.get("x-xea-signature-256") || "";
     const timestampHeader = req.headers.get("x-xea-timestamp") || "";
     const nonceHeader = req.headers.get("x-xea-nonce") || "";
@@ -43,18 +45,31 @@ export async function POST(req: NextRequest) {
 
     let isAuthorized = false;
 
-    // 1. Check HMAC-SHA256 signature (`X-Xea-Signature-256`)
-    if (signatureHeader && timestampHeader && nonceHeader) {
+    // 1. Check NSA CNSA 2.0 HMAC-SHA-384 (`X-Xea-Signature-384`) or legacy HMAC-SHA-256 (`X-Xea-Signature-256`)
+    if ((signatureHeader384 || signatureHeader) && timestampHeader && nonceHeader) {
       const ts = parseInt(timestampHeader, 10);
       if (!isNaN(ts) && Math.abs(Date.now() - ts) <= 5 * 60 * 1000) {
-        const expectedSig = signWebhookPayload(`${timestampHeader}.${nonceHeader}.${rawBody}`, webhookSecret);
-        try {
-          const expectedBuf = Buffer.from(expectedSig, "utf8");
-          const actualBuf = Buffer.from(signatureHeader, "utf8");
-          if (expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-            isAuthorized = true;
-          }
-        } catch {}
+        const canonicalPayload = `${timestampHeader}.${nonceHeader}.${rawBody}`;
+        if (signatureHeader384) {
+          const expectedSig384 = signWebhookPayloadCnsa2(canonicalPayload, webhookSecret);
+          try {
+            const expectedBuf = Buffer.from(expectedSig384, "utf8");
+            const actualBuf = Buffer.from(signatureHeader384, "utf8");
+            if (expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+              isAuthorized = true;
+            }
+          } catch {}
+        }
+        if (!isAuthorized && signatureHeader) {
+          const expectedSig = signWebhookPayload(canonicalPayload, webhookSecret);
+          try {
+            const expectedBuf = Buffer.from(expectedSig, "utf8");
+            const actualBuf = Buffer.from(signatureHeader, "utf8");
+            if (expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+              isAuthorized = true;
+            }
+          } catch {}
+        }
       }
     }
 
@@ -82,7 +97,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ received: true, duplicate: true });
         }
       } else {
-        const payloadHash = crypto.createHash("sha256").update(rawBody).digest("hex");
+        const payloadHash = crypto.createHash("sha384").update(rawBody).digest("hex");
         const { error: dbErr } = await supabaseAdmin.from("webhook_events").insert({
           provider: "feed_drop",
           event_key: nonceHeader,

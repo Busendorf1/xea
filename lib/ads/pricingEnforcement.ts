@@ -1,8 +1,5 @@
 import {
-  applyProductSalesSubsidy,
-  buildCandidateSubscriberDomains,
   convertUsdToNgn,
-  extractNormalizedHostname,
   getLocalizedAdFloorRate,
   getUserCurrency,
   isValidAdCategory,
@@ -46,7 +43,6 @@ export type AdPricingValidationResult =
       canonicalRateNgn: number;
       /** Authoritative canonical NGN total for DB storage, wallet deductions, and payment gateways */
       canonicalTotalCostNgn: number;
-      subsidyQualified: boolean;
       isBidded: boolean;
       isAdminFreePost: boolean;
     }
@@ -55,45 +51,6 @@ export type AdPricingValidationResult =
       status: number;
       error: string;
     };
-
-/**
- * Verifies whether `productCtaLink` belongs to an active, paid Business Subscriber
- * domain in `premium_subscribers`. Strict hostname parsing prevents query/path/suffix spoofing.
- */
-export async function isVerifiedSubscriberProductLink(
-  supabaseAdmin: any,
-  productCtaLink: unknown
-): Promise<boolean> {
-  if (typeof productCtaLink !== "string") return false;
-  const hostname = extractNormalizedHostname(productCtaLink);
-  if (!hostname) return false;
-
-  const candidates = buildCandidateSubscriberDomains(hostname);
-  if (candidates.length === 0) return false;
-
-  try {
-    const query = supabaseAdmin
-      .from("premium_subscribers")
-      .select("domain, status, payment_status")
-      .in("domain", candidates)
-      .eq("status", "active");
-
-    const { data, error } = await query;
-    if (error || !Array.isArray(data)) {
-      return false;
-    }
-
-    return data.some((row: any) => {
-      const domain = String(row?.domain || "").trim().toLowerCase();
-      return (
-        row?.status === "active" &&
-        (row?.payment_status === "paid" || domain === "baggyt.com")
-      );
-    });
-  } catch {
-    return false;
-  }
-}
 
 function parseOptionalFiniteNumber(value: unknown): number | null {
   if (value === undefined || value === null || value === "") return null;
@@ -169,7 +126,6 @@ export async function validateAndComputeAdPricing(
       computedTotalCost: 0,
       canonicalRateNgn: 0,
       canonicalTotalCostNgn: 0,
-      subsidyQualified: false,
       isBidded: false,
       isAdminFreePost: true,
     };
@@ -197,13 +153,7 @@ export async function validateAndComputeAdPricing(
   }
 
   const baseFloorRate = getLocalizedAdFloorRate(rawCategory, input.userCountry);
-  const subsidyQualified =
-    rawCategory === "product_sales"
-      ? await isVerifiedSubscriberProductLink(supabaseAdmin, input.productCtaLink)
-      : false;
-  const expectedFloorRate = subsidyQualified
-    ? applyProductSalesSubsidy(baseFloorRate)
-    : baseFloorRate;
+  const expectedFloorRate = baseFloorRate;
 
   const expectedFloorRateNgn =
     currency === "USD" ? convertUsdToNgn(expectedFloorRate) : expectedFloorRate;
@@ -279,7 +229,6 @@ export async function validateAndComputeAdPricing(
     computedTotalCost,
     canonicalRateNgn,
     canonicalTotalCostNgn,
-    subsidyQualified,
     isBidded: isBidded || effectiveRate > comparisonFloor + rateEpsilon,
     isAdminFreePost: false,
   };

@@ -47,7 +47,6 @@ export function useAdminDashboardState() {
   const [helpTicketsPage, setHelpTicketsPage] = useState(0);
   const [helpTicketSearch, setHelpTicketSearch] = useState("");
   const [replyingTicket, setReplyingTicket] = useState<any | null>(null);
-  const [pendingSubscribersCount, setPendingSubscribersCount] = useState(0);
 
   // Help ticket reply state
   const [replyText, setReplyText] = useState("");
@@ -180,7 +179,6 @@ export function useAdminDashboardState() {
     setOverviewLoaded,
     setRefreshing,
     setStats,
-    setPendingSubscribersCount,
     users,
     setUsers,
     usersPage,
@@ -368,7 +366,6 @@ export function useAdminDashboardState() {
     setHelpTicketSearch,
     replyingTicket,
     setReplyingTicket,
-    pendingSubscribersCount,
     replyText,
     setReplyText,
     replyLoading,

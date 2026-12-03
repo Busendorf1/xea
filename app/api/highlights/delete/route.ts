@@ -2,11 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { purgeStorageMedia } from "@/lib/utils/storageCleaner";
-import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
+import { invalidateAllHighlights, invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 
 export const dynamic = "force-dynamic";
 
-export async function DELETE(req: NextRequest) {
+async function handleDeleteHighlight(req: NextRequest, explicitId?: string | null) {
   try {
     const email = await getAuthenticatedEmail(req, { allowMobileHeader: true });
     if (!email) {
@@ -15,7 +15,7 @@ export async function DELETE(req: NextRequest) {
 
     const emailLower = email.toLowerCase().trim();
     const { searchParams } = new URL(req.url);
-    const id = searchParams.get("id");
+    const id = explicitId || searchParams.get("id");
 
     if (!id) {
       return NextResponse.json({ error: "Highlight ID is required" }, { status: 400 });
@@ -60,13 +60,32 @@ export async function DELETE(req: NextRequest) {
       }
 
       await supabaseAdmin.from("newsactive").delete().eq("id", id);
-      await invalidateCachedUserCampaigns(emailLower);
+      await Promise.all([
+        invalidateCachedUserCampaigns(emailLower),
+        invalidateAllHighlights().catch(() => {}),
+      ]);
 
       return NextResponse.json({ success: true, message: "Highlight removed successfully" });
     }
 
     return NextResponse.json({ error: "Highlight not found" }, { status: 404 });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
+}
+
+export async function DELETE(req: NextRequest) {
+  return handleDeleteHighlight(req);
+}
+
+export async function POST(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  let bodyId: string | null = searchParams.get("id");
+  if (!bodyId) {
+    try {
+      const body = await req.json();
+      bodyId = String(body?.id || body?.highlightId || "").trim() || null;
+    } catch {}
+  }
+  return handleDeleteHighlight(req, bodyId);
 }

@@ -36,7 +36,7 @@ function formatPublicPublisherProfile(row: Record<string, any>): AdvertiserProfi
   const rawUsername = typeof row.username === "string" ? row.username.trim().replace(/^@+/, "") : "";
   const safeUsername = rawUsername && !isEmailLikeString(rawUsername) ? rawUsername : undefined;
   const rawFirst =
-    typeof row.firstName === "string" && !row.firstName.startsWith("enc:v1:")
+    typeof row.firstName === "string" && !/^enc:v[12]:/.test(row.firstName)
       ? row.firstName.trim()
       : "";
   const safeFirst = rawFirst && !isEmailLikeString(rawFirst) ? rawFirst : undefined;

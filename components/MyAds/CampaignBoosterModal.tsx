@@ -31,6 +31,7 @@ interface CampaignBoosterModalProps {
   reportsCount: number;
   userBalance?: number;
   userCountry?: string | null;
+  isAdmin?: boolean;
   onSuccess: (message?: string) => void;
   onShowNotice: (title: string, message: string, adId?: string) => void;
 }
@@ -41,6 +42,7 @@ export default function CampaignBoosterModal({
   reportsCount,
   userBalance,
   userCountry,
+  isAdmin = false,
   onSuccess,
   onShowNotice,
 }: CampaignBoosterModalProps) {
@@ -208,9 +210,10 @@ export default function CampaignBoosterModal({
   const currencySymbol = getCurrencyConfig(pricingCountry).symbol;
   const formatMoney = (ngnAmount: number) =>
     formatCurrency(ngnAmount, pricingCountry, { convertFromNgn: true });
-  const totalCostNgn = boostQuote.totalCostNgn;
+  const isFreeAdminBoost = Boolean(isAdmin || boosterAd.is_admin_post);
+  const totalCostNgn = isFreeAdminBoost ? 0 : boostQuote.totalCostNgn;
   const effectiveAddDays = Math.min(addDays, maxAdditionalBoostDays);
-  const requiresWalletPin = totalCostNgn === 0 || boosterPaymentMethod === "wallet";
+  const requiresWalletPin = !isFreeAdminBoost && (totalCostNgn === 0 || boosterPaymentMethod === "wallet");
 
   const getBoostUnavailableReason = (ad: Ad, reports: number): string | null => {
     if (
@@ -821,7 +824,9 @@ export default function CampaignBoosterModal({
         serviceTitle={totalCostNgn > 0 ? "Campaign Attention Booster" : "Confirm Campaign Update"}
         amountFormatted={formatMoney(totalCostNgn)}
         paymentMethodText={
-          totalCostNgn === 0
+          isFreeAdminBoost
+            ? "Admin Free Boost (No Charge)"
+            : totalCostNgn === 0
             ? "Wallet PIN Verification (No Charge)"
             : boosterPaymentMethod === "wallet"
             ? "Wallet Balance"

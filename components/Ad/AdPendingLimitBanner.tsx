@@ -18,10 +18,10 @@ export function AdPendingLimitBanner({ pendingLimitReached, editingId }: AdPendi
         <AlertCircle size={18} color="#ef4444" className={styles.pendingLimitIcon} />
         <div>
           <strong className={styles.pendingLimitTitle}>
-            Pending Payment Limit (2/2)
+            Submission Queue Limit Reached
           </strong>
           <p className={styles.pendingLimitText}>
-            2 approved campaigns await payment. Complete payment or delete an ad in My Ads to submit a new one.
+            Max 3 items in review and max 2 approved unpaid items. Pay or delete an item in My Ads to submit another.
           </p>
         </div>
       </div>

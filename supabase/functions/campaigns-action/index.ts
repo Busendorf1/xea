@@ -11,6 +11,7 @@ import {
   handlePauseOrCancel,
   handleRateListeners,
   handleRecordClick,
+  handleRecordHighlightImpression,
   handleRecordSeen,
   handleReportAd,
   handleVotePoll,
@@ -119,6 +120,9 @@ serve(async (req: Request) => {
     if (action === "record_seen") {
       return withCors(await handleRecordSeen(supabase, cleanEmail, body), req);
     }
+    if (action === "record_highlight_impression") {
+      return withCors(await handleRecordHighlightImpression(supabase, cleanEmail, body), req);
+    }
     if (action === "record_click") {
       return withCors(await handleRecordClick(supabase, cleanEmail, body), req);
     }
@@ -130,39 +134,6 @@ serve(async (req: Request) => {
     }
     if (action === "report_ad") {
       return withCors(await handleReportAd(supabase, cleanEmail, body), req);
-    }
-    if (action === "business_subscribe_status") {
-      const { data } = await supabase
-        .from("business_subscribers")
-        .select("*")
-        .eq("user_email", cleanEmail)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      return withCors(jsonResponse({ subscriber: data || null }), req);
-    }
-    if (action === "business_subscribe_submit") {
-      const { business_name, domain, contact_email } = body;
-      const { data, error } = await supabase
-        .from("business_subscribers")
-        .insert([
-          {
-            user_email: cleanEmail,
-            business_name,
-            domain,
-            contact_email: contact_email || cleanEmail,
-            status: "pending",
-          },
-        ])
-        .select()
-        .maybeSingle();
-      if (error) {
-        return withCors(
-          errorResponse("Unable to submit business registration right now.", 400),
-          req,
-        );
-      }
-      return withCors(jsonResponse({ success: true, subscriber: data }), req);
     }
 
     return withCors(errorResponse("Unsupported campaign action.", 400), req);

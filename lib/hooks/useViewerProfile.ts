@@ -11,6 +11,7 @@ export interface ViewerProfileState {
   cooldown_until?: string | null;
   cooldown_type?: "pacing_15m" | "review_hours" | null;
   interest?: string[] | string | null;
+  country?: string | null;
 }
 
 export interface InitialProfileInput {
@@ -24,6 +25,7 @@ export interface InitialProfileInput {
   cooldown_until?: string | null;
   cooldown_type?: "pacing_15m" | "review_hours" | null;
   interest?: string[] | string | null;
+  country?: string | null;
 }
 
 export interface UserDatabaseRow {
@@ -61,6 +63,7 @@ export function useViewerProfile(userEmail: string, initialProfile?: InitialProf
         cooldown_until: initialProfile.cooldown_until || null,
         cooldown_type: initialProfile.cooldown_type || null,
         interest: initialProfile.interest || null,
+        country: initialProfile.country || null,
       };
     }
     return null;
@@ -93,6 +96,7 @@ export function useViewerProfile(userEmail: string, initialProfile?: InitialProf
             cooldown_until: data.cooldown_until || null,
             cooldown_type: data.cooldown_type || null,
             interest: data.interest || null,
+            country: data.country || prev?.country || null,
           };
         });
       }

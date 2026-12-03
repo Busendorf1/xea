@@ -18,7 +18,7 @@ export const faqs: FaqItem[] = [
   {
     question: "Do you guarantee sales, or what does a Promoter get?",
     answer:
-      "We do not promise sales. You get guaranteed watch time, visibility, exposure, and real human attention at an affordable rate; your offer and creative do the rest. When you know real people heard you, you stop guessing and know whether to adjust your offer or your creative as you scale at your pace."
+      "You get 16 to 32 seconds of guaranteed human watch time, visibility, and exposure in front of Listeners who chose your category. Every part of our engineering and delivery is built to turn that attention reach into measurable, predictable sales while giving you clear signal to refine your offer and scale."
   },
   {
     question: "How do I know bots or fraud farms are not wasting my budget?",
@@ -68,12 +68,12 @@ export const faqs: FaqItem[] = [
   {
     question: "What happens to inactive, banned, deactivated, or deleted accounts?",
     answer:
-      "Seven consecutive days with zero engagement resets monetization status and click progress to zero while leaving your wallet balance untouched. Sixty consecutive days with zero login or activity permanently deactivates the account and forfeits any remaining balance to Paayh under the Paayh Platform Payment Rail & Maintenance Fee.\n\nIf your account is permanently banned for violations, or if you voluntarily delete or deactivate your account in settings, deletion is irreversible with zero silent reactivation: profile data, media, and social graphs are purged, and any unredeemed wallet balance not withdrawn beforehand is forfeited to Paayh under the Paayh Platform Payment Rail & Maintenance Fee to cover payment rail costs and platform infrastructure (withdraw eligible funds from ₦100 or $1 USD first). Settled financial ledgers are pseudonymised for 5 years strictly for Nigerian AML audit compliance."
+      "Thirty consecutive days with zero engagement resets monetization status and click progress to zero while leaving your wallet balance untouched. Sixty consecutive days with zero login or activity permanently deactivates the account and forfeits any remaining balance to Paayh under the Paayh Platform Payment Rail & Maintenance Fee.\n\nIf your account is permanently banned for violations, or if you voluntarily delete or deactivate your account in settings, deletion is irreversible with zero silent reactivation: profile data, media, and social graphs are purged, and any unredeemed wallet balance not withdrawn beforehand is forfeited to Paayh under the Paayh Platform Payment Rail & Maintenance Fee to cover payment rail costs and platform infrastructure (withdraw eligible funds from ₦100 or $1 USD first). Settled financial ledgers are pseudonymised for 5 years strictly for Nigerian AML audit compliance."
   },
   {
     question: "When can I withdraw earnings, and what security checks and fees apply?",
     answer:
-      "Withdraw anytime once your balance reaches ₦100 (or $1 USD equivalent) using your mandatory 4 digit Wallet PIN (5 wrong tries trigger a 45 minute lock) and registered profile phone number.\n\nPayouts settle in NGN via Korapay (Kora) to a verified Nigerian bank account (NUBAN). Statutory Kora transfer fees apply: ₦15.00 (up to ₦5,000), ₦25.00 (₦5,001 to ₦50,000), and ₦35.00 (above ₦50,000)."
+      "Withdraw anytime once your balance reaches ₦100 (or $1 USD equivalent) using your mandatory 4 digit Wallet PIN (5 wrong tries trigger a 45 minute lock) and registered profile phone number.\n\nA ₦100 or $1 Platform Payment Rail & Maintenance Fee applies where noted in policy terms, alongside statutory Korapay (Kora) NUBAN transfer fees: ₦15.00 (up to ₦5,000), ₦25.00 (₦5,001 to ₦50,000), and ₦35.00 (above ₦50,000)."
   },
   {
     question: "Why should I withdraw promptly and how do ATW tiers work?",

@@ -17,7 +17,7 @@ import {
 
 export async function POST(req: NextRequest) {
   try {
-    const email = await getAuthenticatedEmail(req);
+    const email = await getAuthenticatedEmail(req, { allowMobileHeader: true });
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
 
     // Closed-loop non-refundable payment policy:
     // Depositing money into wallet is strictly prohibited. Only direct payments for ads & highlights are allowed here.
-    if (!["ad", "highlight", "publish_ad", "publish_highlight"].includes(type)) {
+    if (!["ad", "highlight", "publish_ad", "publish_highlight", "continue_campaign"].includes(type)) {
       return NextResponse.json(
         { error: "Depositing money to wallet is not allowed. Only non-refundable payments for ads and highlights are permitted." },
         { status: 400 }
@@ -96,10 +96,16 @@ export async function POST(req: NextRequest) {
       }
       const days = Math.floor(rawDays);
       const isBidded = !!metadata?.is_bidded;
-      const floorRateNgn = getCanonicalHighlightFloorRateNgn(userCountry);
+      const hlType = String(metadata?.highlight_type ?? metadata?.highlightType ?? "").trim().toLowerCase() === "feed" ? "feed" : "status";
+      let floorRateNgn = getCanonicalHighlightFloorRateNgn(userCountry, hlType);
+      if (hlType === "feed") {
+        const cap = Math.max(1, Math.min(3, Math.floor(Number(metadata?.daily_retarget_cap ?? metadata?.dailyRetargetCap ?? 1))));
+        for (let i = 1; i < cap; i++) floorRateNgn = Number((floorRateNgn * 2.75).toFixed(2));
+      }
       const isUsdUser = getUserCurrency(userCountry) === "USD";
+      const usdThreshold = hlType === "feed" ? 2000 : 500;
       const rawBid = metadata?.bid_price ? parseFloat(metadata.bid_price) : 0;
-      const bidNgn = rawBid > 0 ? (isUsdUser && rawBid < 500 ? convertUsdToNgn(rawBid) : rawBid) : floorRateNgn;
+      const bidNgn = rawBid > 0 ? (isUsdUser && rawBid < usdThreshold ? convertUsdToNgn(rawBid) : rawBid) : floorRateNgn;
       const dailyRateNgn = isBidded ? Math.max(floorRateNgn, bidNgn) : floorRateNgn;
       verifiedAmount = Math.round(dailyRateNgn * days);
       if (metadata) {
@@ -307,7 +313,7 @@ export async function POST(req: NextRequest) {
       }
       const { data: hlRow, error: hlErr } = await supabaseAdmin
         .from("news")
-        .select("campaign_days, bid_price, is_bidded, admin_statement, user_email")
+        .select("campaign_days, bid_price, is_bidded, highlight_type, daily_retarget_cap, admin_statement, user_email")
         .eq("id", highlightId)
         .eq("user_email", email.toLowerCase().trim())
         .maybeSingle();
@@ -327,12 +333,18 @@ export async function POST(req: NextRequest) {
       }
 
       const days = Math.max(1, Math.min(90, Math.floor(Number(hlRow.campaign_days || 1))));
-      const floorRateNgn = getCanonicalHighlightFloorRateNgn(userCountry);
+      const hlType = String(hlRow.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
+      let floorRateNgn = getCanonicalHighlightFloorRateNgn(userCountry, hlType);
+      if (hlType === "feed") {
+        const cap = Math.max(1, Math.min(3, Math.floor(Number(hlRow.daily_retarget_cap || 1))));
+        for (let i = 1; i < cap; i++) floorRateNgn = Number((floorRateNgn * 2.75).toFixed(2));
+      }
       const isUsdUser = getUserCurrency(userCountry) === "USD";
+      const usdThreshold = hlType === "feed" ? 2000 : 500;
       const storedRate = hlRow.is_bidded && hlRow.bid_price ? Number(hlRow.bid_price) : floorRateNgn;
       const rateNgn = Math.max(
         floorRateNgn,
-        isUsdUser && storedRate < 500 ? convertUsdToNgn(storedRate) : storedRate
+        isUsdUser && storedRate < usdThreshold ? convertUsdToNgn(storedRate) : storedRate
       );
       const expectedHlCost = Math.round(days * rateNgn);
       const clientAmount = parseFloat(amount);
@@ -342,6 +354,77 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Cost validation mismatch." }, { status: 400 });
       }
       verifiedAmount = expectedHlCost;
+    } else if (type === "continue_campaign") {
+      const adId = metadata?.adId || metadata?.ad_id;
+      if (!adId) {
+        return NextResponse.json({ error: "Missing adId parameter" }, { status: 400 });
+      }
+      const { data: compRow } = await supabaseAdmin
+        .from("completed_ads")
+        .select("*")
+        .eq("id", adId)
+        .eq("user_email", emailLower)
+        .maybeSingle();
+
+      if (!compRow) {
+        return NextResponse.json({ error: "Completed campaign not found." }, { status: 404 });
+      }
+      const stmtUpper = String(compRow.admin_statement || "").toUpperCase();
+      if (stmtUpper.startsWith("REJECTED:") || stmtUpper.startsWith("BLOCKED:")) {
+        return NextResponse.json({ error: "Campaign requires admin review before continuing." }, { status: 403 });
+      }
+      const clientAmount = parseFloat(amount);
+      if (!Number.isFinite(clientAmount)) {
+        return NextResponse.json({ error: "Invalid payment amount." }, { status: 400 });
+      }
+      if (!compRow.is_admin_post) {
+        const pricing = await validateAndComputeAdPricing(supabaseAdmin, {
+          adType: compRow.ad_type,
+          impressions: compRow.impressions,
+          costPerImpression: compRow.cost_per_impression,
+          isBidded: compRow.is_bidded,
+          bidPrice: compRow.bid_price,
+          clientTotalCost: clientAmount,
+          productCtaLink: compRow.product_cta_link,
+          userCountry,
+          isAdmin: false,
+          storedInCanonicalNgn: true,
+        });
+        if (!pricing.ok) {
+          return NextResponse.json({ error: pricing.error }, { status: pricing.status });
+        }
+        const capacity = await assessAdDeliveryCapacity(supabaseAdmin, {
+          requestedImpressions: pricing.impressionsCount,
+          userFrequencyCap: compRow.user_frequency_cap ?? 1,
+          campaignDays: compRow.campaign_days ?? 1,
+          targetingAll: Boolean(compRow.targeting_all),
+          country: compRow.country ?? null,
+          state: compRow.state ?? null,
+          province: compRow.province ?? null,
+          gender: compRow.gender ?? null,
+          ageRange: compRow.age_range ?? null,
+          employmentStatus: compRow.employment_status ?? null,
+          industry: compRow.industry ?? null,
+          interest: compRow.interest ?? null,
+          lifestyle: compRow.lifestyle ?? null,
+          behavior: compRow.behavior ?? null,
+          personality: compRow.personality ?? null,
+          advertiserEmail: emailLower,
+        });
+        if (capacity.telemetryAvailable && !capacity.allowed) {
+          return NextResponse.json(
+            {
+              error: capacity.message,
+              capacityCapped: true,
+              maxOrderableImpressions: capacity.maxOrderableImpressions,
+            },
+            { status: 400 }
+          );
+        }
+        verifiedAmount = pricing.canonicalTotalCostNgn;
+      } else {
+        verifiedAmount = Number(compRow.total_cost || 0);
+      }
     }
 
     if (verifiedAmount <= 0) {
@@ -365,7 +448,8 @@ export async function POST(req: NextRequest) {
         : `${req.nextUrl.origin}/logged-in`;
 
     // Persist pending payment row BEFORE creating gateway session so no checkout session is orphaned
-    const preInitRef = `pending_${crypto.randomUUID()}`;
+    const canonicalInitRef = `pay_${Date.now()}_${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`;
+    const preInitRef = canonicalInitRef;
     let hasGatewayRefCol = true;
     const { error: preInsertError } = await supabaseAdmin.from("payments").insert({
       user_email: emailLower,
@@ -391,23 +475,27 @@ export async function POST(req: NextRequest) {
       });
       if (fallbackPreErr) {
         console.error("❌ Error pre-inserting payment record:", fallbackPreErr);
-        return NextResponse.json({ error: fallbackPreErr.message }, { status: 500 });
+        return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
       }
     } else if (preInsertError) {
       console.error("❌ Error pre-inserting payment record:", preInsertError);
-      return NextResponse.json({ error: preInsertError.message }, { status: 500 });
+      return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
     }
 
-    // Initialize with Kora gateway
+    const { appendPaymentRefToRedirectUrl } = await import("@/lib/payment/kora");
+    const callbackWithRef = appendPaymentRefToRedirectUrl(rawCallback, canonicalInitRef, type);
+
+    // Initialize with Kora gateway using canonical reference
     let paymentData: { authorization_url: string; reference: string; access_code?: string };
     try {
       paymentData = await PayoutProvider.initializePayment({
         email: emailLower,
         amountInNaira: verifiedAmount,
-        callbackUrl: bridgeMobilePaymentCallbackUrl(rawCallback, req.nextUrl.origin),
+        callbackUrl: bridgeMobilePaymentCallbackUrl(callbackWithRef, req.nextUrl.origin),
         metadata: paymentMetadata,
         channels,
         narration: `Payment for ${type.replace("_", " ")}`,
+        reference: canonicalInitRef,
       });
     } catch (initErr) {
       await supabaseAdmin
@@ -417,38 +505,40 @@ export async function POST(req: NextRequest) {
       throw initErr;
     }
 
-    // Atomically bind the pending payment row to paymentData.reference (C-01)
+    // Bind gateway_reference cleanly (keep canonical reference stable when equal; record any gateway alias)
+    const boundRef = paymentData.reference || canonicalInitRef;
     const boundMetadata = {
       ...paymentMetadata,
-      gateway_reference: paymentData.reference,
+      kora_reference: boundRef,
+      gateway_reference: boundRef,
     };
     const updatePayload = hasGatewayRefCol
       ? {
-          reference: paymentData.reference,
-          gateway_reference: paymentData.reference,
+          gateway_reference: boundRef,
           metadata: boundMetadata,
         }
       : {
-          reference: paymentData.reference,
           metadata: boundMetadata,
         };
     const { error: bindErr } = await supabaseAdmin
       .from("payments")
       .update(updatePayload)
-      .eq("reference", preInitRef);
+      .eq("reference", canonicalInitRef);
 
     if (bindErr) {
       console.error("❌ Error binding payment record reference:", bindErr);
-      return NextResponse.json({ error: bindErr.message }, { status: 500 });
+      return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
     }
 
     return NextResponse.json({
       success: true,
       authorization_url: paymentData.authorization_url,
-      reference: paymentData.reference,
+      checkout_url: paymentData.authorization_url,
+      reference: canonicalInitRef,
+      gatewayReference: boundRef,
     });
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/payments/initialize:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
 }

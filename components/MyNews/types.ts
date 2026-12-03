@@ -13,6 +13,9 @@ export type HighlightItem = {
   is_bidded?: boolean | null;
   bid_price?: number | null;
   campaign_days?: number | null;
+  highlight_type?: "status" | "feed" | string | null;
+  daily_retarget_cap?: number | null;
+  broadening_stage?: number | null;
   scheduled_start_at?: string | null;
   scheduled_end_at?: string | null;
   expires_at?: string | null;
@@ -86,10 +89,11 @@ export function getHighlightScheduleInfo(item: HighlightItem, timeNow: number): 
     };
   }
 
+  const nominalEndMs = startMs + scheduledDays * 86_400_000;
   const endMs =
-    !isNaN(explicitEndMs) && explicitEndMs > startMs ? explicitEndMs : startMs + scheduledDays * 86_400_000;
+    !isNaN(explicitEndMs) && explicitEndMs > startMs ? Math.max(explicitEndMs, nominalEndMs) : nominalEndMs;
   const totalHours = Math.max(1, Math.round((endMs - startMs) / (1000 * 60 * 60)));
-  const derivedDays = Math.max(1, Math.min(90, Number(item.campaign_days) || Math.round(totalHours / 24)));
+  const derivedDays = Math.max(1, Math.min(90, Math.max(scheduledDays, Math.round(totalHours / 24))));
 
   const elapsedMs = Math.max(0, timeNow - startMs);
   const elapsedHours = elapsedMs / (1000 * 60 * 60);

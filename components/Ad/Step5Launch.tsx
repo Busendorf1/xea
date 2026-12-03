@@ -44,6 +44,7 @@ interface Step5LaunchProps {
   submitAd: () => void;
   calculateTotalCost: () => number;
   capacity?: AdCapacityAssessment | null;
+  checkingCapacity?: boolean;
 }
 
 export default function Step5Launch({
@@ -66,9 +67,11 @@ export default function Step5Launch({
   submitAd,
   calculateTotalCost,
   capacity,
+  checkingCapacity = false,
 }: Step5LaunchProps) {
   const safeCapacity = !isAdmin ? normalizePrivacySafeCapacity(capacity) : null;
   const isCapacityBlocked = Boolean(safeCapacity && !safeCapacity.canPublish);
+  const isCheckingCapacity = Boolean(!isAdmin && checkingCapacity);
   const hasPollPreview =
     formSelections.adActionButtons.includes("poll") &&
     (formSelections.pollOptions || []).filter((o) => o.trim().length > 0).length >= 2;
@@ -236,17 +239,24 @@ export default function Step5Launch({
         checkboxLabel="I accept the Advertising Policies and Non-Refundable Terms, and confirm this ad complies with guidelines."
         required
       />
+      <p style={{ fontSize: "12px", color: "var(--text-muted, #64748b)", margin: "0 0 12px 0", lineHeight: 1.45 }}>
+        Unexhausted campaigns enter Rollover to gradually broaden reach until fulfilled, and completed campaigns include a Campaign Performance Report in My Ads for 72 hours before archival.
+      </p>
 
       <button
         className={`${styles.submitButton} ${styles.submitButtonContent}`}
         onClick={handleInitiateSubmit}
-        disabled={isSubmitting || !agreedToPolicy || isCapacityBlocked}
+        disabled={isSubmitting || !agreedToPolicy || isCapacityBlocked || isCheckingCapacity}
       >
         {isSubmitting ? (
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
             <span className="btnSpinner" aria-hidden="true" />
             <span>Submitting for Review...</span>
           </span>
+        ) : isCheckingCapacity ? (
+          <>Checking availability...</>
+        ) : isCapacityBlocked ? (
+          <>Audience Unavailable</>
         ) : isAdmin ? (
           <>Publish (Admin)</>
         ) : (
@@ -269,7 +279,7 @@ export default function Step5Launch({
           },
           { label: "Ad Type", value: getAdCategoryLabel(adType) },
         ]}
-        isSubmitting={isSubmitting || isCapacityBlocked}
+        isSubmitting={isSubmitting || isCapacityBlocked || isCheckingCapacity}
       />
     </>
   );

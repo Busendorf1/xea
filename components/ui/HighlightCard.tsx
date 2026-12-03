@@ -7,6 +7,7 @@ import AdvertiserHoverCard, { AdvertiserProfileData } from "./AdvertiserHoverCar
 import VerifiedBadge from "./VerifiedBadge";
 import { mediaAspectRatioCache, saveRatioToCache } from "./MediaCarousel";
 import AiContentTag from "./AiContentTag";
+import { markFeedHighlightSeen24h } from "@/lib/hooks/useFeedHighlights";
 import {
   resolveUserLogoUrl,
   isProfileMonetizedBadgeEligible,
@@ -39,13 +40,22 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
     (pubKey ? advertiserProfiles?.[pubKey] : null) ||
     (normalizedEmail ? advertiserProfiles?.[normalizedEmail] : null) ||
     null;
-  const publisherLogo = resolveUserLogoUrl(ad.custom_sponsor_logo, resolvedProfile);
+  const effectiveCustomLogo =
+    ad.custom_sponsor_logo ||
+    ad.custom_logo_url ||
+    (ad as any).author_logo ||
+    (ad as any).author_avatar ||
+    null;
+  const effectiveCustomName = ad.custom_sponsor_name || ad.custom_brand_name || null;
+  const publisherLogo = resolveUserLogoUrl(effectiveCustomLogo, resolvedProfile);
   const publisherName = resolvePublisherDisplayName({
-    customName: ad.custom_sponsor_name,
+    customName: effectiveCustomName,
     profile: resolvedProfile,
-    fallbackName: ad.title || "Highlight",
+    fallbackName: (ad as any).author_name || ad.title || "Highlight",
   });
-  const rawHandle = resolvePublisherHandle(ad.custom_sponsor_handle, resolvedProfile);
+  const rawHandle =
+    resolvePublisherHandle(ad.custom_sponsor_handle, resolvedProfile) ||
+    resolvePublisherHandle((ad as any).author_handle || (ad as any).author_username, null);
   const cleanHandle = rawHandle.replace(/^@+/, "").trim();
   const displayHandle =
     cleanHandle &&
@@ -53,13 +63,15 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
     cleanHandle.toLowerCase() !== publisherName.replace(/^@+/, "").trim().toLowerCase()
       ? `@${cleanHandle}`
       : "";
-  const isMonetized = isProfileMonetizedBadgeEligible(
-    resolvedProfile
-      ? { ...resolvedProfile, email: resolvedProfile.email || ad.user_email }
-      : ad.user_email
-        ? { email: ad.user_email }
-        : null
-  );
+  const isMonetized =
+    Boolean((ad as any).author_verified || (ad as any).author_monetized) ||
+    isProfileMonetizedBadgeEligible(
+      resolvedProfile
+        ? { ...resolvedProfile, email: resolvedProfile.email || ad.user_email }
+        : ad.user_email
+          ? { email: ad.user_email }
+          : null
+    );
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
   const [isTextExpanded, setIsTextExpanded] = useState(false);
   const [swipeOffsetY, setSwipeOffsetY] = useState(0);
@@ -106,6 +118,7 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
 
   useEffect(() => {
     if (!ad.is_highlight || !ad.id || !isHighlightInView || typeof window === "undefined") return;
+    markFeedHighlightSeen24h(ad as unknown as Record<string, any>);
     const recordedKey = `hl_impression_${ad.id}`;
     try {
       if (sessionStorage.getItem(recordedKey)) return;
@@ -223,9 +236,9 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
       <div className={styles.avatarCol}>
         <AdvertiserHoverCard
           profile={resolvedProfile}
-          customName={ad.custom_sponsor_name}
-          customHandle={ad.custom_sponsor_handle}
-          customLogo={ad.custom_sponsor_logo}
+          customName={effectiveCustomName || undefined}
+          customHandle={ad.custom_sponsor_handle || (ad as any).author_handle || undefined}
+          customLogo={effectiveCustomLogo || undefined}
           userEmail={ad.user_email}
         >
           <div className={styles.avatar}>
@@ -247,9 +260,9 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
           <div className={styles.headerLeft}>
             <AdvertiserHoverCard
               profile={resolvedProfile}
-              customName={ad.custom_sponsor_name}
-              customHandle={ad.custom_sponsor_handle}
-              customLogo={ad.custom_sponsor_logo}
+              customName={effectiveCustomName || undefined}
+              customHandle={ad.custom_sponsor_handle || (ad as any).author_handle || undefined}
+              customLogo={effectiveCustomLogo || undefined}
               userEmail={ad.user_email}
             >
               <div className={styles.sponsorNameWrapper}>

@@ -27,6 +27,11 @@ ALTER TABLE IF EXISTS public.premium_subscribers ENABLE ROW LEVEL SECURITY;
 -- service_role keeps full access and is unaffected by RLS.
 REVOKE ALL ON TABLE public.adds                FROM anon, authenticated;
 REVOKE ALL ON TABLE public.bidded_ads          FROM anon, authenticated;
-REVOKE ALL ON TABLE public.premium_subscribers FROM anon, authenticated;
+DO $$
+BEGIN
+  IF to_regclass('public.premium_subscribers') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.premium_subscribers FROM anon, authenticated;
+  END IF;
+END $$;
 
 COMMIT;

@@ -2,6 +2,7 @@
 
 import React from "react";
 import {
+  ArrowDown,
   Download,
   RotateCw,
   ChevronLeft,
@@ -143,8 +144,37 @@ function getStatusBadge(status: string) {
   }
 }
 
-function getTypeBadge(type: string) {
-  const t = (type || "").toLowerCase();
+function getTypeBadge(type: string, metadata?: Record<string, any>) {
+  const t = (type || "").toLowerCase().trim();
+  if (t === "earning" || t === "earn" || t === "ad_earning" || t === "poll_earning") {
+    const label =
+      metadata?.is_bidded && metadata?.is_poll
+        ? "Bidded Poll Earnings"
+        : metadata?.is_bidded
+        ? "Bidded Earnings"
+        : metadata?.is_poll
+        ? "Poll Earnings"
+        : "Earnings";
+    return (
+      <span
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "4px",
+          background: "rgba(16, 185, 129, 0.14)",
+          color: "#059669",
+          border: "1px solid rgba(16, 185, 129, 0.3)",
+          padding: "3px 8px",
+          borderRadius: "6px",
+          fontSize: "11px",
+          fontWeight: 600,
+        }}
+      >
+        <ArrowDown size={12} color="#10b981" strokeWidth={2.5} />
+        {label}
+      </span>
+    );
+  }
   if (t === "withdrawal") {
     return (
       <span
@@ -196,7 +226,7 @@ function getTypeBadge(type: string) {
       </span>
     );
   }
-  if (t.includes("subscription") || t.includes("monetiz")) {
+  if (t.includes("monetiz")) {
     return (
       <span
         style={{
@@ -346,7 +376,7 @@ export function AdminMasterStatementTable({
                         {tx.user_email}
                       </div>
                     </td>
-                    <td className={styles.td}>{getTypeBadge(tx.type)}</td>
+                    <td className={styles.td}>{getTypeBadge(tx.type, tx.metadata)}</td>
                     <td className={styles.td}>
                       <span
                         style={{

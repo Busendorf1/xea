@@ -130,7 +130,7 @@ export function useAdminUserNetworkActions(params: AdminUserNetworkParams) {
     const isUnban = options.banType === "unban";
     const confirmPrompt = isUnban
       ? `Are you sure you want to lift the agency ban for @${user.username}? The user will be permitted to register as an agent again.`
-      : `Are you sure you want to ${options.banType === "perm" ? "PERMANENTLY ban" : `temporarily ban (for ${options.days || 30} days)`} @${user.username} from being an Agent?\n\nReason: "${options.reason}"${options.detachFollowers ? "\n\n⚠️ Also detaching all active followers from this agent." : ""}`;
+      : `Are you sure you want to ${options.banType === "perm" ? "PERMANENTLY ban" : `temporarily ban (for ${options.days || 30} days)`} @${user.username} from being an Agent?\n\nReason: "${options.reason}"${options.detachFollowers ? "\n\nNote: This will also detach all active followers from this agent." : ""}`;
 
     const confirmed = await confirmDialog(confirmPrompt, isUnban ? "Lift Agency Ban" : "Confirm Agency Ban", !isUnban);
     if (!confirmed) return;

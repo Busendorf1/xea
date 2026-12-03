@@ -162,7 +162,7 @@ export default function ProofOfLocationModal({
       if (!gpsResult.country) {
         setErrorMsg(
           gpsResult.error ||
-            "Could not verify your location. Please check your internet connection and try again."
+            "Something went wrong, please try again."
         );
         setAuthenticating(false);
         return;

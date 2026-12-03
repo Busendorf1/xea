@@ -320,10 +320,6 @@ export default function DashboardWalletCard({
       setPinError("Please enter your account email address.");
       return;
     }
-    if (!resetPhone.trim()) {
-      setPinError("Please enter your registered phone number.");
-      return;
-    }
     if (!/^\d{4}$/.test(newPin)) {
       setPinError("Please enter a new 4-digit PIN.");
       return;
@@ -342,7 +338,6 @@ export default function DashboardWalletCard({
         body: JSON.stringify({
           action: "reset",
           confirmEmail: resetEmail.trim(),
-          phone: resetPhone.trim(),
           newPin,
           confirmPin,
         }),
@@ -354,7 +349,7 @@ export default function DashboardWalletCard({
         completeUnlock(true, newPin);
       } else {
         setPinError(
-          toClientFriendlyApiError(res.status, data, "Verification failed. Check your email and phone number.")
+          toClientFriendlyApiError(res.status, data, "Verification failed. Check your registered account email.")
         );
       }
     } catch (err) {

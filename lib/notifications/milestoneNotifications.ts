@@ -32,7 +32,7 @@ export async function invalidateUserNotificationAndTierCaches(emailLower: string
 
 /**
  * Clears Redis milestone deduplication keys when a user opts out, reapplies,
- * or is reset due to 7-day inactivity so they receive the congratulatory
+ * or is reset due to 30-day inactivity so they receive the congratulatory
  * notification again when they re-qualify at 500 clicks.
  */
 export async function clearMonetizationUnlockDedup(email: string): Promise<void> {
@@ -97,7 +97,7 @@ async function insertDeduplicatedNotification(params: {
     const { data: existing, error: selectErr } = await supabaseAdmin
       .from("notifications")
       .select("id, created_at")
-      .ilike("user_email", emailLower)
+      .eq("user_email", emailLower)
       .eq("title", title)
       .gte("created_at", sinceIso)
       .limit(1)

@@ -8,6 +8,24 @@ function isEmailLikeEdge(value: unknown): boolean {
   return trimmed.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(trimmed);
 }
 
+function deriveSafeHandleFromEmailEdge(email: string | null | undefined): string {
+  const lower = String(email || "").toLowerCase().trim();
+  if (!lower || !lower.includes("@")) return "";
+  const local = lower.split("@")[0].split("+")[0] || "";
+  const cleaned = local.replace(/[^a-z0-9._-]/g, "").replace(/^[._-]+|[._-]+$/g, "").slice(0, 24);
+  return cleaned || "";
+}
+
+function formatHandleAsDisplayNameEdge(handle: string): string {
+  if (!handle) return "";
+  return handle
+    .split(/[._-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ")
+    .trim();
+}
+
 export async function getOpaquePublisherKeyEdge(email: string | null | undefined): Promise<string> {
   const normalized = String(email || "").toLowerCase().trim();
   if (!normalized) return "";
@@ -44,15 +62,19 @@ export async function hydrateEdgePublisherProfiles(
     const lower = String(p.email || "").toLowerCase().trim();
     if (!lower) continue;
     const pubKey = await getOpaquePublisherKeyEdge(lower);
-    const firstName =
+    const rawFirst =
       typeof p.firstName === "string"
-        ? (await decryptSensitiveFieldEdge(p.firstName)) || ""
+        ? ((await decryptSensitiveFieldEdge(p.firstName)) || "").trim()
         : "";
-    const safeFirst = firstName.trim() && !isEmailLikeEdge(firstName) ? firstName.trim() : "";
+    const decFirst =
+      rawFirst && !/^enc:v[12]:/.test(rawFirst) && !isEmailLikeEdge(rawFirst) ? rawFirst : "";
     const rawUsername = typeof p.username === "string" ? p.username.trim().replace(/^@+/, "") : "";
     const safeUsername = rawUsername && !isEmailLikeEdge(rawUsername) ? rawUsername : "";
     const rawBiz = typeof p.business_name === "string" ? p.business_name.trim() : "";
     const safeBiz = rawBiz && !isEmailLikeEdge(rawBiz) ? rawBiz : "";
+    const fallbackHandle =
+      !safeUsername && !safeBiz && !decFirst ? deriveSafeHandleFromEmailEdge(lower) : "";
+    const safeFirst = decFirst || formatHandleAsDisplayNameEdge(fallbackHandle);
     const hasCancelled = Boolean(p.has_cancelled_monetization);
     const isExempt = Boolean(p.is_career || p.is_affiliate || isAdminEmail(lower));
     const dbMonetized =
@@ -61,7 +83,7 @@ export async function hydrateEdgePublisherProfiles(
     const clicks = Number(p.monetization_clicks || 0);
     profilesMap[pubKey] = {
       publisher_key: pubKey,
-      username: safeUsername,
+      username: safeUsername || fallbackHandle,
       business_name: safeBiz,
       firstName: safeFirst,
       profileImage: p.profileImage || "",
@@ -85,6 +107,7 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
   items: T[],
   viewerEmail?: string | null,
   viewerMutuals?: string[] | null,
+  profilesMap?: Record<string, Record<string, unknown>> | null,
 ): Promise<T[]> {
   const viewerLower = String(viewerEmail || "").toLowerCase().trim();
   const mutualSet = new Set(
@@ -108,11 +131,56 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
         viewerLower &&
           rawMutualTargets.some((t: unknown) => String(t || "").toLowerCase().trim() === viewerLower),
       );
+      const matchedProfile =
+        (pubKey && profilesMap?.[pubKey]) ||
+        (rawEmail && profilesMap?.[rawEmail]) ||
+        null;
+      const profBiz =
+        typeof matchedProfile?.business_name === "string" ? matchedProfile.business_name.trim() : "";
+      const profFirst =
+        typeof matchedProfile?.firstName === "string" ? matchedProfile.firstName.trim() : "";
+      const profUser =
+        typeof matchedProfile?.username === "string"
+          ? matchedProfile.username.trim().replace(/^@+/, "")
+          : "";
+      const profAvatar =
+        typeof matchedProfile?.profileImage === "string" ? matchedProfile.profileImage.trim() : "";
+
       const cloned: Record<string, unknown> = { ...item };
       delete cloned.user_email;
       delete cloned.email;
       delete cloned.mutual_targets;
       if (pubKey) cloned.publisher_key = pubKey;
+
+      const resolvedName =
+        profBiz ||
+        profFirst ||
+        profUser ||
+        (typeof item?.author_name === "string" &&
+        !isEmailLikeEdge(item.author_name) &&
+        !/^enc:v[12]:/.test(String(item.author_name))
+          ? String(item.author_name).trim()
+          : "") ||
+        formatHandleAsDisplayNameEdge(deriveSafeHandleFromEmailEdge(rawEmail));
+      const resolvedHandle =
+        profUser ||
+        (typeof item?.author_handle === "string" &&
+        !isEmailLikeEdge(item.author_handle) &&
+        !/^enc:v[12]:/.test(String(item.author_handle))
+          ? String(item.author_handle).trim().replace(/^@+/, "")
+          : "") ||
+        deriveSafeHandleFromEmailEdge(rawEmail);
+
+      if (resolvedName && !cloned.author_name) cloned.author_name = resolvedName;
+      if (resolvedHandle && !cloned.author_handle) cloned.author_handle = resolvedHandle;
+      if (profAvatar && !cloned.author_avatar) cloned.author_avatar = profAvatar;
+      if (typeof matchedProfile?.monetized === "boolean" && cloned.author_verified === undefined) {
+        cloned.author_verified = matchedProfile.monetized;
+      }
+      if (typeof matchedProfile?.gender === "string" && matchedProfile.gender && !cloned.author_gender) {
+        cloned.author_gender = matchedProfile.gender;
+      }
+
       cloned.is_own_ad = isOwnAd;
       cloned.is_platform_post = isPlatformPost;
       cloned.is_mutual = isMutual;
@@ -139,7 +207,7 @@ export async function signEarnTokenEdge(
     const key = await crypto.subtle.importKey(
       "raw",
       enc.encode(secret),
-      { name: "HMAC", hash: "SHA-256" },
+      { name: "HMAC", hash: "SHA-384" },
       false,
       ["sign"],
     );

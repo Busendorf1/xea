@@ -279,10 +279,10 @@ describe("targetingEngine", () => {
   });
 
   describe("signAdImpressionToken", () => {
-    it("produces deterministic 64-char hex HMAC-SHA256 signatures", () => {
+    it("produces deterministic 96-char hex CNSA 2.0 HMAC-SHA-384 signatures", () => {
       const token1 = signAdImpressionToken("ad-123", "Viewer@Example.com", 1700000000000);
       const token2 = signAdImpressionToken("ad-123", "viewer@example.com", 1700000000000);
-      expect(token1).toHaveLength(64);
+      expect(token1).toHaveLength(96);
       expect(token1).toBe(token2);
     });
   });

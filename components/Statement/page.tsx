@@ -12,17 +12,21 @@ import {
   Building,
   Clock,
   Download,
+  ArrowDown,
 } from "lucide-react";
 import styles from "./page.module.css";
 import TransactionReceiptModal from "@/components/Receipt/TransactionReceiptModal";
 import { StatementSkeleton } from "@/components/ui/PageSkeletons";
 import StatementTableViews from "./StatementTableViews";
+import { convertNgnToUsd, getCurrencyConfig } from "@/lib/utils/currency";
 import {
   StatementTransaction,
   CategoryFilter,
+  extractEarningDetails,
   readStatementCache,
   escapeStatementCsvCell,
   isStatementCredit,
+  isStatementEarning,
   formatStatementAmount,
 } from "./statementUtils";
 
@@ -306,16 +310,18 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
     } catch {}
   };
 
-  const { totalSent, totalReceived } = useMemo(() => {
+  const { totalSent, totalReceived, totalEarnings } = useMemo(() => {
     let sent = 0;
     let received = 0;
+    let earned = 0;
     for (const p of payments) {
       if ((p.status || "").toLowerCase() === "success") {
         if (p.type === "transfer_sent") sent += Number(p.amount || 0);
         else if (p.type === "transfer_received") received += Number(p.amount || 0);
+        else if (isStatementEarning(p.type)) earned += Number(p.amount || 0);
       }
     }
-    return { totalSent: sent, totalReceived: received };
+    return { totalSent: sent, totalReceived: received, totalEarnings: earned };
   }, [payments]);
 
   const totalWithdrawn = useMemo(() => {
@@ -334,7 +340,7 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
       setCategoryFilter(cat);
       if (cat === "pending_withdrawal" || cat === "withdrawn") {
         setActiveTab("withdrawals");
-      } else if (cat === "transfer_sent" || cat === "transfer_received") {
+      } else if (cat === "transfer_sent" || cat === "transfer_received" || cat === "earning") {
         setActiveTab("payments");
       }
     }
@@ -353,11 +359,17 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
     return payments.filter((tx) => {
       if (categoryFilter === "transfer_sent" && tx.type !== "transfer_sent") return false;
       if (categoryFilter === "transfer_received" && tx.type !== "transfer_received") return false;
+      if (categoryFilter === "earning" && !isStatementEarning(tx.type)) return false;
+      const earning = extractEarningDetails(tx);
       const matchesSearch =
         !normalizedSearch ||
         (tx.reference || "").toLowerCase().includes(normalizedSearch) ||
         (tx.description || "").toLowerCase().includes(normalizedSearch) ||
-        (tx.type || "").toLowerCase().includes(normalizedSearch);
+        (tx.type || "").toLowerCase().includes(normalizedSearch) ||
+        (earning.brandName || "").toLowerCase().includes(normalizedSearch) ||
+        (earning.adId || "").toLowerCase().includes(normalizedSearch) ||
+        (earning.categoryLabel || "").toLowerCase().includes(normalizedSearch) ||
+        (earning.sourceLabel || "").toLowerCase().includes(normalizedSearch);
       const matchesStatus =
         normalizedStatus === "all" || (tx.status || "").toLowerCase() === normalizedStatus;
       return matchesSearch && matchesStatus;
@@ -400,23 +412,41 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
     const dataToExport = activeTab === "payments" ? filteredPayments : filteredWithdrawals;
     if (!dataToExport || dataToExport.length === 0) return;
 
+    const currencyCfg = getCurrencyConfig(profile?.country);
     const headers =
       activeTab === "payments"
-        ? ["Date & Time", "Reference", "Type", "Description", "Amount (NGN)", "Status"]
-        : ["Date & Time", "Reference", "Destination Account", "Amount (NGN)", "Status"];
+        ? ["Date & Time", "Reference", "Type", "Description", `Amount (${currencyCfg.code})`, "Status"]
+        : ["Date & Time", "Reference", "Destination Account", `Amount (${currencyCfg.code})`, "Status"];
 
     const rows = dataToExport.map((tx) => {
       const formattedDate = escapeStatementCsvCell(new Date(tx.created_at).toLocaleString("en-US"));
       const ref = escapeStatementCsvCell(tx.reference);
-      const desc = escapeStatementCsvCell(tx.description || "");
+      const earning = extractEarningDetails(tx);
+      const enrichedDesc = earning.isEarning
+        ? [
+            tx.description || (earning.brandName ? `Earned from ${earning.brandName}` : "Earnings"),
+            earning.brandName ? `Brand: ${earning.brandName}` : "",
+            earning.categoryLabel ? `Category: ${earning.categoryLabel}` : "",
+            earning.adId ? `Ad ID: ${earning.adId}` : "",
+            earning.sourceLabel ? `Source: ${earning.sourceLabel}` : "",
+          ]
+            .filter(Boolean)
+            .join(" | ")
+        : tx.description || "";
+      const desc = escapeStatementCsvCell(enrichedDesc);
       const status = escapeStatementCsvCell(tx.status);
+      const rawAmt = Number(tx.amount || 0);
+      const localizedAbs = currencyCfg.code === "USD" ? convertNgnToUsd(rawAmt) : rawAmt;
 
       if (activeTab === "payments") {
-        const type = escapeStatementCsvCell(tx.type);
-        const amt = isStatementCredit(tx.type) ? tx.amount : -tx.amount;
+        const typeLabel = earning.isEarning && earning.sourceLabel
+          ? `${tx.type} (${earning.sourceLabel})`
+          : tx.type;
+        const type = escapeStatementCsvCell(typeLabel);
+        const amt = isStatementCredit(tx.type) ? localizedAbs : -localizedAbs;
         return [formattedDate, ref, type, desc, amt, status].join(",");
       }
-      return [formattedDate, ref, desc, -tx.amount, status].join(",");
+      return [formattedDate, ref, desc, -localizedAbs, status].join(",");
     });
 
     const blob = new Blob([[headers.join(","), ...rows].join("\n")], {
@@ -527,7 +557,26 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
               </div>
               <div className={styles.statContent}>
                 <div className={styles.statLabel}>Available Balance</div>
-                <div className={styles.statValue}>{formatStatementAmount(profile?.balance ?? 0)}</div>
+                <div className={styles.statValue}>{formatStatementAmount(profile?.balance ?? 0, profile?.country)}</div>
+              </div>
+            </div>
+
+            <div
+              className={`${styles.statCard} ${styles.statEarnings} ${
+                categoryFilter === "earning" ? styles.statCardActive : ""
+              }`}
+              onClick={() => handleCardClick("earning")}
+              onKeyDown={(e) => handleCardKeyDown(e, "earning")}
+              role="button"
+              tabIndex={0}
+              title="Click to sieve statement by Ad & Poll Earnings"
+            >
+              <div className={styles.statIconWrap}>
+                <ArrowDown size={18} color="#10b981" strokeWidth={2.5} />
+              </div>
+              <div className={styles.statContent}>
+                <div className={styles.statLabel}>Earnings</div>
+                <div className={styles.statValue}>{formatStatementAmount(totalEarnings, profile?.country)}</div>
               </div>
             </div>
 
@@ -546,7 +595,7 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
               </div>
               <div className={styles.statContent}>
                 <div className={styles.statLabel}>Pending Withdrawal</div>
-                <div className={styles.statValue}>{formatStatementAmount(profile?.withdrawal ?? 0)}</div>
+                <div className={styles.statValue}>{formatStatementAmount(profile?.withdrawal ?? 0, profile?.country)}</div>
               </div>
             </div>
 
@@ -565,7 +614,7 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
               </div>
               <div className={styles.statContent}>
                 <div className={styles.statLabel}>Total P2P Sent</div>
-                <div className={styles.statValue}>{formatStatementAmount(totalSent)}</div>
+                <div className={styles.statValue}>{formatStatementAmount(totalSent, profile?.country)}</div>
               </div>
             </div>
 
@@ -584,7 +633,7 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
               </div>
               <div className={styles.statContent}>
                 <div className={styles.statLabel}>Total P2P Received</div>
-                <div className={styles.statValue}>{formatStatementAmount(totalReceived)}</div>
+                <div className={styles.statValue}>{formatStatementAmount(totalReceived, profile?.country)}</div>
               </div>
             </div>
 
@@ -603,7 +652,7 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
               </div>
               <div className={styles.statContent}>
                 <div className={styles.statLabel}>Total Withdrawn</div>
-                <div className={styles.statValue}>{formatStatementAmount(totalWithdrawn)}</div>
+                <div className={styles.statValue}>{formatStatementAmount(totalWithdrawn, profile?.country)}</div>
               </div>
             </div>
           </div>
@@ -628,7 +677,7 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
                 className={`${styles.tabBtn} ${activeTab === "withdrawals" ? styles.activeTabBtn : ""}`}
                 onClick={() => {
                   setActiveTab("withdrawals");
-                  if (categoryFilter === "transfer_sent" || categoryFilter === "transfer_received") {
+                  if (categoryFilter === "transfer_sent" || categoryFilter === "transfer_received" || categoryFilter === "earning") {
                     setCategoryFilter("all");
                   }
                   handlePageChange(1);
@@ -643,7 +692,7 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
                 <Search size={15} className={styles.searchIcon} />
                 <input
                   type="text"
-                  placeholder="Search reference or description..."
+                  placeholder="Search reference, brand, ad ID, category..."
                   value={searchTerm}
                   onChange={(e) => {
                     setSearchTerm(e.target.value);
@@ -677,6 +726,7 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
 
           <StatementTableViews
             activeTab={activeTab}
+            userCountry={profile?.country}
             filteredPayments={filteredPayments}
             filteredWithdrawals={filteredWithdrawals}
             paginatedPayments={paginatedPayments}
@@ -702,6 +752,7 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
           transaction={selectedReceiptTx}
           onClose={() => setSelectedReceiptTx(null)}
           currentUserEmail={profile?.email}
+          currentUserCountry={profile?.country}
           currentUserName={
             profile?.firstName ? `${profile.firstName} ${profile.lastName || ""}`.trim() : undefined
           }

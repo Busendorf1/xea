@@ -24,6 +24,39 @@ export async function POST(req: NextRequest) {
     const now = Date.now();
     const dateStr = new Date(now).toISOString().split("T")[0];
     const emailKey = email.toLowerCase().trim();
+
+    // Check ownership first so advertiser self-views never inflate highlight view counts
+    let initialBaseCount = 0;
+    try {
+      const { data: ownerCheckRow } = await supabaseReadOnly
+        .from("newsactive")
+        .select("id, user_email, impression_count")
+        .eq("id", cleanHighlightId)
+        .maybeSingle();
+      if (ownerCheckRow) {
+        initialBaseCount = Math.max(0, Number((ownerCheckRow as any).impression_count || 0));
+        if (
+          ownerCheckRow.user_email &&
+          String(ownerCheckRow.user_email).toLowerCase().trim() === emailKey
+        ) {
+          const pendingMap = await getPendingHighlightImpressionDeltas([cleanHighlightId]).catch(
+            () => ({} as Record<string, number>)
+          );
+          const ownerViews = initialBaseCount + Math.max(0, Number(pendingMap[cleanHighlightId] || 0));
+          return NextResponse.json(
+            {
+              success: true,
+              isOwner: true,
+              highlightId: cleanHighlightId,
+              impressionCount: ownerViews,
+              views: ownerViews,
+            },
+            { headers: { "Cache-Control": "no-store, max-age=0" } }
+          );
+        }
+      }
+    } catch {}
+
     const redisKey = `hl:views:${emailKey}:${dateStr}`;
     const dedupKey = `lock:hl:imp:${emailKey}:${cleanHighlightId}`;
 
@@ -100,6 +133,6 @@ export async function POST(req: NextRequest) {
     );
   } catch (err: any) {
     console.error("❌ Error in POST /api/highlights/impression:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
 }

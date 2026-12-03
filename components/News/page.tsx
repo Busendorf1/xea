@@ -51,6 +51,10 @@ export default function News({ session, initialProfile }: NewsProps) {
     setProvince,
     campaignDays,
     setCampaignDays,
+    highlightType,
+    setHighlightType,
+    dailyRetargetCap,
+    setDailyRetargetCap,
     scheduledStartAt,
     setScheduledStartAt,
     isBiddingEnabled,
@@ -187,12 +191,17 @@ export default function News({ session, initialProfile }: NewsProps) {
               setInterest={setInterest}
               country={country}
               setCountry={setCountry}
+              billingCountry={userProfile?.country || country}
               state={state}
               setState={setState}
               province={province}
               setProvince={setProvince}
               campaignDays={campaignDays}
               setCampaignDays={setCampaignDays}
+              highlightType={highlightType}
+              setHighlightType={setHighlightType}
+              dailyRetargetCap={dailyRetargetCap}
+              setDailyRetargetCap={setDailyRetargetCap}
               scheduledStartAt={scheduledStartAt}
               setScheduledStartAt={setScheduledStartAt}
               isBiddingEnabled={isBiddingEnabled}
@@ -200,7 +209,9 @@ export default function News({ session, initialProfile }: NewsProps) {
               bidPrice={bidPrice}
               setBidPrice={setBidPrice}
               highestBid={highestBid}
-              formatCurrency={(amount) => globalFormatCurrency(amount, country)}
+              formatCurrency={(amount) =>
+                globalFormatCurrency(amount, userProfile?.country || country, { convertFromNgn: true })
+              }
               setStep={setStep}
             />
           )}
@@ -213,8 +224,11 @@ export default function News({ session, initialProfile }: NewsProps) {
               title={title}
               content={content}
               country={country}
+              billingCountry={userProfile?.country || country}
               state={state}
               campaignDays={campaignDays}
+              highlightType={highlightType}
+              dailyRetargetCap={dailyRetargetCap}
               isBiddingEnabled={isBiddingEnabled}
               bidPrice={bidPrice}
               isAdmin={isAdmin}

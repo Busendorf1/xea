@@ -172,7 +172,7 @@ export async function POST(req: NextRequest) {
 
     if (uploadError) {
       console.error("❌ Error uploading fast-start video to storage:", uploadError);
-      return NextResponse.json({ error: uploadError.message || "Failed to upload video." }, { status: 500 });
+      return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
     }
 
     const { data: publicUrlData } = supabaseAdmin.storage.from(bucket).getPublicUrl(uniqueFileName);
@@ -191,6 +191,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/campaigns/upload-video:", err);
-    return NextResponse.json({ error: err?.message || "Internal server error." }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
 }

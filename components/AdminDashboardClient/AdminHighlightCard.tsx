@@ -14,18 +14,35 @@ import {
 export const formatCampaignSchedule = (
   createdAt: string | null | undefined,
   days: number = 1,
-  isHighlight = false
+  isHighlight = false,
+  explicitEndAt?: string | null
 ) => {
-  const safeDays = Math.max(1, Number(days) || 1);
+  const nominalDays = Math.max(1, Number(days) || 1);
+  const explicitEndMs = explicitEndAt ? new Date(explicitEndAt).getTime() : NaN;
+  const createdTime = createdAt ? new Date(createdAt).getTime() : NaN;
+
+  const nominalEndMs = !isNaN(createdTime) ? createdTime + nominalDays * 86_400_000 : NaN;
+  const endMs =
+    !isNaN(explicitEndMs) && (!isNaN(nominalEndMs) ? explicitEndMs > createdTime : true)
+      ? !isNaN(nominalEndMs)
+        ? Math.max(explicitEndMs, nominalEndMs)
+        : explicitEndMs
+      : nominalEndMs;
+
+  const effectiveDays =
+    !isNaN(createdTime) && !isNaN(endMs) && endMs > createdTime
+      ? Math.max(nominalDays, Math.round((endMs - createdTime) / 86_400_000))
+      : nominalDays;
+
   const scheduledText = isHighlight
-    ? safeDays === 1
+    ? effectiveDays === 1
       ? "24 hours"
-      : `${safeDays} days`
-    : safeDays === 1
+      : `${effectiveDays} days`
+    : effectiveDays === 1
     ? "1 day"
-    : `${safeDays} days`;
+    : `${effectiveDays} days`;
 
-  if (!createdAt) {
+  if (!createdAt || isNaN(createdTime) || isNaN(endMs)) {
     return {
       scheduledText,
       remainingText: "Active",
@@ -33,18 +50,7 @@ export const formatCampaignSchedule = (
     };
   }
 
-  const createdTime = new Date(createdAt).getTime();
-  if (isNaN(createdTime)) {
-    return {
-      scheduledText,
-      remainingText: "Active",
-      isEnded: false,
-    };
-  }
-
-  const durationMs = safeDays * 24 * 60 * 60 * 1000;
-  const elapsedMs = Math.max(0, Date.now() - createdTime);
-  const remainingMs = durationMs - elapsedMs;
+  const remainingMs = endMs - Date.now();
 
   if (remainingMs <= 0) {
     return {
@@ -99,7 +105,12 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
     (highlight.admin_statement || "").toUpperCase().startsWith("APPROVED:") ||
     highlight.status === "approved";
   const isRejected = (highlight.admin_statement || "").toUpperCase().startsWith("REJECTED:");
-  const scheduleInfo = formatCampaignSchedule(highlight.created_at, highlight.campaign_days || 1, true);
+  const scheduleInfo = formatCampaignSchedule(
+    highlight.scheduled_start_at || highlight.created_at,
+    highlight.campaign_days || 1,
+    true,
+    highlight.expires_at || highlight.scheduled_end_at || null
+  );
   const viewsCount = getHighlightViewsCount(highlight);
   const clicksCount = getHighlightClicksCount(highlight);
   const totalSpend = getHighlightTotalSpend(highlight);

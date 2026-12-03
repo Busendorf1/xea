@@ -92,15 +92,15 @@ export default function CampaignSpecsDrawer({
               <span className={styles.specLabel}>Total Campaign Budget</span>
               <span className={styles.specVal}>
                 {ad.is_admin_post
-                  ? `${formatCurrency(0, ad.country)} (Platform)`
-                  : formatCurrency(totalBudget, ad.country)}
+                  ? `${formatCurrency(0, ad.country, { convertFromNgn: true })} (Platform)`
+                  : formatCurrency(totalBudget, ad.country, { convertFromNgn: true })}
               </span>
             </div>
 
             <div className={styles.specItem}>
               <span className={styles.specLabel}>Daily Budget Rate</span>
               <span className={styles.specVal}>
-                {formatCurrency(dailyBudgetRate, ad.country)} / day
+                {formatCurrency(dailyBudgetRate, ad.country, { convertFromNgn: true })} / day
               </span>
             </div>
 

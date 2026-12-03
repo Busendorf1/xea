@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
     const { data: user, error: uErr } = await supabaseReadOnly
       .from("users")
       .select("referral_code, referral_downloads_count, monetization_clicks, atw_tier")
-      .ilike("email", emailLower)
+      .eq("email", emailLower)
       .maybeSingle();
 
     if (uErr || !user) {
@@ -30,14 +30,14 @@ export async function GET(req: NextRequest) {
     if (!refCode) {
       const crypto = await import("crypto");
       refCode = crypto.randomBytes(4).toString("hex").toUpperCase();
-      await supabaseAdmin.from("users").update({ referral_code: refCode }).ilike("email", emailLower);
+      await supabaseAdmin.from("users").update({ referral_code: refCode }).eq("email", emailLower);
     }
 
     // 2. Fetch referral breakdown list (scrub referee_email PII from selection & payload)
     const { data: referralsList } = await supabaseReadOnly
       .from("referrals")
       .select("id, status, interactions_count, created_at, qualified_at")
-      .ilike("referrer_email", emailLower)
+      .eq("referrer_email", emailLower)
       .order("created_at", { ascending: false })
       .limit(100);
 

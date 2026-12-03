@@ -8,7 +8,7 @@ const NETWORK_ERROR_PATTERN =
   /fetch failed|network request failed|failed to fetch|networkerror|load failed|err_internet_disconnected|err_network|network error|offline|econnrefused|enotfound|econnreset|etimedout|timeout|timed out|aborterror/i;
 
 const INTERNAL_SERVER_PATTERN =
-  /internal server error|server error\.?|database connection|pgrst|postgres|supabase|column .* does not exist|relation .* does not exist|syntax error at or near|violates .* constraint|22P02|23503|23502|42P01|42703|unhandled|exception|stack:|TypeError|ReferenceError|SyntaxError|cannot read propert|undefined is not an object|null is not an object|unexpected token|json parse|bad gateway|service unavailable|gateway timeout|502|503|504/i;
+  /internal server error|server error\.?|database connection|pgrst|postgres|supabase|column .* does not exist|relation .* does not exist|syntax error at or near|violates .* constraint|22P02|23503|23502|42P01|42703|unhandled|exception|stack:|enc:v[12]:|TypeError|ReferenceError|SyntaxError|cannot read propert|undefined is not an object|null is not an object|unexpected token|json parse|bad gateway|service unavailable|gateway timeout|502|503|504/i;
 
 const AUTH_EXPIRED_PATTERN =
   /jwt|bearer|unauthorized|unauthenticated|auth0|oidc|session expired|invalid signature/i;
@@ -42,24 +42,26 @@ function extractRawMessage(err: unknown): string {
   return "";
 }
 
+export const SAFE_GENERIC_CLIENT_ERROR = "Something went wrong, please try again.";
+
 export function toClientFriendlyError(
   err: unknown,
-  fallback = "Try again later"
+  fallback = SAFE_GENERIC_CLIENT_ERROR
 ): string {
   if (isNavigatorOffline()) {
-    return "Connect to network";
+    return SAFE_GENERIC_CLIENT_ERROR;
   }
 
   const raw = extractRawMessage(err);
 
   if (err instanceof TypeError && (!raw || /fetch|network|load/i.test(raw))) {
-    return "Connect to network";
+    return SAFE_GENERIC_CLIENT_ERROR;
   }
 
   if (!raw) return fallback;
 
   if (NETWORK_ERROR_PATTERN.test(raw)) {
-    return "Connect to network";
+    return SAFE_GENERIC_CLIENT_ERROR;
   }
 
   if (AUTH_EXPIRED_PATTERN.test(raw)) {
@@ -75,11 +77,11 @@ export function toClientFriendlyError(
   }
 
   if (PAYMENT_BUSY_PATTERN.test(raw)) {
-    return "Payment service busy. Try again later";
+    return SAFE_GENERIC_CLIENT_ERROR;
   }
 
   if (INTERNAL_SERVER_PATTERN.test(raw)) {
-    return "Try again later";
+    return SAFE_GENERIC_CLIENT_ERROR;
   }
 
   // Reject overly long stack traces or raw SQL/JSON dumps
@@ -92,21 +94,21 @@ export function toClientFriendlyError(
 
 /**
  * Formats HTTP API responses cleanly:
- * - 5xx always resolves to a safe generic client message ("Try again later")
+ * - 5xx always resolves to a safe generic client message ("Something went wrong, please try again.")
  * - 401/403 gives an actionable session/auth message unless server supplied a safe user prompt
  * - 4xx keeps concise, actionable messages (e.g. PIN attempts left, lockout duration, validation guidance)
  */
 export function toClientFriendlyApiError(
   status: number,
   payload?: { error?: unknown; message?: unknown } | null,
-  fallback = "Try again later"
+  fallback = SAFE_GENERIC_CLIENT_ERROR
 ): string {
   if (isNavigatorOffline()) {
-    return "Connect to network";
+    return SAFE_GENERIC_CLIENT_ERROR;
   }
 
   if (status >= 500) {
-    return "Try again later";
+    return SAFE_GENERIC_CLIENT_ERROR;
   }
 
   const candidate =
@@ -116,7 +118,7 @@ export function toClientFriendlyApiError(
 
   if (!candidate) {
     if (status === 401) return "Session expired. Sign in again";
-    if (status === 429) return "Too many attempts. Try again later";
+    if (status === 429) return "Too many attempts. Please try again later.";
     return fallback;
   }
 

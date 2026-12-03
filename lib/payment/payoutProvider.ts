@@ -98,6 +98,7 @@ export class PayoutProvider {
     metadata?: Record<string, unknown>;
     channels?: string[];
     narration?: string;
+    reference?: string;
   }): Promise<{ authorization_url: string; reference: string; access_code?: string }> {
     const res = await KoraService.initializeCharge(
       params.email,
@@ -105,7 +106,8 @@ export class PayoutProvider {
       params.callbackUrl,
       params.metadata,
       params.narration,
-      params.channels
+      params.channels,
+      params.reference
     );
     return {
       authorization_url: res.checkout_url,

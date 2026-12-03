@@ -18,6 +18,7 @@ import {
   AD_DETAIL_TTL_SECONDS,
   AD_SELECT_FIELDS,
   AD_SELECT_FIELDS_FALLBACK,
+  AD_SELECT_FIELDS_MINIMAL,
   USER_FEED_IDS_TTL_SECONDS,
   hasViewerLocationEnabled,
   l1AdDetailsCache,
@@ -454,7 +455,9 @@ export async function GET(req: NextRequest) {
                 .select("ad_id, view_count, today_view_count, last_viewed_at")
                 .eq("user_email", emailKey);
               if (typeof q?.in !== "function") return [] as any[];
-              const { data } = await q.in("ad_id", chunk);
+              const inRes: any = q.in("ad_id", chunk);
+              const { data } =
+                typeof inRes?.limit === "function" ? await inRes.limit(CHUNK_SIZE) : await inRes;
               return Array.isArray(data) ? data : [];
             })
           ),
@@ -568,6 +571,14 @@ export async function GET(req: NextRequest) {
                 .in("id", missingIds);
               dbMissing = fbMissing.data as any[] | null;
               dbErr = fbMissing.error;
+              if (dbErr) {
+                const minMissing = await supabaseReadOnly
+                  .from("addsactive")
+                  .select(AD_SELECT_FIELDS_MINIMAL)
+                  .in("id", missingIds);
+                dbMissing = minMissing.data as any[] | null;
+                dbErr = minMissing.error;
+              }
             }
 
             if (!dbErr && dbMissing) {

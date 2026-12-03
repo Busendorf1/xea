@@ -60,7 +60,7 @@ export async function handleGetHighlights(
       .order("created_at", { ascending: false })
       .limit(100),
     viewerEmail
-      ? supabase.from("blocked_advertisers").select("advertiser_email").eq("reporter_email", viewerEmail)
+      ? supabase.from("blocked_advertisers").select("advertiser_email").eq("reporter_email", viewerEmail).limit(500)
       : Promise.resolve({ data: [] }),
     viewerEmail
       ? supabase
@@ -95,6 +95,7 @@ export async function handleGetHighlights(
           .from("deactivated_users")
           .select("email")
           .in("email", ownerEmails.slice(0, 100))
+          .limit(100)
       : { data: [] };
 
   const deactivatedSet = new Set<string>(
@@ -129,6 +130,22 @@ export async function handleGetHighlights(
     }
     if (!isHighlightLive(hl, nowMs)) continue;
 
+    const createdAtMs = hl.created_at ? new Date(String(hl.created_at)).getTime() : nowMs;
+    const schedStartMs = hl.scheduled_start_at ? new Date(String(hl.scheduled_start_at)).getTime() : NaN;
+    const startMs = !Number.isNaN(schedStartMs) && schedStartMs > 0 ? Math.max(createdAtMs, schedStartMs) : createdAtMs;
+    const explicitEndRaw = hl.expires_at || hl.scheduled_end_at;
+    const explicitEndMs = explicitEndRaw ? new Date(String(explicitEndRaw)).getTime() : NaN;
+    const fallbackDurationMs = Math.max(1, Math.min(90, Number(hl.campaign_days || 1))) * 86_400_000;
+    const endMs = !Number.isNaN(explicitEndMs) && explicitEndMs > startMs ? explicitEndMs : startMs + fallbackDurationMs;
+    const totalMs = Math.max(3_600_000, endMs - startMs);
+    const elapsedRatio = Math.max(0, nowMs - startMs) / totalMs;
+    const stage = Math.max(
+      Number(hl.broadening_stage || 0),
+      elapsedRatio >= 0.8 ? 2 : elapsedRatio >= 0.5 ? 1 : 0,
+    );
+    const isBroadened50Pct = stage >= 1;
+    const isBroadened80Pct = stage >= 2;
+
     let interestMatched = true;
     if (viewerInterests.size > 0 && hl.interest) {
       const hlInterests = normalizeStringList(hl.interest).filter((tok) => tok !== "general");
@@ -162,15 +179,21 @@ export async function handleGetHighlights(
       if (!provHit) stateMatched = false;
     }
 
-    if (Boolean(hl.is_admin_post) || (interestMatched && countryMatched && stateMatched)) {
-      strictHighlights.push(hl);
+    if (
+      Boolean(hl.is_admin_post) ||
+      (interestMatched && countryMatched && stateMatched) ||
+      (isBroadened50Pct && countryMatched) ||
+      isBroadened80Pct
+    ) {
+      strictHighlights.push({ ...hl, broadening_stage: stage });
     } else {
       let affinityScore = 0;
       if (countryMatched) affinityScore += 40;
       if (stateMatched) affinityScore += 25;
       if (interestMatched) affinityScore += 20;
+      if (isBroadened80Pct) affinityScore += 15;
       if (hl.is_bidded) affinityScore += Math.min(50, Number(hl.bid_price || 0) / 100);
-      fallbackHighlights.push({ hl, affinityScore });
+      fallbackHighlights.push({ hl: { ...hl, broadening_stage: stage }, affinityScore });
     }
   }
 
@@ -193,6 +216,8 @@ export async function handleGetHighlights(
     await sanitizeEdgePublicFeedItems(
       liveHighlights as Array<Record<string, unknown>>,
       viewerEmail,
+      null,
+      profiles,
     )
   ).map((hl: Record<string, unknown>) => {
     const imps = Math.max(0, Number(hl.impression_count ?? hl.views ?? 0));
@@ -212,6 +237,9 @@ export async function handleGetHighlights(
         : null;
     return {
       ...hl,
+      highlight_type: String(hl.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status",
+      daily_retarget_cap: Math.max(1, Math.min(3, Math.floor(Number(hl.daily_retarget_cap || 1)))),
+      broadening_stage: Number(hl.broadening_stage || 0),
       impression_count: imps,
       views: imps,
       post_style: postStyle,

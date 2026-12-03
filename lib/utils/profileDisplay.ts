@@ -11,6 +11,7 @@ export interface ProfileDisplayLike {
   logo?: string | null;
   avatar_url?: string | null;
   gender?: string | null;
+  country?: string | null;
   monetized?: boolean | string | null;
   monetization_clicks?: number | string | null;
   has_cancelled_monetization?: boolean | null;
@@ -101,7 +102,7 @@ export function isEmailLikeString(value?: string | null): boolean {
 function sanitizeBoldPublisherCandidate(value?: string | null): string {
   if (!value || typeof value !== "string") return "";
   const trimmed = value.trim();
-  if (!trimmed || trimmed.startsWith("enc:v1:") || isEmailLikeString(trimmed)) {
+  if (!trimmed || /^enc:v[12]:/.test(trimmed) || isEmailLikeString(trimmed)) {
     return "";
   }
   const withoutLeadingAt = trimmed.replace(/^@+/, "").trim();

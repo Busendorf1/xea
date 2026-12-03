@@ -3,7 +3,7 @@ import { auth0 } from "./auth0";
 import { jwtVerify, createRemoteJWKSet } from "jose";
 
 const auth0Domain = process.env.AUTH0_DOMAIN || process.env.AUTH0_ISSUER_BASE_URL || "auth.paayh.com";
-const cleanDomain = auth0Domain.replace(/^https?:\/\//, "");
+const cleanDomain = auth0Domain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
 
 // Local bounded cache for validated access tokens to prevent redundant userinfo HTTP calls
 const MAX_CACHE_SIZE = 5000;
@@ -169,12 +169,12 @@ export async function getAccountAccessStatus(email: string): Promise<AccountAcce
       supabaseAdmin
         .from("deactivated_users")
         .select("email, reason")
-        .ilike("email", cleanEmail)
+        .eq("email", cleanEmail)
         .maybeSingle(),
       supabaseAdmin
         .from("users")
         .select("id, ad_account_status, suspended_until, ad_ban_reason")
-        .ilike("email", cleanEmail)
+        .eq("email", cleanEmail)
         .maybeSingle(),
     ]);
 
@@ -291,12 +291,12 @@ export async function clearSelfDeactivationForRejoin(
     await supabaseAdmin
       .from("deactivated_users")
       .delete()
-      .ilike("email", cleanEmail);
+      .eq("email", cleanEmail);
 
     const { data: leftoverUser } = await supabaseAdmin
       .from("users")
       .select("id, ad_account_status")
-      .ilike("email", cleanEmail)
+      .eq("email", cleanEmail)
       .maybeSingle();
 
     if (leftoverUser && leftoverUser.ad_account_status === "deactivated") {
@@ -338,13 +338,23 @@ export async function clearSelfDeactivationForRejoin(
   return { allowed: true, permanentlyBanned: false };
 }
 
-async function isTokenIssuedBeforeRevocation(email: string, iatMs?: number): Promise<boolean> {
-  if (!iatMs) return false;
+async function isTokenIssuedBeforeRevocation(
+  email: string,
+  iatMs?: number,
+  tokenDigest?: string
+): Promise<boolean> {
   try {
     const { default: redisConnection, isRedisReady } = await import("./redis");
     if (isRedisReady()) {
-      const raw = await redisConnection.get(`revoked_before:${email.toLowerCase().trim()}`);
-      if (raw && iatMs < Number(raw)) {
+      const [revokedBeforeRaw, revokedTokenFlag] = await Promise.all([
+        iatMs ? redisConnection.get(`revoked_before:${email.toLowerCase().trim()}`).catch(() => null) : null,
+        tokenDigest ? redisConnection.get(`auth:revoked_token:${tokenDigest}`).catch(() => null) : null,
+      ]);
+      if (revokedTokenFlag) {
+        return true;
+      }
+      // 2s tolerance accounts for JWT second-precision iat vs ms revocation timestamps and clock skew
+      if (iatMs && revokedBeforeRaw && iatMs + 2000 < Number(revokedBeforeRaw)) {
         return true;
       }
     }
@@ -354,10 +364,11 @@ async function isTokenIssuedBeforeRevocation(email: string, iatMs?: number): Pro
 
 async function evaluateBearerOrSessionAccess(
   email: string,
-  iatMs?: number
+  iatMs?: number,
+  tokenDigest?: string
 ): Promise<{ allowed: boolean; blockedStatus?: AccountAccessStatus }> {
   const cleanEmail = email.toLowerCase().trim();
-  if (await isTokenIssuedBeforeRevocation(cleanEmail, iatMs)) {
+  if (await isTokenIssuedBeforeRevocation(cleanEmail, iatMs, tokenDigest)) {
     return { allowed: false };
   }
 
@@ -373,7 +384,7 @@ async function evaluateBearerOrSessionAccess(
         const { data: deact } = await supabaseAdmin
           .from("deactivated_users")
           .select("deactivated_at, reason")
-          .ilike("email", cleanEmail)
+          .eq("email", cleanEmail)
           .maybeSingle();
 
         const reason = String((deact as any)?.reason || "").toLowerCase().trim();
@@ -439,10 +450,11 @@ export async function getAuthenticatedEmailWithBlockInfo(
   if (authHeader && authHeader.startsWith("Bearer ")) {
     const token = authHeader.substring(7).trim();
     if (token) {
+      const tokenDigest = hashToken(token);
       // 1. Check L1 in-memory cache to resolve in <0.1ms
       const cached = tokenCache.get(token);
       if (cached && cached.expiresAt > Date.now()) {
-        const access = await evaluateBearerOrSessionAccess(cached.email, cached.iatMs);
+        const access = await evaluateBearerOrSessionAccess(cached.email, cached.iatMs, tokenDigest);
         if (!access.allowed) {
           tokenCache.delete(token);
           return { email: null, blocked: access.blockedStatus };
@@ -451,7 +463,6 @@ export async function getAuthenticatedEmailWithBlockInfo(
       }
 
       // 1b. Check L2 Redis cache across serverless instances to avoid Auth0 /userinfo rate limits
-      const tokenDigest = hashToken(token);
       const redisTokenKey = `auth:bearer:${tokenDigest}`;
       try {
         const { default: redisConnection, isRedisReady } = await import("./redis");
@@ -459,7 +470,11 @@ export async function getAuthenticatedEmailWithBlockInfo(
           const redisRaw = await redisConnection.get(redisTokenKey);
           const parsedRecord = redisRaw ? parseCachedBearerRecord(redisRaw) : null;
           if (parsedRecord) {
-            const access = await evaluateBearerOrSessionAccess(parsedRecord.email, parsedRecord.iatMs);
+            const access = await evaluateBearerOrSessionAccess(
+              parsedRecord.email,
+              parsedRecord.iatMs,
+              tokenDigest
+            );
             if (!access.allowed) {
               tokenCache.delete(token);
               await redisConnection.del(redisTokenKey).catch(() => {});
@@ -481,9 +496,15 @@ export async function getAuthenticatedEmailWithBlockInfo(
 
       try {
         // 2. Local cryptographic verification of RS256 signature using Auth0 JWKS
+        const configuredExtraAudiences = (process.env.AUTH0_ALLOWED_CLIENT_IDS || "")
+          .split(",")
+          .map((v) => v.trim())
+          .filter(Boolean);
         const allowedAudiences = [
           process.env.AUTH0_AUDIENCE,
           process.env.AUTH0_CLIENT_ID,
+          process.env.AUTH0_MOBILE_CLIENT_ID || "IwUlOm9fSvTIoXSkP4Bde6a2fBY4tErm",
+          ...configuredExtraAudiences,
         ]
           .map((v) => (v || "").trim())
           .filter((v) => v && v !== "placeholder-client-id");
@@ -569,7 +590,7 @@ export async function getAuthenticatedEmailWithBlockInfo(
             if (firstKey) tokenCache.delete(firstKey);
           }
         }
-        const access = await evaluateBearerOrSessionAccess(normalizedEmail, tokenIatMs);
+        const access = await evaluateBearerOrSessionAccess(normalizedEmail, tokenIatMs, tokenDigest);
         if (!access.allowed) {
           return { email: null, blocked: access.blockedStatus };
         }

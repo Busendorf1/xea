@@ -12,6 +12,15 @@ interface Step0CategoryProps {
   country?: string | null;
 }
 
+const CATEGORY_META: Record<string, { subtitle: string }> = {
+  individual: { subtitle: "Personal reach & promos" },
+  creators_and_artist: { subtitle: "Music, talent & creators" },
+  business: { subtitle: "SME" },
+  product_sales: { subtitle: "Direct product offers" },
+  government: { subtitle: "Public service updates" },
+  politics: { subtitle: "Civic & public campaigns" },
+};
+
 export default function Step0Category({
   adType,
   setAdType,
@@ -24,26 +33,52 @@ export default function Step0Category({
   return (
     <div className={styles.modernSectionCard}>
       <div className={styles.modernSectionHeader}>
-        <span className={styles.modernSectionTitle}>Ad Category</span>
+        <span className={styles.modernSectionTitle}>Category</span>
         <span className={styles.modernSectionBadge}>
-          {selectedName} · {formatCurrency(selectedRate)}/attention
+          {selectedName} · {formatCurrency(selectedRate)}/attn
         </span>
       </div>
       <div className={styles.modernSectionBody}>
-        <div className={`${styles.adTypeGrid} ${styles.adTypeGridSpaced}`}>
+        <div className={`${styles.adTypeGrid} ${styles.adTypeGridSpaced}`} role="radiogroup" aria-label="Ad Category">
           {Object.keys(adRates).map((key) => {
             const isSelected = adType === key;
             const rate = getLocalizedAdFloorRate(key, country);
             const displayName = getAdCategoryLabel(key);
+            const meta = CATEGORY_META[key] || { subtitle: "Targeted campaign" };
+
             return (
-              <div
+              <button
                 key={key}
+                type="button"
+                role="radio"
+                aria-checked={isSelected}
                 className={`${styles.adTypeCard} ${isSelected ? styles.adTypeCardActive : ""}`}
                 onClick={() => setAdType(key)}
               >
-                <div className={styles.adTypeCardTitle}>{displayName}</div>
-                <div className={styles.adTypeCardBadge}>{formatCurrency(rate)} / attention</div>
-              </div>
+                <div className={styles.adTypeCardTop}>
+                  <div className={styles.adTypeCardMain}>
+                    <div className={styles.adTypeCardTitle}>{displayName}</div>
+                    <div className={styles.adTypeCardSubtitle}>{meta.subtitle}</div>
+                  </div>
+                  <span className={`${styles.adTypeRadio} ${isSelected ? styles.adTypeRadioActive : ""}`}>
+                    {isSelected ? (
+                      <span
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: 9999,
+                          backgroundColor: "var(--background)",
+                          display: "block",
+                        }}
+                      />
+                    ) : null}
+                  </span>
+                </div>
+                <div className={styles.adTypeCardFooter}>
+                  <span className={styles.adTypeCardPrice}>{formatCurrency(rate)}</span>
+                  <span className={styles.adTypeCardUnit}>/ attention</span>
+                </div>
+              </button>
             );
           })}
         </div>

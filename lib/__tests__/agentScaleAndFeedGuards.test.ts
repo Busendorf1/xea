@@ -426,6 +426,7 @@ describe("Edge Middleware Bundle Safety & Edge Rejoin Helper", () => {
               eq: delMock,
             })),
             ilike: vi.fn(() => chain),
+            eq: vi.fn(() => chain),
             maybeSingle: vi.fn(async () => {
               if (table === "deactivated_users") {
                 return {

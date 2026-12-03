@@ -1,13 +1,13 @@
 import {
+  computeHighlightTierDailyNgnEdge,
   convertUsdToNgnEdge,
-  getCanonicalHighlightFloorRateNgnEdge,
   getUserCurrencyEdge,
   MAX_AD_DURATION_DAYS,
   resolveUserPricingCountryEdge,
 } from "../_shared/adPricing.ts";
 import { errorResponse, isAdminEmail, jsonResponse } from "../_shared/cors.ts";
 import { validateSafeMediaUrl, validateSafeUrl } from "../_shared/urlValidation.ts";
-import { ensureActiveAdvertiser } from "./manageShared.ts";
+import { ensureActiveAdvertiser, checkCampaignQueueLimitEdge } from "./manageShared.ts";
 
 const MAX_HIGHLIGHT_DAYS = MAX_AD_DURATION_DAYS;
 
@@ -51,10 +51,26 @@ export async function handleSubmitHighlight(
     }
   }
 
+  if (!editingId) {
+    const queueCheck = await checkCampaignQueueLimitEdge(supabase, cleanEmail, "highlight");
+    if (!queueCheck.ok) {
+      return errorResponse(queueCheck.error || "Highlight queue limit reached.", 400);
+    }
+  }
+
   const isAdmin = isAdminEmail(cleanEmail);
   const userCountry = await resolveUserPricingCountryEdge(supabase, cleanEmail);
-  const floorDailyRateNgn = getCanonicalHighlightFloorRateNgnEdge(userCountry);
+  const highlightType =
+    String(h?.highlight_type ?? h?.highlightType ?? "").trim().toLowerCase() === "feed"
+      ? "feed"
+      : "status";
+  const dailyRetargetCap =
+    highlightType === "feed"
+      ? Math.max(1, Math.min(3, Math.floor(Number(h?.daily_retarget_cap ?? h?.dailyRetargetCap ?? 1))))
+      : 1;
+  const floorDailyRateNgn = computeHighlightTierDailyNgnEdge(userCountry, highlightType, dailyRetargetCap);
   const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
+  const usdConversionThreshold = highlightType === "feed" ? 2000 : 500;
   const rawDays = Number(h?.campaign_days ?? h?.campaignDays ?? h?.days ?? 1);
   if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > MAX_HIGHLIGHT_DAYS) {
     return errorResponse(`Highlight duration must be between 1 and ${MAX_HIGHLIGHT_DAYS} days.`, 400);
@@ -62,14 +78,23 @@ export async function handleSubmitHighlight(
   const campaignDays = Math.floor(rawDays);
   const rawBidPrice = Number(h?.bid_price ?? h?.bidPrice ?? 0);
   const normalizedBidNgn = rawBidPrice > 0
-    ? (isUsdUser && rawBidPrice < 500 ? convertUsdToNgnEdge(rawBidPrice) : rawBidPrice)
+    ? (isUsdUser && rawBidPrice < usdConversionThreshold ? convertUsdToNgnEdge(rawBidPrice) : rawBidPrice)
     : floorDailyRateNgn;
   const dailyRate = isAdmin ? 0 : Math.max(floorDailyRateNgn, normalizedBidNgn);
-  const rawBidBonus = Math.max(0, Number(h?.bid_bonus ?? h?.bidBonus ?? 0));
+  const rawCustomPriority = Math.max(
+    0,
+    Number(h?.customPriorityBid ?? h?.custom_priority_bid ?? h?.bid_bonus ?? h?.bidBonus ?? 0),
+  );
   const bidBonus = isAdmin
     ? 0
-    : (isUsdUser && rawBidBonus > 0 && rawBidBonus < 500 ? convertUsdToNgnEdge(rawBidBonus) : rawBidBonus);
-  const totalCost = isAdmin ? 0 : Math.round((campaignDays * dailyRate + bidBonus) * 100) / 100;
+    : (isUsdUser && rawCustomPriority > 0 && rawCustomPriority < 2000
+        ? convertUsdToNgnEdge(rawCustomPriority)
+        : rawCustomPriority);
+  const effectiveDailyRate = isAdmin ? 0 : Math.round((dailyRate + bidBonus) * 100) / 100;
+  const totalCost = isAdmin ? 0 : Math.round(campaignDays * effectiveDailyRate * 100) / 100;
+  const wantsBidded =
+    !isAdmin &&
+    (bidBonus > 0 || dailyRate > floorDailyRateNgn || Boolean(h?.is_bidded ?? h?.isBidded));
 
   const scheduledStartAt =
     h?.scheduled_start_at || h?.scheduledStartAt
@@ -119,8 +144,12 @@ export async function handleSubmitHighlight(
     state: cleanState,
     province: cleanProvince,
     campaign_days: campaignDays,
-    bid_price: !isAdmin && (bidBonus > 0 || dailyRate > floorDailyRateNgn) ? dailyRate + bidBonus : null,
-    is_bidded: !isAdmin && (bidBonus > 0 || dailyRate > floorDailyRateNgn),
+    highlight_type: highlightType,
+    daily_retarget_cap: dailyRetargetCap,
+    broadening_stage: 0,
+    total_cost: totalCost,
+    bid_price: wantsBidded ? effectiveDailyRate : null,
+    is_bidded: wantsBidded,
     is_admin_post: isAdmin,
     admin_statement: "Status: Pending review",
     is_paused: false,

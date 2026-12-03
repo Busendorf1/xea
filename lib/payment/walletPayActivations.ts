@@ -12,16 +12,27 @@ import { validateAdCtasForCategory } from "@/lib/ads/ctaRestrictions";
 
 export function evaluateHighlightWalletCost(params: {
   campaignDays: number;
+  highlightType?: "status" | "feed" | string | null;
+  dailyRetargetCap?: number | null;
   isBidded: boolean;
   bidPrice: unknown;
   amountNum: number;
   userCountry?: string | null;
   isAdmin: boolean;
 }): { ok: true; expectedCost: number; dailyRateNgn: number } | { ok: false; error: string } {
-  const floorRateNgn = getCanonicalHighlightFloorRateNgn(params.userCountry);
+  const hlType = String(params.highlightType || "").trim().toLowerCase() === "feed" ? "feed" : "status";
+  const baseFloorNgn = getCanonicalHighlightFloorRateNgn(params.userCountry, hlType);
   const isUsdUser = getUserCurrency(params.userCountry) === "USD";
+  let floorRateNgn = baseFloorNgn;
+  if (hlType === "feed") {
+    const cap = Math.max(1, Math.min(3, Math.floor(Number(params.dailyRetargetCap || 1))));
+    for (let i = 1; i < cap; i++) {
+      floorRateNgn = Number((floorRateNgn * 2.75).toFixed(2));
+    }
+  }
+  const usdThreshold = hlType === "feed" ? 2000 : 500;
   const rawBid = params.bidPrice ? parseFloat(String(params.bidPrice)) : 0;
-  const bidNgn = rawBid > 0 ? (isUsdUser && rawBid < 500 ? convertUsdToNgn(rawBid) : rawBid) : floorRateNgn;
+  const bidNgn = rawBid > 0 ? (isUsdUser && rawBid < usdThreshold ? convertUsdToNgn(rawBid) : rawBid) : floorRateNgn;
   const dailyRateNgn = params.isBidded ? Math.max(floorRateNgn, bidNgn) : floorRateNgn;
   const expectedCost = Math.round(dailyRateNgn * params.campaignDays);
   const matchesDirect = Math.abs(params.amountNum - expectedCost) <= 1;
@@ -84,7 +95,7 @@ export function isApprovalValidWithin72Hours(adminStatement: string | null | und
 }
 
 export interface WalletActivationParams {
-  type: "ad" | "highlight" | "publish_ad" | "publish_highlight";
+  type: "ad" | "highlight" | "publish_ad" | "publish_highlight" | "continue_campaign";
   email: string;
   emailLower: string;
   isAdmin: boolean;
@@ -119,32 +130,70 @@ export async function executeWalletActivation(
     markDeductionCompleted,
   } = params;
 
-  if (type === "publish_ad") {
-    const adId = metadata?.adId || body.adId;
+  if (type === "publish_ad" || type === "continue_campaign") {
+    const adId = metadata?.adId || metadata?.ad_id || body.adId;
     const adToPublish = prevalidatedAd;
     if (!adId || !adToPublish) {
-      await rollbackWallet("publish_ad_missing");
-      return NextResponse.json({ error: "Campaign not found in review queue" }, { status: 404 });
+      await rollbackWallet(`${type}_missing`);
+      return NextResponse.json(
+        { error: type === "continue_campaign" ? "Completed campaign not found" : "Campaign not found in review queue" },
+        { status: 404 }
+      );
     }
 
-    const recheckApproval = isApprovalValidWithin72Hours(adToPublish.admin_statement);
-    if (!recheckApproval.valid) {
-      await rollbackWallet("publish_ad_approval_invalid");
-      return NextResponse.json({ error: recheckApproval.reason }, { status: 400 });
+    if (type === "publish_ad") {
+      const recheckApproval = isApprovalValidWithin72Hours(adToPublish.admin_statement);
+      if (!recheckApproval.valid) {
+        await rollbackWallet("publish_ad_approval_invalid");
+        return NextResponse.json({ error: recheckApproval.reason }, { status: 400 });
+      }
     }
 
     const {
       status: _status,
-      approved_at: _appAt,
       payment_status: _payStatus,
+      completed_at: _oldComp,
+      editing_id: _editingId,
       ...cleanAd
     } = adToPublish;
 
+    const isFreeAdminAd = isAdmin || Boolean(adToPublish.is_admin_post) || amountNum <= 0;
+    const isContinue = type === "continue_campaign";
     const activeAd = {
       ...cleanAd,
+      approved_at: adToPublish.approved_at || new Date().toISOString(),
       admin_statement: null,
       is_paused: false,
+      completed_at: null,
       created_at: new Date().toISOString(),
+      ...(isContinue
+        ? {
+            is_rollover: false,
+            broadening_stage: 0,
+            rollover_started_at: null,
+            rollover_notified_at: null,
+            impression_count: 0,
+            clicks_phone: 0,
+            clicks_whatsapp: 0,
+            clicks_website: 0,
+            clicks_email: 0,
+            clicks_product_cta: 0,
+            clicks_ios: 0,
+            clicks_android: 0,
+            clicks_watch_now: 0,
+            clicks_read_more: 0,
+            clicks_poll: 0,
+          }
+        : {}),
+      ...(isFreeAdminAd
+        ? {
+            is_admin_post: true,
+            total_cost: 0,
+            cost_per_impression: 0,
+            bid_price: 0,
+            is_bidded: false,
+          }
+        : {}),
     };
 
     const { data: insertedRows, error: insertErr } = await supabaseAdmin
@@ -154,11 +203,16 @@ export async function executeWalletActivation(
 
     if (insertErr) {
       console.error("❌ Error activating ad in addsactive:", insertErr);
-      await rollbackWallet("publish_ad_insert_failed");
+      await rollbackWallet(`${type}_insert_failed`);
       return NextResponse.json({ error: "Failed to publish ad. Balance has been restored." }, { status: 500 });
     }
 
-    await supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", emailLower);
+    await Promise.all([
+      supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", emailLower),
+      isContinue
+        ? supabaseAdmin.from("completed_ads").delete().eq("id", adId).eq("user_email", emailLower)
+        : Promise.resolve(),
+    ]);
     markDeductionCompleted();
 
     const publishedAd = insertedRows?.[0] || activeAd;
@@ -232,18 +286,37 @@ export async function executeWalletActivation(
       status: _status,
       approved_at: _appAt,
       payment_status: _payStatus,
-      is_admin_post: _adminPost,
-      custom_sponsor_name: _csName,
-      custom_sponsor_handle: _csHandle,
-      custom_sponsor_logo: _csLogo,
+      editing_id: _editingId,
       ...cleanHl
     } = hlToPublish;
+
+    const isFreeAdminHl = isAdmin || Boolean(cleanHl.is_admin_post) || amountNum <= 0;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const days = Math.max(1, Math.min(90, Math.floor(Number(cleanHl.campaign_days || 1))));
+    const scheduledStartMs = cleanHl.scheduled_start_at ? new Date(cleanHl.scheduled_start_at).getTime() : NaN;
+    const startMs = !Number.isNaN(scheduledStartMs) && scheduledStartMs > nowMs ? scheduledStartMs : nowMs;
+    const existingEndMs = cleanHl.expires_at ? new Date(cleanHl.expires_at).getTime() : NaN;
+    const computedEndIso =
+      !Number.isNaN(existingEndMs) && existingEndMs > startMs
+        ? new Date(existingEndMs).toISOString()
+        : new Date(startMs + days * 86_400_000).toISOString();
 
     const activeHl = {
       ...cleanHl,
       admin_statement: null,
       is_paused: false,
-      created_at: new Date().toISOString(),
+      created_at: nowIso,
+      campaign_days: days,
+      expires_at: computedEndIso,
+      impression_count: Number(cleanHl.impression_count || 0),
+      ...(isFreeAdminHl
+        ? {
+            is_admin_post: true,
+            bid_price: 0,
+            is_bidded: false,
+          }
+        : {}),
     };
 
     const { data: insertedHlRows, error: insertErr } = await supabaseAdmin
@@ -313,9 +386,15 @@ export async function executeWalletActivation(
       is_ai_content: rawAiContent,
       isAiContent: rawAiContentAlt,
       editingId,
+      highlight_type: rawHlType,
+      highlightType: rawHlTypeAlt,
+      daily_retarget_cap: rawRetargetCap,
+      dailyRetargetCap: rawRetargetCapAlt,
     } = metadata;
 
     const isAiContent = !!(rawAiContent ?? rawAiContentAlt);
+    const hlType = String(rawHlType ?? rawHlTypeAlt ?? "").trim().toLowerCase() === "feed" ? "feed" : "status";
+    const retargetCap = hlType === "feed" ? Math.max(1, Math.min(3, Math.floor(Number(rawRetargetCap ?? rawRetargetCapAlt ?? 1)))) : 1;
 
     if (editingId) {
       const editLimitKey = `ratelimit:edit_highlight:${editingId}`;
@@ -331,6 +410,9 @@ export async function executeWalletActivation(
           state: state || null,
           province: province || null,
           campaign_days: campaign_days || 1,
+          highlight_type: hlType,
+          daily_retarget_cap: retargetCap,
+          broadening_stage: 0,
           is_bidded: !!is_bidded,
           bid_price: bid_price ? parseFloat(bid_price) : null,
           custom_sponsor_name: custom_sponsor_name || null,
@@ -346,6 +428,9 @@ export async function executeWalletActivation(
           state: state || null,
           province: province || null,
           campaign_days: campaign_days || 1,
+          highlight_type: hlType,
+          daily_retarget_cap: retargetCap,
+          broadening_stage: 0,
           is_bidded: !!is_bidded,
           bid_price: bid_price ? parseFloat(bid_price) : null,
           custom_sponsor_name: custom_sponsor_name || null,
@@ -370,6 +455,9 @@ export async function executeWalletActivation(
           state: state || null,
           province: province || null,
           campaign_days: campaign_days || 1,
+          highlight_type: hlType,
+          daily_retarget_cap: retargetCap,
+          broadening_stage: 0,
           is_bidded: !!is_bidded,
           bid_price: bid_price ? parseFloat(bid_price) : null,
           custom_sponsor_name: custom_sponsor_name || null,

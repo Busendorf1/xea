@@ -5,6 +5,7 @@ import { Copy, Check, Download } from "lucide-react";
 import styles from "./page.module.css";
 import {
   StatementTransaction,
+  extractEarningDetails,
   isStatementCredit,
   formatStatementAmount,
   formatStatementDate,
@@ -14,6 +15,7 @@ import {
 
 interface StatementTableViewsProps {
   activeTab: "payments" | "withdrawals";
+  userCountry?: string | null;
   filteredPayments: StatementTransaction[];
   filteredWithdrawals: StatementTransaction[];
   paginatedPayments: StatementTransaction[];
@@ -34,6 +36,7 @@ interface StatementTableViewsProps {
 
 export default function StatementTableViews({
   activeTab,
+  userCountry,
   filteredPayments,
   filteredWithdrawals,
   paginatedPayments,
@@ -76,17 +79,20 @@ export default function StatementTableViews({
               <tbody>
                 {paginatedPayments.map((tx) => {
                   const isCredit = isStatementCredit(tx.type);
+                  const earning = extractEarningDetails(tx);
                   return (
                     <tr key={tx.id} className={styles.row}>
                       <td className={styles.tdDate}>{formatStatementDate(tx.created_at)}</td>
                       <td className={styles.tdRef}>
                         <div className={styles.refContainer}>
-                          <span className={styles.refCode}>{tx.reference}</span>
+                          <span className={styles.refCode} title={`Transaction ID: ${tx.reference}`}>
+                            {tx.reference}
+                          </span>
                           <button
                             type="button"
                             onClick={() => onCopy(tx.reference)}
                             className={styles.copyBtn}
-                            title="Copy Reference"
+                            title="Copy Transaction ID / Reference"
                           >
                             {copiedRef === tx.reference ? (
                               <Check size={12} color="#4b5e38" />
@@ -95,11 +101,65 @@ export default function StatementTableViews({
                             )}
                           </button>
                         </div>
+                        {earning.isEarning && earning.adId && (
+                          <div className={styles.earningSubRef}>
+                            <span>Ad ID: {earning.adId.slice(0, 8)}…</span>
+                            <button
+                              type="button"
+                              onClick={() => onCopy(earning.adId!)}
+                              className={styles.copyBtn}
+                              title={`Copy Ad ID: ${earning.adId}`}
+                            >
+                              {copiedRef === earning.adId ? (
+                                <Check size={11} color="#4b5e38" />
+                              ) : (
+                                <Copy size={11} />
+                              )}
+                            </button>
+                          </div>
+                        )}
                       </td>
-                      <td className={styles.td}>{getStatementTypeBadge(tx.type)}</td>
-                      <td className={styles.tdDesc}>{tx.description}</td>
+                      <td className={styles.td}>
+                        <div className={styles.typeCellStack}>
+                          {getStatementTypeBadge(tx.type, tx.metadata)}
+                          {earning.isEarning && (earning.categoryLabel || earning.isBidded || earning.isPoll) && (
+                            <div className={styles.earningBadgeTags}>
+                              {earning.categoryLabel && (
+                                <span className={styles.earningTag}>{earning.categoryLabel}</span>
+                              )}
+                              {earning.isBidded && (
+                                <span className={`${styles.earningTag} ${styles.earningTagBidded}`}>
+                                  Bidded Ad
+                                </span>
+                              )}
+                              {earning.isPoll && (
+                                <span className={`${styles.earningTag} ${styles.earningTagPoll}`}>
+                                  From Poll
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                      <td className={styles.tdDesc}>
+                        <div>{tx.description}</div>
+                        {earning.isEarning && (
+                          <div className={styles.earningMetaLine}>
+                            {earning.brandName && (
+                              <span>
+                                Brand: <strong>{earning.brandName}</strong>
+                              </span>
+                            )}
+                            {earning.categoryLabel && <span>Category: {earning.categoryLabel}</span>}
+                            {earning.adId && <span>Ad ID: {earning.adId}</span>}
+                            {earning.sourceLabel && <span>Source: {earning.sourceLabel}</span>}
+                          </div>
+                        )}
+                      </td>
                       <td className={`${styles.tdAmount} ${isCredit ? styles.amountCredit : styles.amountDebit}`}>
-                        {isCredit ? `+ ${formatStatementAmount(tx.amount)}` : `- ${formatStatementAmount(tx.amount)}`}
+                        {isCredit
+                          ? `+${formatStatementAmount(tx.amount, userCountry)}`
+                          : `-${formatStatementAmount(tx.amount, userCountry)}`}
                       </td>
                       <td className={styles.td}>{getStatementStatusBadge(tx.status)}</td>
                       <td className={styles.td}>
@@ -122,22 +182,40 @@ export default function StatementTableViews({
             <div className={styles.mobileCardList}>
               {paginatedPayments.map((tx) => {
                 const isCredit = isStatementCredit(tx.type);
+                const earning = extractEarningDetails(tx);
                 return (
                   <div key={tx.id} className={styles.mobileCard}>
                     <div className={styles.mobileCardLeft}>
                       <div className={styles.mobileBadgeRow}>
-                        <span className={styles.mobileTypeBadge}>{getStatementTypeBadge(tx.type)}</span>
+                        <span className={styles.mobileTypeBadge}>{getStatementTypeBadge(tx.type, tx.metadata)}</span>
                         <span className={styles.mobileStatusBadge}>{getStatementStatusBadge(tx.status)}</span>
+                        {earning.isBidded && (
+                          <span className={`${styles.earningTag} ${styles.earningTagBidded}`}>Bidded Ad</span>
+                        )}
+                        {earning.isPoll && (
+                          <span className={`${styles.earningTag} ${styles.earningTagPoll}`}>From Poll</span>
+                        )}
                       </div>
                       <div className={styles.mobileDesc}>{tx.description}</div>
+                      {earning.isEarning && (
+                        <div className={styles.earningMetaLine}>
+                          {earning.brandName && (
+                            <span>
+                              Brand: <strong>{earning.brandName}</strong>
+                            </span>
+                          )}
+                          {earning.categoryLabel && <span>Category: {earning.categoryLabel}</span>}
+                          {earning.adId && <span>Ad ID: {earning.adId}</span>}
+                        </div>
+                      )}
                       {tx.reference && (
                         <div className={styles.mobileRefRow}>
-                          <span className={styles.mobileRefText}>Ref: {tx.reference}</span>
+                          <span className={styles.mobileRefText}>Tx ID: {tx.reference}</span>
                           <button
                             type="button"
                             onClick={() => onCopy(tx.reference)}
                             className={styles.copyBtn}
-                            title="Copy Reference"
+                            title="Copy Transaction ID"
                           >
                             {copiedRef === tx.reference ? (
                               <Check size={12} color="#4b5e38" />
@@ -151,7 +229,9 @@ export default function StatementTableViews({
                     </div>
                     <div className={styles.mobileCardRight}>
                       <div className={`${styles.mobileAmount} ${isCredit ? styles.amountCredit : styles.amountDebit}`}>
-                        {isCredit ? `+ ${formatStatementAmount(tx.amount)}` : `- ${formatStatementAmount(tx.amount)}`}
+                        {isCredit
+                          ? `+${formatStatementAmount(tx.amount, userCountry)}`
+                          : `-${formatStatementAmount(tx.amount, userCountry)}`}
                       </div>
                       <button
                         type="button"
@@ -210,7 +290,7 @@ export default function StatementTableViews({
                   </td>
                   <td className={styles.tdDesc}>{tx.description}</td>
                   <td className={`${styles.tdAmount} ${styles.amountDebit}`}>
-                    - {formatStatementAmount(tx.amount)}
+                    -{formatStatementAmount(tx.amount, userCountry)}
                   </td>
                   <td className={styles.td}>{getStatementStatusBadge(tx.status)}</td>
                   <td className={styles.td}>
@@ -259,7 +339,7 @@ export default function StatementTableViews({
                 </div>
                 <div className={styles.mobileCardRight}>
                   <div className={`${styles.mobileAmount} ${styles.amountDebit}`}>
-                    - {formatStatementAmount(tx.amount)}
+                    -{formatStatementAmount(tx.amount, userCountry)}
                   </div>
                   <button
                     type="button"

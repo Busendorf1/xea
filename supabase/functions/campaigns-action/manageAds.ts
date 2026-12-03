@@ -11,7 +11,7 @@ import {
 } from "../_shared/adPricing.ts";
 import { errorResponse, isAdminEmail, jsonResponse, sanitizeCsvArray } from "../_shared/cors.ts";
 import { validateSafeMediaUrl, validateSafeUrl } from "../_shared/urlValidation.ts";
-import { ensureActiveAdvertiser } from "./manageShared.ts";
+import { ensureActiveAdvertiser, checkCampaignQueueLimitEdge } from "./manageShared.ts";
 
 export async function handleSubmitAd(
   // deno-lint-ignore no-explicit-any
@@ -54,35 +54,40 @@ export async function handleSubmitAd(
     return errorResponse(prodCtaCheck.error || "Invalid product CTA URL.", 400);
   }
 
+  const isAdmin = isAdminEmail(cleanEmail);
+  let wasCompleted = false;
+  let isActiveEdit = false;
+  let resolvedOwnerEmail = cleanEmail;
+
   if (editingId) {
-    const [{ data: activeRow }, { data: draftRow }] = await Promise.all([
+    const [{ data: activeRow }, { data: draftRow }, { data: completedRow }] = await Promise.all([
       supabase.from("addsactive").select("id, user_email").eq("id", editingId).maybeSingle(),
       supabase.from("adds").select("id, user_email").eq("id", editingId).maybeSingle(),
+      supabase.from("completed_ads").select("id, user_email").eq("id", editingId).maybeSingle(),
     ]);
-    const ownerRow = activeRow || draftRow;
+    const ownerRow = activeRow || draftRow || completedRow;
     if (!ownerRow) {
       return errorResponse("Referenced campaign for editing was not found.", 404);
     }
-    if (String(ownerRow.user_email || "").toLowerCase().trim() !== cleanEmail) {
+    const existingOwner = String(ownerRow.user_email || "").toLowerCase().trim();
+    if (existingOwner && existingOwner !== cleanEmail && !isAdmin) {
       return errorResponse("You do not own the campaign specified by editingId.", 403);
+    }
+    if (existingOwner) {
+      resolvedOwnerEmail = existingOwner;
+    }
+    isActiveEdit = Boolean(activeRow);
+    wasCompleted = Boolean(completedRow && !activeRow);
+  }
+
+  if (!editingId) {
+    const queueCheck = await checkCampaignQueueLimitEdge(supabase, cleanEmail, "ad");
+    if (!queueCheck.ok) {
+      return errorResponse(queueCheck.error || "Campaign queue limit reached.", 400);
     }
   }
 
-  const { count: unpaidApprovedCount } = await supabase
-    .from("adds")
-    .select("id", { count: "exact", head: true })
-    .eq("user_email", cleanEmail)
-    .like("admin_statement", "APPROVED:%");
-
-  if ((unpaidApprovedCount || 0) >= 2 && !editingId) {
-    return errorResponse(
-      "You already have 2 approved unpaid campaigns. Please publish or cancel one before submitting another.",
-      400,
-    );
-  }
-
-  const isAdmin = isAdminEmail(cleanEmail);
-  const userCountry = await resolveUserPricingCountryEdge(supabase, cleanEmail);
+  const userCountry = await resolveUserPricingCountryEdge(supabase, resolvedOwnerEmail);
   const pricing = await validateAndComputeAdPricingEdge(supabase, {
     adType,
     impressions: src?.impressions,
@@ -224,7 +229,7 @@ export async function handleSubmitAd(
 
   const payload: Record<string, unknown> = {
     ...(editingId ? { id: editingId } : {}),
-    user_email: cleanEmail,
+    user_email: resolvedOwnerEmail,
     ad_type: pricing.adCategory,
     title: src?.title ? String(src.title).trim().slice(0, 160) : null,
     ad_content: adContent.slice(0, 2000),
@@ -270,7 +275,11 @@ export async function handleSubmitAd(
     product_cta_link: prodCtaCheck.sanitized,
     poll_question: pollValidation.hasPoll ? pollValidation.pollQuestion : null,
     poll_options: pollValidation.hasPoll ? pollValidation.pollOptions : [],
-    poll_vote_counts: pollValidation.hasPoll ? pollValidation.pollOptions.map(() => 0) : [],
+    poll_vote_counts: pollValidation.hasPoll
+      ? pollValidation.pollOptions.map(() => 0)
+      : wasCompleted
+        ? null
+        : [],
     poll_total_votes: 0,
     display_mutual_button: Boolean(src?.display_mutual_button ?? src?.displayMutualButton),
     targeting_all: Boolean(src?.targeting_all ?? src?.targetingAll),
@@ -301,13 +310,32 @@ export async function handleSubmitAd(
     is_paused: false,
     broadening_stage: 0,
     is_rollover: false,
+    ...(wasCompleted
+      ? {
+          completed_at: null,
+          impression_count: 0,
+          daily_impression_count: 0,
+          clicks_phone: 0,
+          clicks_whatsapp: 0,
+          clicks_website: 0,
+          clicks_email: 0,
+          clicks_product_cta: 0,
+          clicks_ios: 0,
+          clicks_android: 0,
+          clicks_watch_now: 0,
+          clicks_read_more: 0,
+          clicks_poll: 0,
+          rollover_started_at: null,
+          rollover_notified_at: null,
+        }
+      : {}),
     ...(src?.scheduled_start_at || src?.scheduledStartAt
       ? { scheduled_start_at: String(src?.scheduled_start_at ?? src?.scheduledStartAt) }
       : {}),
     ...(src?.scheduled_end_at || src?.scheduledEndAt
       ? { scheduled_end_at: String(src?.scheduled_end_at ?? src?.scheduledEndAt) }
       : {}),
-    ...(editingId ? { editing_id: editingId } : {}),
+    ...(isActiveEdit && editingId ? { editing_id: editingId } : {}),
     status: "pending_review",
   };
 
@@ -323,6 +351,12 @@ export async function handleSubmitAd(
     delete fallbackPayload.editing_id;
     delete fallbackPayload.hls_url;
     delete fallbackPayload.title;
+    delete fallbackPayload.clicks_product_cta;
+    delete fallbackPayload.clicks_ios;
+    delete fallbackPayload.clicks_android;
+    delete fallbackPayload.clicks_watch_now;
+    delete fallbackPayload.clicks_read_more;
+    delete fallbackPayload.clicks_poll;
     if (!pollValidation.hasPoll) {
       delete fallbackPayload.poll_question;
       delete fallbackPayload.poll_options;
@@ -341,6 +375,18 @@ export async function handleSubmitAd(
 
   if (error) {
     return errorResponse(error.message || "Failed to submit campaign.", 400);
+  }
+
+  if (!isActiveEdit && editingId) {
+    let delActive = supabase.from("addsactive").delete().eq("id", editingId);
+    if (!isAdmin) delActive = delActive.eq("user_email", cleanEmail);
+    await delActive;
+  }
+
+  if (wasCompleted && editingId) {
+    let delCompleted = supabase.from("completed_ads").delete().eq("id", editingId);
+    if (!isAdmin) delCompleted = delCompleted.eq("user_email", cleanEmail);
+    await delCompleted;
   }
 
   return jsonResponse({ success: true, ad: inserted });

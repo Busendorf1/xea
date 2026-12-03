@@ -8,6 +8,12 @@ import LocationSelector from "../LocationSelector";
 import CustomSelect from "@/components/ui/CustomSelect";
 import RollingCounter from "@/components/ui/RollingCounter";
 import { ALL_INTERESTS as interests } from "@/lib/categoryTargetingMap";
+import {
+  computeFeedRetargetDailyCost,
+  getHighlightDailyFloorRateLocal,
+  getHighlightDailyFloorRateNgn,
+} from "@/lib/highlights/highlightLifecycle";
+import { getCurrencyConfig } from "@/lib/utils/currency";
 
 export interface NewsStepTargetingProps {
   isAdmin: boolean;
@@ -19,12 +25,17 @@ export interface NewsStepTargetingProps {
   setInterest: (v: string) => void;
   country: string;
   setCountry: (v: string) => void;
+  billingCountry?: string | null;
   state: string;
   setState: (v: string) => void;
   province: string;
   setProvince: (v: string) => void;
   campaignDays: number;
   setCampaignDays: (v: number) => void;
+  highlightType: "status" | "feed";
+  setHighlightType: (v: "status" | "feed") => void;
+  dailyRetargetCap: 1 | 2 | 3;
+  setDailyRetargetCap: (v: 1 | 2 | 3) => void;
   scheduledStartAt: string;
   setScheduledStartAt: (v: string) => void;
   isBiddingEnabled: boolean;
@@ -46,12 +57,17 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
   setInterest,
   country,
   setCountry,
+  billingCountry,
   state,
   setState,
   province,
   setProvince,
   campaignDays,
   setCampaignDays,
+  highlightType,
+  setHighlightType,
+  dailyRetargetCap,
+  setDailyRetargetCap,
   scheduledStartAt,
   setScheduledStartAt,
   isBiddingEnabled,
@@ -62,7 +78,18 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
   formatCurrency,
   setStep,
 }: NewsStepTargetingProps) {
+  const pricingCountry = billingCountry || country;
   const daysCount = Math.max(1, Number(campaignDays) || 1);
+  const statusFloorNgn = getHighlightDailyFloorRateNgn("status", pricingCountry);
+  const feedBaseFloorNgn = getHighlightDailyFloorRateNgn("feed", pricingCountry);
+  const feedBaseFloorLocal = getHighlightDailyFloorRateLocal("feed", pricingCountry);
+  const currencyCfg = getCurrencyConfig(pricingCountry);
+  const floorDaily =
+    highlightType === "feed"
+      ? computeFeedRetargetDailyCost(dailyRetargetCap, feedBaseFloorNgn)
+      : statusFloorNgn;
+  const effectiveHighestBid = Math.max(floorDaily, Number(highestBid || 0));
+  const effectiveBidRate = isBiddingEnabled ? Math.max(floorDaily, Number(bidPrice || floorDaily)) : floorDaily;
   const startBase = scheduledStartAt
     ? new Date(`${scheduledStartAt.slice(0, 10)}T00:00:00`)
     : new Date();
@@ -76,8 +103,8 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
       year: "numeric",
     });
 
-  const isLead = bidPrice > highestBid;
-  const isMatched = bidPrice === highestBid && bidPrice > 1000;
+  const isLead = effectiveBidRate > effectiveHighestBid;
+  const isMatched = effectiveBidRate === effectiveHighestBid && effectiveBidRate > floorDaily;
 
   return (
     <motion.div
@@ -122,6 +149,117 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
           </div>
         </div>
       )}
+
+      {/* Placement Tier & Fee Card */}
+      <div className={styles.modernSectionCard}>
+        <div className={styles.modernSectionHeader}>
+          <span className={styles.modernSectionTitle}>Highlight Placement &amp; Fee</span>
+          <span className={styles.modernSectionBadge}>
+            {highlightType === "feed"
+              ? `${formatCurrency(floorDaily)}/day • Feed (${dailyRetargetCap}x/day)`
+              : `${formatCurrency(statusFloorNgn)}/day • Flash Highlights`}
+          </span>
+        </div>
+        <div className={styles.modernSectionBody}>
+          <p className={styles.sectionDescription}>
+            Highlights boost urgent offers, drops, or announcements without earn bars. Pick <strong>Flash Highlights</strong> for tray-only visibility or <strong>Feed</strong> to enter user feeds.
+          </p>
+          <div className={styles.highlightTypeGrid} role="radiogroup" aria-label="Highlight placement type">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={highlightType === "status"}
+              onClick={() => {
+                setHighlightType("status");
+                setDailyRetargetCap(1);
+                if (bidPrice < statusFloorNgn || highlightType === "feed") setBidPrice(statusFloorNgn);
+              }}
+              className={`${styles.highlightTypeCard} ${highlightType === "status" ? styles.highlightTypeCardSelected : ""}`}
+            >
+              <div className={styles.highlightTypeHeader}>
+                <strong style={{ fontSize: "0.92rem", fontWeight: 600 }}>
+                  Flash Highlights — {formatCurrency(statusFloorNgn)}/day
+                </strong>
+                <span
+                  className={`${styles.highlightTypeRadio} ${highlightType === "status" ? styles.highlightTypeRadioSelected : ""}`}
+                >
+                  {highlightType === "status" ? <span className={styles.highlightTypeRadioDot} /> : null}
+                </span>
+              </div>
+              <span style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 400, lineHeight: 1.45 }}>
+                Tray-only placement (never in feed). Best for steady visibility. Boost adds days &amp; tray rank.
+              </span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={highlightType === "feed"}
+              onClick={() => {
+                setHighlightType("feed");
+                const nextFloor = computeFeedRetargetDailyCost(dailyRetargetCap, feedBaseFloorNgn);
+                if (bidPrice < nextFloor) setBidPrice(nextFloor);
+              }}
+              className={`${styles.highlightTypeCard} ${highlightType === "feed" ? styles.highlightTypeCardSelected : ""}`}
+            >
+              <div className={styles.highlightTypeHeader}>
+                <strong style={{ fontSize: "0.92rem", fontWeight: 600 }}>
+                  Feed Highlight — {formatCurrency(feedBaseFloorNgn)}/day
+                </strong>
+                <span
+                  className={`${styles.highlightTypeRadio} ${highlightType === "feed" ? styles.highlightTypeRadioSelected : ""}`}
+                >
+                  {highlightType === "feed" ? <span className={styles.highlightTypeRadioDot} /> : null}
+                </span>
+              </div>
+              <span style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 400, lineHeight: 1.45 }}>
+                Appears inline in target feeds + tray (spaced &ge;5 ads apart, &lt;20% feed ceiling, up to 3x/24h on 3x tier).
+              </span>
+            </button>
+          </div>
+
+          {highlightType === "feed" && (
+            <div style={{ marginTop: 12 }}>
+              <label className={styles.fieldLabel} style={{ fontSize: "0.8rem", marginBottom: 6, display: "block" }}>
+                Daily Audience Retargets (Max 3/day · +175% per tier)
+              </label>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+                {([1, 2, 3] as const).map((tier) => {
+                  const tierLocal = computeFeedRetargetDailyCost(tier, feedBaseFloorLocal);
+                  const tierNgn = computeFeedRetargetDailyCost(tier, feedBaseFloorNgn);
+                  const isSel = dailyRetargetCap === tier;
+                  return (
+                    <button
+                      key={tier}
+                      type="button"
+                      onClick={() => {
+                        setDailyRetargetCap(tier);
+                        if (bidPrice < tierNgn) setBidPrice(tierNgn);
+                      }}
+                      className={`${styles.durationBtn} ${isSel ? styles.durationBtnActive : ""}`}
+                      style={{ textAlign: "left", padding: "10px 12px", height: "auto", display: "flex", flexDirection: "column", gap: 2 }}
+                    >
+                      <strong style={{ fontSize: "0.82rem" }}>
+                        {tier} {tier === 1 ? "Retarget" : "Retargets"}/day
+                      </strong>
+                      <span style={{ fontSize: "0.74rem", opacity: 0.85 }}>
+                        {currencyCfg.symbol}
+                        {tierLocal.toLocaleString(undefined, {
+                          minimumFractionDigits: tierLocal % 1 === 0 ? 0 : 2,
+                          maximumFractionDigits: 2,
+                        })}
+                        /day
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className={styles.sectionDescription} style={{ marginTop: 6, marginBottom: 0 }}>
+                3x retarget tier shows up to 3 spaced views/24h per viewer (every 8h); 1x/2x tiers remain capped at 2 views/brand per 24h.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Category Card */}
       <div className={styles.modernSectionCard}>
@@ -326,13 +464,13 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                 <div className={styles.spotlightContextDivider} />
                 <div className={styles.spotlightContextItem}>
                   <span className={styles.spotlightContextLabel}>Standard Daily Rate</span>
-                  <span className={styles.spotlightContextValue}>{formatCurrency(1000)}/day</span>
+                  <span className={styles.spotlightContextValue}>{formatCurrency(floorDaily)}/day</span>
                 </div>
                 <div className={styles.spotlightContextDivider} />
                 <div className={styles.spotlightContextItem}>
                   <span className={styles.spotlightContextLabel}>Current Top Bid</span>
                   <span className={`${styles.spotlightContextValue} ${styles.spotlightTopBidVal}`}>
-                    {formatCurrency(highestBid)}/day
+                    {formatCurrency(effectiveHighestBid)}/day
                   </span>
                 </div>
               </div>
@@ -353,10 +491,10 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                     </span>
                     <p className={styles.spotlightRankDesc}>
                       {isLead
-                        ? "Top carousel placement."
+                        ? "Priority placement in tray & feed rotation."
                         : isMatched
                         ? "Shared top rotation."
-                        : `Increase bid above ${formatCurrency(highestBid)}/day for top placement.`}
+                        : `Increase bid above ${formatCurrency(effectiveHighestBid)}/day for priority placement.`}
                     </p>
                   </div>
                 </div>
@@ -369,76 +507,96 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                     type="button"
                     whileTap={{ scale: 0.96 }}
                     className={`${styles.spotlightPresetChip} ${
-                      bidPrice === highestBid ? styles.presetChipActive : ""
+                      effectiveBidRate === effectiveHighestBid ? styles.presetChipActive : ""
                     }`}
-                    onClick={() => setBidPrice(highestBid)}
+                    onClick={() => setBidPrice(effectiveHighestBid)}
                   >
                     <span>Match Top</span>
-                    <strong>{formatCurrency(highestBid)}</strong>
+                    <strong>{formatCurrency(effectiveHighestBid)}</strong>
                   </motion.button>
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.96 }}
                     className={`${styles.spotlightPresetChip} ${
-                      bidPrice === highestBid + 200 ? styles.presetChipActive : ""
+                      effectiveBidRate === effectiveHighestBid + (highlightType === "feed" ? 2500 : 200)
+                        ? styles.presetChipActive
+                        : ""
                     }`}
-                    onClick={() => setBidPrice(highestBid + 200)}
+                    onClick={() => setBidPrice(effectiveHighestBid + (highlightType === "feed" ? 2500 : 200))}
                   >
-                    <span>+₦200 Lead</span>
-                    <strong>{formatCurrency(highestBid + 200)}</strong>
+                    <span>+{formatCurrency(highlightType === "feed" ? 2500 : 200)} Lead</span>
+                    <strong>{formatCurrency(effectiveHighestBid + (highlightType === "feed" ? 2500 : 200))}</strong>
                   </motion.button>
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.96 }}
                     className={`${styles.spotlightPresetChip} ${
-                      bidPrice === highestBid + 500 ? styles.presetChipActive : ""
+                      effectiveBidRate === effectiveHighestBid + (highlightType === "feed" ? 5000 : 500)
+                        ? styles.presetChipActive
+                        : ""
                     }`}
-                    onClick={() => setBidPrice(highestBid + 500)}
+                    onClick={() => setBidPrice(effectiveHighestBid + (highlightType === "feed" ? 5000 : 500))}
                   >
-                    <span>+₦500 Outbid</span>
-                    <strong>{formatCurrency(highestBid + 500)}</strong>
+                    <span>+{formatCurrency(highlightType === "feed" ? 5000 : 500)} Outbid</span>
+                    <strong>{formatCurrency(effectiveHighestBid + (highlightType === "feed" ? 5000 : 500))}</strong>
                   </motion.button>
                 </div>
               </div>
 
               <div className={styles.formGroup}>
-                <span className={styles.spotlightSectionLabel}>Your Bid Price Per Day (₦)</span>
+                <span className={styles.spotlightSectionLabel}>Custom Daily Bid (NGN base)</span>
                 <input
                   type="number"
-                  min={highestBid + 100}
-                  step={100}
-                  value={bidPrice}
-                  onChange={(e) => setBidPrice(parseFloat(e.target.value) || 1000)}
+                  min={floorDaily}
+                  step={highlightType === "feed" ? 500 : 100}
+                  value={effectiveBidRate}
+                  onChange={(e) => {
+                    const parsed = parseFloat(e.target.value);
+                    setBidPrice(Number.isFinite(parsed) && parsed > 0 ? Math.max(floorDaily, parsed) : floorDaily);
+                  }}
                   className={styles.inputBox}
                 />
-              </div>
-
-              <div className={styles.spotlightCalcSummary}>
-                <div className={styles.spotlightCalcRow}>
-                  <span>Campaign Duration:</span>
-                  <strong>
-                    {campaignDays} {campaignDays === 1 ? "day" : "days"}
-                  </strong>
-                </div>
-                <div className={styles.spotlightCalcRow}>
-                  <span>Daily Bid Rate:</span>
-                  <strong>{formatCurrency(bidPrice)}/day</strong>
-                </div>
-                <div className={`${styles.spotlightCalcRow} ${styles.spotlightCalcTotal}`}>
-                  <span>Total Campaign Cost:</span>
-                  <div className={styles.spotlightTotalWrap}>
-                    <RollingCounter
-                      value={bidPrice * campaignDays}
-                      currencyPrefix="₦"
-                      decimals={0}
-                      durationMs={600}
-                    />
-                  </div>
-                </div>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
+      </div>
+
+      {/* Always-Visible Highlight Cost Summary (outside Priority Bidding) */}
+      <div className={styles.spotlightCalcSummary} data-testid="highlight-cost-summary">
+        <div className={styles.spotlightCalcRow}>
+          <span>Placement</span>
+          <strong>
+            {highlightType === "feed"
+              ? `Feed (${dailyRetargetCap}x/day)`
+              : "Flash Highlights (Tray)"}
+          </strong>
+        </div>
+        <div className={styles.spotlightCalcRow}>
+          <span>Duration</span>
+          <strong>
+            {daysCount} {daysCount === 1 ? "day" : "days"}
+          </strong>
+        </div>
+        <div className={styles.spotlightCalcRow}>
+          <span>{isBiddingEnabled ? "Daily Bid Rate" : "Daily Rate"}</span>
+          <strong>{formatCurrency(effectiveBidRate)}/day</strong>
+        </div>
+        <div className={`${styles.spotlightCalcRow} ${styles.spotlightCalcTotal}`}>
+          <span>Total Amount</span>
+          <div className={styles.spotlightTotalWrap}>
+            <RollingCounter
+              value={
+                currencyCfg.code === "USD"
+                  ? Number(((effectiveBidRate * daysCount) / 1500).toFixed(2))
+                  : effectiveBidRate * daysCount
+              }
+              currencyPrefix={currencyCfg.symbol}
+              decimals={currencyCfg.code === "USD" ? 2 : 0}
+              durationMs={600}
+            />
+          </div>
+        </div>
       </div>
 
       <div className={styles.stepActionsBetweenTight}>

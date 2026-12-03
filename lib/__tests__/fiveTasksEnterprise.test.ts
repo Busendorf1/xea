@@ -111,7 +111,7 @@ describe("Task 2 & 5: Ad Sharing Context, Deep Links, & Expired Ad Handling", ()
     expect(inquiry).toContain("Handmade Italian leather sneakers");
 
     const waHref = buildAdActionHref("action_whatsapp", "+2348012345678", ad);
-    expect(waHref.startsWith("https://wa.me/+2348012345678?text=")).toBe(true);
+    expect(waHref.startsWith("https://wa.me/2348012345678?text=")).toBe(true);
     const decodedWa = decodeURIComponent(waHref.split("?text=")[1]);
     expect(decodedWa).toContain("I'm interested");
     expect(decodedWa).toContain("https://paayh.com/ad/ad_98765_abc");
@@ -196,22 +196,22 @@ describe("Task 4: Client-Friendly Error Sanitization (Network, Server, & Actiona
     vi.unstubAllGlobals();
   });
 
-  it("returns 'Connect to network' when offline or on fetch/socket failure", () => {
+  it("returns generic safe error when offline or on fetch/socket failure", () => {
     vi.stubGlobal("navigator", { onLine: false });
-    expect(toClientFriendlyError(new Error("Anything"))).toBe("Connect to network");
-    expect(toClientFriendlyApiError(500, { error: "Internal server error" })).toBe("Connect to network");
+    expect(toClientFriendlyError(new Error("Anything"))).toBe("Something went wrong, please try again.");
+    expect(toClientFriendlyApiError(500, { error: "Internal server error" })).toBe("Something went wrong, please try again.");
 
     vi.stubGlobal("navigator", { onLine: true });
-    expect(toClientFriendlyError(new TypeError("Failed to fetch"))).toBe("Connect to network");
-    expect(toClientFriendlyError(new Error("Network request failed"))).toBe("Connect to network");
+    expect(toClientFriendlyError(new TypeError("Failed to fetch"))).toBe("Something went wrong, please try again.");
+    expect(toClientFriendlyError(new Error("Network request failed"))).toBe("Something went wrong, please try again.");
   });
 
-  it("never exposes internal server or DB errors and instead returns 'Try again later'", () => {
+  it("never exposes internal server or DB errors and instead returns generic safe copy", () => {
     vi.stubGlobal("navigator", { onLine: true });
-    expect(toClientFriendlyApiError(500, { error: "Internal server error" })).toBe("Try again later");
-    expect(toClientFriendlyApiError(502, { error: "<html>Bad Gateway</html>" })).toBe("Try again later");
-    expect(toClientFriendlyError("PGRST116: relation users does not exist")).toBe("Try again later");
-    expect(toClientFriendlyError("Database connection failure")).toBe("Try again later");
+    expect(toClientFriendlyApiError(500, { error: "Internal server error" })).toBe("Something went wrong, please try again.");
+    expect(toClientFriendlyApiError(502, { error: "<html>Bad Gateway</html>" })).toBe("Something went wrong, please try again.");
+    expect(toClientFriendlyError("PGRST116: relation users does not exist")).toBe("Something went wrong, please try again.");
+    expect(toClientFriendlyError("Database connection failure")).toBe("Something went wrong, please try again.");
   });
 
   it("preserves concise, informative user-action error messages on 4xx", () => {

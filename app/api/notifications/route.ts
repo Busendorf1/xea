@@ -42,23 +42,41 @@ function buildNotifResponse(
   return NextResponse.json(items, { headers });
 }
 
-async function getVersionedUserCacheKey(emailLower: string): Promise<string> {
+async function resolveNotifVersions(emailLower: string): Promise<{
+  userVer: string;
+  globalVer: string;
+  userCacheKey: string;
+}> {
   if (!isRedisReady() || typeof (redisConnection as any).get !== "function") {
-    return getUserNotifCacheKey(emailLower);
+    return {
+      userVer: "0:0",
+      globalVer: "0",
+      userCacheKey: getUserNotifCacheKey(emailLower),
+    };
   }
   try {
-    const [uVer, gVer] = await Promise.all([
+    const [uVerRaw, gVerRaw] = await Promise.all([
       redisConnection.get(getUserNotifVersionKey(emailLower)).catch(() => null),
       redisConnection.get(GLOBAL_ANN_VER_KEY).catch(() => null),
     ]);
-    return `${getUserNotifCacheKey(emailLower)}:u${uVer || "0"}:g${gVer || "0"}`;
+    const uVer = String(uVerRaw || "0");
+    const gVer = String(gVerRaw || "0");
+    return {
+      userVer: `${uVer}:${gVer}`,
+      globalVer: gVer,
+      userCacheKey: `${getUserNotifCacheKey(emailLower)}:u${uVer}:g${gVer}`,
+    };
   } catch {
-    return getUserNotifCacheKey(emailLower);
+    return {
+      userVer: "0:0",
+      globalVer: "0",
+      userCacheKey: getUserNotifCacheKey(emailLower),
+    };
   }
 }
 
-async function loadGlobalAnnouncements(fifteenDaysAgo: string): Promise<any[]> {
-  const l1Global = getL1GlobalAnnouncements<any>();
+async function loadGlobalAnnouncements(fifteenDaysAgo: string, globalVer = "0"): Promise<any[]> {
+  const l1Global = getL1GlobalAnnouncements<any>(globalVer);
   if (l1Global) {
     return l1Global;
   }
@@ -66,15 +84,17 @@ async function loadGlobalAnnouncements(fifteenDaysAgo: string): Promise<any[]> {
     return inFlightGlobalAnnPromise;
   }
 
+  const versionedGlobalKey = `${GLOBAL_ANN_CACHE_KEY}:g${globalVer}`;
+
   inFlightGlobalAnnPromise = (async () => {
     try {
       if (isRedisReady()) {
         try {
-          const cachedGlobalStr = await redisConnection.get(GLOBAL_ANN_CACHE_KEY);
+          const cachedGlobalStr = await redisConnection.get(versionedGlobalKey);
           if (cachedGlobalStr) {
             const parsed = JSON.parse(cachedGlobalStr);
             if (Array.isArray(parsed)) {
-              setL1GlobalAnnouncements(parsed);
+              setL1GlobalAnnouncements(parsed, globalVer);
               return parsed;
             }
           }
@@ -90,15 +110,15 @@ async function loadGlobalAnnouncements(fifteenDaysAgo: string): Promise<any[]> {
 
       if (annErr) {
         console.error("❌ Error fetching global announcements:", annErr);
-        return getL1GlobalAnnouncements<any>() || [];
+        return getL1GlobalAnnouncements<any>(globalVer) || [];
       }
 
       const rows = dbGlobalAnns || [];
-      setL1GlobalAnnouncements(rows);
+      setL1GlobalAnnouncements(rows, globalVer);
 
       if (isRedisReady()) {
         redisConnection
-          .set(GLOBAL_ANN_CACHE_KEY, JSON.stringify(rows), "EX", GLOBAL_ANN_TTL_SECONDS)
+          .set(versionedGlobalKey, JSON.stringify(rows), "EX", GLOBAL_ANN_TTL_SECONDS)
           .catch(() => {});
       }
       return rows;
@@ -118,14 +138,13 @@ export async function GET(req: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
+    const { userVer, globalVer, userCacheKey } = await resolveNotifVersions(emailLower);
 
-    // 0a. Ultra-fast L1 In-Memory cache hit (<0.1ms) with ETag / 304 support
-    const l1Hit = getL1UserNotifWithEtag<any>(emailLower);
+    // 0a. Ultra-fast L1 In-Memory cache hit (<0.1ms) with version + ETag / 304 support
+    const l1Hit = getL1UserNotifWithEtag<any>(emailLower, userVer);
     if (l1Hit) {
       return buildNotifResponse(req, l1Hit.data, l1Hit.etag, "HIT-L1");
     }
-
-    const userCacheKey = await getVersionedUserCacheKey(emailLower);
 
     // 0b. Fast-path L2 Redis cache hit
     if (isRedisReady()) {
@@ -143,7 +162,7 @@ export async function GET(req: NextRequest) {
               typeof parsed?.etag === "string" && parsed.etag
                 ? parsed.etag
                 : computeWeakEtag(items);
-            setL1UserNotif(emailLower, items, etag);
+            setL1UserNotif(emailLower, items, etag, userVer);
             return buildNotifResponse(req, items, etag, "HIT-L2");
           }
         }
@@ -179,7 +198,7 @@ export async function GET(req: NextRequest) {
         .select("announcement_id")
         .eq("user_email", emailLower)
         .limit(200),
-      loadGlobalAnnouncements(fifteenDaysAgo),
+      loadGlobalAnnouncements(fifteenDaysAgo, globalVer),
     ]);
 
     if (!user) {
@@ -201,11 +220,12 @@ export async function GET(req: NextRequest) {
 
     const globalAnnouncements = (rawGlobalAnnouncements || []).filter((ga) => {
       const gaTime = ga.created_at ? new Date(ga.created_at).getTime() : 0;
-      if (userSignupTime > 0 && gaTime < userSignupTime) return false;
+      if (userSignupTime > 0 && gaTime < userSignupTime - 60_000) return false;
+      const normTarget = String(ga.target || "all").toLowerCase().trim();
       if (isMonetized) {
-        return ga.target === "all" || ga.target === "monetized";
+        return normTarget === "all" || normTarget === "monetized";
       }
-      return ga.target === "all";
+      return normTarget === "all";
     });
 
     const readAnnIds = new Set((readLogsRes.data || []).map((log) => log.announcement_id));
@@ -258,7 +278,7 @@ export async function GET(req: NextRequest) {
       deduplicated.push(item);
     }
 
-    const etag = setL1UserNotif(emailLower, deduplicated);
+    const etag = setL1UserNotif(emailLower, deduplicated, undefined, userVer);
 
     if (isRedisReady()) {
       redisConnection
@@ -304,7 +324,9 @@ export async function POST(req: NextRequest) {
 
       const user = userRes.data;
       if (user) {
-        const userSignupDate = user.created_at;
+        const userSignupDate = user.created_at
+          ? new Date(new Date(user.created_at).getTime() - 60_000).toISOString()
+          : new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
         const isMonetized = user.monetized === "yes" || user.monetized === "true" || user.monetized === true;
 
         let annQuery = supabaseAdmin
@@ -318,7 +340,7 @@ export async function POST(req: NextRequest) {
           annQuery = annQuery.eq("target", "all");
         }
 
-        const { data: activeAnns } = await annQuery;
+        const { data: activeAnns } = await annQuery.limit(100);
 
         if (activeAnns && activeAnns.length > 0) {
           const upsertPayload = activeAnns.map((a) => ({
@@ -336,7 +358,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, message: "All notifications marked as read." });
     } else if (notificationId) {
       const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
-      const activeGlobals = await loadGlobalAnnouncements(fifteenDaysAgo);
+      const { globalVer } = await resolveNotifVersions(emailLower);
+      const activeGlobals = await loadGlobalAnnouncements(fifteenDaysAgo, globalVer);
       const isGlobal = activeGlobals.some((g) => String(g.id) === String(notificationId));
 
       if (isGlobal) {
@@ -378,14 +401,29 @@ export async function DELETE(req: NextRequest) {
     const emailLower = email.toLowerCase().trim();
 
     if (all) {
-      const { error: delErr } = await supabaseAdmin
-        .from("notifications")
-        .delete()
-        .eq("user_email", emailLower);
-
-      if (delErr) {
-        console.error("❌ Error deleting all notifications:", delErr);
-        return NextResponse.json({ error: "Failed to delete notifications" }, { status: 500 });
+      // Bounded batch deletion avoids long table/index locks at 500M scale
+      for (let batch = 0; batch < 10; batch++) {
+        const { data: batchRows, error: fetchErr } = await supabaseAdmin
+          .from("notifications")
+          .select("id")
+          .eq("user_email", emailLower)
+          .limit(500);
+        if (fetchErr) {
+          console.error("❌ Error fetching notifications batch to delete:", fetchErr);
+          return NextResponse.json({ error: "Failed to delete notifications" }, { status: 500 });
+        }
+        const batchIds = (batchRows || []).map((r: any) => r.id).filter(Boolean);
+        if (batchIds.length === 0) break;
+        const { error: delErr } = await supabaseAdmin
+          .from("notifications")
+          .delete()
+          .eq("user_email", emailLower)
+          .in("id", batchIds);
+        if (delErr) {
+          console.error("❌ Error deleting notifications batch:", delErr);
+          return NextResponse.json({ error: "Failed to delete notifications" }, { status: 500 });
+        }
+        if (batchIds.length < 500) break;
       }
 
       try {
@@ -406,11 +444,18 @@ export async function DELETE(req: NextRequest) {
       await invalidateUserNotificationCaches(emailLower);
       return NextResponse.json({ success: true, message: "All notifications deleted successfully." });
     } else if (Array.isArray(notificationIds) && notificationIds.length > 0) {
+      const cleanIds = Array.from(
+        new Set(notificationIds.map((id: unknown) => String(id || "").trim()).filter(Boolean))
+      ).slice(0, 500);
+      if (cleanIds.length === 0) {
+        return NextResponse.json({ error: "Missing notificationIds or all flag." }, { status: 400 });
+      }
+
       const { error: delErr } = await supabaseAdmin
         .from("notifications")
         .delete()
         .eq("user_email", emailLower)
-        .in("id", notificationIds);
+        .in("id", cleanIds);
 
       if (delErr) {
         console.error("❌ Error deleting selected notifications:", delErr);
@@ -418,18 +463,26 @@ export async function DELETE(req: NextRequest) {
       }
 
       try {
-        await supabaseAdmin
-          .from("read_announcements")
-          .upsert(
-            notificationIds.map((id: string) => ({ user_email: emailLower, announcement_id: id })),
-            { onConflict: "user_email,announcement_id" }
-          );
+        // Only record genuine global_announcement IDs in read_announcements (never private notification IDs)
+        const { data: matchedAnns } = await supabaseAdmin
+          .from("global_announcements")
+          .select("id")
+          .in("id", cleanIds)
+          .limit(50);
+        if (matchedAnns && matchedAnns.length > 0) {
+          await supabaseAdmin
+            .from("read_announcements")
+            .upsert(
+              matchedAnns.map((a: any) => ({ user_email: emailLower, announcement_id: a.id })),
+              { onConflict: "user_email,announcement_id" }
+            );
+        }
       } catch {}
 
       await invalidateUserNotificationCaches(emailLower);
       return NextResponse.json({
         success: true,
-        message: `${notificationIds.length} notification(s) deleted successfully.`,
+        message: `${cleanIds.length} notification(s) deleted successfully.`,
       });
     } else {
       return NextResponse.json({ error: "Missing notificationIds or all flag." }, { status: 400 });

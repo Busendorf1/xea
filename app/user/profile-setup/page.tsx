@@ -115,13 +115,6 @@ export default function ProfileSetup() {
       return;
     }
 
-    if (clean.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(rawUsername)) {
-      setCheckingUsername(false);
-      setUsernameAvailable(false);
-      setUsernameStatus("Email addresses cannot be used as your username.");
-      return;
-    }
-
     if (clean.length < 3) {
       setUsernameAvailable(null);
       setUsernameStatus(null);
@@ -131,7 +124,7 @@ export default function ProfileSetup() {
     if (!/^[a-z0-9_]{3,20}$/.test(clean)) {
       setCheckingUsername(false);
       setUsernameAvailable(false);
-      setUsernameStatus("Use 3–20 lowercase letters, numbers, or underscores (no email addresses).");
+      setUsernameStatus("Use 3–20 lowercase letters, numbers, or underscores.");
       return;
     }
 
@@ -233,14 +226,6 @@ export default function ProfileSetup() {
 
   const validateStep1 = () => {
     setFieldErrors({});
-
-    const rawUsername = (formData.username || "").trim();
-    if (rawUsername.replace(/^@+/, "").includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(rawUsername)) {
-      const msg = "Email addresses cannot be used as your username. Please choose a unique handle without '@'.";
-      setErrorMessage(msg);
-      setFieldErrors({ username: msg });
-      return false;
-    }
 
     if (usernameAvailable === false) {
       const msg = usernameStatus || "This username is already taken. Please choose another unique username.";

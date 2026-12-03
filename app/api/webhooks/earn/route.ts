@@ -23,7 +23,8 @@ function isTimingSafeMatch(a: string, b: string): boolean {
 export async function POST(req: NextRequest) {
   try {
     const rawBody = await req.text();
-    const signature = req.headers.get("x-xea-signature-256");
+    const signature384 = req.headers.get("x-xea-signature-384");
+    const signature256 = req.headers.get("x-xea-signature-256");
     const timestampHeader = req.headers.get("x-xea-timestamp");
     const nonceHeader = req.headers.get("x-xea-nonce");
     const providedWebhookSecret = req.headers.get("x-webhook-secret");
@@ -38,7 +39,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
     }
 
-    // 1. Signature & Secret Verification
+    // 1. Signature & Secret Verification (prefers CNSA 2.0 HMAC-SHA-384, falls back to legacy HMAC-SHA-256)
     if (providedWebhookSecret !== null && !isTimingSafeMatch(providedWebhookSecret, webhookSecret)) {
       return NextResponse.json({ error: "Invalid webhook secret" }, { status: 403 });
     }
@@ -48,7 +49,7 @@ export async function POST(req: NextRequest) {
     );
 
     if (!hasValidSharedSecret) {
-      if (!signature || !timestampHeader || !nonceHeader) {
+      if ((!signature384 && !signature256) || !timestampHeader || !nonceHeader) {
         return NextResponse.json({ error: "Missing cryptographic webhook verification headers" }, { status: 401 });
       }
 
@@ -61,15 +62,27 @@ export async function POST(req: NextRequest) {
       }
 
       const signaturePayload = `${timestampHeader}.${nonceHeader}.${rawBody}`;
-      const expectedSignature = crypto.createHmac("sha256", webhookSecret).update(signaturePayload).digest("hex");
+      const verified384 = signature384
+        ? isTimingSafeMatch(
+            signature384,
+            crypto.createHmac("sha384", webhookSecret).update(signaturePayload).digest("hex")
+          )
+        : false;
+      const verified256 =
+        !verified384 && signature256
+          ? isTimingSafeMatch(
+              signature256,
+              crypto.createHmac("sha256", webhookSecret).update(signaturePayload).digest("hex")
+            )
+          : false;
 
-      if (!isTimingSafeMatch(signature, expectedSignature)) {
+      if (!verified384 && !verified256) {
         return NextResponse.json({ error: "Invalid HMAC signature" }, { status: 403 });
       }
     }
 
     // 2. Replay Defense: Redis Nonce primary + Durable DB `webhook_events` fail-closed fallback when Redis is down
-    const payloadHash = crypto.createHash("sha256").update(rawBody).digest("hex");
+    const payloadHash = crypto.createHash("sha384").update(rawBody).digest("hex");
     const eventKey = nonceHeader || `hash:${payloadHash}`;
 
     let replayCheckedInRedis = false;

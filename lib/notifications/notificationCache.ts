@@ -17,11 +17,12 @@ export const GLOBAL_ANN_VER_KEY = "notifications:global_announcements:ver:v1";
 interface L1NotifEntry {
   data: unknown[];
   etag: string;
+  version?: string;
   expiresAt: number;
 }
 
 const l1UserNotifCache = new Map<string, L1NotifEntry>();
-let l1GlobalAnnCache: { data: unknown[]; expiresAt: number } | null = null;
+let l1GlobalAnnCache: { data: unknown[]; version?: string; expiresAt: number } | null = null;
 
 export function getUserNotifCacheKey(emailLower: string): string {
   return `notifications:user:${emailLower}`;
@@ -33,7 +34,7 @@ export function getUserNotifVersionKey(emailLower: string): string {
 
 export function computeWeakEtag(payload: unknown): string {
   const hash = crypto
-    .createHash("sha1")
+    .createHash("sha384")
     .update(JSON.stringify(payload ?? null))
     .digest("base64url")
     .slice(0, 16);
@@ -55,7 +56,8 @@ export function isIfNoneMatchHit(ifNoneMatchHeader: string | null, currentEtag: 
 }
 
 export function getL1UserNotifWithEtag<T = unknown>(
-  emailLower: string
+  emailLower: string,
+  expectedVersion?: string
 ): { data: T[]; etag: string } | null {
   const clean = String(emailLower || "").toLowerCase().trim();
   if (!clean) return null;
@@ -65,15 +67,27 @@ export function getL1UserNotifWithEtag<T = unknown>(
     l1UserNotifCache.delete(clean);
     return null;
   }
+  if (expectedVersion !== undefined && hit.version !== expectedVersion) {
+    l1UserNotifCache.delete(clean);
+    return null;
+  }
   return { data: hit.data as T[], etag: hit.etag };
 }
 
-export function getL1UserNotif<T = unknown>(emailLower: string): T[] | null {
-  const hit = getL1UserNotifWithEtag<T>(emailLower);
+export function getL1UserNotif<T = unknown>(
+  emailLower: string,
+  expectedVersion?: string
+): T[] | null {
+  const hit = getL1UserNotifWithEtag<T>(emailLower, expectedVersion);
   return hit ? hit.data : null;
 }
 
-export function setL1UserNotif(emailLower: string, data: unknown[], etag?: string): string {
+export function setL1UserNotif(
+  emailLower: string,
+  data: unknown[],
+  etag?: string,
+  version?: string
+): string {
   const clean = String(emailLower || "").toLowerCase().trim();
   const resolvedEtag = etag || computeWeakEtag(data);
   if (!clean) return resolvedEtag;
@@ -84,6 +98,7 @@ export function setL1UserNotif(emailLower: string, data: unknown[], etag?: strin
   l1UserNotifCache.set(clean, {
     data,
     etag: resolvedEtag,
+    version,
     expiresAt: Date.now() + USER_NOTIF_L1_TTL_MS,
   });
   return resolvedEtag;
@@ -95,18 +110,23 @@ export function invalidateL1UserNotif(emailLower: string): void {
   l1UserNotifCache.delete(clean);
 }
 
-export function getL1GlobalAnnouncements<T = unknown>(): T[] | null {
+export function getL1GlobalAnnouncements<T = unknown>(expectedVersion?: string): T[] | null {
   if (!l1GlobalAnnCache) return null;
   if (Date.now() >= l1GlobalAnnCache.expiresAt) {
+    l1GlobalAnnCache = null;
+    return null;
+  }
+  if (expectedVersion !== undefined && l1GlobalAnnCache.version !== expectedVersion) {
     l1GlobalAnnCache = null;
     return null;
   }
   return l1GlobalAnnCache.data as T[];
 }
 
-export function setL1GlobalAnnouncements(data: unknown[]): void {
+export function setL1GlobalAnnouncements(data: unknown[], version?: string): void {
   l1GlobalAnnCache = {
     data,
+    version,
     expiresAt: Date.now() + GLOBAL_ANN_L1_TTL_MS,
   };
 }

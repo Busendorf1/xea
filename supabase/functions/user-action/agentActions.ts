@@ -25,12 +25,22 @@ export async function handleAgentRegister(
   const enable = body?.enable !== false;
   const { data: existingUser } = await supabase
     .from("users")
-    .select("id, referral_code, username")
+    .select("id, referral_code, username, agent_banned_until, agent_ban_reason")
     .eq("email", cleanEmail)
     .maybeSingle();
 
   if (!existingUser) {
     return errorResponse("User profile not found.", 404);
+  }
+
+  if (enable && existingUser.agent_banned_until) {
+    const banUntilMs = new Date(String(existingUser.agent_banned_until)).getTime();
+    if (!Number.isNaN(banUntilMs) && banUntilMs > Date.now()) {
+      return errorResponse(
+        `Agency privileges are currently suspended until ${new Date(banUntilMs).toLocaleDateString()}.`,
+        403,
+      );
+    }
   }
 
   let referralCode = existingUser.referral_code ? String(existingUser.referral_code).trim() : "";
@@ -49,13 +59,26 @@ export async function handleAgentRegister(
     ...(enable && referralCode && !existingUser.referral_code ? { referral_code: referralCode } : {}),
   };
 
-  const { error: updErr } = await supabase
+  let { error: updErr } = await supabase
     .from("users")
     .update(updatePayload)
     .eq("id", existingUser.id);
 
+  if (updErr && /agent_registered_at|column .* does not exist/i.test(String(updErr.message || ""))) {
+    const fallbackPayload: Record<string, unknown> = {
+      is_agent: enable,
+      ...(enable && referralCode && !existingUser.referral_code ? { referral_code: referralCode } : {}),
+    };
+    const fallbackRes = await supabase
+      .from("users")
+      .update(fallbackPayload)
+      .eq("id", existingUser.id);
+    updErr = fallbackRes.error;
+  }
+
   if (updErr) {
-    return errorResponse(updErr.message || "Failed to update agent status.", 500);
+    console.error("agentActions update error:", updErr.message || updErr);
+    return errorResponse("Something went wrong, please try again.", 500);
   }
 
   if (enable) {

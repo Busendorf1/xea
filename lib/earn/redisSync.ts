@@ -250,6 +250,9 @@ export async function syncPostEarnCaches(params: {
         `statement:withdrawals:${emailKey}`,
         `statement:all:${emailKey}`
       );
+      if (typeof (pipe as any).incr === "function") {
+        (pipe as any).incr(`statement:ver:${emailKey}`);
+      }
       pipe.hincrby(`user:freq:${emailKey}:${todayDate}`, adId, 1);
       pipe.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2);
       pipe.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1);
@@ -275,6 +278,9 @@ export async function syncPostEarnCaches(params: {
         redisConnection.del(`statement:payments:${emailKey}`).catch(() => {}),
         redisConnection.del(`statement:withdrawals:${emailKey}`).catch(() => {}),
         redisConnection.del(`statement:all:${emailKey}`).catch(() => {}),
+        ...(typeof (redisConnection as any).incr === "function"
+          ? [redisConnection.incr(`statement:ver:${emailKey}`).catch(() => {})]
+          : []),
         redisConnection.hincrby(`user:freq:${emailKey}:${todayDate}`, adId, 1).catch(() => {}),
         redisConnection.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2).catch(() => {}),
         redisConnection.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1).catch(() => {}),
@@ -294,17 +300,28 @@ export async function syncPostEarnCaches(params: {
       }
     }
 
-    let parsed = cachedRaw ? JSON.parse(cachedRaw) : null;
+    let parsed: Record<string, any> | null = null;
+    if (typeof cachedRaw === "string" && cachedRaw.trim().startsWith("{")) {
+      try {
+        parsed = JSON.parse(cachedRaw);
+      } catch {
+        parsed = null;
+      }
+    }
     if (updatedBalance !== null) {
       if (!parsed) {
-        const { data: freshUser } = await supabaseAdmin
-          .from("users")
-          .select(
-            'id, email, username, "firstName", "lastName", business_name, "profileImage", balance, withdrawal, monetized, monetization_clicks, atw_tier, attention_worth_score, country, state, location, interest, industry, gender, is_career, is_affiliate, is_agent, has_updated_profile, has_cancelled_monetization, ad_account_status, suspended_until, last_active_at'
-          )
-          .eq("email", emailKey)
-          .maybeSingle();
-        parsed = freshUser || { email: emailKey };
+        try {
+          const { data: freshUser } = await supabaseAdmin
+            .from("users")
+            .select(
+              'id, email, username, "firstName", "lastName", business_name, "profileImage", balance, withdrawal, monetized, monetization_clicks, atw_tier, attention_worth_score, country, state, location, interest, industry, gender, is_career, is_affiliate, is_agent, has_updated_profile, has_cancelled_monetization, ad_account_status, suspended_until, last_active_at'
+            )
+            .eq("email", emailKey)
+            .maybeSingle();
+          parsed = freshUser || { email: emailKey };
+        } catch {
+          parsed = { email: emailKey };
+        }
       }
       // Strip sensitive secrets before writing to L1/L2 caches
       delete parsed.passphrase;

@@ -370,10 +370,10 @@
 }
 
 .activeStep .stepNumber {
-  background-color: #10b981;
-  color: #ffffff;
-  border-color: #10b981;
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+  background-color: var(--primary);
+  color: var(--background);
+  border-color: var(--primary);
+  box-shadow: none !important;
 }
 
 .activeStep .stepLabel {
@@ -386,17 +386,17 @@
 }
 
 .completedStep .stepNumber {
-  background-color: rgba(16, 185, 129, 0.12);
-  color: #10b981;
-  border-color: rgba(16, 185, 129, 0.35);
+  background-color: var(--primary);
+  color: var(--background);
+  border-color: var(--primary);
 }
 
 .completedStep .stepLabel {
-  color: #10b981;
+  color: var(--foreground);
 }
 
 .completedStep .stepLine {
-  background-color: #10b981;
+  background-color: var(--primary);
 }
 
 /* Subtle, Professional Admin Privilege Notice */

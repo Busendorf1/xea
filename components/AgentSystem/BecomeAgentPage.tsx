@@ -67,7 +67,7 @@ export function BecomeAgentPage({ formatCurrency }: { formatCurrency?: (val: num
             View your followers and earnings anytime from <strong>Invites</strong> on your profile.
           </li>
           <li>
-            Your followers&apos; earnings keep filling your wallet automatically; however, if you violate our policies or our inactivity policy (7 day monetization reset and 60 day dormant balance forfeiture), your earnings will be forfeited to the platform.
+            Followers&apos; earnings credit your wallet automatically, subject to platform policies and inactivity rules (30-day monetization reset and 60-day dormant forfeiture).
           </li>
         </ul>
 

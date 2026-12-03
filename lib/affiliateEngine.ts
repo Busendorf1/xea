@@ -193,7 +193,7 @@ async function creditSingleAffiliateDirect(email: string, amount: number): Promi
   const { data: row } = await supabaseAdmin
     .from("users")
     .select("id, balance, affiliate_earned_total, is_affiliate, is_career, affiliate_role")
-    .ilike("email", cleanEmail)
+    .eq("email", cleanEmail)
     .maybeSingle();
 
   if (!row) return;

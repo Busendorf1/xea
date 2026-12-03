@@ -150,10 +150,73 @@ export async function hydrateFeedPollAndStyleMetadata<T extends Record<string, a
 ): Promise<T[]> {
   if (!Array.isArray(ads) || ads.length === 0) return ads;
 
+  // Backfill poll/style columns when feed items originated from legacy `get_user_feed` RPC
+  // or stale Redis `ad:detail:*` cache entries that lacked `poll_options` / `post_style`.
+  const missingMetaIds: string[] = [];
+  for (const ad of ads) {
+    if (!ad || !ad.id) continue;
+    if (ad.poll_options === undefined || ad.poll_question === undefined || ad.post_style === undefined) {
+      missingMetaIds.push(String(ad.id));
+    }
+  }
+
+  const enrichedMetaByAdId = new Map<string, Record<string, any>>();
+  if (missingMetaIds.length > 0 && typeof supabase?.from === "function") {
+    try {
+      const targetIds = missingMetaIds.slice(0, 200);
+      const runMetaSelect = async (fields: string) => {
+        const metaQuery: any = supabase
+          .from("addsactive")
+          .select(fields)
+          .in("id", targetIds);
+        return typeof metaQuery?.limit === "function" ? await metaQuery.limit(200) : await metaQuery;
+      };
+      let { data: metaRows, error: metaErr } = await runMetaSelect(
+        "id, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, post_style, custom_brand_name, custom_logo_url"
+      );
+      if (metaErr) {
+        const fb = await runMetaSelect(
+          "id, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll"
+        );
+        metaRows = fb.data;
+        metaErr = fb.error;
+      }
+      if (!metaErr && Array.isArray(metaRows)) {
+        for (const row of metaRows) {
+          if (row?.id) {
+            enrichedMetaByAdId.set(String(row.id), row);
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: pre-migration schemas or unit test mocks without addsactive meta rows
+    }
+  }
+
+  const mergedAds: T[] =
+    enrichedMetaByAdId.size > 0
+      ? ads.map((ad) => {
+          if (!ad || !ad.id) return ad;
+          const meta = enrichedMetaByAdId.get(String(ad.id));
+          if (!meta) return ad;
+          return {
+            ...ad,
+            poll_question: ad.poll_question !== undefined ? ad.poll_question : meta.poll_question,
+            poll_options: ad.poll_options !== undefined ? ad.poll_options : meta.poll_options,
+            poll_vote_counts: ad.poll_vote_counts !== undefined ? ad.poll_vote_counts : meta.poll_vote_counts,
+            poll_total_votes: ad.poll_total_votes !== undefined ? ad.poll_total_votes : meta.poll_total_votes,
+            clicks_poll: ad.clicks_poll !== undefined ? ad.clicks_poll : meta.clicks_poll,
+            post_style: ad.post_style !== undefined ? ad.post_style : meta.post_style,
+            custom_brand_name: ad.custom_brand_name !== undefined ? ad.custom_brand_name : meta.custom_brand_name,
+            custom_logo_url: ad.custom_logo_url !== undefined ? ad.custom_logo_url : meta.custom_logo_url,
+          };
+        })
+      : ads;
+
   const cleanViewer = String(viewerEmailKey || "").toLowerCase().trim();
   const pollAdIds: string[] = [];
 
-  for (const ad of ads) {
+  for (const ad of mergedAds) {
     if (!ad || !ad.id) continue;
     const opts = normalizePollOptionsArray(ad.poll_options);
     if (opts.length >= 2) {
@@ -202,11 +265,13 @@ export async function hydrateFeedPollAndStyleMetadata<T extends Record<string, a
 
     if (missingFromRedis.length > 0 && typeof supabase?.from === "function") {
       try {
-        const { data: voteRows, error: voteErr } = await supabase
+        const voteQuery: any = supabase
           .from("ad_poll_votes")
           .select("ad_id, option_index")
           .eq("user_email", cleanViewer)
-          .in("ad_id", missingFromRedis);
+          .in("ad_id", missingFromRedis.slice(0, 200));
+        const { data: voteRows, error: voteErr } =
+          typeof voteQuery?.limit === "function" ? await voteQuery.limit(200) : await voteQuery;
 
         if (!voteErr && Array.isArray(voteRows) && voteRows.length > 0) {
           const pipe =
@@ -230,7 +295,7 @@ export async function hydrateFeedPollAndStyleMetadata<T extends Record<string, a
     }
   }
 
-  return ads.map((ad) => {
+  return mergedAds.map((ad) => {
     if (!ad || typeof ad !== "object") return ad;
     const adId = String(ad.id || "");
     const options = normalizePollOptionsArray(ad.poll_options);

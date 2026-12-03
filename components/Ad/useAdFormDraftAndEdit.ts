@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useSearchParams } from "next/navigation";
 import { AdFormSelections } from "./types";
 import { sanitizeAdCtasForCategory } from "@/lib/ads/ctaRestrictions";
+import { convertNgnToUsd, getUserCurrency } from "@/lib/utils/currency";
 import {
   AD_DRAFT_STORAGE_PREFIX,
   LEGACY_AD_DRAFT_KEY,
@@ -107,7 +108,10 @@ function hasPendingEditSession(editingId: string | null, editAdId: string | null
   return false;
 }
 
-export function useAdFormDraftAndEdit(draftEmail?: string | null) {
+export function useAdFormDraftAndEdit(
+  draftEmail?: string | null,
+  advertiserCountry?: string | null
+) {
   const searchParams = useSearchParams();
   const editAdId = searchParams ? searchParams.get("id") : null;
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -118,7 +122,7 @@ export function useAdFormDraftAndEdit(draftEmail?: string | null) {
   const [isAiContent, setIsAiContent] = useState(false);
   const [adType, setAdType] = useState("politics");
   const [isBiddingEnabled, setIsBiddingEnabled] = useState(false);
-  const [bidPrice, setBidPrice] = useState(0);
+  const [bidPrice, setBidPriceState] = useState(0);
   const [formSelections, setFormSelections] = useState<AdFormSelections>(createInitialFormSelections);
 
   const scopeKey = getScopedDraftStorageKey(AD_DRAFT_STORAGE_PREFIX, draftEmail);
@@ -132,15 +136,28 @@ export function useAdFormDraftAndEdit(draftEmail?: string | null) {
   const prevStepRef = useRef<number>(step);
   const lastSavedMediaCountRef = useRef<number>(0);
   const draftEmailRef = useRef<string | null | undefined>(draftEmail);
+  const advertiserCountryRef = useRef<string | null | undefined>(advertiserCountry);
+  const loadedEditNgnRef = useRef<{
+    isBidded: boolean;
+    bidNgn: number | null;
+    totalCostNgn: number;
+  } | null>(null);
+  const hasUserEditedBidRef = useRef<boolean>(false);
   const mediaScopeIdRef = useRef<string>(mediaScopeId);
   const editingIdRef = useRef<string | null>(editingId);
   const editAdIdRef = useRef<string | null>(editAdId);
   const editFetchSeqRef = useRef<number>(0);
   const editAbortRef = useRef<AbortController | null>(null);
   draftEmailRef.current = draftEmail;
+  advertiserCountryRef.current = advertiserCountry;
   mediaScopeIdRef.current = mediaScopeId;
   editingIdRef.current = editingId;
   editAdIdRef.current = editAdId;
+
+  const setBidPrice = useCallback((nextVal: number | ((prev: number) => number)) => {
+    hasUserEditedBidRef.current = true;
+    setBidPriceState(nextVal);
+  }, []);
 
   const hydrateDraftForScope = useCallback(
     (force = false) => {
@@ -175,7 +192,7 @@ export function useAdFormDraftAndEdit(draftEmail?: string | null) {
           setIsBiddingEnabled(draft.isBiddingEnabled);
         }
         if (typeof draft.bidPrice === "number") {
-          setBidPrice(draft.bidPrice);
+          setBidPriceState(draft.bidPrice);
         }
         if (typeof draft.isAiContent === "boolean") {
           setIsAiContent(draft.isAiContent);
@@ -414,7 +431,29 @@ export function useAdFormDraftAndEdit(draftEmail?: string | null) {
       if (data.success && data.ad) {
         const ad = data.ad;
         setIsDeliveringActive(!!data.isDeliveringActive);
-        setOriginalTotalCost(Number(data.originalTotalCost || ad.total_cost || 0));
+        const rawOrigTotalNgn = Number(data.originalTotalCost || ad.total_cost || 0);
+        const isUsdUser = getUserCurrency(advertiserCountryRef.current) === "USD";
+        const isBiddedAd = Boolean(ad.is_bidded);
+        const rawBidNgn = isBiddedAd ? Number(ad.bid_price || ad.cost_per_impression || 0) : 0;
+        const resolvedLocalBid =
+          isBiddedAd && rawBidNgn > 0
+            ? isUsdUser && rawBidNgn >= 15
+              ? convertNgnToUsd(rawBidNgn)
+              : rawBidNgn
+            : 0;
+        const resolvedOrigTotal = isUsdUser
+          ? convertNgnToUsd(rawOrigTotalNgn)
+          : rawOrigTotalNgn;
+
+        loadedEditNgnRef.current = {
+          isBidded: isBiddedAd,
+          bidNgn: isBiddedAd && rawBidNgn > 0 ? rawBidNgn : null,
+          totalCostNgn: rawOrigTotalNgn,
+        };
+        hasUserEditedBidRef.current = false;
+        setOriginalTotalCost(resolvedOrigTotal);
+        setIsBiddingEnabled(isBiddedAd);
+        setBidPriceState(resolvedLocalBid);
         const resolvedEditAdType =
           ad.ad_type && String(ad.ad_type).toLowerCase() !== "religion"
             ? String(ad.ad_type)
@@ -498,6 +537,16 @@ export function useAdFormDraftAndEdit(draftEmail?: string | null) {
   };
 
   useEffect(() => {
+    if (!editingId || !loadedEditNgnRef.current) return;
+    const isUsdUser = getUserCurrency(advertiserCountry) === "USD";
+    const { isBidded: loadedBidded, bidNgn, totalCostNgn } = loadedEditNgnRef.current;
+    setOriginalTotalCost(isUsdUser ? convertNgnToUsd(totalCostNgn) : totalCostNgn);
+    if (loadedBidded && bidNgn && !hasUserEditedBidRef.current) {
+      setBidPriceState(isUsdUser && bidNgn >= 15 ? convertNgnToUsd(bidNgn) : bidNgn);
+    }
+  }, [advertiserCountry, editingId]);
+
+  useEffect(() => {
     const searchId = editAdId;
     const storedEditId = typeof window !== "undefined" ? sessionStorage.getItem("paayh_edit_ad_id") : null;
     const targetId = searchId || storedEditId;
@@ -558,6 +607,8 @@ export function useAdFormDraftAndEdit(draftEmail?: string | null) {
       } catch {}
     }
     editingIdRef.current = null;
+    loadedEditNgnRef.current = null;
+    hasUserEditedBidRef.current = false;
     setEditingId(null);
     setIsDeliveringActive(false);
     setOriginalTotalCost(0);
@@ -566,7 +617,7 @@ export function useAdFormDraftAndEdit(draftEmail?: string | null) {
     prevAdTypeRef.current = "politics";
     setAdType("politics");
     setIsBiddingEnabled(false);
-    setBidPrice(0);
+    setBidPriceState(0);
     setIsAiContent(false);
     setFormSelections(createInitialFormSelections());
     hydratedScopeRef.current = scopeKey;
@@ -580,6 +631,8 @@ export function useAdFormDraftAndEdit(draftEmail?: string | null) {
       } catch {}
     }
     editingIdRef.current = null;
+    loadedEditNgnRef.current = null;
+    hasUserEditedBidRef.current = false;
     lastSavedMediaCountRef.current = 0;
     setEditingId(null);
     setIsDeliveringActive(false);
@@ -589,7 +642,7 @@ export function useAdFormDraftAndEdit(draftEmail?: string | null) {
     prevAdTypeRef.current = "politics";
     setAdType("politics");
     setIsBiddingEnabled(false);
-    setBidPrice(0);
+    setBidPriceState(0);
     setIsAiContent(false);
     setFormSelections(createInitialFormSelections());
     hydratedScopeRef.current = null;

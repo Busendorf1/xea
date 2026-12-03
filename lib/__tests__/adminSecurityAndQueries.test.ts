@@ -345,9 +345,9 @@ describe("Admin Security, Queries & Cache Fixes", () => {
     expect(res.status).toBe(200);
 
     const upd = dbLog.find((e) => e.table === "users" && e.op === "update");
-    expect(String(upd?.data?.firstName)).toMatch(/^enc:v1:/);
-    expect(String(upd?.data?.lastName)).toMatch(/^enc:v1:/);
-    expect(String(upd?.data?.phone)).toMatch(/^enc:v1:/);
+    expect(String(upd?.data?.firstName)).toMatch(/^enc:v2:/);
+    expect(String(upd?.data?.lastName)).toMatch(/^enc:v2:/);
+    expect(String(upd?.data?.phone)).toMatch(/^enc:v2:/);
     expect(typeof upd?.data?.phone_hash).toBe("string");
     expect(upd?.data?.phone_hash.length).toBeGreaterThan(20);
   });

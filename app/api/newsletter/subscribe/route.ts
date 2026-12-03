@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
       const { count, error: countErr } = await supabaseAdmin
         .from("newsletter_subscribers")
         .select("id", { count: "exact", head: true })
-        .ilike("added_by_user", cleanUserEmail);
+        .eq("added_by_user", cleanUserEmail);
 
       if (!countErr && count !== null && count >= 3) {
         return NextResponse.json(
@@ -83,6 +83,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/newsletter/subscribe:", err);
-    return NextResponse.json({ error: "Server error. Please try again later." }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
 }

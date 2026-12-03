@@ -78,7 +78,16 @@ export async function POST(request: NextRequest) {
       // Delete from active delivery
       await supabaseAdmin.from("addsactive").delete().eq("id", adId);
 
-      const { invalidateCachedUserCampaigns } = await import("@/lib/utils/cache");
+      const { evictAdFromL1FeedCaches, invalidateCachedUserCampaigns } = await import("@/lib/utils/cache");
+      evictAdFromL1FeedCaches(adId);
+      try {
+        const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
+        if (isRedisReady()) {
+          await redisConnection
+            .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1", "bids:zset:global")
+            .catch(() => {});
+        }
+      } catch {}
       await invalidateCachedUserCampaigns(emailLower);
 
       return NextResponse.json({ success: true, message: "Campaign stopped successfully." });
@@ -94,6 +103,9 @@ export async function POST(request: NextRequest) {
     if (completedAd) {
       if (completedAd.user_email?.toLowerCase() === emailLower) {
         await supabaseAdmin.from("completed_ads").delete().eq("id", adId);
+        const { evictAdFromL1FeedCaches, invalidateCachedUserCampaigns } = await import("@/lib/utils/cache");
+        evictAdFromL1FeedCaches(adId);
+        await invalidateCachedUserCampaigns(emailLower);
         return NextResponse.json({ success: true, message: "Campaign removed." });
       }
     }

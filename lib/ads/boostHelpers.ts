@@ -2,14 +2,12 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { syncBiddedAdActivation } from "./biddedAdsSync";
 import {
-  applyProductSalesSubsidy,
   convertUsdToNgn,
   getCanonicalHighlightFloorRateNgn,
   getLocalizedAdFloorRate,
   getUserCurrency,
   MIN_AD_ATTENTIONS,
 } from "../utils/currency";
-import { isVerifiedSubscriberProductLink } from "./pricingEnforcement";
 
 export type BoostSourceTable = "addsactive" | "completed_ads" | "adds" | "newsactive" | "news";
 
@@ -60,10 +58,10 @@ export async function resolveBoostTargetAndContext(
     safeQuery(() =>
       supabaseAdmin
         .from("ad_reports")
-        .select("id, status")
+        .select("id, status, reporter_email")
         .eq("ad_id", adId)
-        .in("status", ["pending", "action_taken"])
-        .limit(1)
+        .in("status", ["pending", "action_taken", "suspended", "rejected", "removed", "banned"])
+        .limit(20)
     ),
     safeQuery(async () => {
       const primary = await supabaseAdmin
@@ -108,13 +106,26 @@ export async function resolveBoostTargetAndContext(
     isHighlight = true;
   }
 
+  const reportRows = Array.isArray(reportsRes?.data) ? reportsRes.data : [];
+  const hasEscalatedReport = reportRows.some((r: any) =>
+    ["action_taken", "suspended", "rejected", "removed", "banned"].includes(
+      String(r?.status || "").toLowerCase()
+    )
+  );
+  const distinctPendingReporters = new Set(
+    reportRows
+      .filter((r: any) => String(r?.status || "").toLowerCase() === "pending")
+      .map((r: any) => String(r?.reporter_email || r?.id || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
+
   return {
     ad,
     sourceTable,
     isHighlight,
     userRow: userRes?.data || null,
     userFetchError: userRes?.error || null,
-    hasActiveReports: Array.isArray(reportsRes?.data) && reportsRes.data.length > 0,
+    hasActiveReports: hasEscalatedReport || distinctPendingReporters.size >= 3,
   };
 }
 
@@ -153,10 +164,13 @@ export async function computeBoostPricingAndPayload(params: {
   ad: any;
   isHighlight: boolean;
   userCountry: string | null;
+  isAdmin?: boolean;
   addImpressionsNum: number;
   addDaysNum: number;
   newCostPerImpression?: unknown;
   newBidPrice?: unknown;
+  dailyRetargetCap?: unknown;
+  customPriorityBid?: unknown;
   normalizedUserFrequencyCap?: number;
   gender?: unknown;
   country?: unknown;
@@ -177,10 +191,13 @@ export async function computeBoostPricingAndPayload(params: {
     ad,
     isHighlight,
     userCountry,
+    isAdmin = false,
     addImpressionsNum,
     addDaysNum,
     newCostPerImpression,
     newBidPrice,
+    dailyRetargetCap,
+    customPriorityBid,
     normalizedUserFrequencyCap,
     gender,
     country,
@@ -191,21 +208,17 @@ export async function computeBoostPricingAndPayload(params: {
   } = params;
 
   const isUsdUser = getUserCurrency(userCountry) === "USD";
-  const highlightFloorNgn = getCanonicalHighlightFloorRateNgn(userCountry);
+  const hlType = String(ad?.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
+  const highlightFloorNgn = getCanonicalHighlightFloorRateNgn(userCountry, hlType);
   let adFloorRate = 15;
 
-  if (!isHighlight) {
+  if (!isHighlight && !isAdmin) {
     const adCategory = String(
       ad.ad_type || (Array.isArray(ad.industry) ? ad.industry[0] : ad.industry) || "individual"
     )
       .trim()
       .toLowerCase();
-    const baseFloorLocal = getLocalizedAdFloorRate(adCategory, userCountry);
-    const subsidyQualified =
-      adCategory === "product_sales"
-        ? await isVerifiedSubscriberProductLink(supabaseAdmin, ad.product_cta_link)
-        : false;
-    const expectedFloorLocal = subsidyQualified ? applyProductSalesSubsidy(baseFloorLocal) : baseFloorLocal;
+    const expectedFloorLocal = getLocalizedAdFloorRate(adCategory, userCountry);
     adFloorRate = isUsdUser ? convertUsdToNgn(expectedFloorLocal) : expectedFloorLocal;
 
     const requestedRaw = newCostPerImpression ?? newBidPrice;
@@ -229,10 +242,26 @@ export async function computeBoostPricingAndPayload(params: {
     }
   }
 
+  const targetRetargetCap =
+    isHighlight && hlType === "feed"
+      ? Math.max(1, Math.min(3, Math.floor(Number(dailyRetargetCap ?? ad.daily_retarget_cap ?? 1))))
+      : 1;
+  const currentRetargetCap =
+    isHighlight && hlType === "feed"
+      ? Math.max(1, Math.min(3, Math.floor(Number(ad.daily_retarget_cap ?? 1))))
+      : 1;
+  const retargetTierNgn = (cap: number) => {
+    let fee = highlightFloorNgn;
+    for (let i = 1; i < cap; i++) fee = Number((fee * 2.75).toFixed(2));
+    return fee;
+  };
+  const tierDailyNgn = isHighlight ? retargetTierNgn(targetRetargetCap) : 0;
+  const prevTierDailyNgn = isHighlight ? retargetTierNgn(currentRetargetCap) : 0;
+
   const currentCost = isHighlight
     ? ad.is_bidded && ad.bid_price
-      ? Math.max(highlightFloorNgn, Number(ad.bid_price))
-      : highlightFloorNgn
+      ? Math.max(prevTierDailyNgn, Number(ad.bid_price))
+      : prevTierDailyNgn
     : Math.max(adFloorRate, Number(ad.cost_per_impression || adFloorRate));
 
   const requestedRateRaw = newCostPerImpression ?? newBidPrice;
@@ -240,12 +269,31 @@ export async function computeBoostPricingAndPayload(params: {
     requestedRateRaw !== undefined && requestedRateRaw !== null && requestedRateRaw !== ""
       ? isUsdUser && !isHighlight && Number(requestedRateRaw) > 0 && Number(requestedRateRaw) < 50
         ? convertUsdToNgn(Number(requestedRateRaw))
-        : isUsdUser && isHighlight && Number(requestedRateRaw) > 0 && Number(requestedRateRaw) < 500
+        : isUsdUser && isHighlight && Number(requestedRateRaw) > 0 && Number(requestedRateRaw) < 2000
         ? convertUsdToNgn(Number(requestedRateRaw))
         : Number(requestedRateRaw)
       : undefined;
 
-  const effectiveCost = requestedRateNgn && requestedRateNgn > currentCost ? requestedRateNgn : currentCost;
+  const parsedCustomPriorityRaw =
+    customPriorityBid !== undefined && customPriorityBid !== null && customPriorityBid !== ""
+      ? Math.max(0, Number(customPriorityBid))
+      : 0;
+  const customPriorityBidNgn =
+    Number.isFinite(parsedCustomPriorityRaw) && parsedCustomPriorityRaw > 0
+      ? isUsdUser && parsedCustomPriorityRaw < 2000
+        ? convertUsdToNgn(parsedCustomPriorityRaw)
+        : parsedCustomPriorityRaw
+      : 0;
+
+  const effectiveCost = isAdmin
+    ? 0
+    : isHighlight
+    ? customPriorityBidNgn > 0
+      ? Number((Math.max(currentCost, tierDailyNgn) + customPriorityBidNgn).toFixed(2))
+      : Math.max(tierDailyNgn, requestedRateNgn && requestedRateNgn > currentCost ? requestedRateNgn : currentCost)
+    : requestedRateNgn && requestedRateNgn > currentCost
+    ? requestedRateNgn
+    : currentCost;
 
   if (addDaysNum > 0 && Number(ad.campaign_days || 1) + addDaysNum > 90) {
     return {
@@ -264,11 +312,23 @@ export async function computeBoostPricingAndPayload(params: {
     Number(ad.impressions ?? MIN_AD_ATTENTIONS) - Number(ad.impression_count || 0)
   );
 
-  const totalCost = isHighlight
+  const retargetUpgradeNgn =
+    isHighlight && hlType === "feed" && targetRetargetCap > currentRetargetCap
+      ? (tierDailyNgn - prevTierDailyNgn) * Math.max(1, Number(ad.campaign_days || 1))
+      : 0;
+
+  const totalCost = isAdmin
+    ? 0
+    : isHighlight
     ? Number(
         (
-          (addDaysNum > 0 ? addDaysNum * effectiveCost : 0) +
-          (effectiveCost > currentCost ? (effectiveCost - currentCost) * Math.max(1, Number(ad.campaign_days || 1)) : 0)
+          (addDaysNum > 0 ? addDaysNum * (customPriorityBidNgn > 0 ? tierDailyNgn : effectiveCost) : 0) +
+          retargetUpgradeNgn +
+          (customPriorityBidNgn > 0
+            ? customPriorityBidNgn
+            : effectiveCost > currentCost
+            ? (effectiveCost - currentCost) * Math.max(1, Number(ad.campaign_days || 1)) - retargetUpgradeNgn
+            : 0)
         ).toFixed(2)
       )
     : Number(
@@ -285,31 +345,71 @@ export async function computeBoostPricingAndPayload(params: {
   };
 
   if (isHighlight) {
+    const currentDays = Math.max(1, Math.min(90, Number(ad.campaign_days || 1)));
+    const nextDays = Math.min(90, currentDays + addDaysNum);
+    const createdMs = ad.created_at ? new Date(ad.created_at).getTime() : Date.now();
+    const schedStartMs = ad.scheduled_start_at ? new Date(ad.scheduled_start_at).getTime() : NaN;
+    const startMs =
+      !Number.isNaN(schedStartMs) && schedStartMs > 0
+        ? Math.max(createdMs, schedStartMs)
+        : Number.isNaN(createdMs)
+        ? Date.now()
+        : createdMs;
+    const explicitEndRaw = ad.expires_at || ad.scheduled_end_at;
+    const explicitEndMs = explicitEndRaw ? new Date(explicitEndRaw).getTime() : NaN;
+    const derivedEndMs = startMs + currentDays * 86_400_000;
+    const baseEndMs = Math.max(
+      Date.now(),
+      !Number.isNaN(explicitEndMs) ? explicitEndMs : 0,
+      derivedEndMs
+    );
     if (addDaysNum > 0) {
-      const nextDays = Math.min(90, Number(ad.campaign_days || 1) + addDaysNum);
       updatePayload.campaign_days = nextDays;
-      const baseEndMs = ad.expires_at ? Math.max(Date.now(), new Date(ad.expires_at).getTime()) : Date.now();
-      updatePayload.expires_at = new Date(baseEndMs + addDaysNum * 86_400_000).toISOString();
+      const nextEndIso = new Date(baseEndMs + addDaysNum * 86_400_000).toISOString();
+      updatePayload.expires_at = nextEndIso;
+      updatePayload.scheduled_end_at = nextEndIso;
+    } else if (!ad.expires_at) {
+      updatePayload.expires_at = new Date(baseEndMs).toISOString();
     }
-    if (effectiveCost > highlightFloorNgn) {
-      updatePayload.bid_price = effectiveCost;
-      updatePayload.is_bidded = true;
+    if (hlType === "feed") {
+      updatePayload.daily_retarget_cap = targetRetargetCap;
     }
-    if (totalCost > 0) {
+    if (isAdmin) {
+      updatePayload.is_admin_post = true;
+      updatePayload.bid_price = 0;
+      updatePayload.is_bidded = false;
+      updatePayload.total_cost = 0;
+      updatePayload.boosted_amount = 0;
+    } else if (effectiveCost > highlightFloorNgn || ad.is_bidded) {
+      updatePayload.bid_price = Math.max(Number(ad.bid_price || 0), effectiveCost);
+      updatePayload.is_bidded = effectiveCost > highlightFloorNgn || Boolean(ad.is_bidded);
+    }
+    if (!isAdmin && totalCost > 0) {
       updatePayload.total_cost = Number((Number(ad.total_cost || 0) + totalCost).toFixed(2));
+    }
+    if (!isAdmin && (addDaysNum > 0 || effectiveCost > currentCost || totalCost > 0)) {
+      updatePayload.is_boosted = true;
+      updatePayload.boosted_amount = Number((Number(ad.boosted_amount || 0) + totalCost).toFixed(2));
+      updatePayload.boosted_at = new Date().toISOString();
     }
     if (country !== undefined) updatePayload.country = country;
     if (state !== undefined) updatePayload.state = state;
     if (province !== undefined) updatePayload.province = province;
     if (interest) updatePayload.interest = Array.isArray(interest) ? interest[0] : interest;
   } else {
-    updatePayload.cost_per_impression = effectiveCost;
+    updatePayload.cost_per_impression = isAdmin ? 0 : effectiveCost;
     updatePayload.completed_at = null;
-    if (effectiveCost > adFloorRate) {
+    if (isAdmin) {
+      updatePayload.is_admin_post = true;
+      updatePayload.bid_price = 0;
+      updatePayload.is_bidded = false;
+      updatePayload.total_cost = 0;
+      updatePayload.boosted_amount = 0;
+    } else if (effectiveCost > adFloorRate) {
       updatePayload.bid_price = Math.max(Number(ad.bid_price || 0), effectiveCost);
       updatePayload.is_bidded = true;
     }
-    if (totalCost > 0) {
+    if (!isAdmin && totalCost > 0) {
       updatePayload.total_cost = Number((Number(ad.total_cost || 0) + totalCost).toFixed(2));
     }
     if (addImpressionsNum > 0) {
@@ -382,7 +482,7 @@ export async function applyCampaignBoostDatabaseUpdates(params: {
   }
 
   // Keep `bidded_ads` and Redis ranking synced using localized category floor rates
-  if (!isHighlight) {
+  if (!isHighlight && !Boolean(updatePayload.is_admin_post)) {
     if (effectiveCost > adFloorRate) {
       await syncBiddedAdActivation(
         supabaseAdmin,
@@ -404,14 +504,28 @@ export async function applyCampaignBoostDatabaseUpdates(params: {
   }
 
   try {
-    const { evictAdFromL1FeedCaches, invalidateSharedHighlightsPool } = await import("@/lib/utils/cache");
+    const {
+      evictAdFromL1FeedCaches,
+      invalidateAllHighlights,
+      invalidateSharedHighlightsPool,
+      invalidateCachedUserCampaigns,
+    } = await import("@/lib/utils/cache");
     if (isHighlight) {
-      invalidateSharedHighlightsPool();
+      if (typeof invalidateAllHighlights === "function") {
+        await invalidateAllHighlights().catch(() => {});
+      } else {
+        invalidateSharedHighlightsPool();
+      }
     } else {
       evictAdFromL1FeedCaches();
     }
+    if (typeof invalidateCachedUserCampaigns === "function" && emailLower) {
+      await invalidateCachedUserCampaigns(emailLower).catch(() => {});
+    }
   } catch {}
   if (isRedisReady()) {
-    redisConnection.del(`ad:detail:${adId}`, "campaigns:shared_pool:v1", "highlights:active_pool:v3").catch(() => {});
+    await redisConnection
+      .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1", "highlights:active_pool:v3", "bids:zset:global")
+      .catch(() => {});
   }
 }

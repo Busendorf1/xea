@@ -1,7 +1,7 @@
 "use client";
 
-import React from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import React, { useEffect, useRef } from "react";
+import { motion, AnimatePresence, useDragControls, useMotionValue } from "framer-motion";
 import { KeyRound, X, Check } from "lucide-react";
 import styles from "./page.module.css";
 
@@ -68,6 +68,24 @@ export default function WalletPinModal({
   onResetInputs,
   onSetPinError,
 }: WalletPinModalProps) {
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const isDraggingRef = useRef(false);
+  const dragControls = useDragControls();
+  const dragX = useMotionValue(0);
+  const dragY = useMotionValue(0);
+
+  useEffect(() => {
+    if (pinMode === "closed") {
+      dragX.set(0);
+      dragY.set(0);
+      isDraggingRef.current = false;
+    }
+  }, [pinMode, dragX, dragY]);
+
+  const handleDragPointerDown = (e: React.PointerEvent) => {
+    dragControls.start(e);
+  };
+
   const handleDigitChange = (
     index: number,
     value: string,
@@ -176,6 +194,7 @@ export default function WalletPinModal({
     <AnimatePresence>
       {pinMode !== "closed" && (
         <motion.div
+          ref={overlayRef}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -187,22 +206,49 @@ export default function WalletPinModal({
               : undefined
           }
           onClick={() => {
-            if (!pinLoading) onClose();
+            if (!pinLoading && !isDraggingRef.current) onClose();
           }}
           role="dialog"
           aria-modal="true"
           aria-label="Wallet PIN Verification"
         >
           <motion.div
-            initial={{ opacity: 0, y: 12, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 12, scale: 0.97 }}
+            initial={{ opacity: 0, scale: 0.97 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.97 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            drag
+            dragControls={dragControls}
+            dragListener={false}
+            dragMomentum={false}
+            dragElastic={0.05}
+            dragConstraints={overlayRef}
+            onDragStart={() => {
+              isDraggingRef.current = true;
+            }}
+            onDragEnd={() => {
+              setTimeout(() => {
+                isDraggingRef.current = false;
+              }, 60);
+            }}
+            style={{ x: dragX, y: dragY }}
             className={styles.pinModalSheet}
             onClick={(e) => e.stopPropagation()}
           >
             <div className={styles.pinDrawerBox}>
-              <div className={styles.pinDrawerHeader}>
+              <div
+                className={styles.pinDragZone}
+                onPointerDown={handleDragPointerDown}
+                title="Drag to move"
+                aria-label="Drag to reposition Wallet PIN modal"
+              >
+                <div className={styles.pinDragHandleBar} />
+              </div>
+              <div
+                className={styles.pinDrawerHeader}
+                onPointerDown={handleDragPointerDown}
+                title="Drag to move"
+              >
                 <div className={styles.pinDrawerTitleRow}>
                   <KeyRound size={14} strokeWidth={2.2} />
                   <span>
@@ -217,6 +263,7 @@ export default function WalletPinModal({
                 </div>
                 <button
                   type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={onClose}
                   className={styles.pinCloseBtn}
                   aria-label="Close PIN box"
@@ -292,7 +339,7 @@ export default function WalletPinModal({
               {pinMode === "forgot" && (
                 <form onSubmit={onSubmitForgot} className={styles.pinFormSection}>
                   <p className={styles.pinSubText}>
-                    Verify your registered account email and phone number to set a new 4-digit PIN.
+                    Verify your registered account email to set a new 4-digit PIN.
                   </p>
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                     <label className={styles.pinFieldLabel}>Registered Account Email</label>
@@ -303,19 +350,6 @@ export default function WalletPinModal({
                       placeholder="e.g. name@example.com"
                       value={resetEmail || userEmail || ""}
                       onChange={(e) => setResetEmail(e.target.value)}
-                      className={styles.pinRecoveryInput}
-                      required
-                    />
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "4px" }}>
-                    <label className={styles.pinFieldLabel}>Registered Phone Number</label>
-                    <input
-                      type="tel"
-                      name="phone"
-                      autoComplete="tel"
-                      placeholder="e.g. +234 801 234 5678"
-                      value={resetPhone}
-                      onChange={(e) => setResetPhone(e.target.value)}
                       className={styles.pinRecoveryInput}
                       required
                     />

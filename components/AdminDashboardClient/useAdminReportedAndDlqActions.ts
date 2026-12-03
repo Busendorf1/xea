@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import { useAdminDialog } from "@/components/ui/AdminDialog";
+import { showAppleAlert } from "@/components/ui/AppleAlert";
 
 interface UseAdminReportedAndDlqActionsParams {
   reportedAds: any[];
@@ -102,11 +103,11 @@ export function useAdminReportedAndDlqActions({
       if (res.ok && json.ad) {
         setInspectingAd(json.ad);
       } else {
-        alert(json.error || `Ad campaign with ID '${adId}' was not found in database.`);
+        showAppleAlert(json.error || `Ad campaign '${adId}' was not found.`, "error");
       }
     } catch (e: any) {
       if (e?.name === "AbortError" || seq !== inspectSeqRef.current) return;
-      alert("Failed to fetch ad details: " + e.message);
+      showAppleAlert("Failed to fetch ad details: " + e.message, "error");
     } finally {
       if (seq === inspectSeqRef.current) setInspectLoading(false);
     }

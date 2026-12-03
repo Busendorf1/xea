@@ -66,7 +66,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     const okJson = await okRes.json();
     expect(okJson.success).toBe(true);
     expect(typeof okJson.viewStartedAt).toBe("number");
-    expect(okJson.viewToken).toMatch(/^[0-9a-f]{64}$/);
+    expect(okJson.viewToken).toMatch(/^[0-9a-f]{96}$/);
     expect(redisSetSpy).not.toHaveBeenCalled();
     expect(redisGetSpy).not.toHaveBeenCalled();
     expect(getSessionSpy).not.toHaveBeenCalled();

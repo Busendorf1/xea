@@ -163,10 +163,10 @@ serve(async (req: Request) => {
     if (action === "agent_network") {
       return withCors(await handleAgentNetwork(supabase, cleanEmail, body), req);
     }
-    if (action === "agent_register") {
+    if (action === "agent_register" || action === "register") {
       return withCors(await handleAgentRegister(supabase, cleanEmail, body), req);
     }
-    if (action === "agent_opt_out") {
+    if (action === "agent_opt_out" || action === "opt_out") {
       return withCors(await handleAgentOptOut(supabase, cleanEmail, body), req);
     }
 

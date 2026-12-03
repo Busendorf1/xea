@@ -29,7 +29,7 @@ const MONETIZE_NO_STORE_HEADERS = {
 };
 
 function computeMonetizeWeakEtag(payload: unknown): string {
-  const hash = crypto.createHash("sha1").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
+  const hash = crypto.createHash("sha384").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
   return `W/"${hash}"`;
 }
 
@@ -192,7 +192,7 @@ export async function GET(req: NextRequest) {
       const isMonetized = !hasCancelled && Boolean(isExempt || dbIsMonetized || preResetTier.effectiveClicks >= 500);
       let effectiveMonetized = isMonetized;
 
-      if (!isExempt && daysInactive >= 7 && (isMonetized || clicks > 0)) {
+      if (!isExempt && daysInactive >= 30 && (isMonetized || clicks > 0)) {
         try {
           const res = await supabaseAdmin.rpc("check_and_update_monetization_status", {
             user_email_param: emailLower,
@@ -304,8 +304,8 @@ export async function GET(req: NextRequest) {
         lastActiveAt: uData.last_active_at || null,
         statusMessage: hasCancelled
           ? "You have voluntarily opted out of monetization. Your seen count continues to increment normally for community discovery. You can reapply for monetization at any time."
-          : daysInactive >= 7
-          ? "Monetization reset due to 7 days of inactivity"
+          : daysInactive >= 30
+          ? "Monetization reset due to 30 days of inactivity"
           : null,
       };
     }
@@ -517,7 +517,7 @@ export async function POST(req: NextRequest) {
 
     if (error) {
       console.error("❌ RPC increment_user_click_progress error:", error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
     }
 
     const row = data?.[0] || { new_click_count: 0, is_now_monetized: false };

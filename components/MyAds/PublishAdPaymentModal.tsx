@@ -18,6 +18,7 @@ interface PublishAdPaymentModalProps {
   onClose: () => void;
   ad: Ad | null;
   userBalance: number;
+  isAdmin?: boolean;
   onSuccess: (publishedAd: Ad) => void;
 }
 
@@ -26,6 +27,7 @@ export default function PublishAdPaymentModal({
   onClose,
   ad,
   userBalance,
+  isAdmin = false,
   onSuccess,
 }: PublishAdPaymentModalProps) {
   const [step, setStep] = useState<"options" | "confirm">("options");
@@ -35,7 +37,7 @@ export default function PublishAdPaymentModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const isFreeOrAdmin = Boolean(
-    !ad || Number(ad.total_cost || (ad as any).cost || 0) <= 0 || ad.is_admin_post
+    !ad || isAdmin || Number(ad.total_cost || (ad as any).cost || 0) <= 0 || ad.is_admin_post
   );
 
   const { capacity } = useAdCapacityCheck({
@@ -77,8 +79,9 @@ export default function PublishAdPaymentModal({
 
   if (!isOpen || !ad) return null;
 
-  const totalCost = Number(ad.total_cost || (ad as any).cost || 0);
-  const isFree = totalCost <= 0 || Boolean(ad.is_admin_post);
+  const totalCost =
+    isAdmin || ad.is_admin_post ? 0 : Number(ad.total_cost || (ad as any).cost || 0);
+  const isFree = totalCost <= 0 || Boolean(ad.is_admin_post) || Boolean(isAdmin);
   const hasInsufficientWallet = !isFree && paymentMethod === "wallet" && userBalance < totalCost;
 
   const handlePayClick = () => {
@@ -104,6 +107,9 @@ export default function PublishAdPaymentModal({
 
   const requiresWalletPin = !isFree && paymentMethod === "wallet";
   const isWalletPinReady = !requiresWalletPin || /^\d{4}$/.test(walletPin);
+
+  const isContinueCampaign = Boolean((ad as any)?.__continueCampaign || ad.completed_at);
+  const paymentActionType = isContinueCampaign ? "continue_campaign" : "publish_ad";
 
   const handlePublish = async () => {
     if (isSubmitting) return;
@@ -135,11 +141,11 @@ export default function PublishAdPaymentModal({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            type: "publish_ad",
+            type: paymentActionType,
             amount: isFree ? 0 : totalCost,
             ...(requiresWalletPin ? { pin: walletPin } : {}),
             metadata: {
-              type: "publish_ad",
+              type: paymentActionType,
               adId: ad.id,
             },
           }),
@@ -166,10 +172,10 @@ export default function PublishAdPaymentModal({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            type: "publish_ad",
+            type: paymentActionType,
             amount: totalCost,
             metadata: {
-              type: "publish_ad",
+              type: paymentActionType,
               adId: ad.id,
               user_email: ad.user_email,
             },
@@ -218,7 +224,15 @@ export default function PublishAdPaymentModal({
             <div className={styles.modalHeaderLeft}>
               <Info size={22} color="var(--primary)" />
               <h3 className={styles.noticeModalTitle}>
-                {isFree ? "Publish Campaign" : step === "options" ? "Publish Campaign" : "Confirm Payment"}
+                {isContinueCampaign
+                  ? step === "options" || isFree
+                    ? "Continue Approved Campaign"
+                    : "Confirm Continuation Payment"
+                  : isFree
+                  ? "Publish Campaign"
+                  : step === "options"
+                  ? "Publish Campaign"
+                  : "Confirm Payment"}
               </h3>
             </div>
             <button
@@ -236,14 +250,26 @@ export default function PublishAdPaymentModal({
           <div className={styles.noticeModalBody}>
             {isFree ? (
               <p className={styles.noticeModalBodyPara}>
-                Your ad has been reviewed and approved. Launch it directly into the live feed.
+                {isContinueCampaign
+                  ? "This campaign is already approved. Relaunch it directly into the live feed."
+                  : "Your ad has been reviewed and approved. Launch it directly into the live feed."}
               </p>
             ) : step === "options" ? (
               <>
                 <p className={styles.noticeModalBodyPara}>
-                  Your ad has been reviewed. Pay{" "}
-                  <strong>{formatCurrency(totalCost, ad.country)}</strong> to launch
-                  it directly into the live feed.
+                  {isContinueCampaign ? (
+                    <>
+                      This campaign is already approved. Pay{" "}
+                      <strong>{formatCurrency(totalCost, ad.country, { convertFromNgn: true })}</strong> to continue and
+                      relaunch it directly without waiting for review.
+                    </>
+                  ) : (
+                    <>
+                      Your ad has been reviewed. Pay{" "}
+                      <strong>{formatCurrency(totalCost, ad.country, { convertFromNgn: true })}</strong> to launch
+                      it directly into the live feed.
+                    </>
+                  )}
                 </p>
 
                 <div className={styles.paymentOptions}>
@@ -269,7 +295,7 @@ export default function PublishAdPaymentModal({
                       <div className={styles.optionText}>
                         <span className={styles.optionTitle}>Wallet</span>
                         <span className={styles.optionSub}>
-                          Available: {formatCurrency(userBalance, ad.country)}
+                          Available: {formatCurrency(userBalance, ad.country, { convertFromNgn: true })}
                         </span>
                       </div>
                     </div>
@@ -314,7 +340,7 @@ export default function PublishAdPaymentModal({
                   Payment is Non-refundable.
                 </p>
                 <p className={styles.noticeModalSubPara}>
-                  Pay <strong>{formatCurrency(totalCost, ad.country)}</strong> via{" "}
+                  Pay <strong>{formatCurrency(totalCost, ad.country, { convertFromNgn: true })}</strong> via{" "}
                   {paymentMethod === "wallet" ? "Wallet" : "Card / Bank Transfer"} to
                   launch directly into the live feed.
                 </p>
@@ -331,7 +357,7 @@ export default function PublishAdPaymentModal({
                 )}
                 {paymentMethod === "card" && (
                   <p style={{ fontSize: "0.8rem", color: "var(--muted-foreground, #888)", marginTop: "8px", lineHeight: 1.45, textAlign: "center" }}>
-                    You will be directed to the secure payment gateway on the web to complete your transaction, and returned directly to your My Ads dashboard.
+                  Proceed with payment.
                   </p>
                 )}
               </>

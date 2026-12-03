@@ -164,10 +164,17 @@ export default function LoggedInClientContainer({
       }, 50);
     }
 
+    const paymentRefParam =
+      urlParams.get("payment_ref") ||
+      urlParams.get("reference") ||
+      urlParams.get("trxref") ||
+      urlParams.get("boost_ref");
     const boostRef = urlParams.get("boost_ref") || urlParams.get("reference") || urlParams.get("trxref");
-    const gatewayRef = urlParams.get("reference") || urlParams.get("trxref");
+    const gatewayRef = urlParams.get("reference") || urlParams.get("trxref") || urlParams.get("payment_ref");
+    const paymentTypeParam = String(urlParams.get("payment_type") || urlParams.get("type") || "").toLowerCase();
     const isHighlightBoost =
-      urlParams.get("type") === "highlight" ||
+      paymentTypeParam === "highlight" ||
+      paymentTypeParam === "boost_highlight" ||
       urlParams.get("tab") === "highlights" ||
       (typeof window !== "undefined" && sessionStorage.getItem("paayh_boost_type") === "highlight");
 
@@ -195,39 +202,95 @@ export default function LoggedInClientContainer({
           })
         );
       }, 100);
-    } else if (urlParams.get("reference") || urlParams.get("trxref")) {
+    } else if (paymentRefParam) {
       // General payment callback (e.g. ad, highlight, or brand subscription payment)
-      finalTab = "statement";
-      const paymentRef = urlParams.get("reference") || urlParams.get("trxref");
+      const isHighlightCallback =
+        urlParams.get("tab") === "highlights" || paymentTypeParam.includes("highlight");
+      if (isHighlightCallback) {
+        sessionStorage.setItem("paayh_publications_subtab", "highlights");
+        setPublicationSubTab("highlights");
+        setVisitedSubTabs((prev) => new Set([...prev, "highlights"]));
+      }
+      const isCampaignCallback =
+        viewParam === "myads" ||
+        isHighlightCallback ||
+        paymentTypeParam.includes("ad") ||
+        paymentTypeParam === "continue_campaign" ||
+        paymentTypeParam === "boost_campaign";
+      finalTab = isCampaignCallback ? "myads" : "statement";
+      const paymentRef = paymentRefParam;
 
       if (paymentRef) {
         const verifyKey = `verified_ref:${paymentRef}`;
-        if (!sessionStorage.getItem(verifyKey)) {
+        const existingState = sessionStorage.getItem(verifyKey);
+        if (existingState !== "verifying" && existingState !== "completed") {
           sessionStorage.setItem(verifyKey, "verifying");
 
-          // Immediately verify payment with server (Kora) to set status to 'success'
-          fetch(`/api/payments/verify?reference=${encodeURIComponent(paymentRef)}`)
-            .then((res) => res.json())
-            .then((data) => {
-              if (data.success || data.status === "success") {
-                sessionStorage.setItem(verifyKey, "completed");
-                sessionStorage.removeItem("paayh_statement_cache");
-                window.dispatchEvent(new CustomEvent("paayh:payment_verified", { detail: { reference: paymentRef, data } }));
-
-                const typeLabel = data.type === "highlight" ? "Daily Highlight" : data.type === "ad" ? "Ad Campaign" : "Payment";
-                showAppleAlert(
-                  `Your ${typeLabel} payment was completed and verified successfully!`,
-                  "success",
-                  "Payment Successful"
-                );
-              } else if (data.status === "failed") {
-                sessionStorage.setItem(verifyKey, "failed");
-                showAppleAlert("Payment could not be verified or failed on the gateway.", "error", "Payment Failed");
+          const verifyWithRetry = async () => {
+            const retryDelays = [0, 1500, 2500, 3500, 4500];
+            for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+              if (retryDelays[attempt] > 0) {
+                await new Promise((r) => setTimeout(r, retryDelays[attempt]));
               }
-            })
-            .catch((err) => {
-              console.warn("⚠️ Client verify payment notice:", err);
-            });
+              try {
+                const res = await fetch(`/api/payments/verify?reference=${encodeURIComponent(paymentRef)}`, {
+                  cache: "no-store",
+                });
+                const data = await res.json().catch(() => ({}));
+                if (data.success || data.status === "success") {
+                  sessionStorage.setItem(verifyKey, "completed");
+                  sessionStorage.removeItem("paayh_statement_cache");
+                  const isHlType =
+                    data.type === "highlight" ||
+                    data.type === "publish_highlight" ||
+                    data.type === "boost_highlight";
+                  if (isHlType) {
+                    sessionStorage.setItem("paayh_publications_subtab", "highlights");
+                    sessionStorage.setItem("paayh_mynews_filter_tab", "active");
+                    setPublicationSubTab("highlights");
+                    setVisitedSubTabs((prev) => new Set([...prev, "highlights"]));
+                  } else if (
+                    data.type === "ad" ||
+                    data.type === "publish_ad" ||
+                    data.type === "boost_campaign" ||
+                    data.type === "continue_campaign"
+                  ) {
+                    setPublicationSubTab("ads");
+                  }
+                  window.dispatchEvent(
+                    new CustomEvent("paayh:payment_verified", { detail: { reference: paymentRef, data } })
+                  );
+                  window.dispatchEvent(new CustomEvent("paayh:balance_updated"));
+
+                  const typeLabel = isHlType
+                    ? "Daily Highlight"
+                    : data.type === "ad" || data.type === "publish_ad" || data.type === "continue_campaign"
+                    ? "Ad Campaign"
+                    : "Payment";
+                  showAppleAlert(
+                    `Your ${typeLabel} payment was confirmed and published live!`,
+                    "success",
+                    "Payment Successful"
+                  );
+                  return;
+                }
+                if (data.status === "failed" || data.status === "amount_mismatch") {
+                  sessionStorage.setItem(verifyKey, "failed");
+                  showAppleAlert(
+                    data.error || "Payment could not be verified or failed on the gateway.",
+                    "error",
+                    "Payment Failed"
+                  );
+                  return;
+                }
+              } catch (err) {
+                console.warn("⚠️ Client verify payment notice:", err);
+              }
+            }
+            // Clear transient lock so refreshing or revisiting re-verifies cleanly
+            sessionStorage.removeItem(verifyKey);
+          };
+          void verifyWithRetry();
         }
       }
     }
@@ -238,7 +301,7 @@ export default function LoggedInClientContainer({
       finalTab = "feed";
     } else if (viewParam && (VALID_TABS.includes(viewParam) || (viewParam as string) === "mynews")) {
       finalTab = (viewParam as string) === "mynews" ? "myads" : viewParam;
-    } else if (!boostRef && !(urlParams.get("reference") || urlParams.get("trxref"))) {
+    } else if (!boostRef && !paymentRefParam) {
       // 2. Check for cookie set by server redirects
       const tabCookie = cookiesList.find((c) => c.trim().startsWith("paayh_active_tab="));
       if (tabCookie) {

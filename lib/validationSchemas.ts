@@ -62,10 +62,6 @@ export const profileSetupStep1Schema = z.object({
   username: z
     .string()
     .trim()
-    .refine(
-      (v) => !v.replace(/^@+/, "").includes("@") && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(v),
-      "Email addresses cannot be used as a username"
-    )
     .min(3, "Username must be at least 3 characters")
     .max(20, "Username must be at most 20 characters")
     .regex(/^[a-z0-9_]{3,20}$/, "Username can only contain lowercase letters, numbers, and underscores"),
@@ -158,7 +154,10 @@ const actionDetailsSchema = z.object({
     .optional().or(z.literal("")),
   whatsapp: z
     .string().max(150)
-    .regex(/^\+?[0-9\s\-()]+$/, "Enter a valid WhatsApp number")
+    .refine(
+      (v) => !v || /^\+[1-9]\d{6,14}$/.test(v.trim().replace(/[\s\-().]/g, "")),
+      "Include country code with + (e.g. +2348012345678, +14155552671, +447911123456)"
+    )
     .optional().or(z.literal("")),
   website: z
     .string().max(150)

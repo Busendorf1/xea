@@ -287,7 +287,7 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
     }
 
     const { createHash } = await import("crypto");
-    const pseudonym = `deleted_${createHash("md5").update(emailLower).digest("hex")}`;
+    const pseudonym = `deleted_${createHash("sha384").update(emailLower).digest("hex").slice(0, 32)}`;
     await Promise.allSettled([
       supabaseAdmin.from("payments").update({ user_email: pseudonym }).eq("user_email", emailLower),
       supabaseAdmin.from("forfeited_balances").update({ user_email: pseudonym, username: null }).eq("user_email", emailLower),
@@ -300,7 +300,7 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
     const userEmailTables = [
       "bidded_ads", "adds", "addsactive", "completed_ads", "addscompleted",
       "news", "newsactive", "notifications", "ad_impressions",
-      "read_announcements", "help_tickets", "premium_subscribers",
+      "read_announcements", "help_tickets",
     ];
     await Promise.allSettled([
       ...userEmailTables.map((t) => supabaseAdmin.from(t).delete().eq("user_email", emailLower)),

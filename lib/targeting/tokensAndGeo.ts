@@ -40,7 +40,7 @@ export function getEarnTokenSecret(): string {
 }
 
 /**
- * Signs an ad impression token for a specific viewer and timestamp.
+ * Signs an ad impression token for a specific viewer and timestamp using CNSA 2.0 HMAC-SHA-384.
  */
 export function signAdImpressionToken(
   adId: string,
@@ -49,12 +49,12 @@ export function signAdImpressionToken(
 ): string {
   const secretKey = getEarnTokenSecret();
   const payload = `${adId}:${viewerEmail.toLowerCase().trim()}:${servedAt}`;
-  return crypto.createHmac("sha256", secretKey).update(payload).digest("hex");
+  return crypto.createHmac("sha384", secretKey).update(payload).digest("hex");
 }
 
 /**
  * Signs a per-card viewport entry token bound to both the batch servedAt timestamp
- * and the exact timestamp the individual card entered the user's viewport.
+ * and the exact timestamp the individual card entered the user's viewport (CNSA 2.0 HMAC-SHA-384).
  */
 export function signAdViewStartToken(
   adId: string,
@@ -64,11 +64,12 @@ export function signAdViewStartToken(
 ): string {
   const secretKey = getEarnTokenSecret();
   const payload = `view:${adId}:${viewerEmail.toLowerCase().trim()}:${viewStartedAt}:${servedAt}`;
-  return crypto.createHmac("sha256", secretKey).update(payload).digest("hex");
+  return crypto.createHmac("sha384", secretKey).update(payload).digest("hex");
 }
 
 /**
- * Constant-time verification of a hex HMAC-SHA256 signature against candidate keys and payloads.
+ * Constant-time verification of a hex HMAC signature against candidate keys and payloads.
+ * Supports both CNSA 2.0 HMAC-SHA-384 (48 bytes / 96 hex chars) and legacy HMAC-SHA-256 (32 bytes / 64 hex chars).
  */
 export function verifyHmacSignature(
   payloads: string[],
@@ -78,15 +79,21 @@ export function verifyHmacSignature(
   if (!token || typeof token !== "string") return false;
   let providedBuf: Buffer;
   try {
-    providedBuf = Buffer.from(token, "hex");
+    providedBuf = Buffer.from(token.trim(), "hex");
   } catch {
     return false;
   }
-  if (providedBuf.length !== 32) return false;
+  const algo =
+    providedBuf.length === 48
+      ? "sha384"
+      : providedBuf.length === 32
+      ? "sha256"
+      : null;
+  if (!algo) return false;
 
   return candidateKeys.some((k) =>
     payloads.some((p) => {
-      const expectedBuf = crypto.createHmac("sha256", k).update(p).digest();
+      const expectedBuf = crypto.createHmac(algo, k).update(p).digest();
       return (
         expectedBuf.length === providedBuf.length &&
         crypto.timingSafeEqual(expectedBuf, providedBuf)

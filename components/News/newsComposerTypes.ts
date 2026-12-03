@@ -10,6 +10,8 @@ export interface StoredNewsDraft {
   state?: string;
   province?: string;
   campaignDays?: number;
+  highlightType?: "status" | "feed";
+  dailyRetargetCap?: 1 | 2 | 3;
   scheduledStartAt?: string;
   isBiddingEnabled?: boolean;
   bidPrice?: number;
@@ -72,6 +74,7 @@ export function normalizeInitialNewsProfile(
     affiliate_role: profile.affiliate_role,
     isExemptFromBarriersAndInactivity: profile.isExemptFromBarriersAndInactivity,
     gender: profile.gender ?? null,
+    country: profile.country ?? null,
     email: profile.email ?? fallbackEmail ?? null,
   };
 }

@@ -143,7 +143,6 @@ export function toMinorUnit(amount: number): number {
 
 export const MIN_AD_ATTENTIONS = 100;
 export const MAX_AD_DURATION_DAYS = 90;
-export const PRODUCT_SALES_SUBSIDY_MULTIPLIER = 0.7;
 
 export const MIN_WITHDRAWAL_NGN = 100;
 export const MIN_WITHDRAWAL_USD = 1;
@@ -256,23 +255,6 @@ export function extractNormalizedHostname(rawUrl?: string | null): string | null
 }
 
 /**
- * Builds exact and parent domain candidates for `premium_subscribers.domain` matching
- * (e.g. `shop.baggyt.com` -> `["shop.baggyt.com", "baggyt.com"]`).
- */
-export function buildCandidateSubscriberDomains(hostname: string): string[] {
-  const parts = hostname.toLowerCase().split(".").filter(Boolean);
-  const candidates: string[] = [];
-  for (let i = 0; i <= parts.length - 2; i++) {
-    candidates.push(parts.slice(i).join("."));
-  }
-  return Array.from(new Set(candidates));
-}
-
-export function applyProductSalesSubsidy(baseFloorRate: number): number {
-  return Number((baseFloorRate * PRODUCT_SALES_SUBSIDY_MULTIPLIER).toFixed(4));
-}
-
-/**
  * Returns localized floor cost per attention for an ad category
  */
 export function getLocalizedAdFloorRate(category: string, country?: string | null): number {
@@ -287,16 +269,30 @@ export function getLocalizedAdFloorRate(category: string, country?: string | nul
 /**
  * Returns localized highlight creation floor price
  */
-export function getLocalizedHighlightFloorRate(country?: string | null): number {
+export function getLocalizedHighlightFloorRate(
+  country?: string | null,
+  highlightType: "status" | "feed" = "status"
+): number {
   const isUSD = getUserCurrency(country) === "USD";
+  if (highlightType === "feed") {
+    return isUSD ? 75.00 : 25000.00;
+  }
   return isUSD ? 3.00 : 1000.00;
 }
 
 /**
- * Returns canonical NGN highlight floor rate ($3 -> ₦4,500 NGN for global advertisers; ₦1,000 NGN for Nigeria)
+ * Returns canonical NGN highlight floor rate
+ *  - status: $3 -> ₦4,500 NGN for global advertisers; ₦1,000 NGN for Nigeria
+ *  - feed:   $75 -> ₦112,500 NGN for global advertisers; ₦25,000 NGN for Nigeria
  */
-export function getCanonicalHighlightFloorRateNgn(country?: string | null): number {
+export function getCanonicalHighlightFloorRateNgn(
+  country?: string | null,
+  highlightType: "status" | "feed" = "status"
+): number {
   const isUSD = getUserCurrency(country) === "USD";
+  if (highlightType === "feed") {
+    return isUSD ? convertUsdToNgn(75.00) : 25000.00;
+  }
   return isUSD ? convertUsdToNgn(3.00) : 1000.00;
 }
 

@@ -73,7 +73,7 @@ export function getCampaignDaysInfo(ad: Ad, timeNow: number) {
 
 export function getDeletionCountdown(completedAt: string, timeNow: number): string | null {
   const completedTime = new Date(completedAt).getTime();
-  const expiryTime = completedTime + 48 * 60 * 60 * 1000;
+  const expiryTime = completedTime + 72 * 60 * 60 * 1000;
   const timeLeft = expiryTime - timeNow;
 
   if (timeLeft <= 0) return null;

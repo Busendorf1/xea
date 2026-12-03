@@ -10,10 +10,6 @@ function sanitizeFilterInput(raw: string): string {
   return raw.replace(/[,()*%\\]/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function escapeIlikeLiteral(raw: string): string {
-  return raw.replace(/[%_\\]/g, "\\$&");
-}
-
 function escapeCsvCell(val: unknown): string {
   let str = val === null || val === undefined ? "" : String(val);
   // Neutralize CSV formula injection (Excel, LibreOffice Calc, Google Sheets)
@@ -46,7 +42,7 @@ export async function GET(req: NextRequest) {
     const fresh = searchParams.get("fresh") === "true" || searchParams.get("refresh") === "true";
 
     const cleanSearch = sanitizeFilterInput(rawSearch);
-    const cleanEmail = escapeIlikeLiteral(rawEmail);
+    const normalizedEmail = rawEmail.toLowerCase().trim();
 
     let query = supabaseAdmin
       .from("payments")
@@ -64,6 +60,8 @@ export async function GET(req: NextRequest) {
     if (type !== "all") {
       if (type === "transfers") {
         query = query.in("type", ["transfer_sent", "transfer_received"]);
+      } else if (type === "earning" || type === "earnings") {
+        query = query.in("type", ["earning", "earn", "ad_earning", "poll_earning"]);
       } else if (type === "campaigns") {
         query = query.in("type", ["ad", "highlight", "ad_payment", "highlight_payment"]);
       } else {
@@ -72,8 +70,11 @@ export async function GET(req: NextRequest) {
     }
 
     // 3. Exact Email / Reference
-    if (cleanEmail) {
-      query = query.ilike("user_email", `%${cleanEmail}%`);
+    if (normalizedEmail) {
+      const emailVariants = Array.from(new Set([rawEmail.trim(), normalizedEmail]));
+      query = emailVariants.length === 1
+        ? query.eq("user_email", emailVariants[0])
+        : query.in("user_email", emailVariants);
     }
 
     if (reference) {
@@ -81,7 +82,7 @@ export async function GET(req: NextRequest) {
     }
 
     // 4. General Search (sanitized against PostgREST .or() filter injection)
-    if (cleanSearch && !reference && !cleanEmail) {
+    if (cleanSearch && !reference && !normalizedEmail) {
       query = query.or(
         `user_email.ilike.%${cleanSearch}%,reference.ilike.%${cleanSearch}%,description.ilike.%${cleanSearch}%`
       );

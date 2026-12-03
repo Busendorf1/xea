@@ -27,18 +27,42 @@ const DEFAULT_NGN_SENTINELS = new Set(["null", "undefined", "placeholder"]);
 export const NGN_PER_USD = 1500;
 export const MIN_AD_ATTENTIONS = 100;
 export const MAX_AD_DURATION_DAYS = 90;
-export const PRODUCT_SALES_SUBSIDY_MULTIPLIER = 0.7;
 
 export function convertUsdToNgnEdge(amountUsd: number): number {
   return Math.round(amountUsd * NGN_PER_USD * 100) / 100;
 }
 
-export function getLocalizedHighlightFloorRateEdge(country?: string | null): number {
-  return getUserCurrencyEdge(country) === "USD" ? 3.00 : 1000.00;
+export function getLocalizedHighlightFloorRateEdge(
+  country?: string | null,
+  highlightType: "status" | "feed" = "status",
+): number {
+  const isUsd = getUserCurrencyEdge(country) === "USD";
+  if (highlightType === "feed") return isUsd ? 75.00 : 25000.00;
+  return isUsd ? 3.00 : 1000.00;
 }
 
-export function getCanonicalHighlightFloorRateNgnEdge(country?: string | null): number {
-  return getUserCurrencyEdge(country) === "USD" ? convertUsdToNgnEdge(3.00) : 1000.00;
+export function getCanonicalHighlightFloorRateNgnEdge(
+  country?: string | null,
+  highlightType: "status" | "feed" = "status",
+): number {
+  const isUsd = getUserCurrencyEdge(country) === "USD";
+  if (highlightType === "feed") return isUsd ? convertUsdToNgnEdge(75.00) : 25000.00;
+  return isUsd ? convertUsdToNgnEdge(3.00) : 1000.00;
+}
+
+export function computeHighlightTierDailyNgnEdge(
+  country?: string | null,
+  highlightType: "status" | "feed" = "status",
+  retargetCap = 1,
+): number {
+  const baseNgn = getCanonicalHighlightFloorRateNgnEdge(country, highlightType);
+  if (highlightType !== "feed") return baseNgn;
+  const clamped = Math.max(1, Math.min(3, Math.floor(Number(retargetCap || 1))));
+  let fee = baseNgn;
+  for (let i = 1; i < clamped; i++) {
+    fee = Number((fee * 2.75).toFixed(2));
+  }
+  return fee;
 }
 
 export const NGN_AD_RATES: Record<string, number> = {
@@ -247,6 +271,23 @@ export function validateAdCtasForCategoryEdge(input: {
       return { ok: false, status: 400, error: pollCheck.error };
     }
   }
+  const rawWhatsapp =
+    input.actionWhatsapp ??
+    (input.actionDetails && typeof input.actionDetails === "object"
+      ? input.actionDetails.whatsapp
+      : undefined);
+  if (rawWhatsapp !== undefined && rawWhatsapp !== null && String(rawWhatsapp).trim() !== "") {
+    const waCompact = String(rawWhatsapp).trim().replace(/[\s\-().]/g, "");
+    if (!/^\+[1-9]\d{6,14}$/.test(waCompact)) {
+      return {
+        ok: false,
+        status: 400,
+        error:
+          "WhatsApp number must include an international country code (e.g. +2348012345678, +14155550199, +447911123456).",
+      };
+    }
+  }
+
   const cat = String(input.adType || "").trim().toLowerCase();
   const allowed = EDGE_CATEGORY_ALLOWED_BUTTONS[cat];
   if (!allowed) return { ok: true };
@@ -337,46 +378,6 @@ export function extractNormalizedHostnameEdge(rawUrl?: string | null): string | 
   }
 }
 
-export function buildCandidateSubscriberDomainsEdge(hostname: string): string[] {
-  const parts = hostname.toLowerCase().split(".").filter(Boolean);
-  const candidates: string[] = [];
-  for (let i = 0; i <= parts.length - 2; i++) {
-    candidates.push(parts.slice(i).join("."));
-  }
-  return Array.from(new Set(candidates));
-}
-
-export async function isVerifiedSubscriberProductLinkEdge(
-  // deno-lint-ignore no-explicit-any
-  supabase: any,
-  productCtaLink: unknown,
-): Promise<boolean> {
-  if (typeof productCtaLink !== "string") return false;
-  const hostname = extractNormalizedHostnameEdge(productCtaLink);
-  if (!hostname) return false;
-  const candidates = buildCandidateSubscriberDomainsEdge(hostname);
-  if (candidates.length === 0) return false;
-
-  try {
-    const { data, error } = await supabase
-      .from("premium_subscribers")
-      .select("domain, status, payment_status")
-      .in("domain", candidates)
-      .eq("status", "active");
-    if (error || !Array.isArray(data)) return false;
-
-    return data.some((row: Record<string, unknown>) => {
-      const domain = String(row?.domain || "").trim().toLowerCase();
-      return (
-        row?.status === "active" &&
-        (row?.payment_status === "paid" || domain === "baggyt.com")
-      );
-    });
-  } catch {
-    return false;
-  }
-}
-
 export async function resolveUserPricingCountryEdge(
   // deno-lint-ignore no-explicit-any
   supabase: any,
@@ -392,10 +393,6 @@ export async function resolveUserPricingCountryEdge(
   } catch {
     return null;
   }
-}
-
-export function applyProductSalesSubsidyEdge(baseFloor: number): number {
-  return Number((baseFloor * PRODUCT_SALES_SUBSIDY_MULTIPLIER).toFixed(4));
 }
 
 export function computeServerTotalCostEdge(
@@ -432,7 +429,6 @@ export type EdgeAdPricingResult =
       computedTotalCost: number;
       canonicalRateNgn: number;
       canonicalTotalCostNgn: number;
-      subsidyQualified: boolean;
       isBidded: boolean;
       isAdminFreePost: boolean;
     }
@@ -494,7 +490,6 @@ export async function validateAndComputeAdPricingEdge(
       computedTotalCost: 0,
       canonicalRateNgn: 0,
       canonicalTotalCostNgn: 0,
-      subsidyQualified: false,
       isBidded: false,
       isAdminFreePost: true,
     };
@@ -517,14 +512,7 @@ export async function validateAndComputeAdPricingEdge(
     return { ok: false, status: 400, error: "Invalid pricing numeric parameters." };
   }
 
-  const baseFloor = getLocalizedAdFloorRateEdge(rawCategory, input.userCountry);
-  const subsidyQualified =
-    rawCategory === "product_sales"
-      ? await isVerifiedSubscriberProductLinkEdge(supabase, input.productCtaLink)
-      : false;
-  const expectedFloorRate = subsidyQualified
-    ? applyProductSalesSubsidyEdge(baseFloor)
-    : baseFloor;
+  const expectedFloorRate = getLocalizedAdFloorRateEdge(rawCategory, input.userCountry);
 
   const expectedFloorRateNgn =
     currency === "USD" ? convertUsdToNgnEdge(expectedFloorRate) : expectedFloorRate;
@@ -580,7 +568,6 @@ export async function validateAndComputeAdPricingEdge(
     computedTotalCost,
     canonicalRateNgn,
     canonicalTotalCostNgn,
-    subsidyQualified,
     isBidded: isBidded || effectiveRate > comparisonFloor + eps,
     isAdminFreePost: false,
   };

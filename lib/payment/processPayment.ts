@@ -5,6 +5,7 @@ import { clampFrequencyCap } from "../ads/frequencyCap";
 import { syncBiddedAdActivation } from "../ads/biddedAdsSync";
 import {
   convertUsdToNgn,
+  getCanonicalHighlightFloorRateNgn,
   getLocalizedAdFloorRate,
   getUserCurrency,
 } from "../utils/currency";
@@ -17,7 +18,7 @@ async function sendIdempotentNotification(userEmail: string, title: string, mess
     const { data: recent } = await supabaseAdmin
       .from("notifications")
       .select("id")
-      .ilike("user_email", cleanEmail)
+      .eq("user_email", cleanEmail)
       .eq("title", title)
       .gte("created_at", fiveMinutesAgo)
       .limit(1);
@@ -116,12 +117,13 @@ export async function processSuccessfulPayment(
   console.log(`🚀 Processing successful payment for ${user_email}, type: ${type}, reference: ${reference}`);
 
     // 2.A: Publish Approved Ad (Post-Review Direct-to-Feed)
-  if (type === "publish_ad") {
+  if (type === "publish_ad" || type === "continue_campaign") {
     const adId = (mergedMetadata.adId || mergedMetadata.ad_id || mergedMetadata.id) as string;
-    if (!adId) throw new Error("Missing adId in publish_ad payment metadata");
+    if (!adId) throw new Error(`Missing adId in ${type} payment metadata`);
 
+    const isContinue = type === "continue_campaign";
     const { data: adToPublish, error: fetchErr } = await supabaseAdmin
-      .from("adds")
+      .from(isContinue ? "completed_ads" : "adds")
       .select("*")
       .eq("id", adId)
       .eq("user_email", user_email)
@@ -142,34 +144,62 @@ export async function processSuccessfulPayment(
         .maybeSingle();
 
       if (!alreadyActiveAd) {
-        throw new Error("Ad not found in review queue for publishing");
+        throw new Error(isContinue ? "Completed ad not found for continuation" : "Ad not found in review queue for publishing");
       }
       publishedAd = alreadyActiveAd;
     } else {
-      // Security (C-07): Re-verify moderation approval & 72h window before moving to active feed
-      const adStmt = String(adToPublish.admin_statement || "");
-      if (!adStmt.startsWith("APPROVED:")) {
-        throw new Error("Campaign is not approved for publishing.");
-      }
-      const adApprovedTs = adStmt.replace("APPROVED:", "").trim();
-      const adApprovedDate = new Date(adApprovedTs);
-      if (adApprovedTs && !isNaN(adApprovedDate.getTime()) && adApprovedDate.getTime() < Date.now() - 72 * 60 * 60 * 1000) {
-        throw new Error("Campaign approval has expired (exceeded 72 hours).");
+      let approvedIso = adToPublish.approved_at || new Date().toISOString();
+      if (!isContinue) {
+        // Security (C-07): Re-verify moderation approval & 72h window before moving to active feed
+        const adStmt = String(adToPublish.admin_statement || "");
+        if (!adStmt.startsWith("APPROVED:")) {
+          throw new Error("Campaign is not approved for publishing.");
+        }
+        const adApprovedTs = adStmt.replace("APPROVED:", "").trim();
+        const adApprovedDate = new Date(adApprovedTs);
+        if (adApprovedTs && !isNaN(adApprovedDate.getTime()) && adApprovedDate.getTime() < Date.now() - 72 * 60 * 60 * 1000) {
+          throw new Error("Campaign approval has expired (exceeded 72 hours).");
+        }
+        if (!isNaN(adApprovedDate.getTime())) {
+          approvedIso = adToPublish.approved_at || adApprovedDate.toISOString();
+        }
       }
 
       // Strip review/approval queue specific fields that don't exist on addsactive
       const {
         status: _status,
-        approved_at: _appAt,
         payment_status: _payStatus,
+        completed_at: _oldComp,
+        editing_id: _editingId,
         ...cleanAd
       } = adToPublish;
 
       const activeAd = {
         ...cleanAd,
+        approved_at: approvedIso,
         admin_statement: null,
         is_paused: false,
+        completed_at: null,
         created_at: new Date().toISOString(),
+        ...(isContinue
+          ? {
+              is_rollover: false,
+              broadening_stage: 0,
+              rollover_started_at: null,
+              rollover_notified_at: null,
+              impression_count: 0,
+              clicks_phone: 0,
+              clicks_whatsapp: 0,
+              clicks_website: 0,
+              clicks_email: 0,
+              clicks_product_cta: 0,
+              clicks_ios: 0,
+              clicks_android: 0,
+              clicks_watch_now: 0,
+              clicks_read_more: 0,
+              clicks_poll: 0,
+            }
+          : {}),
       };
 
       const { data: insertedRows, error: insertErr } = await supabaseAdmin
@@ -179,7 +209,12 @@ export async function processSuccessfulPayment(
 
       if (insertErr) throw insertErr;
 
-      await supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", user_email);
+      await Promise.all([
+        supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", user_email),
+        isContinue
+          ? supabaseAdmin.from("completed_ads").delete().eq("id", adId).eq("user_email", user_email)
+          : Promise.resolve(),
+      ]);
       publishedAd = insertedRows?.[0] || activeAd;
     }
 
@@ -266,18 +301,32 @@ export async function processSuccessfulPayment(
         status: _status,
         approved_at: _appAt,
         payment_status: _payStatus,
-        is_admin_post: _adminPost,
-        custom_sponsor_name: _csName,
-        custom_sponsor_handle: _csHandle,
-        custom_sponsor_logo: _csLogo,
+        editing_id: _editingId,
         ...cleanHl
       } = hlToPublish;
+
+      const hlNowMs = Date.now();
+      const hlNowIso = new Date(hlNowMs).toISOString();
+      const hlDays = Math.max(1, Math.min(90, Math.floor(Number(cleanHl.campaign_days || 1))));
+      const hlSchedStartMs = cleanHl.scheduled_start_at ? new Date(cleanHl.scheduled_start_at).getTime() : NaN;
+      const hlStartMs = !Number.isNaN(hlSchedStartMs) && hlSchedStartMs > hlNowMs ? hlSchedStartMs : hlNowMs;
+      const hlExistingEndMs = cleanHl.expires_at ? new Date(cleanHl.expires_at).getTime() : NaN;
+      const hlExpiresIso =
+        !Number.isNaN(hlExistingEndMs) && hlExistingEndMs > hlStartMs
+          ? new Date(hlExistingEndMs).toISOString()
+          : new Date(hlStartMs + hlDays * 86_400_000).toISOString();
 
       const activeHl = {
         ...cleanHl,
         admin_statement: null,
         is_paused: false,
-        created_at: new Date().toISOString(),
+        created_at: hlNowIso,
+        campaign_days: hlDays,
+        expires_at: hlExpiresIso,
+        impression_count: Number(cleanHl.impression_count || 0),
+        ...(Boolean(cleanHl.is_admin_post) || Number(existingPayment.amount || 0) <= 0
+          ? { is_admin_post: true, bid_price: 0, is_bidded: false }
+          : {}),
       };
 
       const { error: insertErr } = await supabaseAdmin
@@ -301,10 +350,7 @@ export async function processSuccessfulPayment(
       }
     } catch {}
     if (isRedisReady()) {
-      await Promise.all([
-        redisConnection.del("highlights:active_pool:v3").catch(() => {}),
-        scanDeletePattern("highlights:*").catch(() => {}),
-      ]);
+      await redisConnection.del("highlights:active_pool:v3").catch(() => {});
     }
 
     await sendIdempotentNotification(
@@ -332,9 +378,15 @@ export async function processSuccessfulPayment(
       is_ai_content: rawAiContent,
       isAiContent: rawAiContentAlt,
       editingId,
+      highlight_type: rawHlType,
+      highlightType: rawHlTypeAlt,
+      daily_retarget_cap: rawRetargetCap,
+      dailyRetargetCap: rawRetargetCapAlt,
     } = mergedMetadata as any;
 
     const isAiContent = !!(rawAiContent ?? rawAiContentAlt);
+    const hlType = String(rawHlType ?? rawHlTypeAlt ?? "").trim().toLowerCase() === "feed" ? "feed" : "status";
+    const retargetCap = hlType === "feed" ? Math.max(1, Math.min(3, Math.floor(Number(rawRetargetCap ?? rawRetargetCapAlt ?? 1)))) : 1;
 
     if (editingId) {
       const [newsUpd, newsActiveUpd] = await Promise.all([
@@ -347,6 +399,9 @@ export async function processSuccessfulPayment(
           state: state || null,
           province: province || null,
           campaign_days: campaign_days || 1,
+          highlight_type: hlType,
+          daily_retarget_cap: retargetCap,
+          broadening_stage: 0,
           is_bidded: !!is_bidded,
           bid_price: bid_price ? parseFloat(bid_price) : null,
           custom_sponsor_name: custom_sponsor_name || null,
@@ -362,6 +417,9 @@ export async function processSuccessfulPayment(
           state: state || null,
           province: province || null,
           campaign_days: campaign_days || 1,
+          highlight_type: hlType,
+          daily_retarget_cap: retargetCap,
+          broadening_stage: 0,
           is_bidded: !!is_bidded,
           bid_price: bid_price ? parseFloat(bid_price) : null,
           custom_sponsor_name: custom_sponsor_name || null,
@@ -385,6 +443,9 @@ export async function processSuccessfulPayment(
           state: state || null,
           province: province || null,
           campaign_days: campaign_days || 1,
+          highlight_type: hlType,
+          daily_retarget_cap: retargetCap,
+          broadening_stage: 0,
           is_bidded: !!is_bidded,
           bid_price: bid_price ? parseFloat(bid_price) : null,
           custom_sponsor_name: custom_sponsor_name || null,
@@ -421,15 +482,16 @@ export async function processSuccessfulPayment(
     } = mergedMetadata as any;
 
     if (ad_id) {
+      const cleanOwnerEmail = String(user_email || "").toLowerCase().trim();
       let isCompletedTable = false;
-      let { data: ad } = await supabaseAdmin.from("addsactive").select("*").eq("id", ad_id).ilike("user_email", user_email).maybeSingle();
+      let { data: ad } = await supabaseAdmin.from("addsactive").select("*").eq("id", ad_id).eq("user_email", cleanOwnerEmail).maybeSingle();
       if (!ad) {
-        const { data: compAd } = await supabaseAdmin.from("completed_ads").select("*").eq("id", ad_id).ilike("user_email", user_email).maybeSingle();
+        const { data: compAd } = await supabaseAdmin.from("completed_ads").select("*").eq("id", ad_id).eq("user_email", cleanOwnerEmail).maybeSingle();
         if (compAd) {
           ad = compAd;
           isCompletedTable = true;
         } else {
-          const { data: queueAd } = await supabaseAdmin.from("adds").select("*").eq("id", ad_id).ilike("user_email", user_email).maybeSingle();
+          const { data: queueAd } = await supabaseAdmin.from("adds").select("*").eq("id", ad_id).eq("user_email", cleanOwnerEmail).maybeSingle();
           ad = queueAd;
         }
       }
@@ -451,6 +513,7 @@ export async function processSuccessfulPayment(
           : currentCost;
         const isBiddedBoost = Boolean(ad.is_bidded) || effectiveCost > categoryFloorNgn;
 
+        const boostPaidAmount = Number(paidAmount ?? expectedAmount ?? 0);
         const updatePayload: Record<string, any> = {
           cost_per_impression: effectiveCost,
           ...(isBiddedBoost
@@ -458,6 +521,9 @@ export async function processSuccessfulPayment(
                 bid_price: Math.max(Number(ad.bid_price || 0), effectiveCost),
                 is_bidded: true,
               }
+            : {}),
+          ...(boostPaidAmount > 0
+            ? { total_cost: Number((Number(ad.total_cost || 0) + boostPaidAmount).toFixed(2)) }
             : {}),
           completed_at: null,
           is_paused: false,
@@ -524,29 +590,74 @@ export async function processSuccessfulPayment(
         }
 
         if (hl) {
-          const currentRate = hl.is_bidded && hl.bid_price ? Number(hl.bid_price) : 1000;
-          const effectiveRate = cost_per_impression && Number(cost_per_impression) > currentRate
-            ? Number(cost_per_impression)
+          const { data: hlUserRow } = await supabaseAdmin
+            .from("users")
+            .select("country")
+            .eq("email", cleanOwnerEmail)
+            .maybeSingle();
+          const hlType = String(hl.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
+          const curRetargetCap = hlType === "feed" ? Math.max(1, Math.min(3, Math.floor(Number(hl.daily_retarget_cap || 1)))) : 1;
+          const nextRetargetCap = hlType === "feed"
+            ? Math.max(1, Math.min(3, Math.floor(Number(mergedMetadata.dailyRetargetCap ?? mergedMetadata.daily_retarget_cap ?? curRetargetCap))))
+            : 1;
+          const hlPricingCountry = hlUserRow?.country || hl.country || null;
+          let hlFloorNgn = getCanonicalHighlightFloorRateNgn(hlPricingCountry, hlType);
+          if (hlType === "feed") {
+            for (let i = 1; i < nextRetargetCap; i++) hlFloorNgn = Number((hlFloorNgn * 2.75).toFixed(2));
+          }
+          const currentRate = hl.is_bidded && hl.bid_price ? Math.max(hlFloorNgn, Number(hl.bid_price)) : hlFloorNgn;
+          const customPriorityRaw = Number(mergedMetadata.customPriorityBid ?? mergedMetadata.custom_priority_bid ?? 0);
+          const customPriorityLocal = Number.isFinite(customPriorityRaw) && customPriorityRaw > 0 ? customPriorityRaw : 0;
+          const customPriorityNgn =
+            customPriorityLocal > 0 && getUserCurrency(hlPricingCountry) === "USD"
+              ? convertUsdToNgn(customPriorityLocal)
+              : customPriorityLocal;
+          const requestedRate = Number(mergedMetadata.newBidPrice ?? cost_per_impression ?? 0);
+          const effectiveRate = customPriorityNgn > 0
+            ? Math.max(currentRate + customPriorityNgn, Number(cost_per_impression || 0))
+            : requestedRate > currentRate
+            ? requestedRate
             : currentRate;
 
+          const currentDays = Math.max(1, Math.min(90, Number(hl.campaign_days || 1)));
+          const addedDays = Math.max(0, Math.floor(Number(additional_days || 0)));
+          const createdMs = hl.created_at ? new Date(hl.created_at).getTime() : Date.now();
+          const schedStartMs = hl.scheduled_start_at ? new Date(hl.scheduled_start_at).getTime() : NaN;
+          const startMs =
+            !Number.isNaN(schedStartMs) && schedStartMs > 0
+              ? Math.max(createdMs, schedStartMs)
+              : Number.isNaN(createdMs)
+              ? Date.now()
+              : createdMs;
+          const explicitEndRaw = hl.expires_at || hl.scheduled_end_at;
+          const explicitEndMs = explicitEndRaw ? new Date(explicitEndRaw).getTime() : NaN;
+          const baseExpiryMs = Math.max(
+            Date.now(),
+            !Number.isNaN(explicitEndMs) ? explicitEndMs : 0,
+            startMs + currentDays * 86_400_000
+          );
+
+          const hlBoostPaid = Number(paidAmount ?? expectedAmount ?? 0);
           const hlUpdate: Record<string, any> = {
             is_paused: false,
+            daily_retarget_cap: nextRetargetCap,
+            total_cost: Number((Number(hl.total_cost || 0) + hlBoostPaid).toFixed(2)),
+            is_boosted: true,
+            boosted_amount: Number((Number(hl.boosted_amount || 0) + hlBoostPaid).toFixed(2)),
+            boosted_at: new Date().toISOString(),
           };
-          if (Number(additional_days) > 0) {
-            const addedDays = Math.floor(Number(additional_days));
-            const nextDays = Math.min(90, Number(hl.campaign_days || 1) + addedDays);
+          if (addedDays > 0) {
+            const nextDays = Math.min(90, currentDays + addedDays);
             hlUpdate.campaign_days = nextDays;
-            const createdMs = hl.created_at ? new Date(hl.created_at).getTime() : Date.now();
-            const currentExpiryMs = hl.expires_at
-              ? new Date(hl.expires_at).getTime()
-              : createdMs + Number(hl.campaign_days || 1) * 86400000;
-            const maxExpiryMs = createdMs + 90 * 86400000;
-            const baseExpiryMs = Number.isFinite(currentExpiryMs) ? Math.max(Date.now(), currentExpiryMs) : Date.now();
-            hlUpdate.expires_at = new Date(Math.min(maxExpiryMs, baseExpiryMs + addedDays * 86400000)).toISOString();
+            const nextEndIso = new Date(baseExpiryMs + addedDays * 86_400_000).toISOString();
+            hlUpdate.expires_at = nextEndIso;
+            hlUpdate.scheduled_end_at = nextEndIso;
+          } else if (!hl.expires_at) {
+            hlUpdate.expires_at = new Date(baseExpiryMs).toISOString();
           }
-          if (effectiveRate > 1000) {
-            hlUpdate.bid_price = effectiveRate;
-            hlUpdate.is_bidded = true;
+          if (effectiveRate > hlFloorNgn || hl.is_bidded) {
+            hlUpdate.bid_price = Math.max(Number(hl.bid_price || 0), effectiveRate);
+            hlUpdate.is_bidded = effectiveRate > hlFloorNgn || Boolean(hl.is_bidded);
           }
           if (country !== undefined) hlUpdate.country = country;
           if (state !== undefined) hlUpdate.state = state;
@@ -557,6 +668,8 @@ export async function processSuccessfulPayment(
             supabaseAdmin.from("news").update(hlUpdate).eq("id", ad_id).eq("user_email", user_email),
             supabaseAdmin.from("newsactive").update(hlUpdate).eq("id", ad_id).eq("user_email", user_email),
           ]);
+          const { invalidateAllHighlights } = await import("@/lib/utils/cache");
+          await invalidateAllHighlights().catch(() => {});
         }
       }
 
@@ -640,13 +753,14 @@ export async function processSuccessfulPayment(
     }
 
     // Ensure newly submitted ad is only in 'adds' review queue and not in addsactive (ownership-scoped)
-    await supabaseAdmin.from("addsactive").delete().eq("id", adData.id).ilike("user_email", user_email);
+    const cleanOwnerEmail = String(user_email || "").toLowerCase().trim();
+    await supabaseAdmin.from("addsactive").delete().eq("id", adData.id).eq("user_email", cleanOwnerEmail);
 
     if (adData.isAiContent || adData.is_ai_content) {
       try {
         await supabaseAdmin.from("adds").update({
           is_ai_content: true,
-        }).eq("id", adData.id).ilike("user_email", user_email);
+        }).eq("id", adData.id).eq("user_email", cleanOwnerEmail);
       } catch {}
     }
 
@@ -672,64 +786,6 @@ export async function processSuccessfulPayment(
       "Ad Submitted",
       `Your ad (${adData.impressions} attentions) is in review.`
     );
-  } else if (type === "brand_subscription" || type === "business_subscription") {
-    const subscriberId = (mergedMetadata.subscriber_id || mergedMetadata.brand_id) as string | undefined;
-    if (subscriberId) {
-      // Security (C-04/C-07): Require ownership & admin approval before activating 30% brand subsidy
-      const { data: existingSub } = await supabaseAdmin
-        .from("premium_subscribers")
-        .select("id, user_email, status, domain, business_name")
-        .eq("id", subscriberId)
-        .maybeSingle();
-
-      if (!existingSub) {
-        throw new Error("Brand subscription record not found.");
-      }
-      if (String(existingSub.user_email || "").toLowerCase().trim() !== user_email) {
-        throw new Error("Brand subscription owner mismatch.");
-      }
-      if (existingSub.status !== "approved" && existingSub.status !== "active") {
-        throw new Error("Brand subscription has not been approved by moderation.");
-      }
-
-      const { data: updatedSub } = await supabaseAdmin
-        .from("premium_subscribers")
-        .update({
-          status: "active",
-          payment_status: "paid",
-          paid_at: new Date().toISOString(),
-          payment_reference: reference,
-        })
-        .eq("id", subscriberId)
-        .eq("user_email", user_email)
-        .select("*")
-        .maybeSingle();
-
-      const domain = String(updatedSub?.domain || existingSub.domain || mergedMetadata.domain || "").toLowerCase().trim();
-      const businessName = String(updatedSub?.business_name || existingSub.business_name || mergedMetadata.business_name || "Premium Brand");
-
-      if (domain) {
-        try {
-          const redisConnection = (await import("@/lib/redis")).default;
-          await redisConnection.set(
-            `cache:domain_subscriber:${domain}`,
-            JSON.stringify({
-              is_subscriber: true,
-              discount_percentage: 30,
-              business_name: businessName,
-            }),
-            "EX",
-            600
-          );
-        } catch {}
-      }
-
-      await sendIdempotentNotification(
-        user_email,
-        "Brand Subscription Active",
-        `Premium Brand Subscription for ${businessName} (${domain}) is now active.`
-      );
-    }
   }
 
   // 3. Update the payment record status in DB

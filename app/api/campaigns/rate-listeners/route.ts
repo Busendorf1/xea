@@ -148,7 +148,7 @@ export async function POST(req: NextRequest) {
         if (insErr && !String(insErr.message || "").toLowerCase().includes("duplicate")) {
           console.error("❌ Direct rating insert failed:", insErr.message || insErr);
           return NextResponse.json(
-            { error: insErr.message || "Failed to apply listener ratings." },
+            { error: "Something went wrong, please try again." },
             { status: 500 }
           );
         }
@@ -195,6 +195,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (err: any) {
     console.error("❌ Error in POST /api/campaigns/rate-listeners:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
 }

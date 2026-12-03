@@ -24,7 +24,7 @@ export async function ensureUserReferralCode(email: string): Promise<string> {
     const { data: userRow } = await supabaseAdmin
       .from("users")
       .select("referral_code")
-      .ilike("email", cleanEmail)
+      .eq("email", cleanEmail)
       .maybeSingle();
 
     let finalCode = userRow?.referral_code ? String(userRow.referral_code).toUpperCase().trim() : "";
@@ -34,7 +34,7 @@ export async function ensureUserReferralCode(email: string): Promise<string> {
       await supabaseAdmin
         .from("users")
         .update({ referral_code: finalCode })
-        .ilike("email", cleanEmail);
+        .eq("email", cleanEmail);
     }
 
     memoryCodeToEmail.set(finalCode, cleanEmail);
@@ -119,7 +119,7 @@ export async function checkIsUserAgent(email: string): Promise<{
     const { data, error } = await supabaseAdmin
       .from("users")
       .select("is_agent, agent_registered_at, agent_banned_until, agent_ban_reason")
-      .ilike("email", cleanEmail)
+      .eq("email", cleanEmail)
       .maybeSingle();
 
     if (!error && data) {
@@ -128,7 +128,7 @@ export async function checkIsUserAgent(email: string): Promise<{
       const fallback = await supabaseAdmin
         .from("users")
         .select("is_agent, agent_registered_at")
-        .ilike("email", cleanEmail)
+        .eq("email", cleanEmail)
         .maybeSingle();
       if (!fallback.error && fallback.data) {
         row = fallback.data;
@@ -172,11 +172,13 @@ export async function resolveReferrerEmailByCode(rawCode: string): Promise<strin
   }
 
   try {
-    const { data: byCode } = await supabaseAdmin
-      .from("users")
-      .select("email")
-      .ilike("referral_code", upperCode)
-      .maybeSingle();
+    const codeVariants = Array.from(new Set([upperCode, code, code.toLowerCase()]));
+    const byCodeQuery = supabaseAdmin.from("users").select("email");
+    const { data: byCode } = await (
+      codeVariants.length === 1
+        ? byCodeQuery.eq("referral_code", codeVariants[0])
+        : byCodeQuery.in("referral_code", codeVariants)
+    ).maybeSingle();
 
     if (byCode?.email) {
       const resolved = byCode.email.toLowerCase().trim();
@@ -188,41 +190,48 @@ export async function resolveReferrerEmailByCode(rawCode: string): Promise<strin
   } catch {}
 
   try {
-    const cleanUser = code.toLowerCase().trim().replace(/^@/, "");
+    const rawHandle = code.trim().replace(/^@/, "");
+    const cleanUser = rawHandle.toLowerCase();
     // Strictly allow only safe handle characters so PostgREST filter injection or wildcards are impossible
     if (!/^[a-z0-9_.-]{1,64}$/.test(cleanUser)) {
       return null;
     }
-    const escapedUser = cleanUser.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
 
-    const { data: exactUser } = await supabaseAdmin
+    const { data: eqUser } = await supabaseAdmin
       .from("users")
       .select("email")
-      .ilike("username", escapedUser)
+      .eq("username", cleanUser)
       .limit(1)
       .maybeSingle();
 
-    if (exactUser?.email) {
-      const resolved = exactUser.email.toLowerCase().trim();
+    if (eqUser?.email) {
+      const resolved = eqUser.email.toLowerCase().trim();
       if (isRedisReady()) {
         await redisConnection.set(`agent:code:${upperCode}`, resolved, "EX", 86400 * 30).catch(() => {});
       }
       return resolved;
     }
 
-    const { data: domainHandleUser } = await supabaseAdmin
-      .from("users")
-      .select("email")
-      .ilike("username", `${escapedUser}@%`)
-      .limit(1)
-      .maybeSingle();
+    const handleVariants = Array.from(
+      new Set([rawHandle, `@${cleanUser}`, `@${rawHandle}`].filter((v) => v && v !== cleanUser))
+    );
+    if (handleVariants.length > 0) {
+      const variantQuery = supabaseAdmin.from("users").select("email");
+      const { data: exactUser } = await (
+        handleVariants.length === 1
+          ? variantQuery.eq("username", handleVariants[0])
+          : variantQuery.in("username", handleVariants)
+      )
+        .limit(1)
+        .maybeSingle();
 
-    if (domainHandleUser?.email) {
-      const resolved = domainHandleUser.email.toLowerCase().trim();
-      if (isRedisReady()) {
-        await redisConnection.set(`agent:code:${upperCode}`, resolved, "EX", 86400 * 30).catch(() => {});
+      if (exactUser?.email) {
+        const resolved = exactUser.email.toLowerCase().trim();
+        if (isRedisReady()) {
+          await redisConnection.set(`agent:code:${upperCode}`, resolved, "EX", 86400 * 30).catch(() => {});
+        }
+        return resolved;
       }
-      return resolved;
     }
   } catch {}
 
@@ -312,14 +321,29 @@ export async function registerUserAsAgent(email: string): Promise<{
   const referralCode = await ensureUserReferralCode(cleanEmail);
 
   try {
-    const { error: updateErr } = await supabaseAdmin
+    let updateErr: any = null;
+    const primaryRes = await supabaseAdmin
       .from("users")
       .update({
         is_agent: true,
         agent_registered_at: effectiveRegisteredAt,
         referral_code: referralCode,
       })
-      .ilike("email", cleanEmail);
+      .eq("email", cleanEmail)
+      .select("email");
+
+    updateErr = primaryRes.error;
+    if (updateErr && /agent_registered_at|column .* does not exist/i.test(String(updateErr.message || ""))) {
+      const fallbackRes = await supabaseAdmin
+        .from("users")
+        .update({
+          is_agent: true,
+          referral_code: referralCode,
+        })
+        .eq("email", cleanEmail)
+        .select("email");
+      updateErr = fallbackRes.error;
+    }
 
     if (updateErr) {
       console.error("❌ Failed to persist agent registration in database:", updateErr.message);
@@ -327,7 +351,7 @@ export async function registerUserAsAgent(email: string): Promise<{
         success: false,
         referralCode: "",
         registeredAt: "",
-        error: "Failed to save agent status. Please try again later.",
+        error: "Something went wrong, please try again.",
       };
     }
   } catch (dbEx: any) {
@@ -336,20 +360,23 @@ export async function registerUserAsAgent(email: string): Promise<{
       success: false,
       referralCode: "",
       registeredAt: "",
-      error: "Failed to save agent status. Please try again later.",
+      error: "Something went wrong, please try again.",
     };
   }
 
   memoryAgentFlags.set(cleanEmail, { isAgent: true, registeredAt: effectiveRegisteredAt });
   if (isRedisReady()) {
-    await redisConnection
-      .set(
-        `agent:status:${cleanEmail}`,
-        JSON.stringify({ isAgent: true, registeredAt: effectiveRegisteredAt }),
-        "EX",
-        86400 * 365
-      )
-      .catch(() => {});
+    await Promise.all([
+      redisConnection
+        .set(
+          `agent:status:${cleanEmail}`,
+          JSON.stringify({ isAgent: true, registeredAt: effectiveRegisteredAt }),
+          "EX",
+          86400 * 365
+        )
+        .catch(() => {}),
+      redisConnection.del(`agent:net_cache:${cleanEmail}`).catch(() => {}),
+    ]);
   }
 
   let uplineEmail: string | null = null;
@@ -357,7 +384,7 @@ export async function registerUserAsAgent(email: string): Promise<{
     const { data: refRow } = await supabaseAdmin
       .from("referrals")
       .select("*")
-      .ilike("referee_email", cleanEmail)
+      .eq("referee_email", cleanEmail)
       .maybeSingle();
 
     const optOut = refRow ? resolveOptOutFromDbRow(refRow) : "none";
@@ -397,7 +424,7 @@ export async function registerUserAsAgent(email: string): Promise<{
       const { data: refereeUser } = await supabaseAdmin
         .from("users")
         .select("username, firstName, lastName, business_name")
-        .ilike("email", cleanEmail)
+        .eq("email", cleanEmail)
         .maybeSingle();
 
       const refereeDisplayName = refereeUser?.username
@@ -482,18 +509,18 @@ export async function updateReferralOptOutInDb(
         opt_out_requested_at: optOutRequestedAt,
         is_opted_out: isOptedOut,
       })
-      .ilike("referee_email", cleanReferee);
+      .eq("referee_email", cleanReferee);
     if (cleanReferrer) {
-      q1 = q1.ilike("referrer_email", cleanReferrer);
+      q1 = q1.eq("referrer_email", cleanReferrer);
     }
     const { error } = await q1;
     if (error) {
       let q2 = supabaseAdmin
         .from("referrals")
         .update({ status: dbStatus })
-        .ilike("referee_email", cleanReferee);
+        .eq("referee_email", cleanReferee);
       if (cleanReferrer) {
-        q2 = q2.ilike("referrer_email", cleanReferrer);
+        q2 = q2.eq("referrer_email", cleanReferrer);
       }
       await q2;
     }
@@ -541,7 +568,7 @@ export async function setAgentBan({
           agent_ban_reason: null,
           agent_banned_at: null,
         })
-        .ilike("email", cleanEmail);
+        .eq("email", cleanEmail);
 
       await supabaseAdmin.from("notifications").insert({
         user_email: cleanEmail,
@@ -600,7 +627,7 @@ export async function setAgentBan({
         agent_ban_reason: banPayload.reason,
         agent_banned_at: banPayload.bannedAt,
       })
-      .ilike("email", cleanEmail);
+      .eq("email", cleanEmail);
 
     await supabaseAdmin.from("notifications").insert({
       user_email: cleanEmail,

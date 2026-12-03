@@ -36,7 +36,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ success: true, message: "Login rate limit service active." });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to check rate limit" }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
 }
 

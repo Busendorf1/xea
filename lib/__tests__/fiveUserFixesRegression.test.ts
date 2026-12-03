@@ -365,20 +365,22 @@ describe("Five User Fixes Regression Suite", () => {
 
     const { PayoutProvider } = await import("../payment/payoutProvider");
     expect(PayoutProvider.getActiveGateway()).toBe("kora");
-    await expect(
-      PayoutProvider.initializePayment({
-        email: "user@paayh.com",
-        amountInNaira: 2500,
-        callbackUrl: "https://paayh.com/logged-in?view=myads",
-        metadata: { type: "ad", ad_id: "ad_1" },
-      })
-    ).rejects.toThrow(/Korapay checkout session is currently unavailable/i);
+    const webInit = await PayoutProvider.initializePayment({
+      email: "user@paayh.com",
+      amountInNaira: 2500,
+      callbackUrl: "https://paayh.com/logged-in?view=myads",
+      metadata: { type: "ad", ad_id: "ad_1" },
+    });
+    expect(webInit.authorization_url).toBe("https://test-checkout.korapay.com/KPY-PI-broken999/pay");
+    expect(webInit.reference).toBe("kora_pay_broken999");
 
     const koraCall = fetchMock.mock.calls.find(([u]) => String(u).includes("charges/initialize"));
     const koraInitReq = (koraCall as unknown[])?.[1] as { body?: string } | undefined;
     const koraBody = JSON.parse(String(koraInitReq?.body || "{}"));
     expect(koraBody.merchant_bears_cost).toBe(true);
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes("paystack"))).toBe(false);
+    // Single-use checkout session URLs must NOT be probed via HTTP GET /session/...
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/session/"))).toBe(false);
 
     // Edge _shared/payoutProvider.ts should follow exact same Kora-only behavior (never falling back to Paystack)
     (globalThis as { Deno?: { env: { get: (k: string) => string | undefined } } }).Deno = {
@@ -400,22 +402,13 @@ describe("Five User Fixes Regression Suite", () => {
       metadata: { type: "boost_ad", ad_id: "ad_1" },
     });
 
-    expect(edgeInit.success).toBe(false);
+    expect(edgeInit.success).toBe(true);
     expect(edgeInit.provider).toBe("kora");
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes("paystack"))).toBe(false);
 
-    // Verify fail-open when /session returns healthy data or rejects
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ success: true, data: { reference: "kora_ok_1" } }),
-      }) as unknown as typeof fetch
-    );
+    // Structural validation only (accepts valid HTTP/HTTPS URLs without GET probe; rejects unsafe schemes)
     expect(await verifyKoraCheckoutSessionUsable("https://checkout.korapay.com/KPY-PI-healthy1/pay")).toBe(true);
-
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(new Error("timeout")) as unknown as typeof fetch);
-    expect(await verifyKoraCheckoutSessionUsable("https://checkout.korapay.com/KPY-PI-timeout/pay")).toBe(true);
+    expect(await verifyKoraCheckoutSessionUsable("javascript:alert(1)")).toBe(false);
   });
 
   it("Invite links resolve to one canonical /join?ref= URL with one referral code", async () => {

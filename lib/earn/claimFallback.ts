@@ -33,6 +33,8 @@ export interface EarnClaimFallbackResult {
   milestoneNotified: boolean;
   monetizationUnlocked: boolean;
   atwUpgraded: boolean;
+  transactionReference?: string | null;
+  earningMetadata?: Record<string, any> | null;
 }
 
 export async function runEarnClaimFallback(
@@ -110,7 +112,7 @@ export async function runEarnClaimFallback(
   let { data: adRow, error: adFetchErr } = await supabaseAdmin
     .from("addsactive")
     .select(
-      "cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at"
+      "cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, ad_type, is_bidded, poll_options, custom_brand_name, custom_sponsor_name, product_name"
     )
     .eq("id", adId)
     .maybeSingle();
@@ -119,7 +121,7 @@ export async function runEarnClaimFallback(
     const fbAd = await supabaseAdmin
       .from("addsactive")
       .select(
-        "cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, campaign_days, created_at, approved_at"
+        "cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, campaign_days, created_at, approved_at, ad_type, is_bidded, poll_options, custom_brand_name, product_name"
       )
       .eq("id", adId)
       .maybeSingle();
@@ -383,14 +385,120 @@ export async function runEarnClaimFallback(
     })
     .eq("email", emailKey);
 
+  let fallbackTxRef: string | null = null;
+  let fallbackEarningMeta: Record<string, any> | null = null;
+
   if (earnedRateNumber > 0) {
     try {
+      const txRef = `earn_${adId.replace(/-/g, "").slice(0, 12)}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      fallbackTxRef = txRef;
+      const { getAdCategoryLabel } = await import("@/lib/utils/currency");
+      const { decryptSensitiveField } = await import("@/lib/security/piiCrypto");
+      let brandName =
+        (typeof (adRow as any).custom_brand_name === "string" && !/^enc:v[12]:/.test((adRow as any).custom_brand_name)
+          ? (adRow as any).custom_brand_name.trim()
+          : "") ||
+        (typeof (adRow as any).custom_sponsor_name === "string" && !/^enc:v[12]:/.test((adRow as any).custom_sponsor_name)
+          ? (adRow as any).custom_sponsor_name.trim()
+          : "");
+
+      if (!brandName && adOwnerEmail) {
+        try {
+          const { data: advRow } = await supabaseAdmin
+            .from("users")
+            .select('business_name, "firstName", username')
+            .eq("email", adOwnerEmail.toLowerCase().trim())
+            .maybeSingle();
+          if (advRow) {
+            const decFirst = decryptSensitiveField(advRow.firstName);
+            brandName =
+              (advRow.business_name && !/^enc:v[12]:/.test(String(advRow.business_name)) ? String(advRow.business_name).trim() : "") ||
+              (decFirst && !/^enc:v[12]:/.test(decFirst) ? decFirst.trim() : "") ||
+              (advRow.username ? String(advRow.username).replace(/^@+/, "").trim() : "");
+          }
+        } catch {}
+      }
+
+      if (!brandName) {
+        brandName =
+          (typeof (adRow as any).product_name === "string" ? (adRow as any).product_name.trim() : "") ||
+          (adRow.is_admin_post ? "Paayh" : "Advertiser");
+      }
+
+      let isBidded = Boolean((adRow as any).is_bidded);
+      if (!isBidded) {
+        try {
+          const { data: bidRow } = await supabaseAdmin
+            .from("bidded_ads")
+            .select("id")
+            .eq("ad_id", adId)
+            .eq("is_active", true)
+            .maybeSingle();
+          if (bidRow?.id) isBidded = true;
+        } catch {}
+      }
+
+      const pollOptsRaw = (adRow as any).poll_options;
+      let isPoll = Array.isArray(pollOptsRaw) && pollOptsRaw.filter(Boolean).length >= 2;
+      if (!isPoll) {
+        try {
+          const { data: voteRow } = await supabaseAdmin
+            .from("ad_poll_votes")
+            .select("option_index")
+            .eq("ad_id", adId)
+            .eq("user_email", emailKey)
+            .maybeSingle();
+          if (voteRow && typeof voteRow.option_index === "number") isPoll = true;
+        } catch {}
+      }
+
+      const categoryKey = String((adRow as any).ad_type || "business").toLowerCase().trim() || "business";
+      const categoryLabel = getAdCategoryLabel(categoryKey);
+      const sourceKind =
+        isBidded && isPoll ? "bidded_poll" : isBidded ? "bidded_ad" : isPoll ? "poll" : "ad";
+      const sourceLabel =
+        isBidded && isPoll
+          ? "Bidded Ad • From Poll"
+          : isBidded
+          ? "Bidded Ad"
+          : isPoll
+          ? "From Poll"
+          : "Ad View";
+
+      const description = `Earned from ${brandName} (${categoryLabel} • ${sourceLabel})`;
+      const metadata = {
+        ad_id: adId,
+        transaction_id: txRef,
+        brand_name: brandName,
+        advertiser_email: adOwnerEmail ? adOwnerEmail.toLowerCase().trim() : "",
+        ad_category: categoryKey,
+        ad_category_label: categoryLabel,
+        is_bidded: isBidded,
+        is_poll: isPoll,
+        earning_source: sourceKind,
+        earning_source_label: sourceLabel,
+        raw_cpi: adCpi,
+        gross_amount: earnedRateNumber,
+      };
+      fallbackEarningMeta = metadata;
+
+      await supabaseAdmin.from("payments").insert({
+        user_email: emailKey,
+        reference: txRef,
+        amount: earnedRateNumber,
+        currency: "NGN",
+        status: "success",
+        type: "earning",
+        description,
+        metadata,
+      });
+
       await supabaseAdmin.from("wallet_transactions").insert({
         user_email: emailKey,
         type: "earn",
         amount: earnedRateNumber,
-        description: `Earned ${Math.round(dynamicFallbackShare * 100)}% share (₦${earnedRateNumber}) from ad interaction`,
-        reference: `EARN_${adId}_${Date.now()}`,
+        description,
+        reference: txRef,
         status: "completed",
       });
     } catch {}
@@ -440,5 +548,7 @@ export async function runEarnClaimFallback(
     milestoneNotified,
     monetizationUnlocked,
     atwUpgraded,
+    transactionReference: fallbackTxRef,
+    earningMetadata: fallbackEarningMeta,
   };
 }

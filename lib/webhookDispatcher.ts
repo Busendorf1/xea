@@ -59,10 +59,17 @@ export interface NotificationWebhookPayload {
 }
 
 /**
- * Signs an outgoing webhook payload using HMAC-SHA256.
+ * Signs an outgoing webhook payload using legacy HMAC-SHA256 (backward compatibility).
  */
 export function signWebhookPayload(payloadString: string, secretKey: string): string {
   return crypto.createHmac("sha256", secretKey).update(payloadString).digest("hex");
+}
+
+/**
+ * Signs an outgoing webhook payload using NSA CNSA 2.0 HMAC-SHA-384.
+ */
+export function signWebhookPayloadCnsa2(payloadString: string, secretKey: string): string {
+  return crypto.createHmac("sha384", secretKey).update(payloadString).digest("hex");
 }
 
 /**
@@ -317,14 +324,14 @@ function stripSensitiveFeedDropData(value: unknown): any {
       ) {
         continue;
       }
-      if (typeof v === "string" && v.startsWith("enc:v1:")) {
+      if (typeof v === "string" && /^enc:v[12]:/.test(v)) {
         continue;
       }
       out[k] = stripSensitiveFeedDropData(v);
     }
     return out;
   }
-  if (typeof value === "string" && value.startsWith("enc:v1:")) {
+  if (typeof value === "string" && /^enc:v[12]:/.test(value)) {
     return "";
   }
   return value;
@@ -355,8 +362,8 @@ export async function dispatchFeedDropWebhook(
           .maybeSingle();
 
         if (p) {
-          const safeFirst = typeof p.firstName === "string" && !p.firstName.startsWith("enc:v1:") ? p.firstName : "";
-          const safeLast = typeof p.lastName === "string" && !p.lastName.startsWith("enc:v1:") ? p.lastName : "";
+          const safeFirst = typeof p.firstName === "string" && !/^enc:v[12]:/.test(p.firstName) ? p.firstName : "";
+          const safeLast = typeof p.lastName === "string" && !/^enc:v[12]:/.test(p.lastName) ? p.lastName : "";
           publisherProfile = {
             username: p.username || "",
             business_name: p.business_name || "",

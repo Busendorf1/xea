@@ -587,7 +587,7 @@ export function useFeedActions({
         interactionData?.onEarnOutcome?.({
           ok: false,
           code: "ERROR",
-          message: "Network error while verifying reward.",
+          message: "Something went wrong, please try again.",
         });
         console.error("❌ Unexpected error in handleAdEarn:", e);
         return false;

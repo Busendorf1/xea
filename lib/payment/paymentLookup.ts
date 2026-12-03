@@ -104,6 +104,10 @@ export function bridgeMobilePaymentCallbackUrl(
   if (lower.startsWith("http://") || lower.startsWith("https://")) {
     return trimmed;
   }
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    const origin = resolvePublicPaymentOrigin(preferredOrigin);
+    return `${origin}${trimmed}`;
+  }
 
   // Extract optional query params (e.g. boost_ref, type, tab) to preserve cleanly at top-level as well
   let baseSchemeUrl = trimmed;

@@ -71,10 +71,10 @@ export function PendingLimitBanner() {
         <AlertCircle size={18} color="#ef4444" style={{ flexShrink: 0 }} />
         <div>
           <strong style={{ color: "var(--foreground)", fontSize: "0.88rem" }}>
-            Pending Payment Limit Reached (2/2)
+            Submission Queue Limit Reached
           </strong>
           <p style={{ margin: "2px 0 0", fontSize: "0.82rem", color: "var(--text-muted)" }}>
-            You have 2 approved highlights awaiting payment. Make payment or delete an existing highlight in My Ads to submit a new one.
+            Max 3 highlights in review and max 2 approved unpaid highlights. Pay or delete one in My Ads to submit another.
           </p>
         </div>
       </div>
@@ -119,6 +119,20 @@ export function NewsStepMedia({
       transition={{ duration: 0.22 }}
       className={styles.formGroup}
     >
+      <div
+        style={{
+          marginBottom: 12,
+          padding: "10px 12px",
+          borderRadius: 10,
+          background: "var(--card-bg)",
+          border: "1px solid var(--card-border)",
+          fontSize: "0.82rem",
+          color: "var(--text-muted)",
+          lineHeight: 1.45,
+        }}
+      >
+        <strong style={{ color: "var(--foreground)" }}>What are Highlights?</strong> High-impact visual spotlights for product drops, offers, or urgent announcements. Choose <strong>Status</strong> (₦1,000/day in tray) or <strong>Feed</strong> (₦25,000/day in user feeds).
+      </div>
       <label className={styles.fieldLabel}>Cover Image (Required)</label>
       {mediaPreview ? (
         <div className={styles.mediaPreviewContainer}>

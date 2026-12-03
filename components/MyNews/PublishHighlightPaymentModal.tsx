@@ -5,6 +5,12 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Info, XCircle } from "lucide-react";
 import { HighlightItem } from "./types";
 import { formatCurrency } from "@/lib/utils/currency";
+import {
+  clampDailyRetargetCap,
+  computeFeedRetargetDailyCost,
+  getHighlightDailyFloorRateNgn,
+  normalizeHighlightType,
+} from "@/lib/highlights/highlightLifecycle";
 import WalletPinField, {
   isWalletPinErrorResponse,
   formatWalletPinErrorMessage,
@@ -16,6 +22,8 @@ interface PublishHighlightPaymentModalProps {
   onClose: () => void;
   item: HighlightItem | null;
   userBalance: number;
+  userCountry?: string | null;
+  isAdmin?: boolean;
   onSuccess: (publishedHl: HighlightItem) => void;
 }
 
@@ -24,6 +32,8 @@ export default function PublishHighlightPaymentModal({
   onClose,
   item,
   userBalance,
+  userCountry = null,
+  isAdmin = false,
   onSuccess,
 }: PublishHighlightPaymentModalProps) {
   const [step, setStep] = useState<"options" | "confirm">("options");
@@ -33,9 +43,17 @@ export default function PublishHighlightPaymentModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const calculateCost = (hl: HighlightItem) => {
+    if (isAdmin || hl.is_admin_post) return 0;
     const days = hl.campaign_days || 1;
-    const rate = hl.is_bidded && hl.bid_price ? Number(hl.bid_price) : 1000;
-    return rate * days;
+    const hlType = normalizeHighlightType(hl.highlight_type);
+    const baseFloorNgn = getHighlightDailyFloorRateNgn(hlType, userCountry || hl.country || null);
+    const tierFloorNgn =
+      hlType === "feed"
+        ? computeFeedRetargetDailyCost(clampDailyRetargetCap(hl.daily_retarget_cap), baseFloorNgn)
+        : baseFloorNgn;
+    const bidNgn = hl.is_bidded && hl.bid_price ? Number(hl.bid_price) : 0;
+    const dailyRate = hl.is_bidded ? Math.max(tierFloorNgn, bidNgn) : tierFloorNgn;
+    return Math.round(dailyRate * days);
   };
 
   useEffect(() => {
@@ -56,7 +74,7 @@ export default function PublishHighlightPaymentModal({
   if (!isOpen || !item) return null;
 
   const totalCost = calculateCost(item);
-  const isFree = totalCost <= 0 || Boolean(item.is_admin_post);
+  const isFree = totalCost <= 0 || Boolean(item.is_admin_post) || Boolean(isAdmin);
   const hasInsufficientWallet = !isFree && paymentMethod === "wallet" && userBalance < totalCost;
 
   const handlePayClick = () => {
@@ -199,14 +217,17 @@ export default function PublishHighlightPaymentModal({
           <div className={styles.noticeModalBody}>
             {isFree ? (
               <p className={styles.noticeModalBodyPara}>
-                Your highlight has been reviewed and approved. Launch it directly into the live feed.
+                {item.highlight_type === "feed"
+                  ? "Your Feed Highlight has been reviewed and approved. Launch it into the live feed & highlights."
+                  : "Your Flash Highlight has been reviewed and approved. Launch it directly into the highlights tray."}
               </p>
             ) : step === "options" ? (
               <>
                 <p className={styles.noticeModalBodyPara}>
                   Your highlight has been reviewed. Pay{" "}
-                  <strong>{formatCurrency(totalCost, item.country)}</strong> to launch
-                  it directly into the live feed.
+                  <strong>{formatCurrency(totalCost, userCountry || item.country, { convertFromNgn: true })}</strong> to launch
+                  it into{" "}
+                  {item.highlight_type === "feed" ? "the live feed & highlights" : "the highlights tray"}.
                 </p>
 
                 <div className={styles.paymentOptions}>
@@ -232,7 +253,7 @@ export default function PublishHighlightPaymentModal({
                       <div className={styles.optionText}>
                         <span className={styles.optionTitle}>Wallet</span>
                         <span className={styles.optionSub}>
-                          Available: {formatCurrency(userBalance, item.country)}
+                          Available: {formatCurrency(userBalance, userCountry || item.country, { convertFromNgn: true })}
                         </span>
                       </div>
                     </div>
@@ -277,7 +298,7 @@ export default function PublishHighlightPaymentModal({
                   Payment is Non-refundable.
                 </p>
                 <p className={styles.noticeModalSubPara}>
-                  Pay <strong>{formatCurrency(totalCost, item.country)}</strong> via{" "}
+                  Pay <strong>{formatCurrency(totalCost, userCountry || item.country, { convertFromNgn: true })}</strong> via{" "}
                   {paymentMethod === "wallet" ? "Wallet" : "Card / Bank Transfer"} to
                   launch directly into the live feed.
                 </p>

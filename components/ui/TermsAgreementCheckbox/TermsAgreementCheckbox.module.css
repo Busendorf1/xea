@@ -158,10 +158,16 @@
 .errorBanner {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   color: #ef4444;
   font-size: 0.78rem;
   font-weight: 500;
   margin-top: 2px;
   padding-left: 28px;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }

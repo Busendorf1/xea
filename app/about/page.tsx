@@ -22,10 +22,7 @@ export default function AboutPage() {
         <section className={styles.section}>
           <h2 className={styles.sectionTitle}>Who You Become as a Promoter</h2>
           <p className={styles.sectionText}>
-            You stop guessing in the dark. We do not promise sales; we guarantee <strong>16 to 32 seconds of mandatory human watch time</strong>, visibility, and exposure at an affordable rate so you scale at your pace. Your offer and creative do the rest.
-          </p>
-          <p className={styles.sectionText}>
-            When you know real humans heard you out, you immediately see whether to refine your offer or your creative. Every campaign dashboard also tracks a live <strong>Fraud Intercepted</strong> record showing every bot burst and fraud farm attempt blocked before touching your spend.
+            You stop guessing in the dark. You get <strong>16 to 32 seconds of guaranteed human watch time</strong> and genuine exposure at an affordable rate. All our engineering is focused on delivering measurable, predictable sales per attention reach alongside a live <strong>Fraud Intercepted</strong> record blocking bots before they touch your budget.
           </p>
         </section>
 

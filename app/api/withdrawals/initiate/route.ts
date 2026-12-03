@@ -268,11 +268,26 @@ export async function POST(req: NextRequest) {
       await flushPendingAffiliateYield(emailLower).catch(() => {});
     }
 
-    const { data: user, error: userFetchErr } = await supabaseAdmin
+    let { data: user, error: userFetchErr } = await supabaseAdmin
       .from("users")
       .select("balance, withdrawal, phone, country, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, wallet_pin_hash, passphrase, ad_account_status, suspended_until, security_hold_until")
       .eq("email", emailLower)
       .maybeSingle();
+
+    if (
+      userFetchErr &&
+      (userFetchErr.code === "42703" ||
+        String(userFetchErr.message || "").includes("wallet_pin_hash") ||
+        String(userFetchErr.message || "").includes("security_hold_until"))
+    ) {
+      const fb = await supabaseAdmin
+        .from("users")
+        .select("balance, withdrawal, phone, country, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, passphrase, ad_account_status, suspended_until")
+        .eq("email", emailLower)
+        .maybeSingle();
+      user = fb.data as any;
+      userFetchErr = fb.error;
+    }
 
     if (userFetchErr || !user) {
       console.error("❌ Error fetching user for withdrawal:", userFetchErr);

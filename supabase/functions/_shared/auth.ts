@@ -11,7 +11,7 @@ interface CachedUser {
 }
 
 const MAX_EDGE_TOKEN_CACHE = 2000;
-const EDGE_TOKEN_CACHE_TTL_MS = 60 * 1000; // 60s TTL
+const EDGE_TOKEN_CACHE_TTL_MS = 5 * 60 * 1000; // 5m L1 TTL (capped by JWT exp)
 const tokenCache = new Map<string, CachedUser>();
 const jwksKeyCache = new Map<string, { key: CryptoKey; expiresAt: number }>();
 
@@ -38,27 +38,55 @@ function setEdgeTokenCache(token: string, entry: CachedUser) {
   tokenCache.set(token, entry);
 }
 
-async function isTokenRevokedEdge(email: string, iatMs?: number): Promise<boolean> {
-  if (!iatMs) return false;
+async function hashTokenEdge(token: string): Promise<string> {
+  try {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+    return Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return "";
+  }
+}
+
+async function isTokenRevokedEdge(
+  email: string,
+  iatMs?: number,
+  tokenDigest?: string
+): Promise<boolean> {
+  if (!iatMs && !tokenDigest) return false;
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
   const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
   if (!url || !token) return false;
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 1500);
-    const res = await fetch(
-      `${url.replace(/\/+$/, "")}/get/${encodeURIComponent(`revoked_before:${email}`)}`,
-      {
+  const base = url.replace(/\/+$/, "");
+  const checkKey = async (key: string): Promise<string | null> => {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 1500);
+      const res = await fetch(`${base}/get/${encodeURIComponent(key)}`, {
         headers: { Authorization: `Bearer ${token}` },
         signal: controller.signal,
-      },
-    );
-    clearTimeout(timeoutId);
-    if (!res.ok) return false;
-    const data = await res.json().catch(() => null);
-    const revokedBeforeMs = Number(data?.result);
-    if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0 && iatMs < revokedBeforeMs) {
+      });
+      clearTimeout(timeoutId);
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      return data?.result != null ? String(data.result) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  try {
+    const [revokedBeforeRaw, revokedTokenFlag] = await Promise.all([
+      iatMs ? checkKey(`revoked_before:${email}`) : Promise.resolve(null),
+      tokenDigest ? checkKey(`auth:revoked_token:${tokenDigest}`) : Promise.resolve(null),
+    ]);
+    if (revokedTokenFlag) {
+      return true;
+    }
+    const revokedBeforeMs = Number(revokedBeforeRaw);
+    if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0 && iatMs && iatMs + 2000 < revokedBeforeMs) {
       return true;
     }
   } catch {
@@ -277,14 +305,58 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
     return null;
   }
 
-  // 3. Fast bounded LRU Cache Check (max 2,000, 60s TTL)
+  const tokenDigest = await hashTokenEdge(token);
+
+  // 3. Fast bounded LRU Cache Check (max 2,000, 5m TTL) + Upstash L2 cache
   const cached = getEdgeTokenCache(token);
   if (cached) {
-    if (await isTokenRevokedEdge(cached.email, cached.iatMs)) {
+    if (await isTokenRevokedEdge(cached.email, cached.iatMs, tokenDigest)) {
       tokenCache.delete(token);
       return null;
     }
     return cached.email;
+  }
+
+  const redisUrl = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
+  const redisToken = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+  if (redisUrl && redisToken && tokenDigest) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 1500);
+      const rRes = await fetch(
+        `${redisUrl.replace(/\/+$/, "")}/get/${encodeURIComponent(`auth:bearer:${tokenDigest}`)}`,
+        { headers: { Authorization: `Bearer ${redisToken}` }, signal: controller.signal },
+      );
+      clearTimeout(timeoutId);
+      if (rRes.ok) {
+        const rJson = await rRes.json().catch(() => null);
+        const raw = typeof rJson?.result === "string" ? rJson.result.trim() : "";
+        let rEmail = "";
+        let rIatMs: number | undefined;
+        if (raw.startsWith("{")) {
+          const parsed = JSON.parse(raw);
+          if (typeof parsed?.email === "string" && parsed.email.includes("@")) {
+            rEmail = parsed.email.toLowerCase().trim();
+            rIatMs = typeof parsed.iatMs === "number" ? parsed.iatMs : undefined;
+          }
+        } else if (raw.includes("@")) {
+          rEmail = raw.toLowerCase();
+        }
+        if (rEmail) {
+          if (await isTokenRevokedEdge(rEmail, rIatMs, tokenDigest)) {
+            return null;
+          }
+          setEdgeTokenCache(token, {
+            email: rEmail,
+            iatMs: rIatMs,
+            expiresAt: Date.now() + EDGE_TOKEN_CACHE_TTL_MS,
+          });
+          return rEmail;
+        }
+      }
+    } catch {
+      // Fall through to cryptographic/userinfo verification
+    }
   }
 
   // 4. Verify RS256 signed JWT via Auth0 JWKS
@@ -294,7 +366,11 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
       const header = decodeBase64UrlToJson(parts[0]);
       const claims = decodeBase64UrlToJson(parts[1]);
       if (header?.alg === "RS256" && claims) {
-        if (claims.email_verified === false) {
+        const sub = typeof claims.sub === "string" ? claims.sub : "";
+        const claimEmail = typeof claims.email === "string" ? claims.email.trim().toLowerCase() : "";
+        const isApplePrivateRelay =
+          sub.startsWith("apple|") || claimEmail.endsWith("@privaterelay.appleid.com");
+        if (claims.email_verified === false && !isApplePrivateRelay) {
           return null;
         }
 
@@ -302,9 +378,15 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
         const expectedIss = `https://${cleanDomain}`;
         const nowSec = Math.floor(Date.now() / 1000);
 
+        const configuredExtraAudiences = (Deno.env.get("AUTH0_ALLOWED_CLIENT_IDS") || "")
+          .split(",")
+          .map((v) => v.trim())
+          .filter(Boolean);
         const allowedAudiences = [
           Deno.env.get("AUTH0_AUDIENCE"),
           Deno.env.get("AUTH0_CLIENT_ID"),
+          Deno.env.get("AUTH0_MOBILE_CLIENT_ID") || "IwUlOm9fSvTIoXSkP4Bde6a2fBY4tErm",
+          ...configuredExtraAudiences,
         ]
           .map((v) => (v || "").trim())
           .filter(Boolean);
@@ -341,7 +423,7 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
                 const iatMs = Number.isFinite(Number(claims.iat))
                   ? Number(claims.iat) * 1000
                   : undefined;
-                if (await isTokenRevokedEdge(email, iatMs)) {
+                if (await isTokenRevokedEdge(email, iatMs, tokenDigest)) {
                   return null;
                 }
                 setEdgeTokenCache(token, {
@@ -360,33 +442,57 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
     }
   }
 
-  // 5. Verify opaque or access token via Auth0 /userinfo
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
+  // 5. Verify opaque or access token via Auth0 /userinfo (with brief backoff on 429/5xx)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 4000);
 
-    const userinfoRes = await fetch(`https://${cleanDomain}/userinfo`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
+      const userinfoRes = await fetch(`https://${cleanDomain}/userinfo`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
 
-    if (userinfoRes.ok) {
-      const userInfo = await userinfoRes.json();
-      if (userInfo?.email_verified === false) {
+      if (userinfoRes.ok) {
+        const userInfo = await userinfoRes.json();
+        const sub = typeof userInfo?.sub === "string" ? userInfo.sub : "";
+        const email = extractNormalizedEmail(userInfo || {});
+        const isApplePrivateRelay =
+          sub.startsWith("apple|") || email.endsWith("@privaterelay.appleid.com");
+        if (userInfo?.email_verified === false && !isApplePrivateRelay) {
+          return null;
+        }
+        if (email) {
+          if (await isTokenRevokedEdge(email, undefined, tokenDigest)) {
+            return null;
+          }
+          setEdgeTokenCache(token, {
+            email,
+            expiresAt: Date.now() + EDGE_TOKEN_CACHE_TTL_MS,
+          });
+          if (redisUrl && redisToken && tokenDigest) {
+            fetch(
+              `${redisUrl.replace(/\/+$/, "")}/set/${encodeURIComponent(`auth:bearer:${tokenDigest}`)}/${encodeURIComponent(JSON.stringify({ email }))}/EX/900`,
+              { method: "POST", headers: { Authorization: `Bearer ${redisToken}` } },
+            ).catch(() => {});
+          }
+          return email;
+        }
         return null;
       }
-      const email = extractNormalizedEmail(userInfo || {});
-      if (email) {
-        setEdgeTokenCache(token, {
-          email,
-          expiresAt: Date.now() + EDGE_TOKEN_CACHE_TTL_MS,
-        });
-        return email;
+
+      if ((userinfoRes.status === 429 || userinfoRes.status >= 500) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      return null;
+    } catch (err) {
+      console.warn("Auth0 userinfo verification notice:", err);
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
       }
     }
-  } catch (err) {
-    console.warn("Auth0 userinfo verification notice:", err);
   }
 
   return null;

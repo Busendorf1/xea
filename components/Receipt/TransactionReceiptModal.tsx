@@ -15,10 +15,10 @@ import {
   CreditCard,
   Calendar,
   Tag,
-  ArrowDownLeft,
-  ArrowUpRight
+  ArrowDown
 } from "lucide-react";
 import styles from "./TransactionReceiptModal.module.css";
+import { formatCurrency, getAdCategoryLabel } from "@/lib/utils/currency";
 import {
   openPrintableReceiptWindow,
   PrintableReceiptRow,
@@ -43,6 +43,7 @@ interface TransactionReceiptModalProps {
   onClose: () => void;
   currentUserEmail?: string;
   currentUserName?: string;
+  currentUserCountry?: string | null;
 }
 
 export default function TransactionReceiptModal({
@@ -50,6 +51,7 @@ export default function TransactionReceiptModal({
   onClose,
   currentUserEmail,
   currentUserName,
+  currentUserCountry,
 }: TransactionReceiptModalProps) {
   const [copied, setCopied] = useState(false);
 
@@ -68,8 +70,53 @@ export default function TransactionReceiptModal({
     : parseFloat(transaction.amount || "0");
 
   const meta = transaction.metadata || {};
-  const isCredit = transaction.type === "transfer_received" || transaction.type === "funding";
-  const isWithdrawal = transaction.type === "withdrawal";
+  const txTypeLower = String(transaction.type || "").toLowerCase().trim();
+  const isEarning =
+    txTypeLower === "earning" ||
+    txTypeLower === "earn" ||
+    txTypeLower === "ad_earning" ||
+    txTypeLower === "poll_earning";
+  const isCredit =
+    isEarning ||
+    txTypeLower === "transfer_received" ||
+    txTypeLower === "funding" ||
+    txTypeLower === "deposit" ||
+    txTypeLower === "refund" ||
+    txTypeLower === "campaign_refund" ||
+    txTypeLower === "wallet_credit";
+  const isWithdrawal = txTypeLower === "withdrawal";
+
+  const earningBrandName =
+    typeof meta.brand_name === "string" && !/^enc:v[12]:/.test(meta.brand_name)
+      ? meta.brand_name.trim()
+      : "";
+  const earningAdId = typeof meta.ad_id === "string" ? meta.ad_id.trim() : "";
+  const earningCategoryLabel =
+    (typeof meta.ad_category_label === "string" && meta.ad_category_label.trim()) ||
+    (typeof meta.ad_category === "string" && meta.ad_category.trim()
+      ? getAdCategoryLabel(meta.ad_category)
+      : "");
+  const earningIsBidded = Boolean(
+    meta.is_bidded === true ||
+      meta.earning_source === "bidded_ad" ||
+      meta.earning_source === "bidded_poll"
+  );
+  const earningIsPoll = Boolean(
+    meta.is_poll === true ||
+      meta.earning_source === "poll" ||
+      meta.earning_source === "bidded_poll" ||
+      txTypeLower === "poll_earning"
+  );
+  const earningSourceLabel = isEarning
+    ? (typeof meta.earning_source_label === "string" && meta.earning_source_label.trim()) ||
+      (earningIsBidded && earningIsPoll
+        ? "Bidded Ad • From Poll"
+        : earningIsBidded
+        ? "Bidded Ad"
+        : earningIsPoll
+        ? "From Poll"
+        : "Ad View")
+    : "";
 
   // Fee / Charge & Discount extraction (dynamic gateway-aware resolution, no hardcoded ₦35)
   const charge = resolveWithdrawalCharge(rawAmount, meta, isWithdrawal);
@@ -83,10 +130,7 @@ export default function TransactionReceiptModal({
     : (isWithdrawal ? Math.max(0, rawAmount - charge) : (rawAmount - discount));
 
   const formatNaira = (val: number) => {
-    return `₦${Number(val || 0).toLocaleString("en-NG", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`;
+    return formatCurrency(val, currentUserCountry, { convertFromNgn: true });
   };
 
   const formattedDateTime = (() => {
@@ -116,7 +160,12 @@ export default function TransactionReceiptModal({
 
   // Human friendly type label
   const getTypeLabel = (type: string) => {
-    switch (type) {
+    switch ((type || "").toLowerCase().trim()) {
+      case "earning":
+      case "earn":
+      case "ad_earning":
+      case "poll_earning":
+        return earningSourceLabel ? `Earnings (${earningSourceLabel})` : "Earnings";
       case "transfer_received":
         return "In-App Transfer (Credit)";
       case "transfer_sent":
@@ -132,9 +181,8 @@ export default function TransactionReceiptModal({
       case "highlight":
       case "highlight_payment":
         return "Daily Highlight Promotion";
-      case "subscription":
-      case "brand_subscription":
-        return "Brand Subscription";
+      case "monetization":
+        return "Monetization";
       default:
         return type.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
     }
@@ -275,8 +323,13 @@ export default function TransactionReceiptModal({
       { label: "Transaction Type", value: getTypeLabel(transaction.type) },
       { label: "Reference", value: transaction.reference, monospace: true },
       { label: "Timestamp", value: formattedDateTime },
-      { label: "Paid By", value: payerUsername },
+      { label: isEarning ? "Credited To" : "Paid By", value: payerUsername },
     ];
+
+    if (isEarning && earningBrandName) rows.push({ label: "Earned From (Brand)", value: earningBrandName });
+    if (isEarning && earningCategoryLabel) rows.push({ label: "Ad Category", value: earningCategoryLabel });
+    if (isEarning && earningSourceLabel) rows.push({ label: "Earning Source", value: earningSourceLabel });
+    if (isEarning && earningAdId) rows.push({ label: "Ad ID", value: earningAdId, monospace: true });
 
     if (destinationBank) rows.push({ label: "Destination Bank", value: String(destinationBank) });
     if (destinationAccount) rows.push({ label: "Account Number", value: destinationAccount });
@@ -343,6 +396,15 @@ export default function TransactionReceiptModal({
               {isCredit ? "Amount Credited" : "Amount Paid / Transferred"}
             </span>
             <div className={styles.amountFigure}>
+              {isEarning && (
+                <ArrowDown
+                  size={18}
+                  color="#10b981"
+                  strokeWidth={2.5}
+                  style={{ marginRight: "6px", flexShrink: 0 }}
+                  aria-hidden="true"
+                />
+              )}
               <span className={isCredit ? styles.creditSign : styles.debitSign}>
                 {isCredit ? "+ " : "- "}
               </span>
@@ -369,7 +431,11 @@ export default function TransactionReceiptModal({
             {/* Type */}
             <div className={styles.detailRow}>
               <span className={styles.detailLabel}>Transaction Type</span>
-              <span className={styles.detailValue}>
+              <span
+                className={styles.detailValue}
+                style={isEarning ? { display: "inline-flex", alignItems: "center", gap: "5px" } : undefined}
+              >
+                {isEarning && <ArrowDown size={13} color="#10b981" strokeWidth={2.5} aria-hidden="true" />}
                 {getTypeLabel(transaction.type)}
               </span>
             </div>
@@ -398,11 +464,41 @@ export default function TransactionReceiptModal({
               </div>
             </div>
 
-            {/* Payer Account */}
+            {/* Payer / Earner Account */}
             <div className={styles.detailRow}>
-              <span className={styles.detailLabel}>Paid By</span>
+              <span className={styles.detailLabel}>{isEarning ? "Credited To" : "Paid By"}</span>
               <span className={styles.detailValue}>{payerUsername}</span>
             </div>
+
+            {isEarning && earningBrandName && (
+              <div className={styles.detailRow}>
+                <span className={styles.detailLabel}>Earned From (Brand)</span>
+                <span className={styles.detailValue}>{earningBrandName}</span>
+              </div>
+            )}
+
+            {isEarning && earningCategoryLabel && (
+              <div className={styles.detailRow}>
+                <span className={styles.detailLabel}>Ad Category</span>
+                <span className={styles.detailValue}>{earningCategoryLabel}</span>
+              </div>
+            )}
+
+            {isEarning && earningSourceLabel && (
+              <div className={styles.detailRow}>
+                <span className={styles.detailLabel}>Earning Source</span>
+                <span className={styles.detailValue}>{earningSourceLabel}</span>
+              </div>
+            )}
+
+            {isEarning && earningAdId && (
+              <div className={styles.detailRow}>
+                <span className={styles.detailLabel}>Ad ID</span>
+                <span className={styles.detailValue} style={{ fontFamily: "monospace" }}>
+                  {earningAdId}
+                </span>
+              </div>
+            )}
 
             {/* Destination Bank / Account (if withdrawal) */}
             {destinationBank && (

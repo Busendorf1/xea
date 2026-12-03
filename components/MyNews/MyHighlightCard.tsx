@@ -20,7 +20,12 @@ import {
   Pause,
   Play,
 } from "lucide-react";
-import { formatCurrency } from "@/lib/utils/currency";
+import { formatCurrency, getCanonicalHighlightFloorRateNgn } from "@/lib/utils/currency";
+import {
+  clampDailyRetargetCap,
+  computeFeedRetargetDailyCost,
+  normalizeHighlightType,
+} from "@/lib/highlights/highlightLifecycle";
 import { HighlightItem, getHighlightScheduleInfo } from "./types";
 import MultimediaCarousel from "../MyAds/MultimediaCarousel";
 import AiContentTag from "@/components/ui/AiContentTag";
@@ -89,8 +94,17 @@ function MyHighlightCard({
   const boostedAmount = Number((item as any).boosted_amount || 0);
   const boostedAt = (item as any).boosted_at as string | undefined;
   const isBoosted = Boolean((item as any).is_boosted || boostedAmount > 0 || boostedAt);
-  const isBidded = isBoosted || !!item.is_bidded || Number(item.bid_price || 0) > 1000;
-  const dailyRate = isBidded ? Number(item.bid_price || 1500) : 1000;
+  const hlType = normalizeHighlightType((item as any).highlight_type);
+  const dailyRetargetCap = hlType === "feed" ? clampDailyRetargetCap((item as any).daily_retarget_cap) : 1;
+  const floorRateNgn = getCanonicalHighlightFloorRateNgn(item.country || null, hlType);
+  const tierFloorNgn =
+    hlType === "feed" ? computeFeedRetargetDailyCost(dailyRetargetCap, floorRateNgn) : floorRateNgn;
+  const isBidded = isBoosted || !!item.is_bidded || Number(item.bid_price || 0) > tierFloorNgn;
+  const dailyRate = item.is_admin_post
+    ? 0
+    : isBidded
+    ? Math.max(tierFloorNgn, Number(item.bid_price || 0))
+    : tierFloorNgn;
   const scheduleInfo = getHighlightScheduleInfo(item, timeNow);
   const totalCost = dailyRate * scheduleInfo.scheduledDays;
   const impressionCount = Math.max(0, Number(item.impression_count ?? 0), Number(item.views ?? 0));
@@ -152,7 +166,13 @@ function MyHighlightCard({
           {/* Top Badges Strip */}
           <div className={styles.tagsRow}>
             <span className={`${styles.tagPill} ${styles.tagPillMediaType}`}>
-              {isVideoMedia ? "Video Highlight" : "Daily Highlight"}
+              {item.highlight_type === "feed"
+                ? isVideoMedia
+                  ? "Feed Video Highlight"
+                  : "Feed Highlight"
+                : isVideoMedia
+                ? "Flash Video Highlight"
+                : "Flash Highlights"}
             </span>
 
             {/* The single status badge */}
@@ -192,11 +212,11 @@ function MyHighlightCard({
                 {isBoosted ? (
                   <>
                     Boosted •{" "}
-                    {formatCurrency(boostedAmount > 0 ? boostedAmount : dailyRate, item.country)}
+                    {formatCurrency(boostedAmount > 0 ? boostedAmount : dailyRate, item.country, { convertFromNgn: true })}
                     {boostedAt ? ` • ${formatTimestamp(boostedAt)}` : ""}
                   </>
                 ) : (
-                  <>Spotlight Bid • {formatCurrency(dailyRate, item.country)}/day</>
+                  <>Spotlight Bid • {formatCurrency(dailyRate, item.country, { convertFromNgn: true })}/day</>
                 )}
               </span>
             )}
@@ -246,7 +266,10 @@ function MyHighlightCard({
 
           {/* Compact Targeting Summary Strip */}
           <div className={styles.targetTagsRow}>
-            <span className={`${styles.tagPill} ${styles.tagPillIcon}`}>
+            <span
+              className={`${styles.tagPill} ${styles.tagPillIcon}`}
+              style={{ backgroundColor: "transparent" }}
+            >
               <Tag size={12} /> {item.interest || "General"}
             </span>
             <span className={`${styles.tagPill} ${styles.tagPillIcon}`}>
@@ -313,7 +336,7 @@ function MyHighlightCard({
           <div className={styles.metricCell}>
             <span className={styles.metricTitle}>Daily Rate</span>
             <span className={styles.metricVal}>
-              {formatCurrency(dailyRate, item.country)}
+              {formatCurrency(dailyRate, item.country, { convertFromNgn: true })}
               <span className={styles.metricSubVal}>/d</span>
             </span>
           </div>
@@ -370,9 +393,9 @@ function MyHighlightCard({
                     boxShadow: "0 2px 8px rgba(16, 185, 129, 0.35)",
                   }}
                   onClick={() => onPublish && onPublish(item)}
-                  title={item.is_admin_post || Number((item as any).total_cost || 0) <= 0 ? "Publish highlight live" : "Make payment and publish highlight live"}
+                  title={item.is_admin_post || totalCost <= 0 ? "Publish highlight live" : "Make payment and publish highlight live"}
                 >
-                  {item.is_admin_post || Number((item as any).total_cost || 0) <= 0 ? "Publish" : "Publish & Pay"}
+                  {item.is_admin_post || totalCost <= 0 ? "Publish" : "Publish & Pay"}
                 </button>
               )}
 
@@ -494,18 +517,21 @@ function MyHighlightCard({
 
               <div className={styles.specItem}>
                 <span className={styles.specLabel}>Total Highlight Budget</span>
-                <span className={styles.specVal}>{formatCurrency(totalCost, item.country)}</span>
+                <span className={styles.specVal}>{formatCurrency(totalCost, item.country, { convertFromNgn: true })}</span>
               </div>
 
               <div className={styles.specItem}>
                 <span className={styles.specLabel}>Daily Rate</span>
-                <span className={styles.specVal}>{formatCurrency(dailyRate, item.country)} / day</span>
+                <span className={styles.specVal}>{formatCurrency(dailyRate, item.country, { convertFromNgn: true })} / day</span>
               </div>
 
               <div className={styles.specItem}>
                 <span className={styles.specLabel}>Placement Tier</span>
                 <span className={styles.specVal}>
-                  {isBidded ? "Priority Spotlight Auction (#1 Contest)" : "Standard Carousel Rotation"}
+                  {hlType === "feed"
+                    ? `Feed + Tray (${dailyRetargetCap}x/day retarget)`
+                    : "Flash Highlights Tray"}
+                  {isBidded ? " • Priority Bid" : ""}
                 </span>
               </div>
 

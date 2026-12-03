@@ -63,15 +63,23 @@ function getFeedSigningSecret(): string {
 async function verifyEdgeFeedHmac(token: string, payload: string, secret: string): Promise<boolean> {
   try {
     const encoder = new TextEncoder();
+    const clean = String(token || "").trim();
+    const hashAlgo =
+      /^[0-9a-fA-F]{96}$/.test(clean)
+        ? "SHA-384"
+        : /^[0-9a-fA-F]{64}$/.test(clean)
+        ? "SHA-256"
+        : null;
+    if (!hashAlgo) return false;
+    const hexMatch = clean.match(/.{2}/g);
+    if (!hexMatch) return false;
     const key = await crypto.subtle.importKey(
       "raw",
       encoder.encode(secret),
-      { name: "HMAC", hash: "SHA-256" },
+      { name: "HMAC", hash: hashAlgo },
       false,
       ["verify"],
     );
-    const hexMatch = token.match(/.{1,2}/g);
-    if (!hexMatch || hexMatch.length !== 32) return false;
     const sigBytes = new Uint8Array(hexMatch.map((byte) => parseInt(byte, 16)));
     return await crypto.subtle.verify("HMAC", key, sigBytes, encoder.encode(payload));
   } catch {
@@ -88,6 +96,13 @@ export async function handleRecordSeen(
   const adId = String(body?.adId || body?.ad_id || "").trim();
   if (!adId) return errorResponse("Ad ID is required.", 400);
 
+  const seenRate = await checkEdgeRateLimit(`seen_user:${cleanEmail}`, 60, 60);
+  if (!seenRate.allowed) {
+    return errorResponse("Too many impression updates. Please wait a moment.", 429, {
+      retryAfter: seenRate.retryAfter,
+    });
+  }
+
   const token = String(
     body?.token || body?.verification_token || body?._token || body?.earnToken || "",
   ).trim();
@@ -95,7 +110,7 @@ export async function handleRecordSeen(
   const secret = getFeedSigningSecret();
 
   if (!secret) {
-    return errorResponse("Server verification secret is not configured.", 500);
+    return errorResponse("Something went wrong, please try again.", 500);
   }
   if (!token || servedAtRaw === undefined || servedAtRaw === null) {
     return errorResponse("Verification token and timestamp are required.", 403);
@@ -332,6 +347,13 @@ export async function handleRecordClick(
     return errorResponse("Missing adId or clickType", 400);
   }
 
+  const userClickRate = await checkEdgeRateLimit(`click_user:${cleanEmail}`, 30, 60);
+  if (!userClickRate.allowed) {
+    return errorResponse("Too many click requests. Please wait a moment.", 429, {
+      retryAfter: userClickRate.retryAfter,
+    });
+  }
+
   const canonicalClickType = CLICK_TYPE_CANONICAL_MAP[rawClickType] || "product_cta";
   const clickColumn = CLICK_COLUMN_MAP[canonicalClickType] || "clicks_product_cta";
 
@@ -352,7 +374,7 @@ export async function handleRecordClick(
   {
     const secret = getFeedSigningSecret();
     if (!secret) {
-      return errorResponse("Server verification secret is not configured.", 500);
+      return errorResponse("Something went wrong, please try again.", 500);
     }
     const parsedServedAt = Number.parseInt(String(servedAtRaw), 10);
     const nowMs = Date.now();
@@ -460,5 +482,76 @@ export async function handleRecordClick(
   return jsonResponse({
     success: true,
     clickType: canonicalClickType,
+  });
+}
+
+export async function handleRecordHighlightImpression(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  cleanEmail: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const highlightId = String(body?.highlightId || body?.highlight_id || body?.id || "").trim();
+  if (!highlightId) {
+    return errorResponse("Missing highlightId.", 400);
+  }
+
+  const hlImpRate = await checkEdgeRateLimit(`hl_imp_user:${cleanEmail}`, 60, 60);
+  if (!hlImpRate.allowed) {
+    return errorResponse("Too many highlight impression requests. Please wait a moment.", 429, {
+      retryAfter: hlImpRate.retryAfter,
+    });
+  }
+
+  const dedup = await checkEdgeRateLimit(`hl:imp:${cleanEmail}:${highlightId}`, 1, 15);
+  const { data: row } = await supabase
+    .from("newsactive")
+    .select("id, user_email, impression_count")
+    .eq("id", highlightId)
+    .maybeSingle();
+
+  if (!row) {
+    return errorResponse("Active highlight not found.", 404);
+  }
+
+  if (row.user_email && String(row.user_email).toLowerCase().trim() === cleanEmail) {
+    return jsonResponse({
+      success: true,
+      isOwner: true,
+      highlightId,
+      impressionCount: Number(row.impression_count || 0),
+      views: Number(row.impression_count || 0),
+    });
+  }
+
+  if (!dedup.allowed) {
+    return jsonResponse({
+      success: true,
+      duplicate: true,
+      highlightId,
+      impressionCount: Number(row.impression_count || 0),
+      views: Number(row.impression_count || 0),
+    });
+  }
+
+  const { error: rpcErr } = await supabase.rpc("increment_highlight_impressions_bulk", {
+    p_highlight_id: highlightId,
+    p_count: 1,
+  });
+
+  const nextCount = Number(row.impression_count || 0) + 1;
+  if (rpcErr) {
+    await Promise.allSettled([
+      supabase.from("newsactive").update({ impression_count: nextCount }).eq("id", highlightId),
+      supabase.from("news").update({ impression_count: nextCount }).eq("id", highlightId),
+    ]);
+  }
+
+  return jsonResponse({
+    success: true,
+    highlightId,
+    count: nextCount,
+    impressionCount: nextCount,
+    views: nextCount,
   });
 }

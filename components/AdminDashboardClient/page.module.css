@@ -834,7 +834,7 @@
   left: 1rem;
   background-color: rgba(0, 0, 0, 0.75);
   backdrop-filter: blur(4px);
-  color: var(--foreground);
+  color: #ffffff;
   padding: 4px 10px;
   border-radius: 999px;
   font-size: 0.7rem;

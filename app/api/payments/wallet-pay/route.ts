@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
   let deductionType = "";
 
   try {
-    const email = await getAuthenticatedEmail(req);
+    const email = await getAuthenticatedEmail(req, { allowMobileHeader: true });
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
     deductionType = String(type || "");
 
     // Closed-loop non-refundable policy: Only Ad & Highlight campaigns allowed (no wallet deposits)
-    const validTypes = ["ad", "highlight", "publish_ad", "publish_highlight"];
+    const validTypes = ["ad", "highlight", "publish_ad", "publish_highlight", "continue_campaign"];
     if (!validTypes.includes(type)) {
       return NextResponse.json(
         { error: "Invalid payment type. Only non-refundable payments for ads and highlights are allowed." },
@@ -53,36 +53,52 @@ export async function POST(req: NextRequest) {
 
     const { isAdminEmail } = await import("@/lib/authHelper");
     const isAdmin = isAdminEmail(emailLower);
-    let amountNum = parseFloat(amount);
+    let amountNum = Number(amount ?? 0);
+    if (!Number.isFinite(amountNum)) amountNum = 0;
     amountNumRef = amountNum;
 
-    if (!isAdmin && (!Number.isFinite(amountNum) || amountNum <= 0)) {
+    if (!isAdmin && amountNum <= 0) {
       return NextResponse.json({ error: "Invalid payment amount" }, { status: 400 });
     }
 
-    // Verify 4-Digit Wallet PIN (fail closed when unset)
-    const { data: userPinData } = await supabaseAdmin
+    const isFreeAdminPublish = isAdmin && amountNum <= 0;
+
+    // Fetch user PIN hash & country; require 4-Digit Wallet PIN for non-free transactions
+    const userPinRes = await supabaseAdmin
       .from("users")
       .select("wallet_pin_hash, passphrase, country")
       .eq("email", emailLower)
       .maybeSingle();
+    let userPinData = userPinRes.data;
+    const userPinErr = userPinRes.error;
 
-    const pinCheck = await verifyTransactionPin({
-      email: emailLower,
-      pin: body?.pin,
-      storedPinHash: resolveStoredWalletPinHash(userPinData),
-    });
+    if (userPinErr && (userPinErr.code === "42703" || String(userPinErr.message || "").includes("wallet_pin_hash"))) {
+      const fb = await supabaseAdmin
+        .from("users")
+        .select("passphrase, country")
+        .eq("email", emailLower)
+        .maybeSingle();
+      userPinData = fb.data as any;
+    }
 
-    if (!pinCheck.valid) {
-      return NextResponse.json(
-        {
-          error: pinCheck.error,
-          code: pinCheck.code,
-          attemptsRemaining: pinCheck.attemptsRemaining,
-          retryAfter: pinCheck.retryAfter,
-        },
-        { status: pinCheck.statusCode || 401 }
-      );
+    if (!isFreeAdminPublish) {
+      const pinCheck = await verifyTransactionPin({
+        email: emailLower,
+        pin: body?.pin ?? body?.walletPin ?? body?.transactionPin,
+        storedPinHash: resolveStoredWalletPinHash(userPinData),
+      });
+
+      if (!pinCheck.valid) {
+        return NextResponse.json(
+          {
+            error: pinCheck.error,
+            code: pinCheck.code,
+            attemptsRemaining: pinCheck.attemptsRemaining,
+            retryAfter: pinCheck.retryAfter,
+          },
+          { status: pinCheck.statusCode || 401 }
+        );
+      }
     }
 
     // 1. Pre-validate payload, ownership, approval, expiry, cost & rate limits BEFORE deducting balance
@@ -167,6 +183,8 @@ export async function POST(req: NextRequest) {
       const days = Math.floor(rawDays);
       const hlCostCheck = evaluateHighlightWalletCost({
         campaignDays: days,
+        highlightType: metadata?.highlight_type ?? metadata?.highlightType,
+        dailyRetargetCap: metadata?.daily_retarget_cap ?? metadata?.dailyRetargetCap,
         isBidded: !!metadata?.is_bidded,
         bidPrice: metadata?.bid_price,
         amountNum,
@@ -275,6 +293,8 @@ export async function POST(req: NextRequest) {
       const days = Math.max(1, Math.min(90, Math.floor(Number(hlCheck.campaign_days || 1))));
       const hlCostCheck = evaluateHighlightWalletCost({
         campaignDays: days,
+        highlightType: hlCheck.highlight_type ?? metadata?.highlight_type ?? metadata?.highlightType,
+        dailyRetargetCap: hlCheck.daily_retarget_cap ?? metadata?.daily_retarget_cap ?? metadata?.dailyRetargetCap,
         isBidded: Boolean(hlCheck.is_bidded),
         bidPrice: hlCheck.bid_price,
         amountNum,
@@ -289,6 +309,47 @@ export async function POST(req: NextRequest) {
         amountNumRef = amountNum;
       }
       prevalidatedHl = hlCheck;
+    } else if (type === "continue_campaign") {
+      const adId = metadata?.adId || metadata?.ad_id || body.adId;
+      if (!adId) {
+        return NextResponse.json({ error: "Missing adId parameter" }, { status: 400 });
+      }
+      const { data: compCheck } = await supabaseAdmin
+        .from("completed_ads")
+        .select("*")
+        .eq("id", adId)
+        .eq("user_email", emailLower)
+        .maybeSingle();
+
+      if (!compCheck) {
+        return NextResponse.json({ error: "Completed campaign not found." }, { status: 404 });
+      }
+      const stmtUpper = String(compCheck.admin_statement || "").toUpperCase();
+      if (stmtUpper.startsWith("REJECTED:") || stmtUpper.startsWith("BLOCKED:")) {
+        return NextResponse.json({ error: "This campaign cannot be continued without moderation review." }, { status: 403 });
+      }
+      if (!isAdmin && !compCheck.is_admin_post) {
+        const pricing = await validateAndComputeAdPricing(supabaseAdmin, {
+          adType: compCheck.ad_type,
+          impressions: compCheck.impressions,
+          costPerImpression: compCheck.cost_per_impression,
+          isBidded: compCheck.is_bidded,
+          bidPrice: compCheck.bid_price,
+          clientTotalCost: amountNum,
+          productCtaLink: compCheck.product_cta_link,
+          userCountry: userPinData?.country,
+          isAdmin: false,
+          storedInCanonicalNgn: true,
+        });
+        if (!pricing.ok) {
+          return NextResponse.json({ error: pricing.error }, { status: pricing.status });
+        }
+        const capBlock = await checkWalletAdCapacity(compCheck, pricing.impressionsCount, compCheck.campaign_days ?? 1, emailLower);
+        if (capBlock) return capBlock;
+        amountNum = pricing.canonicalTotalCostNgn;
+        amountNumRef = amountNum;
+      }
+      prevalidatedAd = compCheck;
     }
 
     // 2. Acquire per-user wallet mutex to prevent concurrent double-spend (fail closed on lock conflict)

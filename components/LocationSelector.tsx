@@ -10,6 +10,7 @@ import {
 } from "@/lib/utils/locationHelper";
 import CustomSelect from "@/components/ui/CustomSelect";
 import AppleSpinner from "@/components/ui/AppleSpinner";
+import { showAppleAlert } from "@/components/ui/AppleAlert";
 import styles from "./LocationSelector.module.css";
 
 interface LocationSelectorProps {
@@ -359,7 +360,10 @@ export default function LocationSelector({
                       const newLoc = parts.join(", ");
                       const current = multiLocations || [];
                       if (current.length >= 30) {
-                        alert("Maximum 30 target locations reached. For broader audience reach across multiple regions, we recommend targeting by Country or State instead.");
+                        showAppleAlert(
+                          "Maximum 30 locations reached. Target by Country or State for broader reach.",
+                          "warning"
+                        );
                         return;
                       }
                       if (!current.includes(newLoc)) {

@@ -281,7 +281,6 @@ export async function POST(req: NextRequest) {
         supabaseAdmin.from("blocked_ads").delete().eq("reporter_email", emailLower),
         supabaseAdmin.from("completed_ads_ratings").delete().eq("advertiser_email", emailLower),
         supabaseAdmin.from("newsletter_subscribers").delete().eq("email", emailLower),
-        supabaseAdmin.from("premium_subscribers").delete().eq("user_email", emailLower),
       ]);
 
       // Notify connected follower/referee/mutual accounts cleanly in fallback mode (RPC handles this in SQL)

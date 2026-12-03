@@ -228,7 +228,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l5: {
     id: 'listener_l5',
     aiMessage:
-      'Zero maintenance fees. Withdrawals only deduct the standard payment processor interbank transfer fee with zero platform markup, and the net payout goes straight to your bank account.',
+      'A ₦100 or $1 Platform Payment Rail & Maintenance Fee applies where specified in policy terms, alongside standard bank transfer fees so payouts go straight to your bank account.',
     referralLink: {
       label: 'Read Financial Transparency Terms',
       url: '/terms',

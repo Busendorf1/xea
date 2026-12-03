@@ -3,13 +3,13 @@
 
 import {
   adjustOwnerPoolCount,
+  applyExactCaseFilter,
   CAPACITY_WILDCARDS,
   type CachedEdgeCounts,
   type EdgeAdCapacityAssessment,
   type EdgeAdCapacityInput,
   type EdgePublicAdCapacityResponse,
   type EdgePublicCapacityAvailability,
-  escapeLikePattern,
   getEdgeL1Counts,
   getEdgeReserveFactor,
   isConcreteTargetingValue,
@@ -200,9 +200,8 @@ export async function assessAdDeliveryCapacityEdge(
     let countryCount = globalCount;
 
     if (primaryCountry) {
-      const safeCountry = escapeLikePattern(primaryCountry);
       const countryRes = await runHeadCountQueryEdge(supabase, (q) =>
-        typeof q.ilike === "function" ? q.ilike("country", safeCountry) : q,
+        applyExactCaseFilter(q, "country", primaryCountry),
       );
       if (countryRes.available) countryCount = countryRes.count;
     }
@@ -222,14 +221,14 @@ export async function assessAdDeliveryCapacityEdge(
       if (hasStrictSqlFilters) {
         const strictRes = await runHeadCountQueryEdge(supabase, (q) => {
           let next = q;
-          if (countries.length === 1 && typeof next.ilike === "function") {
-            next = next.ilike("country", escapeLikePattern(countries[0]));
+          if (countries.length === 1) {
+            next = applyExactCaseFilter(next, "country", countries[0]);
           }
-          if (states.length === 1 && typeof next.ilike === "function") {
-            next = next.ilike("state", `%${escapeLikePattern(states[0])}%`);
+          if (states.length === 1) {
+            next = applyExactCaseFilter(next, "state", states[0]);
           }
-          if (genders.length === 1 && typeof next.ilike === "function") {
-            next = next.ilike("gender", escapeLikePattern(genders[0]));
+          if (genders.length === 1) {
+            next = applyExactCaseFilter(next, "gender", genders[0]);
           }
           if (typeof next.overlaps === "function") {
             if (interests.length > 0) next = next.overlaps("interest", interests);

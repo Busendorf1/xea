@@ -55,8 +55,8 @@ export async function bindUserToAgentByCode({
     const { data: reverseEdge } = await supabaseAdmin
       .from("referrals")
       .select("id")
-      .ilike("referrer_email", cleanReferee)
-      .ilike("referee_email", referrerEmail)
+      .eq("referrer_email", cleanReferee)
+      .eq("referee_email", referrerEmail)
       .maybeSingle();
     if (reverseEdge) {
       return { success: false, error: "Circular referrals are not permitted." };
@@ -73,7 +73,7 @@ export async function bindUserToAgentByCode({
     const { data: existingRef } = await supabaseAdmin
       .from("referrals")
       .select("id, referrer_email, status, opt_out_status, is_opted_out")
-      .ilike("referee_email", cleanReferee)
+      .eq("referee_email", cleanReferee)
       .maybeSingle();
 
     if (
@@ -131,7 +131,7 @@ export async function bindUserToAgentByCode({
   } catch {}
 
   try {
-    await supabaseAdmin.from("users").update({ referred_by: referrerEmail }).ilike("email", cleanReferee);
+    await supabaseAdmin.from("users").update({ referred_by: referrerEmail }).eq("email", cleanReferee);
   } catch {}
 
   const edge: StoredReferralEdge = {
@@ -158,7 +158,7 @@ export async function bindUserToAgentByCode({
     const { data: refUser } = await supabaseAdmin
       .from("users")
       .select("username, firstName, lastName")
-      .ilike("email", cleanReferee)
+      .eq("email", cleanReferee)
       .maybeSingle();
     const displayName = refUser?.username
       ? `@${refUser.username.replace(/^@/, "")}`
@@ -253,15 +253,20 @@ export async function fetchUserDisplayMap(emails: string[]): Promise<
     );
     const finalRows: any[] = [...(baseRows as any[])];
 
-    // Case-insensitive fallback if any users.email in Postgres is stored with mixed casing
+    // Exact normalized B-Tree lookup fallback (no .ilike() full-table scans at 500M+ scale)
     if (missingEmails.length > 0) {
-      for (let i = 0; i < missingEmails.length; i += 40) {
-        const batch = missingEmails.slice(i, i + 40);
-        const orFilter = batch.map((e) => `email.ilike.${e}`).join(",");
+      const normalizedMissing = Array.from(
+        new Set(missingEmails.map((e) => String(e || "").toLowerCase().trim()).filter(Boolean))
+      );
+      for (let i = 0; i < normalizedMissing.length; i += 80) {
+        const batch = normalizedMissing.slice(i, i + 80);
         try {
-          const { data: ilikeRows } = await supabaseAdmin.from("users").select(selectCols).or(orFilter);
-          if (Array.isArray(ilikeRows)) {
-            finalRows.push(...ilikeRows);
+          const { data: exactRows } = await supabaseAdmin
+            .from("users")
+            .select(selectCols)
+            .in("email", batch);
+          if (Array.isArray(exactRows)) {
+            finalRows.push(...exactRows);
           }
         } catch {}
       }
@@ -426,7 +431,7 @@ export async function getAgentNetworkData(
   let downlineQuery = supabaseAdmin
     .from("referrals")
     .select("*")
-    .ilike("referrer_email", cleanEmail)
+    .eq("referrer_email", cleanEmail)
     .neq("status", "opted_out");
 
   if (decodedCursor) {
@@ -440,11 +445,11 @@ export async function getAgentNetworkData(
       .order("created_at", { ascending: false })
       .order("referee_email", { ascending: false })
       .limit(pageLimit + 1),
-    supabaseAdmin.from("referrals").select("*").ilike("referee_email", cleanEmail).maybeSingle(),
+    supabaseAdmin.from("referrals").select("*").eq("referee_email", cleanEmail).maybeSingle(),
     supabaseAdmin
       .from("users")
       .select("mutual_count, mutuals, agent_invites_count, agent_total_earned")
-      .ilike("email", cleanEmail)
+      .eq("email", cleanEmail)
       .maybeSingle(),
   ]);
 

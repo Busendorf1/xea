@@ -9,8 +9,17 @@ import {
   parseSafeInt,
   sanitizeAdminUserRow,
 } from "./adminAgentsQueryHandlers";
+import { convertNgnToUsd, getAdCategoryLabel, getCurrencyConfig } from "../utils/currency";
 
 export { handleGetAgentsList, handleGetFollowersList, handleGetAffiliatesList } from "./adminAgentsQueryHandlers";
+
+function escapeAdminCsvCell(val: unknown): string {
+  let str = val === null || val === undefined ? "" : String(val);
+  if (/^[=+\-@\t\r]/.test(str) || /^[\s\u0000-\u001f]*[=+\-@]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
 
 export async function handleGetUserDetails(searchParams: URLSearchParams) {
   const userId = searchParams.get("userId")?.trim();
@@ -42,7 +51,7 @@ export async function handleGetUserDetails(searchParams: URLSearchParams) {
       .select("id, user_email, reference, amount, type, status, description, metadata, created_at")
       .eq("user_email", emailLower)
       .order("created_at", { ascending: false })
-      .limit(50),
+      .limit(200),
     getAgentNetworkData(emailLower),
     checkIsUserAgent(emailLower),
     dbClient.from("adds").select("*").eq("user_email", emailLower).order("created_at", { ascending: false }).limit(30),
@@ -87,6 +96,142 @@ export async function handleGetUserDetails(searchParams: URLSearchParams) {
       activeAds: activeAdsList,
       news: newsList,
       activeNews: activeNewsList,
+    },
+  });
+}
+
+export async function handleExportUserStatement(searchParams: URLSearchParams) {
+  const userId = searchParams.get("userId")?.trim();
+  const userEmail = searchParams.get("email")?.trim();
+  const exportCsv = searchParams.get("exportCsv") === "true";
+
+  if (!userId && !userEmail) {
+    return NextResponse.json({ error: "userId or email is required" }, { status: 400 });
+  }
+
+  const dbClient = supabaseReadOnly || supabaseAdmin;
+  let userQuery = dbClient
+    .from("users")
+    .select('id, email, username, "firstName", "lastName", business_name, country');
+  if (userId) {
+    userQuery = userQuery.eq("id", userId);
+  } else {
+    userQuery = userQuery.eq("email", (userEmail || "").toLowerCase().trim());
+  }
+
+  const { data: userRows, error: userErr } = await userQuery.limit(1);
+  if (userErr || !userRows || userRows.length === 0) {
+    return NextResponse.json({ error: "User not found" }, { status: 404 });
+  }
+
+  const user = sanitizeAdminUserRow(userRows[0]);
+  const emailLower = String(user.email || "").toLowerCase().trim();
+
+  const { data: rows, error: stmtErr } = await dbClient
+    .from("payments")
+    .select("id, user_email, reference, amount, currency, type, status, description, metadata, created_at")
+    .eq("user_email", emailLower)
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(2000);
+
+  if (stmtErr) {
+    return NextResponse.json({ error: "Failed to load user statement" }, { status: 500 });
+  }
+
+  const statementRows = rows || [];
+  if (!exportCsv) {
+    return NextResponse.json({ user, statement: statementRows });
+  }
+
+  const currencyCfg = getCurrencyConfig(user.country);
+  const headers = [
+    "Date & Time",
+    "Transaction ID / Reference",
+    "Type",
+    "Description",
+    `Amount (${currencyCfg.code})`,
+    "Status",
+  ];
+
+  const creditTypes = new Set([
+    "earning",
+    "earn",
+    "ad_earning",
+    "poll_earning",
+    "transfer_received",
+    "refund",
+    "campaign_refund",
+    "wallet_credit",
+    "funding",
+    "deposit",
+  ]);
+
+  const csvLines = statementRows.map((tx: any) => {
+    const meta = tx.metadata && typeof tx.metadata === "object" ? tx.metadata : {};
+    const t = String(tx.type || "").toLowerCase().trim();
+    const isEarning = t === "earning" || t === "earn" || t === "ad_earning" || t === "poll_earning";
+    const isCredit = creditTypes.has(t);
+    const rawAmt = Number(tx.amount || 0);
+    const localizedAbs = currencyCfg.code === "USD" ? convertNgnToUsd(rawAmt) : rawAmt;
+    const formattedSigned = `${isCredit ? "+" : "-"}${currencyCfg.symbol}${localizedAbs.toFixed(2)}`;
+
+    const brand =
+      typeof meta.brand_name === "string" && !/^enc:v[12]:/.test(meta.brand_name)
+        ? meta.brand_name.trim()
+        : "";
+    const adId = typeof meta.ad_id === "string" ? meta.ad_id.trim() : "";
+    const catLabel =
+      (typeof meta.ad_category_label === "string" && meta.ad_category_label.trim()) ||
+      (typeof meta.ad_category === "string" && meta.ad_category.trim()
+        ? getAdCategoryLabel(meta.ad_category)
+        : "");
+    const sourceLabel =
+      typeof meta.earning_source_label === "string"
+        ? meta.earning_source_label.trim()
+        : meta.is_bidded && meta.is_poll
+        ? "Bidded Ad • From Poll"
+        : meta.is_bidded
+        ? "Bidded Ad"
+        : meta.is_poll
+        ? "From Poll"
+        : "";
+
+    const fullDesc = isEarning
+      ? [
+          tx.description || (brand ? `Earned from ${brand}` : "Earnings"),
+          brand ? `Brand: ${brand}` : "",
+          catLabel ? `Category: ${catLabel}` : "",
+          adId ? `Ad ID: ${adId}` : "",
+          sourceLabel ? `Source: ${sourceLabel}` : "",
+        ]
+          .filter(Boolean)
+          .join(" | ")
+      : tx.description || tx.reference || "";
+
+    const typeCell = isEarning && sourceLabel ? `${tx.type} (${sourceLabel})` : tx.type || "transaction";
+
+    return [
+      escapeAdminCsvCell(tx.created_at ? new Date(tx.created_at).toISOString() : ""),
+      escapeAdminCsvCell(tx.reference || tx.id || ""),
+      escapeAdminCsvCell(typeCell),
+      escapeAdminCsvCell(fullDesc),
+      escapeAdminCsvCell(formattedSigned),
+      escapeAdminCsvCell(tx.status || "success"),
+    ].join(",");
+  });
+
+  const safeHandle = String(user.username || user.id || "user")
+    .replace(/^@+/, "")
+    .replace(/[^a-zA-Z0-9_-]/g, "_");
+  const filename = `Paayh_Statement_${safeHandle}_${new Date().toISOString().slice(0, 10)}.csv`;
+
+  return new NextResponse([headers.join(","), ...csvLines].join("\n"), {
+    status: 200,
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${filename}"`,
+      "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
     },
   });
 }

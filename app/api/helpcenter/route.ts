@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
     const { data: lastTicket, error: dbError } = await supabaseAdmin
       .from("help_tickets")
       .select("created_at")
-      .ilike("user_email", targetEmail)
+      .eq("user_email", String(targetEmail).toLowerCase().trim())
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -101,7 +101,7 @@ export async function GET(req: NextRequest) {
     const { data, error } = await supabaseAdmin
       .from("help_tickets")
       .select("*")
-      .ilike("user_email", cleanEmail)
+      .eq("user_email", cleanEmail)
       .order("created_at", { ascending: false });
 
     if (error) {

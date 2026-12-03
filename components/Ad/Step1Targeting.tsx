@@ -15,6 +15,7 @@ interface Step1TargetingProps {
   handleTargetAll: (category: Category, e: React.MouseEvent) => void;
   capacity?: AdCapacityAssessment | null;
   checkingCapacity?: boolean;
+  hasSetAttentions?: boolean;
 }
 
 export default function Step1Targeting({
@@ -26,8 +27,9 @@ export default function Step1Targeting({
   handleTargetAll,
   capacity,
   checkingCapacity,
+  hasSetAttentions = true,
 }: Step1TargetingProps) {
-  const safeCapacity = normalizePrivacySafeCapacity(capacity);
+  const safeCapacity = hasSetAttentions ? normalizePrivacySafeCapacity(capacity) : null;
 
   return (
     <>

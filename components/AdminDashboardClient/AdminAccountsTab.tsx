@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { User, Shield } from "lucide-react";
+import { User, Shield, FileText } from "lucide-react";
 import styles from "./page.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
@@ -86,7 +86,7 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
           }}
           className={`${styles.btnAction} ${usersFilter === "affiliates" ? styles.btnSuccess : ""} ${styles.subTabActionBtn}`}
         >
-          ★ Affiliates Only
+          Affiliates Only
         </button>
         <button
           type="button"
@@ -96,7 +96,7 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
           }}
           className={`${styles.btnAction} ${usersFilter === "career" ? styles.btnSuccess : ""} ${styles.subTabActionBtn}`}
         >
-          👔 Career Staff
+          Career Staff
         </button>
         <button
           type="button"
@@ -106,7 +106,7 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
           }}
           className={`${styles.btnAction} ${usersFilter === "monetized" ? styles.btnSuccess : ""} ${styles.subTabActionBtn}`}
         >
-          💰 Monetized
+          Monetized
         </button>
       </div>
 
@@ -349,6 +349,18 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
                           >
                             <User size={13} className={styles.iconBtnSpacing} />
                             Manage Profile
+                          </button>
+                          <button
+                            disabled={userActionSubmitting}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedUser({ ...user, initialTab: "statement" });
+                            }}
+                            className={styles.btnAction}
+                            title="View and download this user's account statement"
+                          >
+                            <FileText size={13} className={styles.iconBtnSpacing} />
+                            Statement
                           </button>
                           <button
                             disabled={userActionSubmitting}

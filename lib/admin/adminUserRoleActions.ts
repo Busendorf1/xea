@@ -295,7 +295,7 @@ export async function handleToggleAgent(adminEmail: string, userId: string, payl
       await supabaseAdmin
         .from("users")
         .update({ is_agent: false, agent_registered_at: null })
-        .ilike("email", userEmail);
+        .eq("email", String(userEmail).toLowerCase().trim());
     } catch {}
   }
 

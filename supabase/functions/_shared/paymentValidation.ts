@@ -1,17 +1,15 @@
 import { assessAdDeliveryCapacityEdge, isConcreteTargetingValue } from "./adCapacity.ts";
 import { isAdminEmail } from "./cors.ts";
 import {
-  applyProductSalesSubsidyEdge,
+  computeHighlightTierDailyNgnEdge,
   convertUsdToNgnEdge,
   getCanonicalHighlightFloorRateNgnEdge,
   getLocalizedAdFloorRateEdge,
   getUserCurrencyEdge,
-  isVerifiedSubscriberProductLinkEdge,
   resolveUserPricingCountryEdge,
   validateAndComputeAdPricingEdge,
 } from "./adPricing.ts";
 
-const BRAND_SUBSCRIPTION_FEE_NGN = 150000;
 const SEVENTY_TWO_HOURS_MS = 72 * 60 * 60 * 1000;
 
 export interface ResourceValidationResult {
@@ -192,11 +190,7 @@ async function validateBoostCampaign(
   const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
   const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
   const adCategory = String(activeAd.ad_type || "individual").trim().toLowerCase();
-  const baseFloorLocal = getLocalizedAdFloorRateEdge(adCategory, userCountry);
-  const subsidyQualified = adCategory === "product_sales"
-    ? await isVerifiedSubscriberProductLinkEdge(supabaseAdmin, activeAd.product_cta_link)
-    : false;
-  const floorLocal = subsidyQualified ? applyProductSalesSubsidyEdge(baseFloorLocal) : baseFloorLocal;
+  const floorLocal = getLocalizedAdFloorRateEdge(adCategory, userCountry);
   const adFloorRate = isUsdUser ? convertUsdToNgnEdge(floorLocal) : floorLocal;
 
   const addImp = Math.max(0, Math.floor(Number(
@@ -278,9 +272,65 @@ export async function validatePayableResource(
   const meta = params.metadata || {};
 
   if (!payType || payType === "wallet_fund") {
-    return fail(400, "Direct wallet funding is disabled. Please pay directly for a campaign or subscription.");
+    return fail(400, "Direct wallet funding is disabled. Please pay directly for a campaign.");
   }
   if (payType === "publish_ad") return await validatePublishAd(supabaseAdmin, cleanEmail, isAdmin, meta);
+  if (payType === "continue_campaign") {
+    const adId = String(meta.ad_id || meta.adId || "").trim();
+    if (!adId) return fail(400, "ad_id is required to continue campaign.");
+    const { data: compAd } = await supabaseAdmin
+      .from("completed_ads")
+      .select("*")
+      .eq("id", adId)
+      .eq("user_email", cleanEmail)
+      .maybeSingle();
+    if (!compAd) return fail(404, "Completed campaign not found.");
+    const stmt = String(compAd.admin_statement || "").toUpperCase();
+    if (stmt.startsWith("REJECTED:") || stmt.startsWith("BLOCKED:")) {
+      return fail(403, "This campaign cannot be continued without moderation review.");
+    }
+    if (!isAdmin && !compAd.is_admin_post) {
+      const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
+      const pricing = await validateAndComputeAdPricingEdge(supabaseAdmin, {
+        adType: compAd.ad_type,
+        impressions: compAd.impressions,
+        costPerImpression: compAd.cost_per_impression,
+        isBidded: compAd.is_bidded,
+        bidPrice: compAd.bid_price,
+        productCtaLink: compAd.product_cta_link,
+        userCountry,
+        isAdmin: false,
+        storedInCanonicalNgn: true,
+      });
+      if (!pricing.ok) return fail(pricing.status, pricing.error);
+      const capacity = await assessAdDeliveryCapacityEdge(supabaseAdmin, {
+        requestedImpressions: pricing.impressionsCount,
+        userFrequencyCap: compAd.user_frequency_cap ?? 1,
+        campaignDays: compAd.campaign_days ?? 1,
+        targetingAll: Boolean(compAd.targeting_all),
+        country: compAd.country ?? null,
+        state: compAd.state ?? null,
+        province: compAd.province ?? null,
+        gender: compAd.gender ?? null,
+        ageRange: compAd.age_range ?? null,
+        employmentStatus: compAd.employment_status ?? null,
+        industry: compAd.industry ?? null,
+        interest: compAd.interest ?? null,
+        lifestyle: compAd.lifestyle ?? null,
+        behavior: compAd.behavior ?? null,
+        personality: compAd.personality ?? null,
+        advertiserEmail: cleanEmail,
+      });
+      if (capacity.telemetryAvailable && !capacity.allowed) {
+        return fail(400, capacity.message, {
+          capacityCapped: true,
+          maxOrderableImpressions: capacity.maxOrderableImpressions,
+        });
+      }
+      return { valid: true, statusCode: 200, serverCost: pricing.canonicalTotalCostNgn, draftRow: compAd };
+    }
+    return { valid: true, statusCode: 200, serverCost: isAdmin ? 0 : Number(compAd.total_cost || 0), draftRow: compAd };
+  }
   if (payType === "boost_campaign") return await validateBoostCampaign(supabaseAdmin, cleanEmail, isAdmin, meta);
 
   if (payType === "publish_highlight") {
@@ -298,7 +348,8 @@ export async function validatePayableResource(
     const news = check.draft;
 
     const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
-    const hlFloorNgn = getCanonicalHighlightFloorRateNgnEdge(userCountry);
+    const hlType = String(news.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
+    const hlFloorNgn = computeHighlightTierDailyNgnEdge(userCountry, hlType, Number(news.daily_retarget_cap || 1));
     const hlDays = Math.max(1, Math.min(90, Math.floor(Number(news.campaign_days || 1))));
     const storedDaily = news.is_bidded && Number(news.bid_price || 0) > 0
       ? Math.max(hlFloorNgn, Number(news.bid_price))
@@ -322,53 +373,51 @@ export async function validatePayableResource(
     }
 
     const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
-    const floorNgn = getCanonicalHighlightFloorRateNgnEdge(userCountry);
+    const hlType = String(activeHl.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
+    const curRetargetCap = hlType === "feed" ? Math.max(1, Math.min(3, Math.floor(Number(activeHl.daily_retarget_cap || 1)))) : 1;
+    const nextRetargetCap = hlType === "feed"
+      ? Math.max(1, Math.min(3, Math.floor(Number(meta.daily_retarget_cap ?? meta.dailyRetargetCap ?? curRetargetCap))))
+      : 1;
+    const prevTierDaily = computeHighlightTierDailyNgnEdge(userCountry, hlType, curRetargetCap);
+    const nextTierDaily = computeHighlightTierDailyNgnEdge(userCountry, hlType, nextRetargetCap);
     const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
     const currentDays = Math.max(1, Math.min(90, Math.floor(Number(activeHl.campaign_days || 1))));
     const addDays = Math.max(0, Math.floor(Number(meta.additional_days ?? meta.addDays ?? meta.additionalDays ?? 0)));
     if (!isAdmin && currentDays + addDays > 90) {
       return fail(400, "Highlights cannot exceed 90 total days.");
     }
-    const currentDaily = activeHl.is_bidded && Number(activeHl.bid_price || 0) >= floorNgn
+    const currentDaily = activeHl.is_bidded && Number(activeHl.bid_price || 0) >= prevTierDaily
       ? Number(activeHl.bid_price)
-      : floorNgn;
+      : prevTierDaily;
+    const rawCustomPriority = Number(meta.customPriorityBid ?? meta.custom_priority_bid ?? 0);
+    const customPriorityNgn = Number.isFinite(rawCustomPriority) && rawCustomPriority > 0
+      ? (isUsdUser && rawCustomPriority < 2000 ? convertUsdToNgnEdge(rawCustomPriority) : rawCustomPriority)
+      : 0;
     const rawNewDaily = Number(meta.newBidPrice ?? meta.new_bid_price ?? meta.cost_per_impression ?? currentDaily);
-    const normalizedNewDaily = isUsdUser && rawNewDaily > 0 && rawNewDaily < 500
+    const normalizedNewDaily = isUsdUser && rawNewDaily > 0 && rawNewDaily < 2000
       ? convertUsdToNgnEdge(rawNewDaily)
       : rawNewDaily;
-    if (!isAdmin && (!Number.isFinite(normalizedNewDaily) || normalizedNewDaily < currentDaily - 0.01)) {
+    if (!isAdmin && customPriorityNgn <= 0 && (!Number.isFinite(normalizedNewDaily) || normalizedNewDaily < currentDaily - 0.01)) {
       return fail(400, `Highlight daily rate cannot be below ${currentDaily} NGN.`);
     }
-    const effectiveDaily = Math.max(currentDaily, normalizedNewDaily);
-    const upgradeCost = effectiveDaily > currentDaily ? (effectiveDaily - currentDaily) * currentDays : 0;
-    const serverCost = isAdmin ? 0 : Math.round((addDays * effectiveDaily + upgradeCost) * 100) / 100;
+    const effectiveDaily = customPriorityNgn > 0
+      ? Math.max(currentDaily, nextTierDaily) + customPriorityNgn
+      : Math.max(currentDaily, nextTierDaily, normalizedNewDaily);
+    const retargetUpgrade = hlType === "feed" && nextRetargetCap > curRetargetCap
+      ? (nextTierDaily - prevTierDaily) * currentDays
+      : 0;
+    const upgradeCost = customPriorityNgn > 0
+      ? customPriorityNgn
+      : effectiveDaily > currentDaily
+      ? (effectiveDaily - currentDaily) * currentDays
+      : 0;
+    const serverCost = isAdmin
+      ? 0
+      : Math.round((addDays * (customPriorityNgn > 0 ? nextTierDaily : effectiveDaily) + retargetUpgrade + upgradeCost) * 100) / 100;
     if (!isAdmin && (!Number.isFinite(serverCost) || serverCost <= 0)) {
       return fail(400, "Boost cost must be greater than zero.");
     }
     return { valid: true, statusCode: 200, serverCost, draftRow: activeHl };
-  }
-
-  if (payType === "business_subscription" || payType === "brand_subscription") {
-    const subId = String(meta.subscriber_id || meta.brand_id || "").trim();
-    if (!subId) return fail(400, "subscriber_id is required.");
-    const { data: subRow } = await supabaseAdmin
-      .from("premium_subscribers")
-      .select("id, user_email, status, payment_status, domain, business_name")
-      .eq("id", subId)
-      .maybeSingle();
-    if (!subRow) return fail(404, "Business subscription application not found.");
-    if (String(subRow.user_email || "").toLowerCase().trim() !== cleanEmail) {
-      return fail(403, "You do not own this business subscription application.");
-    }
-    if (subRow.status !== "approved") {
-      return fail(
-        403,
-        subRow.status === "active"
-          ? "This business subscription is already active."
-          : "Your business subscription application must be approved by moderation before payment.",
-      );
-    }
-    return { valid: true, statusCode: 200, serverCost: isAdmin ? 0 : BRAND_SUBSCRIPTION_FEE_NGN, draftRow: subRow };
   }
 
   return fail(400, `Unsupported payment type "${payType}".`);

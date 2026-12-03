@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
+import { isAdminEmail } from "@/lib/adminHelper";
+import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 import { verifyTransactionPin, resolveStoredWalletPinHash } from "@/lib/security/walletPinHelper";
@@ -22,10 +24,31 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  let lockKey = "";
+  let acquiredLock = false;
   try {
     const email = await getAuthenticatedEmail(req, { allowMobileHeader: true });
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const emailLower = email.toLowerCase().trim();
+    if (isRedisReady()) {
+      try {
+        if (typeof redisConnection.incr === "function") {
+          const rlKey = `ratelimit:boost:${emailLower}`;
+          const hits = await redisConnection.incr(rlKey);
+          if (hits === 1 && typeof redisConnection.expire === "function") {
+            await redisConnection.expire(rlKey, 60).catch(() => {});
+          }
+          if (hits > 20) {
+            return NextResponse.json(
+              { error: "Too many boost requests. Please wait a minute and try again." },
+              { status: 429 }
+            );
+          }
+        }
+      } catch {}
     }
 
     const {
@@ -35,6 +58,8 @@ export async function POST(req: NextRequest) {
       additionalDays = 0,
       newCostPerImpression,
       newBidPrice,
+      dailyRetargetCap,
+      customPriorityBid,
       paymentMethod = "wallet", // "wallet" | "card"
       callbackUrl: clientCallbackUrl,
       userFrequencyCap,
@@ -53,6 +78,21 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Ad ID is required" }, { status: 400 });
     }
 
+    if (isRedisReady() && typeof redisConnection.set === "function") {
+      try {
+        lockKey = `lock:boost:${String(adId).trim()}`;
+        const setRes = await redisConnection.set(lockKey, emailLower, "EX", 30, "NX");
+        if (setRes === "OK") {
+          acquiredLock = true;
+        } else if (setRes === null) {
+          return NextResponse.json(
+            { error: "A boost update for this campaign is already in progress. Please wait a moment." },
+            { status: 409 }
+          );
+        }
+      } catch {}
+    }
+
     const addImpressionsNum = Number(additionalImpressions || 0);
     const addDaysNum = Math.floor(Number(additionalDays || 0));
     if (!Number.isFinite(addImpressionsNum) || addImpressionsNum < 0 || !Number.isFinite(addDaysNum) || addDaysNum < 0) {
@@ -62,7 +102,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const emailLower = email.toLowerCase().trim();
+    const isAdmin = isAdminEmail(emailLower);
 
     // 1. Parallelized 5-table campaign lookup + single users query + moderation report check
     const { ad, sourceTable, isHighlight, userRow, userFetchError, hasActiveReports } =
@@ -163,10 +203,13 @@ export async function POST(req: NextRequest) {
       ad,
       isHighlight,
       userCountry: userRow?.country || null,
+      isAdmin,
       addImpressionsNum,
       addDaysNum,
       newCostPerImpression,
       newBidPrice,
+      dailyRetargetCap,
+      customPriorityBid,
       normalizedUserFrequencyCap,
       gender,
       country,
@@ -196,7 +239,7 @@ export async function POST(req: NextRequest) {
     const nextRemainingTarget =
       Math.max(0, Number(ad.impressions || 0) - Number(ad.impression_count || 0)) + addImpressionsNum;
 
-    if (!isHighlight && nextRemainingTarget > 0 && (addImpressionsNum > 0 || freqCapLowered || hasTargetingSupplied)) {
+    if (!isAdmin && !isHighlight && nextRemainingTarget > 0 && (addImpressionsNum > 0 || freqCapLowered || hasTargetingSupplied)) {
       const capacity = await assessAdDeliveryCapacity(supabaseAdmin, {
         requestedImpressions: nextRemainingTarget,
         userFrequencyCap: normalizedUserFrequencyCap ?? existingFreqCap,
@@ -240,8 +283,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 6. Enforce Wallet PIN for BOTH wallet boosts AND totalCost === 0 live targeting edits
-    const requiresWalletPin = totalCost === 0 || paymentMethod === "wallet";
+    // 6. Enforce Wallet PIN for non-admin wallet boosts AND non-admin zero-cost live targeting edits
+    const requiresWalletPin = !(isAdmin && totalCost === 0) && (totalCost === 0 || paymentMethod === "wallet");
     if (requiresWalletPin) {
       if (userFetchError) {
         return NextResponse.json(
@@ -269,9 +312,9 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 7. Handle Zero-Cost Live Targeting / Spec Update
+    // 7. Handle Zero-Cost Live Targeting / Spec Update (or Admin free reactivation boost)
     if (totalCost === 0) {
-      if (sourceTable === "completed_ads") {
+      if (sourceTable === "completed_ads" && !(isAdmin && (addImpressionsNum > 0 || addDaysNum > 0))) {
         return NextResponse.json(
           { error: "Completed campaigns require adding paid impressions to reactivate." },
           { status: 400 }
@@ -308,6 +351,8 @@ export async function POST(req: NextRequest) {
       addImpressionsNum,
       addDaysNum,
       normalizedUserFrequencyCap,
+      dailyRetargetCap,
+      customPriorityBid,
       clientCallbackUrl,
       gender,
       country,
@@ -328,6 +373,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid payment method" }, { status: 400 });
   } catch (err: any) {
     console.error("❌ Error in /api/campaigns/boost:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
+  } finally {
+    if (acquiredLock && lockKey && isRedisReady() && typeof redisConnection.del === "function") {
+      await redisConnection.del(lockKey).catch(() => {});
+    }
   }
 }

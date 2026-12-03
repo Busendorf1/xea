@@ -1,5 +1,6 @@
 import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
 import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.ts";
+import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
 import { evaluateKinematics } from "../_shared/kinematics.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
 import { archiveExhaustedAd, verifyEarnDwellAndTokens } from "./tokenAndArchive.ts";
@@ -310,6 +311,7 @@ export async function handleEarnClaim(
       ).catch(() => {});
     }
 
+    let agentCommissionDeducted = 0;
     if (netCredited > 0) {
       try {
         const { data: commRes } = await supabase.rpc("apply_agent_commission_atomic", {
@@ -318,6 +320,7 @@ export async function handleEarnClaim(
           p_ad_id: adId,
         });
         if (commRes?.applied) {
+          agentCommissionDeducted = Number(commRes.deducted ?? 0);
           netCredited = Number(commRes.net_earner_amount ?? netCredited);
           if (commRes.earner_new_balance !== undefined && commRes.earner_new_balance !== null) {
             finalBalance = Number(commRes.earner_new_balance);
@@ -325,6 +328,68 @@ export async function handleEarnClaim(
         }
       } catch {
         // Non-blocking commission fallback
+      }
+    }
+
+    const rpcTxRef =
+      typeof rpcResult.transaction_reference === "string" && rpcResult.transaction_reference.trim()
+        ? rpcResult.transaction_reference.trim()
+        : null;
+    const baseMeta =
+      rpcResult.earning_metadata && typeof rpcResult.earning_metadata === "object"
+        ? { ...(rpcResult.earning_metadata as Record<string, unknown>) }
+        : null;
+    if (rpcTxRef && (agentCommissionDeducted > 0 || baseMeta?.brand_name === "Advertiser")) {
+      try {
+        const nextMeta = baseMeta ? { ...baseMeta } : {};
+        let resolvedBrand = typeof nextMeta.brand_name === "string" ? nextMeta.brand_name : "Advertiser";
+        if (resolvedBrand === "Advertiser" && typeof nextMeta.advertiser_email === "string" && nextMeta.advertiser_email) {
+          try {
+            const { data: advRow } = await supabase
+              .from("users")
+              .select('business_name, "firstName", username')
+              .eq("email", String(nextMeta.advertiser_email).toLowerCase().trim())
+              .maybeSingle();
+            if (advRow) {
+              const decFirst = await decryptSensitiveFieldEdge(advRow.firstName);
+              const candidate =
+                (advRow.business_name && !/^enc:v[12]:/.test(String(advRow.business_name))
+                  ? String(advRow.business_name).trim()
+                  : "") ||
+                (decFirst && !/^enc:v[12]:/.test(decFirst) ? decFirst.trim() : "") ||
+                (advRow.username ? String(advRow.username).replace(/^@+/, "").trim() : "");
+              if (candidate) resolvedBrand = candidate;
+            }
+          } catch {}
+        }
+        nextMeta.brand_name = resolvedBrand;
+        if (agentCommissionDeducted > 0) {
+          nextMeta.agent_commission_deducted = agentCommissionDeducted;
+          nextMeta.net_amount = netCredited;
+        }
+        const sourceLabel = typeof nextMeta.earning_source_label === "string" ? nextMeta.earning_source_label : "Ad View";
+        const categoryLabel = typeof nextMeta.ad_category_label === "string" ? nextMeta.ad_category_label : "Business";
+        await supabase
+          .from("payments")
+          .update({
+            ...(agentCommissionDeducted > 0 ? { amount: netCredited } : {}),
+            description: `Earned from ${resolvedBrand} (${categoryLabel} • ${sourceLabel})`,
+            metadata: nextMeta,
+          })
+          .eq("reference", rpcTxRef)
+          .eq("user_email", cleanEmail);
+      } catch {}
+    }
+
+    // Bump Redis statement version so user statement reflects new earning immediately
+    if (netCredited > 0) {
+      const rUrl = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
+      const rTok = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+      if (rUrl && rTok) {
+        fetch(`${rUrl.replace(/\/+$/, "")}/incr/${encodeURIComponent(`statement:ver:${cleanEmail}`)}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${rTok}` },
+        }).catch(() => {});
       }
     }
 
@@ -524,6 +589,107 @@ export async function handleEarnClaim(
 
   if (isNowExhausted) {
     await archiveExhaustedAd(supabase, adRow, nextImpCount);
+  }
+
+  if (netCredited > 0) {
+    try {
+      const fbTxRef = `earn_${adId.replace(/-/g, "").slice(0, 12)}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const adOwnerEmail = String(adRow.user_email || "").toLowerCase().trim();
+      let brandName =
+        (typeof adRow.custom_brand_name === "string" && !/^enc:v[12]:/.test(adRow.custom_brand_name)
+          ? adRow.custom_brand_name.trim()
+          : "") ||
+        (typeof adRow.custom_sponsor_name === "string" && !/^enc:v[12]:/.test(adRow.custom_sponsor_name)
+          ? adRow.custom_sponsor_name.trim()
+          : "");
+      if (!brandName && adOwnerEmail) {
+        const { data: advRow } = await supabase
+          .from("users")
+          .select('business_name, "firstName", username')
+          .eq("email", adOwnerEmail)
+          .maybeSingle();
+        if (advRow) {
+          brandName =
+            (advRow.business_name && !/^enc:v[12]:/.test(String(advRow.business_name)) ? String(advRow.business_name).trim() : "") ||
+            (advRow.firstName && !/^enc:v[12]:/.test(String(advRow.firstName)) ? String(advRow.firstName).trim() : "") ||
+            (advRow.username ? String(advRow.username).replace(/^@+/, "").trim() : "");
+        }
+      }
+      if (!brandName) {
+        brandName =
+          (typeof adRow.product_name === "string" ? adRow.product_name.trim() : "") ||
+          (adRow.is_admin_post ? "Paayh" : "Advertiser");
+      }
+
+      let isBidded = Boolean(adRow.is_bidded);
+      if (!isBidded) {
+        const { data: bidRow } = await supabase
+          .from("bidded_ads")
+          .select("id")
+          .eq("ad_id", adId)
+          .eq("is_active", true)
+          .maybeSingle();
+        if (bidRow?.id) isBidded = true;
+      }
+
+      let isPoll = Array.isArray(adRow.poll_options) && adRow.poll_options.filter(Boolean).length >= 2;
+      if (!isPoll) {
+        const { data: voteRow } = await supabase
+          .from("ad_poll_votes")
+          .select("option_index")
+          .eq("ad_id", adId)
+          .eq("user_email", cleanEmail)
+          .maybeSingle();
+        if (voteRow && typeof voteRow.option_index === "number") isPoll = true;
+      }
+
+      const categoryKey = String(adRow.ad_type || "business").toLowerCase().trim() || "business";
+      const categoryLabels: Record<string, string> = {
+        individual: "Individual",
+        creators_and_artist: "Creators and Artist",
+        business: "Business",
+        product_sales: "Product Sales",
+        government: "Government",
+        politics: "Politics",
+        religion: "Religion (Legacy)",
+      };
+      const categoryLabel =
+        categoryLabels[categoryKey] ||
+        categoryKey.split("_").filter(Boolean).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(" ");
+      const sourceKind = isBidded && isPoll ? "bidded_poll" : isBidded ? "bidded_ad" : isPoll ? "poll" : "ad";
+      const sourceLabel =
+        isBidded && isPoll
+          ? "Bidded Ad • From Poll"
+          : isBidded
+          ? "Bidded Ad"
+          : isPoll
+          ? "From Poll"
+          : "Ad View";
+
+      await supabase.from("payments").insert({
+        user_email: cleanEmail,
+        reference: fbTxRef,
+        amount: netCredited,
+        currency: "NGN",
+        status: "success",
+        type: "earning",
+        description: `Earned from ${brandName} (${categoryLabel} • ${sourceLabel})`,
+        metadata: {
+          ad_id: adId,
+          transaction_id: fbTxRef,
+          brand_name: brandName,
+          advertiser_email: adOwnerEmail,
+          ad_category: categoryKey,
+          ad_category_label: categoryLabel,
+          is_bidded: isBidded,
+          is_poll: isPoll,
+          earning_source: sourceKind,
+          earning_source_label: sourceLabel,
+          raw_cpi: rawCpi,
+          gross_amount: netCredited,
+        },
+      });
+    } catch {}
   }
 
   return jsonResponse({

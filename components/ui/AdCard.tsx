@@ -780,7 +780,7 @@ function AdCard({
         setLocalUserVote(prevVote);
         setLocalPollCounts(prevCounts);
         setLocalPollTotal(prevTotal);
-        showToast("Network error while voting. Please try again.");
+        showToast("Something went wrong, please try again.");
       } finally {
         setIsVotingPoll(false);
       }

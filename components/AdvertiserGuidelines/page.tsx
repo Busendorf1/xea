@@ -35,8 +35,9 @@ export default function AdvertiserGuidelinesPage() {
           <h2 className={styles.heading}>1. Platform Role: Neutral Intermediary &amp; Watch Time Delivery</h2>
           <p>
             Paayh is an advertising and verified attention platform delivering campaigns to Listeners who chose your
-            category themselves. Paayh guarantees watch time, visibility, and exposure, never sales, conversions, or
-            revenue outcomes; your offer and creative determine audience action. Paayh is not an ad agency or sponsor.
+            category themselves. Paayh guarantees human watch time, visibility, and exposure, and all our engineering
+            is focused on delivering measurable, predictable sales per attention reach alongside your offer and
+            creative. Paayh is not an ad agency or sponsor.
           </p>
           <p>
             All creatives, copy, links, and products submitted by Promoters are{" "}
@@ -208,8 +209,31 @@ export default function AdvertiserGuidelinesPage() {
         </section>
 
         {/* SECTION 8 */}
+        <section id="rollover-and-outcomes">
+          <h2 className={styles.heading}>8. Campaign Rollover, Performance Reports &amp; 72 Hour Exit Window</h2>
+          <p>
+            To protect advertiser budgets and ensure transparent campaign outcomes, Paayh operates the following delivery
+            and reporting lifecycle:
+          </p>
+          <ul className={styles.list}>
+            <li className={styles.listItem}>
+              <strong>Rollover &amp; Gradual Exhaustion:</strong> When scheduled campaign days expire before paid
+              attentions are exhausted, campaigns automatically enter Rollover mode and gradually broaden audience reach
+              until purchased attentions are fulfilled, subject to viewer frequency and feed safety limits.
+            </li>
+            <li className={styles.listItem}>
+              <strong>Campaign Performance Reports (72 Hour Exit Window):</strong> Completed campaigns remain in My Ads
+              for seventy-two (72) hours with a performance report showing delivery percentage, rating (Fair, Good, Very
+              Good, or Excellent), and chosen CTA clicks. Successful campaigns may relaunch immediately via{" "}
+              <strong>Continue</strong>, while campaigns performing at &le;25% include improvement guidance and an{" "}
+              <strong>Adjust</strong> action before automatic archival into outcome learning tables.
+            </li>
+          </ul>
+        </section>
+
+        {/* SECTION 9 */}
         <section>
-          <h2 className={styles.heading}>8. Advertiser Indemnification</h2>
+          <h2 className={styles.heading}>9. Advertiser Indemnification</h2>
           <p>
             Advertisers agree to defend, indemnify, and hold harmless Paayh, its founders, and affiliates from and against
             all claims, damages, liabilities, and expenses (including reasonable legal fees and regulatory fines levied
@@ -217,9 +241,9 @@ export default function AdvertiserGuidelinesPage() {
           </p>
         </section>
 
-        {/* SECTION 9 */}
+        {/* SECTION 10 */}
         <section>
-          <h2 className={styles.heading}>9. Reporting Non Compliant Ads</h2>
+          <h2 className={styles.heading}>10. Reporting Non Compliant Ads</h2>
           <p>
             Users and regulatory bodies can report violating campaigns directly to:
           </p>

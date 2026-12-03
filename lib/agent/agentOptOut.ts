@@ -43,7 +43,7 @@ export async function handleAgentOptOut({
     const { data: upRow } = await supabaseAdmin
       .from("referrals")
       .select("*")
-      .ilike("referee_email", cleanActor)
+      .eq("referee_email", cleanActor)
       .maybeSingle();
 
     const memEdge = memoryReferralEdges.get(cleanActor);
@@ -88,8 +88,8 @@ export async function handleAgentOptOut({
     const { data: edgeRow } = await supabaseAdmin
       .from("referrals")
       .select("*")
-      .ilike("referrer_email", cleanActor)
-      .ilike("referee_email", cleanReferee)
+      .eq("referrer_email", cleanActor)
+      .eq("referee_email", cleanReferee)
       .maybeSingle();
 
     const memEdge = memoryReferralEdges.get(cleanReferee);
@@ -132,7 +132,7 @@ export async function handleAgentOptOut({
     const { data: upRow } = await supabaseAdmin
       .from("referrals")
       .select("*")
-      .ilike("referee_email", cleanActor)
+      .eq("referee_email", cleanActor)
       .maybeSingle();
 
     const memEdge = memoryReferralEdges.get(cleanActor);
@@ -144,7 +144,7 @@ export async function handleAgentOptOut({
     if (action === "referee_accept") {
       await Promise.all([
         updateReferralOptOutInDb({ refereeEmail: cleanActor }, "accepted", nowIso),
-        supabaseAdmin.from("users").update({ referred_by: null }).ilike("email", cleanActor),
+        supabaseAdmin.from("users").update({ referred_by: null }).eq("email", cleanActor),
       ]);
 
       const acceptedEdge: StoredReferralEdge = {
@@ -196,8 +196,8 @@ export async function handleAgentOptOut({
     const { data: edgeRow } = await supabaseAdmin
       .from("referrals")
       .select("*")
-      .ilike("referrer_email", cleanActor)
-      .ilike("referee_email", cleanReferee)
+      .eq("referrer_email", cleanActor)
+      .eq("referee_email", cleanReferee)
       .maybeSingle();
 
     const memEdge = memoryReferralEdges.get(cleanReferee);
@@ -212,7 +212,7 @@ export async function handleAgentOptOut({
           "accepted",
           nowIso
         ),
-        supabaseAdmin.from("users").update({ referred_by: null }).ilike("email", cleanReferee),
+        supabaseAdmin.from("users").update({ referred_by: null }).eq("email", cleanReferee),
       ]);
 
       const acceptedEdge: StoredReferralEdge = {
@@ -269,7 +269,7 @@ export async function handleAgentOptOut({
     const { data: upRow } = await supabaseAdmin
       .from("referrals")
       .select("*")
-      .ilike("referee_email", cleanActor)
+      .eq("referee_email", cleanActor)
       .maybeSingle();
     const uplineEmail = (upRow?.referrer_email || memoryReferralEdges.get(cleanActor)?.referrerEmail || "")
       .toLowerCase()
@@ -304,24 +304,24 @@ export async function handleAgentOptOut({
         supabaseAdmin
           .from("referrals")
           .update({ status: "opted_out", opt_out_status: "forced" })
-          .ilike("referee_email", cleanActor),
+          .eq("referee_email", cleanActor),
         supabaseAdmin
           .from("users")
           .update({ is_agent: false, referred_by: null })
-          .ilike("email", cleanActor),
+          .eq("email", cleanActor),
       ]);
       if (upRefRes?.error) {
         await supabaseAdmin
           .from("referrals")
           .update({ status: "opted_out" })
-          .ilike("referee_email", cleanActor);
+          .eq("referee_email", cleanActor);
       }
 
       for (let chunk = 0; chunk < MAX_CHUNKS; chunk++) {
         const { data: refBatch, error: refSelErr } = await supabaseAdmin
           .from("referrals")
           .select("referee_email")
-          .ilike("referrer_email", cleanActor)
+          .eq("referrer_email", cleanActor)
           .neq("status", "opted_out")
           .limit(BATCH_SIZE);
 
@@ -329,13 +329,13 @@ export async function handleAgentOptOut({
           const { error: downErr } = await supabaseAdmin
             .from("referrals")
             .update({ status: "opted_out", opt_out_status: "forced" })
-            .ilike("referrer_email", cleanActor)
+            .eq("referrer_email", cleanActor)
             .neq("status", "opted_out");
           if (downErr) {
             await supabaseAdmin
               .from("referrals")
               .update({ status: "opted_out" })
-              .ilike("referrer_email", cleanActor)
+              .eq("referrer_email", cleanActor)
               .neq("status", "opted_out");
           }
           break;
@@ -350,13 +350,13 @@ export async function handleAgentOptOut({
         const { error: updErr } = await supabaseAdmin
           .from("referrals")
           .update({ status: "opted_out", opt_out_status: "forced" })
-          .ilike("referrer_email", cleanActor)
+          .eq("referrer_email", cleanActor)
           .in("referee_email", batchEmails);
         if (updErr) {
           await supabaseAdmin
             .from("referrals")
             .update({ status: "opted_out" })
-            .ilike("referrer_email", cleanActor)
+            .eq("referrer_email", cleanActor)
             .in("referee_email", batchEmails);
         }
         if (refBatch.length < BATCH_SIZE) break;
@@ -366,14 +366,14 @@ export async function handleAgentOptOut({
         const { data: userBatch, error: userSelErr } = await supabaseAdmin
           .from("users")
           .select("email")
-          .ilike("referred_by", cleanActor)
+          .eq("referred_by", cleanActor)
           .limit(BATCH_SIZE);
 
         if (userSelErr || userBatch === null) {
           await supabaseAdmin
             .from("users")
             .update({ referred_by: null })
-            .ilike("referred_by", cleanActor);
+            .eq("referred_by", cleanActor);
           break;
         }
         if (userBatch.length === 0) break;
@@ -448,14 +448,14 @@ export async function removeAgentFollower({
     await supabaseAdmin
       .from("referrals")
       .delete()
-      .ilike("referrer_email", cleanAgent)
-      .ilike("referee_email", cleanReferee);
+      .eq("referrer_email", cleanAgent)
+      .eq("referee_email", cleanReferee);
 
     await supabaseAdmin
       .from("users")
       .update({ referred_by: null })
-      .ilike("email", cleanReferee)
-      .ilike("referred_by", cleanAgent);
+      .eq("email", cleanReferee)
+      .eq("referred_by", cleanAgent);
 
     memoryReferralEdges.delete(cleanReferee);
     if (isRedisReady()) {
@@ -504,19 +504,19 @@ export async function removeAllAgentFollowers({
     const { data: refs } = await supabaseAdmin
       .from("referrals")
       .select("referee_email")
-      .ilike("referrer_email", cleanAgent);
+      .eq("referrer_email", cleanAgent);
 
     const refereeEmails = (refs || []).map((r: any) => r.referee_email).filter(Boolean);
 
     await supabaseAdmin
       .from("referrals")
       .delete()
-      .ilike("referrer_email", cleanAgent);
+      .eq("referrer_email", cleanAgent);
 
     await supabaseAdmin
       .from("users")
       .update({ referred_by: null })
-      .ilike("referred_by", cleanAgent);
+      .eq("referred_by", cleanAgent);
 
     for (const ref of refereeEmails) {
       memoryReferralEdges.delete(ref.toLowerCase().trim());
@@ -563,7 +563,7 @@ export async function detachUplineAgent({
     const { data: refRow } = await supabaseAdmin
       .from("referrals")
       .select("referrer_email")
-      .ilike("referee_email", cleanReferee)
+      .eq("referee_email", cleanReferee)
       .maybeSingle();
 
     const uplineEmail = refRow?.referrer_email?.toLowerCase().trim() || null;
@@ -571,12 +571,12 @@ export async function detachUplineAgent({
     await supabaseAdmin
       .from("referrals")
       .delete()
-      .ilike("referee_email", cleanReferee);
+      .eq("referee_email", cleanReferee);
 
     await supabaseAdmin
       .from("users")
       .update({ referred_by: null })
-      .ilike("email", cleanReferee);
+      .eq("email", cleanReferee);
 
     memoryReferralEdges.delete(cleanReferee);
     if (isRedisReady()) {

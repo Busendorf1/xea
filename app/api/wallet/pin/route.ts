@@ -8,7 +8,6 @@ import { invalidateUserNotificationCaches } from "@/lib/notifications/notificati
 import {
   hashWalletPinAsync,
   verifyWalletPinAsync,
-  decryptSensitiveField,
 } from "@/lib/security/piiCrypto";
 import {
   getPinAttemptBucket,
@@ -32,13 +31,19 @@ function formatTryAgainMins(mins: number): string {
 // Circuit-breaker timestamp if `wallet_pin_hash` column is not yet present in DB
 let walletPinColumnMissingUntil = 0;
 
-function normalizePhoneLast10(phone: string | null | undefined): string {
-  if (!phone) return "";
-  const raw = String(phone).trim();
-  if (!raw || raw.startsWith("PLACEHOLDER")) return "";
-  const decrypted = decryptSensitiveField(raw);
-  if (!decrypted || decrypted.startsWith("PLACEHOLDER")) return "";
-  return decrypted.replace(/\D/g, "").slice(-10);
+async function ensurePinAttemptResetForEpoch(emailLower: string, pinBucket: string, resetBucket: string) {
+  if (!isRedisReady()) return;
+  try {
+    const markerKey = `wallet_pin_attempts_cleared_20261203:${emailLower}`;
+    const alreadyCleared = await redisConnection.get(markerKey).catch(() => null);
+    if (!alreadyCleared) {
+      await clearFailedPinAttempts(pinBucket).catch(() => {});
+      await clearFailedPinAttempts(resetBucket).catch(() => {});
+      await redisConnection.set(markerKey, "1", "EX", 30 * 24 * 60 * 60).catch(() => {});
+    }
+  } catch {
+    // Non-blocking reset epoch check
+  }
 }
 
 async function fetchUserForPin(emailLower: string): Promise<{
@@ -168,6 +173,7 @@ export async function POST(req: NextRequest) {
     // User-scoped lockout buckets (prevents X-Forwarded-For spoofing bypass & syncs with wallet transactions)
     const pinAttemptBucket = getPinAttemptBucket(emailLower);
     const resetAttemptBucket = getPinResetAttemptBucket(emailLower);
+    await ensurePinAttemptResetForEpoch(emailLower, pinAttemptBucket, resetAttemptBucket);
 
     // Check active lockout for PIN verification / change
     if (action === "verify" || action === "change") {
@@ -309,6 +315,7 @@ export async function POST(req: NextRequest) {
         success: true,
         hasPin: true,
         verified: true,
+        valid: true,
       });
     }
 
@@ -382,7 +389,7 @@ export async function POST(req: NextRequest) {
     }
 
     // -------------------------------------------------------------------------
-    // 4. RESET FORGOTTEN PIN (Verify Registered Phone Number + Account Email)
+    // 4. RESET FORGOTTEN PIN (Verify Registered Account Email Only)
     // -------------------------------------------------------------------------
     if (action === "reset") {
       // Stricter rate limit specifically on PIN reset (5 attempts / 15 min)
@@ -402,7 +409,6 @@ export async function POST(req: NextRequest) {
       const confirmEmail = String(body?.confirmEmail || "")
         .toLowerCase()
         .trim();
-      const phoneInput = String(body?.phone || "").trim();
       const newPin = String(body?.newPin || "").trim();
       const confirmPin = String(body?.confirmPin ?? newPin).trim();
 
@@ -418,37 +424,6 @@ export async function POST(req: NextRequest) {
         }
         return NextResponse.json(
           { error: "Email verification failed. Please enter your exact registered account email address." },
-          { status: 400 }
-        );
-      }
-
-      const savedPhoneLast10 = normalizePhoneLast10(user.phone);
-      const inputPhoneLast10 = phoneInput.replace(/\D/g, "").slice(-10);
-
-      if (!savedPhoneLast10 || savedPhoneLast10.length < 7) {
-        return NextResponse.json(
-          { error: "Please register a valid phone number in your Profile Settings before resetting your Wallet PIN." },
-          { status: 400 }
-        );
-      }
-
-      if (!inputPhoneLast10 || inputPhoneLast10 !== savedPhoneLast10) {
-        const failInfo = await recordFailedPinAttempt(resetAttemptBucket);
-        if (failInfo.locked) {
-          return NextResponse.json(
-            {
-              error: `Too many failed reset attempts. Try again in ${formatTryAgainMins(failInfo.minsLeft)}.`,
-              retryAfter: failInfo.secondsLeft,
-              retryAfterMinutes: failInfo.minsLeft,
-            },
-            { status: 429 }
-          );
-        }
-        return NextResponse.json(
-          {
-            error:
-              "Phone verification failed. The phone number entered does not match your registered profile phone number.",
-          },
           { status: 400 }
         );
       }
@@ -499,7 +474,8 @@ export async function POST(req: NextRequest) {
           user_email: emailLower,
           title: "Security Alert: Wallet PIN Reset",
           message:
-            "Your 4-digit Wallet PIN was recently reset after verifying your registered email and phone number. For your security, withdrawals and peer-to-peer transfers are placed on a 24-hour security hold.",
+            "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your security, withdrawals and peer-to-peer transfers are placed on a 24-hour security hold.",
+          is_read: false,
           read: false,
           is_global: false,
         });

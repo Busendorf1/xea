@@ -91,7 +91,7 @@ async function loadActiveHighlightsPool(): Promise<any[]> {
       const { data: primaryData, error } = await supabaseReadOnly
         .from("newsactive")
         .select(
-          "id, title, content, image_url, interest, created_at, scheduled_start_at, scheduled_end_at, expires_at, user_email, country, state, province, is_bidded, bid_price, is_boosted, boosted_amount, boosted_at, campaign_days, is_paused, admin_statement, is_ai_content, impression_count"
+          "id, title, content, image_url, interest, created_at, scheduled_start_at, scheduled_end_at, expires_at, user_email, country, state, province, is_bidded, bid_price, is_boosted, boosted_amount, boosted_at, campaign_days, is_paused, admin_statement, is_ai_content, impression_count, is_admin_post, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, highlight_type, daily_retarget_cap, broadening_stage"
         )
         .or("is_paused.eq.false,is_paused.is.null")
         .gte("created_at", ninetyDaysAgo)
@@ -104,7 +104,7 @@ async function loadActiveHighlightsPool(): Promise<any[]> {
         const fallbackRes = await supabaseReadOnly
           .from("newsactive")
           .select(
-            "id, title, content, image_url, interest, created_at, user_email, country, state, province, is_bidded, bid_price, campaign_days, is_paused, admin_statement, is_ai_content"
+            "id, title, content, image_url, interest, created_at, user_email, country, state, province, is_bidded, bid_price, campaign_days, is_paused, admin_statement, is_ai_content, highlight_type, daily_retarget_cap, broadening_stage"
           )
           .or("is_paused.eq.false,is_paused.is.null")
           .gte("created_at", ninetyDaysAgo)
@@ -122,6 +122,7 @@ async function loadActiveHighlightsPool(): Promise<any[]> {
 
       const nowMs = Date.now();
       const expiredIds: string[] = [];
+      const expiredMediaUrls: string[] = [];
       const activeHighlights = rawHighlights.filter((h: any) => {
         const createdMs = h.created_at ? new Date(h.created_at).getTime() : nowMs;
         const scheduledMs = h.scheduled_start_at ? new Date(h.scheduled_start_at).getTime() : NaN;
@@ -135,6 +136,7 @@ async function loadActiveHighlightsPool(): Promise<any[]> {
         const endMs = !isNaN(explicitEndMs) && explicitEndMs > startMs ? explicitEndMs : startMs + days * 86_400_000;
         if (nowMs >= startMs && nowMs > endMs) {
           if (h.id) expiredIds.push(String(h.id));
+          if (h.image_url) expiredMediaUrls.push(String(h.image_url));
           return false;
         }
         return true;
@@ -143,11 +145,15 @@ async function loadActiveHighlightsPool(): Promise<any[]> {
       // Smooth non-blocking cleanup of expired highlights from newsactive (at most once per 60s)
       if (expiredIds.length > 0 && nowMs - lastExpiredHighlightCleanupMs > 60_000) {
         lastExpiredHighlightCleanupMs = nowMs;
-        supabaseAdmin
-          .from("newsactive")
-          .delete()
-          .in("id", expiredIds)
-          .then(() => {}, () => {});
+        Promise.resolve()
+          .then(async () => {
+            if (expiredMediaUrls.length > 0) {
+              const { purgeStorageMedia } = await import("@/lib/utils/storageCleaner");
+              await purgeStorageMedia(expiredMediaUrls, "news").catch(() => {});
+            }
+            await supabaseAdmin.from("newsactive").delete().in("id", expiredIds);
+          })
+          .catch(() => {});
       }
 
       l1SharedHighlightsPool = {
@@ -187,11 +193,14 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const highestBidQuery = searchParams.get("highestBid");
     const interestQuery = searchParams.get("interest");
+    const requestedTypeParam = String(searchParams.get("highlightType") || "").trim().toLowerCase();
 
     // 0. Query highest bid price for an interest to guide advertisers (cached 15s in Redis + Vercel Edge CDN)
     if (highestBidQuery === "true" && interestQuery) {
       const normalizedInterest = interestQuery.toLowerCase().trim();
-      const interestKey = `hl:highest_bid:${normalizedInterest}`;
+      const typeFilter = requestedTypeParam === "feed" ? "feed" : requestedTypeParam === "status" ? "status" : "";
+      const defaultFloor = typeFilter === "feed" ? 25000 : 1000;
+      const interestKey = `hl:highest_bid:${typeFilter || "all"}:${normalizedInterest}`;
       const cdnHeaders = {
         "Cache-Control": "public, max-age=10, s-maxage=15, stale-while-revalidate=30",
         "CDN-Cache-Control": "public, s-maxage=15, stale-while-revalidate=30",
@@ -207,24 +216,32 @@ export async function GET(req: NextRequest) {
           }
         }
 
-        const { data: topBidRows } = await supabaseReadOnly
+        const titleCaseInterest = normalizedInterest.replace(/\b\w/g, (ch) => ch.toUpperCase());
+        const interestCandidates = Array.from(
+          new Set([interestQuery.trim(), normalizedInterest, titleCaseInterest].filter(Boolean))
+        );
+        let topQuery = supabaseReadOnly
           .from("newsactive")
-          .select("bid_price, created_at, scheduled_start_at, scheduled_end_at, expires_at, campaign_days, is_paused, admin_statement")
-          .ilike("interest", normalizedInterest)
+          .select("bid_price, highlight_type, created_at, scheduled_start_at, scheduled_end_at, expires_at, campaign_days, is_paused, admin_statement")
+          .in("interest", interestCandidates)
           .eq("is_bidded", true)
           .or("is_paused.eq.false,is_paused.is.null")
           .order("bid_price", { ascending: false })
-          .limit(10);
+          .limit(15);
+        if (typeFilter) {
+          topQuery = topQuery.eq("highlight_type", typeFilter);
+        }
+        const { data: topBidRows } = await topQuery;
 
         const nowBidMs = Date.now();
         const activeTopBid = (topBidRows || []).find((row: any) => isHighlightCurrentlyActive(row, nowBidMs));
-        const highestBid = activeTopBid?.bid_price ? parseFloat(activeTopBid.bid_price) : 1000;
+        const highestBid = activeTopBid?.bid_price ? Math.max(defaultFloor, parseFloat(activeTopBid.bid_price)) : defaultFloor;
         if (isRedisReady()) {
           await redisConnection.set(interestKey, String(highestBid), "EX", 15).catch(() => {});
         }
         return NextResponse.json({ highestBid, interest: normalizedInterest }, { headers: cdnHeaders });
       } catch {
-        return NextResponse.json({ highestBid: 1000, interest: normalizedInterest }, { headers: cdnHeaders });
+        return NextResponse.json({ highestBid: defaultFloor, interest: normalizedInterest }, { headers: cdnHeaders });
       }
     }
 
@@ -390,7 +407,12 @@ export async function GET(req: NextRequest) {
       const isNotExpired = nowMs <= endMs;
       if (!isNotExpired) continue;
 
-      const isBroadened80Pct = durationRatio >= 0.8;
+      const stage = Math.max(
+        Number(h.broadening_stage || 0),
+        durationRatio >= 0.8 ? 2 : durationRatio >= 0.5 ? 1 : 0
+      );
+      const isBroadened50Pct = stage >= 1;
+      const isBroadened80Pct = stage >= 2;
 
       let interestMatched = true;
       if (normalizedViewerInterests.size > 0 && h.interest) {
@@ -427,12 +449,14 @@ export async function GET(req: NextRequest) {
         if (!provHit) stateMatched = false;
       }
 
-      // If highlight is >= 80% through its duration, automatically broaden state & interest within its target country
+      // Gradual target broadening: >=50% duration relaxes state/interest within country;
+      // >=80% duration distributes broadly across unsaturated users so feed highlights fulfill their 24h window.
       if (
         (interestMatched && countryMatched && stateMatched) ||
-        (isBroadened80Pct && countryMatched)
+        (isBroadened50Pct && countryMatched) ||
+        isBroadened80Pct
       ) {
-        strictHighlights.push(h);
+        strictHighlights.push({ ...h, broadening_stage: stage });
       } else {
         let affinityScore = 0;
         if (countryMatched) affinityScore += 40;
@@ -440,7 +464,7 @@ export async function GET(req: NextRequest) {
         if (interestMatched) affinityScore += 20;
         if (isBroadened80Pct) affinityScore += 15;
         if (h.is_bidded) affinityScore += Math.min(50, parseFloat(h.bid_price || 0) / 100);
-        fallbackHighlights.push({ hl: h, affinityScore });
+        fallbackHighlights.push({ hl: { ...h, broadening_stage: stage }, affinityScore });
       }
     }
 
@@ -487,6 +511,9 @@ export async function GET(req: NextRequest) {
         province: h.province || null,
         is_bidded: isBidded,
         bid_price: h.bid_price || null,
+        highlight_type: String(h.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status",
+        daily_retarget_cap: Math.max(1, Math.min(3, Math.floor(Number(h.daily_retarget_cap || 1)))),
+        broadening_stage: Number(h.broadening_stage || 0),
         is_boosted: h.is_boosted || false,
         boosted_amount: h.boosted_amount || null,
         boosted_at: h.boosted_at || null,
@@ -494,6 +521,13 @@ export async function GET(req: NextRequest) {
         is_paused: h.is_paused || false,
         admin_statement: h.admin_statement || null,
         is_ai_content: !!h.is_ai_content,
+        is_admin_post: !!h.is_admin_post,
+        post_style: h.post_style || "standard",
+        custom_brand_name: h.custom_brand_name || h.custom_sponsor_name || null,
+        custom_logo_url: h.custom_logo_url || h.custom_sponsor_logo || null,
+        custom_sponsor_name: h.custom_sponsor_name || h.custom_brand_name || null,
+        custom_sponsor_handle: h.custom_sponsor_handle || null,
+        custom_sponsor_logo: h.custom_sponsor_logo || h.custom_logo_url || null,
         is_highest_bidder: isHighestBidder,
         impression_count: Math.max(0, Number(h.impression_count || 0)),
         views: Math.max(0, Number(h.impression_count || 0)),

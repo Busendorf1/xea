@@ -27,8 +27,8 @@ function markL1ActivityTouched(emailLower: string): void {
 }
 
 /**
- * 24-Hour Throttled Activity Writer & 7-Day Inactivity Check
- * 1. Checks if user was inactive for 7+ days (instant lazy evaluation).
+ * 24-Hour Throttled Activity Writer & 30-Day Inactivity Check
+ * 1. Checks if user was inactive for 30+ days (instant lazy evaluation).
  * 2. If active, writes last_active_at to PostgreSQL at most once every 24 hours via L1 Memory + L2 Redis deduplication.
  */
 export async function touchUserActivity(
@@ -50,7 +50,7 @@ export async function touchUserActivity(
       const nowMs = Date.now();
       daysInactive = Math.max(0, Math.floor((nowMs - lastActiveMs) / (1000 * 60 * 60 * 24)));
 
-      // 7-Day Inactivity Rule: If inactive >= 7 days and account was monetized or has progress clicks
+      // 30-Day Inactivity Rule: If inactive >= 30 days and account was monetized or has progress clicks
       // Exempt Admin, Career, and Affiliate accounts completely from inactivity resets
       const isExempt = isExemptFromBarriersAndInactivity(emailLower, userProfile as any);
       const wasMonetized =
@@ -59,7 +59,7 @@ export async function touchUserActivity(
         userProfile.monetized === true;
       const hadClicks = Number(userProfile.monetization_clicks || 0) > 0;
 
-      if (!isExempt && daysInactive >= 7 && (wasMonetized || hadClicks)) {
+      if (!isExempt && daysInactive >= 30 && (wasMonetized || hadClicks)) {
         console.warn(` User ${emailLower} inactive for ${daysInactive} days. Revoking monetization & resetting clicks...`);
         await supabaseAdmin.rpc("check_and_update_monetization_status", {
           user_email_param: emailLower,

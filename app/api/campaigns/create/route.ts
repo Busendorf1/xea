@@ -64,18 +64,26 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Enforce 2 approved unpaid drafts limit
+    // Enforce 3-in-review / 2-approved unpaid drafts queue limits
     if (!userIsAdmin) {
       const table = type === "ad" ? "adds" : "news";
       const { data: pendingRows } = await supabaseAdmin
         .from(table)
         .select("id, admin_statement")
         .eq("user_email", cleanEmail)
-        .like("admin_statement", "APPROVED:%")
-        .limit(5);
-      if ((pendingRows?.length || 0) >= 2) {
+        .limit(10);
+      const { evaluateCampaignQueueLimits } = await import("@/lib/ads/queueLimits");
+      const queueState = evaluateCampaignQueueLimits(
+        pendingRows,
+        type === "ad" ? "ad" : "highlight"
+      );
+      if (!queueState.canSubmitNew) {
         return NextResponse.json(
-          { error: "You have reached the limit of 2 approved drafts awaiting payment." },
+          {
+            error: queueState.errorMessage || "Queue limit reached.",
+            limitReached: true,
+            limitType: queueState.blockReason,
+          },
           { status: 400 }
         );
       }

@@ -1,19 +1,37 @@
 import crypto from "crypto";
 import { promisify } from "util";
 import { env } from "../env";
+import {
+  CNSA2_HKDF_INFO_BLIND_INDEX_V2,
+  CNSA2_HKDF_INFO_PASSPHRASE_V2,
+  CNSA2_HKDF_INFO_PII_V2,
+  CNSA2_HKDF_INFO_PIN_SALT_V2,
+  ENCRYPTION_PREFIX_V1,
+  ENCRYPTION_PREFIX_V2,
+  hkdfSha384,
+  isEncryptedFieldValue,
+  isOneWayHashValue,
+  isWalletPinHashValue,
+  ONE_WAY_HASH_PREFIX_V1,
+  ONE_WAY_HASH_PREFIX_V2,
+  WALLET_PIN_PREFIX_V1,
+  WALLET_PIN_PREFIX_V2,
+} from "./cnsa2Crypto";
 
 const pbkdf2Async = promisify(crypto.pbkdf2);
 
-const ENCRYPTION_PREFIX = "enc:v1:";
-const ONE_WAY_HASH_PREFIX = "hash:v1:";
-const WALLET_PIN_PREFIX = "pin:v1:";
-const PBKDF2_ITERATIONS = 100000;
-const PBKDF2_KEYLEN = 32;
+const PBKDF2_V1_ITERATIONS = 100_000;
+const PBKDF2_V1_KEYLEN = 32;
+const PBKDF2_V2_ITERATIONS = 210_000;
+const PBKDF2_V2_KEYLEN = 48; // 384-bit CNSA 2.0 derived key
+const PII_V2_AAD = Buffer.from(ENCRYPTION_PREFIX_V2, "utf8");
+
+export { isEncryptedFieldValue, isWalletPinHashValue, isOneWayHashValue };
 
 /**
- * Derives a deterministic 32-byte (256-bit) AES key from the platform's master secret.
+ * Resolves the raw platform master secret with fail-closed production enforcement.
  */
-function getMasterEncryptionKey(): Buffer {
+function getRawMasterSecret(): string {
   const rawSecret =
     process.env.PII_ENCRYPTION_KEY ||
     process.env.EARN_TOKEN_SECRET ||
@@ -31,88 +49,133 @@ function getMasterEncryptionKey(): Buffer {
         "🚨 CRITICAL SECURITY ERROR: PII_ENCRYPTION_KEY, EARN_TOKEN_SECRET, or AUTH0_SECRET must be configured in production. Default fallback keys are strictly rejected."
       );
     }
-    return crypto.createHash("sha256").update("xea-aes256gcm:xea-default-auth0-secret-key-32ch").digest();
+    return "xea-default-auth0-secret-key-32ch";
   }
 
+  return rawSecret.trim();
+}
+
+/**
+ * Legacy v1 deterministic 32-byte (256-bit) AES/HMAC key (preserved for 100% backward compatibility
+ * with existing `enc:v1:`, `pin:v1:`, and `phone_hash` records).
+ */
+function getLegacyMasterEncryptionKeyV1(): Buffer {
+  const rawSecret = getRawMasterSecret();
   return crypto.createHash("sha256").update(`xea-aes256gcm:${rawSecret}`).digest();
 }
 
 /**
- * Encrypts a sensitive string at the application layer using authenticated AES-256-GCM.
- * Returns a prefixed ciphertext string: `enc:v1:<iv_hex>:<auth_tag_hex>:<ciphertext_hex>`.
- * Idempotent: if the value is already encrypted (`enc:v1:...`), returns it unchanged.
+ * Encrypts a sensitive string at the application layer using NSA CNSA 2.0 standards:
+ *  - Per-record 16-byte CSPRNG salt + HKDF-SHA-384 -> unique 256-bit AES key
+ *  - Authenticated AES-256-GCM (96-bit CSPRNG IV, 128-bit auth tag, AAD-bound version header)
+ *
+ * Returns `enc:v2:<salt_hex>:<iv_hex>:<auth_tag_hex>:<ciphertext_hex>`.
+ * Idempotent: if the value is already encrypted (`enc:v2:...` or `enc:v1:...`), returns it unchanged.
  */
 export function encryptSensitiveField(plaintext: string | null | undefined): string | null {
   if (plaintext === null || plaintext === undefined) return null;
   const trimmed = String(plaintext).trim();
   if (!trimmed) return "";
-  if (trimmed.startsWith(ENCRYPTION_PREFIX) || trimmed.startsWith("PLACEHOLDER")) return trimmed;
+  if (isEncryptedFieldValue(trimmed) || trimmed.startsWith("PLACEHOLDER")) return trimmed;
 
-  const key = getMasterEncryptionKey();
-  const iv = crypto.randomBytes(12); // 96-bit IV recommended by NIST for AES-GCM
+  const rawSecret = getRawMasterSecret();
+  const salt = crypto.randomBytes(16);
+  const key = hkdfSha384(rawSecret, salt, CNSA2_HKDF_INFO_PII_V2, 32);
+  const iv = crypto.randomBytes(12); // 96-bit IV recommended by NIST SP 800-38D for AES-GCM
   const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(PII_V2_AAD);
   const encrypted = Buffer.concat([cipher.update(trimmed, "utf8"), cipher.final()]);
   const authTag = cipher.getAuthTag();
 
-  return `${ENCRYPTION_PREFIX}${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`;
+  return `${ENCRYPTION_PREFIX_V2}${salt.toString("hex")}:${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`;
 }
 
 /**
- * Decrypts an `enc:v1:...` AES-256-GCM ciphertext back to plaintext.
- * Backwards-compatible: if the input does not have the `enc:v1:` prefix, returns it as-is.
+ * Decrypts either a CNSA 2.0 `enc:v2:...` (HKDF-SHA-384 + AES-256-GCM + AAD) or
+ * legacy `enc:v1:...` (SHA-256 + AES-256-GCM) ciphertext back to plaintext.
+ * Backwards-compatible: if the input does not have an `enc:v*:` prefix, returns it as-is.
  */
 export function decryptSensitiveField(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
   const raw = String(value);
-  if (!raw.startsWith(ENCRYPTION_PREFIX)) return raw;
 
-  try {
-    const parts = raw.slice(ENCRYPTION_PREFIX.length).split(":");
-    if (parts.length !== 3) return null;
+  if (raw.startsWith(ENCRYPTION_PREFIX_V2)) {
+    try {
+      const parts = raw.slice(ENCRYPTION_PREFIX_V2.length).split(":");
+      if (parts.length !== 4) return null;
 
-    const [ivHex, authTagHex, cipherHex] = parts;
-    const key = getMasterEncryptionKey();
-    const iv = Buffer.from(ivHex, "hex");
-    const authTag = Buffer.from(authTagHex, "hex");
-    const encrypted = Buffer.from(cipherHex, "hex");
+      const [saltHex, ivHex, authTagHex, cipherHex] = parts;
+      const salt = Buffer.from(saltHex, "hex");
+      const iv = Buffer.from(ivHex, "hex");
+      const authTag = Buffer.from(authTagHex, "hex");
+      const encrypted = Buffer.from(cipherHex, "hex");
+      if (salt.length !== 16 || iv.length !== 12 || authTag.length !== 16) return null;
 
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
-    decipher.setAuthTag(authTag);
-    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
-    return decrypted.toString("utf8");
-  } catch {
-    return null;
+      const rawSecret = getRawMasterSecret();
+      const key = hkdfSha384(rawSecret, salt, CNSA2_HKDF_INFO_PII_V2, 32);
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAAD(PII_V2_AAD);
+      decipher.setAuthTag(authTag);
+      const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+      return decrypted.toString("utf8");
+    } catch {
+      return null;
+    }
   }
+
+  if (raw.startsWith(ENCRYPTION_PREFIX_V1)) {
+    try {
+      const parts = raw.slice(ENCRYPTION_PREFIX_V1.length).split(":");
+      if (parts.length !== 3) return null;
+
+      const [ivHex, authTagHex, cipherHex] = parts;
+      const key = getLegacyMasterEncryptionKeyV1();
+      const iv = Buffer.from(ivHex, "hex");
+      const authTag = Buffer.from(authTagHex, "hex");
+      const encrypted = Buffer.from(cipherHex, "hex");
+
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(authTag);
+      const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+      return decrypted.toString("utf8");
+    } catch {
+      return null;
+    }
+  }
+
+  return raw;
 }
 
 /**
- * Irreversible one-way HMAC-SHA256 hash for security passphrases and tokens.
+ * Irreversible one-way CNSA 2.0 HMAC-SHA-384 hash for security passphrases and tokens.
  * Cannot be decrypted even with the master key.
  */
 export function hashPassphraseOneWay(value: string | null | undefined): string | null {
   if (!value) return null;
   const trimmed = String(value).trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith(ONE_WAY_HASH_PREFIX) || trimmed.startsWith(ENCRYPTION_PREFIX)) {
+  if (isOneWayHashValue(trimmed) || isEncryptedFieldValue(trimmed)) {
     return trimmed;
   }
-  const key = getMasterEncryptionKey();
-  const digest = crypto.createHmac("sha256", key).update(`passphrase:${trimmed}`).digest("hex");
-  return `${ONE_WAY_HASH_PREFIX}${digest}`;
+  const rawSecret = getRawMasterSecret();
+  const key = hkdfSha384(rawSecret, "xea-passphrase-salt-v2", CNSA2_HKDF_INFO_PASSPHRASE_V2, 48);
+  const digest = crypto.createHmac("sha384", key).update(`passphrase:v2:${trimmed}`).digest("hex");
+  return `${ONE_WAY_HASH_PREFIX_V2}${digest}`;
 }
 
 /**
- * Hashes a 4-digit Wallet PIN using non-blocking PBKDF2-HMAC-SHA256 (100,000 iterations)
- * combined with a random 16-byte salt and the platform master key + normalized email pepper.
- * Returns `pin:v1:<salt_hex>:<derived_key_hex>`.
+ * Hashes a 4-digit Wallet PIN using non-blocking CNSA 2.0 PBKDF2-HMAC-SHA-512
+ * (210,000 iterations, 384-bit derived key) combined with a 16-byte CSPRNG salt
+ * and HKDF-SHA-384 / HMAC-SHA-384 master-key + normalized email pepper.
+ * Returns `pin:v2:<salt_hex>:<derived_key_hex>`.
  */
 export function hashWalletPin(pin: string, email: string): Promise<string> {
   return hashWalletPinAsync(pin, email);
 }
 
 /**
- * Non-blocking asynchronous PBKDF2-HMAC-SHA256 hash offloaded to libuv's C++ thread pool
- * so the Node.js event loop is never blocked under high concurrency (100M+ user traffic).
+ * Non-blocking asynchronous PBKDF2-HMAC-SHA-512 hash offloaded to libuv's C++ thread pool
+ * so the Node.js event loop is never blocked under high concurrency (500M+ user traffic).
  */
 export async function hashWalletPinAsync(pin: string, email: string): Promise<string> {
   const cleanPin = String(pin).trim();
@@ -120,27 +183,29 @@ export async function hashWalletPinAsync(pin: string, email: string): Promise<st
     throw new Error("Wallet PIN must be exactly 4 digits.");
   }
   const cleanEmail = String(email).trim().toLowerCase();
-  const masterKey = getMasterEncryptionKey();
+  const rawSecret = getRawMasterSecret();
   const randomSalt = crypto.randomBytes(16);
+  const pinSaltKey = hkdfSha384(rawSecret, randomSalt, CNSA2_HKDF_INFO_PIN_SALT_V2, 48);
   const compositeSalt = crypto
-    .createHmac("sha256", masterKey)
-    .update(`wallet-pin-salt:${cleanEmail}:`)
+    .createHmac("sha384", pinSaltKey)
+    .update(`wallet-pin-salt-v2:${cleanEmail}:`)
     .update(randomSalt)
     .digest();
 
   const derived = await pbkdf2Async(
-    `pin:${cleanEmail}:${cleanPin}`,
+    `pin:v2:${cleanEmail}:${cleanPin}`,
     compositeSalt,
-    PBKDF2_ITERATIONS,
-    PBKDF2_KEYLEN,
-    "sha256"
+    PBKDF2_V2_ITERATIONS,
+    PBKDF2_V2_KEYLEN,
+    "sha512"
   );
 
-  return `${WALLET_PIN_PREFIX}${randomSalt.toString("hex")}:${derived.toString("hex")}`;
+  return `${WALLET_PIN_PREFIX_V2}${randomSalt.toString("hex")}:${derived.toString("hex")}`;
 }
 
 /**
  * Verifies a 4-digit Wallet PIN asynchronously using `pbkdf2Async` in constant time.
+ * Supports CNSA 2.0 `pin:v2:` as well as legacy `pin:v1:` and `hash:v1:`.
  */
 export function verifyWalletPin(
   pin: string | null | undefined,
@@ -167,15 +232,42 @@ export async function verifyWalletPinAsync(
   const rawStored = String(storedHash).trim();
 
   try {
-    if (rawStored.startsWith(WALLET_PIN_PREFIX)) {
-      const parts = rawStored.slice(WALLET_PIN_PREFIX.length).split(":");
+    if (rawStored.startsWith(WALLET_PIN_PREFIX_V2)) {
+      const parts = rawStored.slice(WALLET_PIN_PREFIX_V2.length).split(":");
       if (parts.length !== 2) return false;
       const [saltHex, expectedHex] = parts;
       const randomSalt = Buffer.from(saltHex, "hex");
       const expectedBuf = Buffer.from(expectedHex, "hex");
-      if (randomSalt.length !== 16 || expectedBuf.length !== PBKDF2_KEYLEN) return false;
+      if (randomSalt.length !== 16 || expectedBuf.length !== PBKDF2_V2_KEYLEN) return false;
 
-      const masterKey = getMasterEncryptionKey();
+      const rawSecret = getRawMasterSecret();
+      const pinSaltKey = hkdfSha384(rawSecret, randomSalt, CNSA2_HKDF_INFO_PIN_SALT_V2, 48);
+      const compositeSalt = crypto
+        .createHmac("sha384", pinSaltKey)
+        .update(`wallet-pin-salt-v2:${cleanEmail}:`)
+        .update(randomSalt)
+        .digest();
+
+      const candidateBuf = await pbkdf2Async(
+        `pin:v2:${cleanEmail}:${cleanPin}`,
+        compositeSalt,
+        PBKDF2_V2_ITERATIONS,
+        PBKDF2_V2_KEYLEN,
+        "sha512"
+      );
+
+      return crypto.timingSafeEqual(candidateBuf, expectedBuf);
+    }
+
+    if (rawStored.startsWith(WALLET_PIN_PREFIX_V1)) {
+      const parts = rawStored.slice(WALLET_PIN_PREFIX_V1.length).split(":");
+      if (parts.length !== 2) return false;
+      const [saltHex, expectedHex] = parts;
+      const randomSalt = Buffer.from(saltHex, "hex");
+      const expectedBuf = Buffer.from(expectedHex, "hex");
+      if (randomSalt.length !== 16 || expectedBuf.length !== PBKDF2_V1_KEYLEN) return false;
+
+      const masterKey = getLegacyMasterEncryptionKeyV1();
       const compositeSalt = crypto
         .createHmac("sha256", masterKey)
         .update(`wallet-pin-salt:${cleanEmail}:`)
@@ -185,16 +277,16 @@ export async function verifyWalletPinAsync(
       const candidateBuf = await pbkdf2Async(
         `pin:${cleanEmail}:${cleanPin}`,
         compositeSalt,
-        PBKDF2_ITERATIONS,
-        PBKDF2_KEYLEN,
+        PBKDF2_V1_ITERATIONS,
+        PBKDF2_V1_KEYLEN,
         "sha256"
       );
 
       return crypto.timingSafeEqual(candidateBuf, expectedBuf);
     }
 
-    if (rawStored.startsWith(ONE_WAY_HASH_PREFIX)) {
-      const expectedHex = rawStored.slice(ONE_WAY_HASH_PREFIX.length);
+    if (rawStored.startsWith(ONE_WAY_HASH_PREFIX_V1)) {
+      const expectedHex = rawStored.slice(ONE_WAY_HASH_PREFIX_V1.length);
       const candidateHex = crypto
         .createHash("sha256")
         .update(`xea-wallet-pin-v1:${cleanEmail}:${cleanPin}`)
@@ -213,13 +305,26 @@ export async function verifyWalletPinAsync(
 
 /**
  * Generates an HMAC-SHA256 blind index for O(1) equality lookups without exposing plaintext PII.
+ * Preserved for 100% compatibility with existing indexed `phone_hash` columns.
  */
 export function blindHashPII(value: string | null | undefined): string {
   if (!value) return "";
   const normalized = String(value).trim().toLowerCase();
   if (!normalized || normalized.startsWith("placeholder")) return "";
-  const key = getMasterEncryptionKey();
+  const key = getLegacyMasterEncryptionKeyV1();
   return crypto.createHmac("sha256", key).update(normalized).digest("hex");
+}
+
+/**
+ * Generates a CNSA 2.0 HKDF-SHA-384 / HMAC-SHA-384 blind index for O(1) equality lookups.
+ */
+export function blindHashPIICnsa2(value: string | null | undefined): string {
+  if (!value) return "";
+  const normalized = String(value).trim().toLowerCase();
+  if (!normalized || normalized.startsWith("placeholder")) return "";
+  const rawSecret = getRawMasterSecret();
+  const key = hkdfSha384(rawSecret, "xea-blind-index-salt-v2", CNSA2_HKDF_INFO_BLIND_INDEX_V2, 48);
+  return crypto.createHmac("sha384", key).update(normalized).digest("hex");
 }
 
 /**
@@ -235,8 +340,8 @@ export function hashPhoneSqlCompatible(phone: string | null | undefined): string
 }
 
 /**
- * Returns both HMAC blind-index (`blindHashPII`) and SQL trigger SHA-256 (`xea-phone-v1:`)
- * hash candidates so application and SQL-level phone_hash lookups stay 100% compatible.
+ * Returns CNSA 2.0 (HMAC-SHA-384), legacy HMAC-SHA-256 (`blindHashPII`), and SQL trigger
+ * (`xea-phone-v1:`) hash candidates so application and SQL-level `phone_hash` lookups stay 100% compatible.
  */
 export function getPhoneBlindHashCandidates(phone: string | null | undefined): string[] {
   if (!phone) return [];
@@ -244,6 +349,8 @@ export function getPhoneBlindHashCandidates(phone: string | null | undefined): s
   if (!raw || raw.startsWith("PLACEHOLDER")) return [];
   const digits = raw.replace(/\D/g, "");
   const candidates = [
+    digits ? blindHashPIICnsa2(digits) : "",
+    blindHashPIICnsa2(raw),
     digits ? blindHashPII(digits) : "",
     blindHashPII(raw),
     hashPhoneSqlCompatible(raw),
@@ -283,24 +390,22 @@ export function coarsenDobToBirthYear(dobStr: string | null | undefined): string
 }
 
 /**
- * Transparently decrypts encrypted PII fields on a user profile row before returning to the authenticated owner.
+ * Transparently decrypts encrypted PII fields (`enc:v2:` and legacy `enc:v1:`)
+ * on a user profile row before returning to the authenticated owner.
  */
 export function decryptProfilePII<T extends Record<string, any>>(user: T | null): T | null {
   if (!user) return null;
   const copy: Record<string, any> = { ...user };
-  if (typeof copy.phone === "string" && copy.phone.startsWith(ENCRYPTION_PREFIX)) {
+  if (isEncryptedFieldValue(copy.phone)) {
     copy.phone = decryptSensitiveField(copy.phone) || "";
   }
-  if (typeof copy.firstName === "string" && copy.firstName.startsWith(ENCRYPTION_PREFIX)) {
+  if (isEncryptedFieldValue(copy.firstName)) {
     copy.firstName = decryptSensitiveField(copy.firstName) || "";
   }
-  if (typeof copy.lastName === "string" && copy.lastName.startsWith(ENCRYPTION_PREFIX)) {
+  if (isEncryptedFieldValue(copy.lastName)) {
     copy.lastName = decryptSensitiveField(copy.lastName) || "";
   }
-  const fallbackPassphrasePin =
-    typeof copy.passphrase === "string" && copy.passphrase.startsWith(WALLET_PIN_PREFIX)
-      ? copy.passphrase
-      : "";
+  const fallbackPassphrasePin = isWalletPinHashValue(copy.passphrase) ? copy.passphrase : "";
   if ("wallet_pin_hash" in copy || fallbackPassphrasePin) {
     const effectiveHash = copy.wallet_pin_hash || fallbackPassphrasePin;
     copy.has_wallet_pin = Boolean(effectiveHash && String(effectiveHash).trim() !== "");

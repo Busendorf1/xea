@@ -30,6 +30,8 @@ interface UseNewsDraftPersistenceParams {
   state: string;
   province: string;
   campaignDays: number;
+  highlightType: "status" | "feed";
+  dailyRetargetCap: 1 | 2 | 3;
   scheduledStartAt: string;
   isBiddingEnabled: boolean;
   bidPrice: number;
@@ -55,6 +57,8 @@ export function useNewsDraftPersistence({
   state,
   province,
   campaignDays,
+  highlightType,
+  dailyRetargetCap,
   scheduledStartAt,
   isBiddingEnabled,
   bidPrice,
@@ -91,9 +95,11 @@ export function useNewsDraftPersistence({
     state === "" &&
     province === "" &&
     campaignDays === 1 &&
+    highlightType === "status" &&
+    dailyRetargetCap === 1 &&
     scheduledStartAt === "" &&
     !isBiddingEnabled &&
-    bidPrice === 1500 &&
+    bidPrice === 1000 &&
     !isAiContent &&
     customSponsorName === "" &&
     customSponsorHandle === "" &&
@@ -127,6 +133,8 @@ export function useNewsDraftPersistence({
       state,
       province,
       campaignDays,
+      highlightType,
+      dailyRetargetCap,
       scheduledStartAt,
       isBiddingEnabled,
       bidPrice,
@@ -252,6 +260,8 @@ export function useNewsDraftPersistence({
     state,
     province,
     campaignDays,
+    highlightType,
+    dailyRetargetCap,
     scheduledStartAt,
     isBiddingEnabled,
     bidPrice,

@@ -35,7 +35,10 @@ export default function SidebarMenu() {
   };
 
   const handleMenuLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, tab: string) => {
-    if (typeof window !== "undefined" && window.location.pathname === "/logged-in") {
+    if (
+      typeof window !== "undefined" &&
+      (window.location.pathname === "/logged-in" || window.location.pathname === "/user/logged-in")
+    ) {
       e.preventDefault();
     }
     selectTab(tab);

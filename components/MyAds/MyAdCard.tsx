@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 import { Info, AlertTriangle, BarChart2 } from "lucide-react";
 import { formatCurrency, NGN_AD_RATES } from "@/lib/utils/currency";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
+import { buildCampaignPerformanceReport } from "@/lib/ads/campaignReport";
 import { Ad, AnalyticsSeriesPoint, parseTargetingList, formatAgeRange, parseMyAdPollBreakdown } from "./types";
 import {
   formatAdTimestamp,
@@ -126,6 +127,7 @@ function MyAdCard({
     targetImpressions > 0 ? Math.min(100, Math.round((seenCount / targetImpressions) * 100)) : 0;
 
   const isCompleted = !!ad.completed_at || (targetImpressions > 0 && seenCount >= targetImpressions);
+  const perfReport = isCompleted ? buildCampaignPerformanceReport(ad) : null;
   const deletionCountdown = ad.completed_at ? getDeletionCountdown(ad.completed_at, timeNow) : null;
   if (isCompleted && ad.completed_at && deletionCountdown === null) {
     return null;
@@ -195,13 +197,13 @@ function MyAdCard({
                 {isBoosted ? (
                   <>
                     Boosted •{" "}
-                    {formatCurrency(boostedAmount > 0 ? boostedAmount : ad.cost_per_impression, ad.country)}
+                    {formatCurrency(boostedAmount > 0 ? boostedAmount : ad.cost_per_impression, ad.country, { convertFromNgn: true })}
                     {boostedAt ? ` • ${formatAdTimestamp(boostedAt)}` : ""}
                   </>
                 ) : (
                   <>
                     {ad.is_bidded ? "Priority" : "Boosted"} •{" "}
-                    {formatCurrency(ad.cost_per_impression, ad.country)}/attention
+                    {formatCurrency(ad.cost_per_impression, ad.country, { convertFromNgn: true })}/attention
                   </>
                 )}
               </span>
@@ -291,6 +293,96 @@ function MyAdCard({
               />
             </div>
           </div>
+
+          {status === "active" && isCompleted && perfReport && (
+            <div
+              style={{
+                marginTop: "0.75rem",
+                padding: "0.85rem 0.95rem",
+                borderRadius: "10px",
+                border: perfReport.isSuccessful
+                  ? "1px solid rgba(16, 185, 129, 0.35)"
+                  : perfReport.isUnsuccessful
+                  ? "1px solid rgba(239, 68, 68, 0.35)"
+                  : "1px solid var(--border-color, rgba(255,255,255,0.12))",
+                background: perfReport.isSuccessful
+                  ? "rgba(16, 185, 129, 0.08)"
+                  : perfReport.isUnsuccessful
+                  ? "rgba(239, 68, 68, 0.08)"
+                  : "rgba(59, 130, 246, 0.06)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "0.45rem",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: "0.5rem",
+                }}
+              >
+                <span style={{ fontWeight: 700, fontSize: "0.86rem" }}>
+                  Campaign Performance Report • {perfReport.successPercentage}%
+                </span>
+                <span
+                  style={{
+                    fontSize: "0.75rem",
+                    fontWeight: 700,
+                    padding: "0.2rem 0.6rem",
+                    borderRadius: "999px",
+                    backgroundColor:
+                      perfReport.rating === "Excellent"
+                        ? "#10b981"
+                        : perfReport.rating === "Very Good"
+                        ? "#3b82f6"
+                        : perfReport.rating === "Good"
+                        ? "#f59e0b"
+                        : "#ef4444",
+                    color: "#ffffff",
+                  }}
+                >
+                  {perfReport.rating}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.82rem", lineHeight: 1.45 }}>
+                {perfReport.summaryText}
+              </p>
+              {perfReport.ctaBreakdown.length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+                  {perfReport.ctaBreakdown.map((cta) => (
+                    <span
+                      key={cta.key}
+                      style={{
+                        fontSize: "0.76rem",
+                        padding: "0.18rem 0.5rem",
+                        borderRadius: "6px",
+                        backgroundColor: "rgba(255,255,255,0.06)",
+                        border: "1px solid var(--border-color, rgba(255,255,255,0.12))",
+                      }}
+                    >
+                      {cta.clicks.toLocaleString()} {cta.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {perfReport.adviceText && (
+                <p
+                  style={{
+                    margin: "0.15rem 0 0",
+                    fontSize: "0.8rem",
+                    fontWeight: 600,
+                    color: "#ef4444",
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {perfReport.adviceText}
+                </p>
+              )}
+            </div>
+          )}
 
           <div className={styles.ctaClickRow}>
             {isCtaButtonAllowedForCategory(ad.ad_type, "phone") && (
@@ -396,14 +488,14 @@ function MyAdCard({
             <span className={styles.metricTitle}>Total Spend</span>
             <span className={styles.metricVal}>
               {ad.is_admin_post
-                ? `${formatCurrency(0, ad.country)} (Platform)`
-                : formatCurrency(totalSpend, ad.country)}
+                ? `${formatCurrency(0, ad.country, { convertFromNgn: true })} (Platform)`
+                : formatCurrency(totalSpend, ad.country, { convertFromNgn: true })}
             </span>
           </div>
           <div className={styles.metricCell}>
             <span className={styles.metricTitle}>Eff. CPC</span>
             <span className={styles.metricVal}>
-              {effectiveCpc !== null ? formatCurrency(effectiveCpc, ad.country) : "—"}
+              {effectiveCpc !== null ? formatCurrency(effectiveCpc, ad.country, { convertFromNgn: true }) : "—"}
             </span>
           </div>
           <div className={styles.metricCell}>
@@ -457,6 +549,10 @@ function MyAdCard({
         onExportCsv={onExportCsv}
         onShowNotice={onShowNotice}
         onPublish={onPublish}
+        onContinue={(targetAd) =>
+          onPublish && onPublish({ ...targetAd, __continueCampaign: true } as Ad)
+        }
+        isUnsuccessful={!!perfReport?.isUnsuccessful}
       />
 
       <CampaignSpecsDrawer

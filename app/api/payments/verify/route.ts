@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
 
     if (dbError) {
       console.error("❌ Error fetching payment for verification:", dbError);
-      return NextResponse.json({ error: dbError.message }, { status: 500 });
+      return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
     }
 
     if (!payment) {
@@ -152,23 +152,32 @@ export async function GET(req: NextRequest) {
       // Optional column in test mocks / legacy schemas
     }
     
+    const refCandidates = Array.from(new Set([targetGatewayRef, canonicalRef].filter(Boolean)));
     let verifyResult: {
       success: boolean;
       status: string;
       amount: number;
       reference: string;
       metadata?: Record<string, unknown>;
-    };
+    } = { success: false, status: "not_found", amount: 0, reference: targetGatewayRef };
 
-    try {
-      verifyResult = await PayoutProvider.verifyPayment(targetGatewayRef);
-    } catch (gatewayErr: any) {
-      console.warn(`⚠️ Gateway verification check for [${targetGatewayRef}]:`, gatewayErr?.message || gatewayErr);
-      return NextResponse.json({
-        success: false,
-        status: "pending",
-        message: gatewayErr?.message || "Payment is pending verification or charge was not found.",
-      }, { status: 200 });
+    for (const candidateRef of refCandidates) {
+      try {
+        const res = await PayoutProvider.verifyPayment(candidateRef);
+        verifyResult = res;
+        if (res.success || res.status !== "not_found") {
+          break;
+        }
+      } catch (gatewayErr: any) {
+        console.warn(`⚠️ Gateway verification check for [${candidateRef}]:`, gatewayErr?.message || gatewayErr);
+        if (candidateRef === refCandidates[refCandidates.length - 1]) {
+          return NextResponse.json({
+            success: false,
+            status: "pending",
+            message: gatewayErr?.message || "Payment is pending verification.",
+          }, { status: 200 });
+        }
+      }
     }
 
     const gatewayStatusLower = String(verifyResult.status || "").toLowerCase().trim();
@@ -179,13 +188,17 @@ export async function GET(req: NextRequest) {
           .update({ status: "failed" })
           .eq("reference", canonicalRef);
       }
+      const isPendingOrNotFound =
+        gatewayStatusLower === "pending" ||
+        gatewayStatusLower === "processing" ||
+        gatewayStatusLower === "not_found" ||
+        !gatewayStatusLower;
       return NextResponse.json({
         success: false,
-        status:
-          gatewayStatusLower === "pending" || gatewayStatusLower === "processing"
-            ? "pending"
-            : gatewayStatusLower || verifyResult.status,
-        message: `Payment status on gateway is: ${verifyResult.status}`,
+        status: isPendingOrNotFound ? "pending" : gatewayStatusLower,
+        message: isPendingOrNotFound
+          ? "Payment confirmation is pending with Korapay. Please wait a moment and check again."
+          : `Payment status on gateway is: ${verifyResult.status}`,
       });
     }
 

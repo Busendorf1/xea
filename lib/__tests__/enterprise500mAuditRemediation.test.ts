@@ -159,21 +159,20 @@ describe("Enterprise 500M Audit Remediation Verification Suite", () => {
     );
     expect(weakRes.status).toBe(400);
 
-    // Wrong phone triggers 400/403 + DB lockout via record_wallet_pin_attempt
-    const wrongPhoneRes = await pinPost(
+    // Wrong account email triggers 400/403 + DB lockout via record_wallet_pin_attempt
+    const wrongEmailRes = await pinPost(
       new NextRequest("https://paayh.com/api/wallet/pin", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           action: "reset",
-          confirmEmail: "pinuser@paayh.com",
+          confirmEmail: "wrong@paayh.com",
           newPin: "4829",
           confirmPin: "4829",
-          phone: "+2348099999999",
         }),
       })
     );
-    expect([400, 403]).toContain(wrongPhoneRes.status);
+    expect([400, 403]).toContain(wrongEmailRes.status);
     expect(rpcSpy).toHaveBeenCalledWith(
       "record_wallet_pin_attempt",
       expect.objectContaining({
@@ -182,7 +181,7 @@ describe("Enterprise 500M Audit Remediation Verification Suite", () => {
       })
     );
 
-    // Valid reset sets 24h security_hold_until + Redis security:hold + internal notification
+    // Valid email-only reset sets 24h security_hold_until + Redis security:hold + internal notification
     const okResetRes = await pinPost(
       new NextRequest("https://paayh.com/api/wallet/pin", {
         method: "POST",
@@ -192,7 +191,6 @@ describe("Enterprise 500M Audit Remediation Verification Suite", () => {
           confirmEmail: "pinuser@paayh.com",
           newPin: "4829",
           confirmPin: "4829",
-          phone: "+2348012345678",
         }),
       })
     );
@@ -259,10 +257,14 @@ describe("Enterprise 500M Audit Remediation Verification Suite", () => {
     }));
     vi.doMock("@/lib/utils/dbAdmin", () => ({
       default: {
-        from: vi.fn(() => ({
+        from: vi.fn((table: string) => ({
           select: vi.fn().mockReturnThis(),
           eq: vi.fn().mockReturnThis(),
-          maybeSingle: vi.fn().mockResolvedValue({ data: { ad_account_status: "active" }, error: null }),
+          ilike: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: table === "deactivated_users" ? null : { ad_account_status: "active" },
+            error: null,
+          }),
         })),
       },
     }));

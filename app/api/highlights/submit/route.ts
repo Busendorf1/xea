@@ -81,7 +81,7 @@ export async function POST(req: NextRequest) {
       rawHlProvince || (rawHlTargetLocations.length > 0 ? rawHlTargetLocations.join("; ") : null);
 
     // Enforce 2-Campaign Approved Payment Limit
-    // Count highlights approved by admin for payment, excluding newly submitted highlights still awaiting review
+    // Enforce highlight queue limits (max 3 in review; max 2 approved unpaid before payment required)
     if (!editingId) {
       const { data: userPendingNews, error: pendingErr } = await supabaseAdmin
         .from("news")
@@ -89,27 +89,19 @@ export async function POST(req: NextRequest) {
         .eq("user_email", emailLower);
 
       if (!pendingErr && userPendingNews) {
-        const approvedUnpaidCount = userPendingNews.filter((hl) => {
-          if (hl.admin_statement?.startsWith("APPROVED:")) {
-            const parts = hl.admin_statement.split("APPROVED:");
-            if (parts[1]) {
-              const approvedTime = new Date(parts[1]).getTime();
-              if (!isNaN(approvedTime) && Date.now() - approvedTime > 72 * 60 * 60 * 1000) {
-                return false; // Expired approved highlight waiting to be purged
-              }
-            }
-            return true;
-          }
-          return false;
-        }).length;
+        const { evaluateCampaignQueueLimits } = await import("@/lib/ads/queueLimits");
+        const queueState = evaluateCampaignQueueLimits(userPendingNews, "highlight");
 
-        if (approvedUnpaidCount >= 2) {
+        if (!queueState.canSubmitNew) {
           return NextResponse.json(
             {
               error:
-                "You have reached the limit of 2 approved highlights awaiting payment. Please make payment or delete an existing approved highlight in My Ads before submitting another.",
+                queueState.errorMessage ||
+                "You have reached the highlight review or payment queue limit.",
               limitReached: true,
-              pendingCount: approvedUnpaidCount,
+              limitType: queueState.blockReason,
+              pendingCount: queueState.approvedUnpaidCount,
+              inReviewCount: queueState.inReviewCount,
             },
             { status: 400 }
           );
@@ -120,6 +112,14 @@ export async function POST(req: NextRequest) {
     const isBidded = !!(highlightData.isBidded ?? highlightData.is_bidded);
     const rawBidPrice = highlightData.bidPrice ?? highlightData.bid_price;
     const bidPrice = rawBidPrice ? parseFloat(String(rawBidPrice)) : null;
+    const highlightType =
+      String(highlightData.highlightType ?? highlightData.highlight_type ?? "").trim().toLowerCase() === "feed"
+        ? "feed"
+        : "status";
+    const dailyRetargetCap =
+      highlightType === "feed"
+        ? Math.max(1, Math.min(3, Math.floor(Number(highlightData.dailyRetargetCap ?? highlightData.daily_retarget_cap ?? 1))))
+        : 1;
     const campaignDays = Math.max(
       1,
       Math.min(90, Number(highlightData.campaignDays ?? highlightData.campaign_days ?? 1))
@@ -152,7 +152,7 @@ export async function POST(req: NextRequest) {
       const [{ data: activeHl }, { data: draftHl }] = await Promise.all([
         supabaseAdmin
           .from("newsactive")
-          .select("id, user_email, campaign_days, bid_price, is_bidded")
+          .select("id, user_email, campaign_days, bid_price, is_bidded, highlight_type, daily_retarget_cap")
           .eq("id", editingId)
           .maybeSingle(),
         supabaseAdmin
@@ -176,10 +176,24 @@ export async function POST(req: NextRequest) {
       const isDeliveringActive = !!activeHl;
       let isBudgetIncreased = false;
       if (activeHl) {
+        const computeRetargetTierRate = (typeRaw: unknown, capRaw: unknown) => {
+          const isFeed = String(typeRaw || "").trim().toLowerCase() === "feed";
+          if (!isFeed) return 1000;
+          const cap = Math.max(1, Math.min(3, Math.floor(Number(capRaw || 1))));
+          let fee = 25000;
+          for (let i = 1; i < cap; i++) fee = Number((fee * 2.75).toFixed(2));
+          return fee;
+        };
         const origDays = activeHl.campaign_days || 1;
-        const origRate = activeHl.is_bidded && activeHl.bid_price ? Number(activeHl.bid_price) : 1000;
+        const origDefaultRate = computeRetargetTierRate(
+          (activeHl as any).highlight_type,
+          (activeHl as any).daily_retarget_cap
+        );
+        const origRate =
+          activeHl.is_bidded && activeHl.bid_price ? Number(activeHl.bid_price) : origDefaultRate;
         const origCost = origDays * origRate;
-        const newCost = campaignDays * (isBidded && bidPrice ? bidPrice : 1000);
+        const newDefaultRate = computeRetargetTierRate(highlightType, dailyRetargetCap);
+        const newCost = campaignDays * (isBidded && bidPrice ? Math.max(newDefaultRate, bidPrice) : newDefaultRate);
         isBudgetIncreased = newCost > origCost;
       }
 
@@ -195,6 +209,9 @@ export async function POST(req: NextRequest) {
         state: resolvedState,
         province: resolvedProvince,
         campaign_days: campaignDays,
+        highlight_type: highlightType,
+        daily_retarget_cap: dailyRetargetCap,
+        broadening_stage: 0,
         is_bidded: isBidded,
         bid_price: bidPrice,
         custom_sponsor_name: resolvedSponsorName,
@@ -276,12 +293,15 @@ export async function POST(req: NextRequest) {
       state: resolvedState,
       province: resolvedProvince,
       campaign_days: campaignDays,
+      highlight_type: highlightType,
+      daily_retarget_cap: dailyRetargetCap,
+      broadening_stage: 0,
       is_bidded: isBidded,
       bid_price: bidPrice,
       custom_sponsor_name: resolvedSponsorName,
       custom_sponsor_handle: resolvedSponsorHandle,
       user_email: emailLower,
-      is_admin_post: false,
+      is_admin_post: isAdmin,
       is_ai_content: resolvedIsAiContent,
       admin_statement: "Status: Pending review",
       is_paused: false,
@@ -334,6 +354,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/highlights/submit:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
 }

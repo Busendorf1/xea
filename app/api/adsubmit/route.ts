@@ -48,7 +48,7 @@ export async function POST(request: NextRequest) {
     const { data: userProfile } = await supabaseAdmin
       .from("users")
       .select("ad_account_status, ad_ban_until, ad_ban_reason, country")
-      .ilike("email", emailLower)
+      .eq("email", emailLower)
       .maybeSingle();
  
     if (userProfile) {
@@ -151,6 +151,27 @@ export async function POST(request: NextRequest) {
       1,
       Math.min(90, Math.floor(Number(body?.campaignDays ?? body?.campaign_days ?? 1) || 1))
     );
+    const { data: userPendingAds, error: pendingErr } = await supabaseAdmin
+      .from("adds")
+      .select("id, admin_statement, completed_at")
+      .eq("user_email", emailLower)
+      .is("completed_at", null);
+
+    if (!pendingErr && userPendingAds) {
+      const { evaluateCampaignQueueLimits } = await import("@/lib/ads/queueLimits");
+      const queueState = evaluateCampaignQueueLimits(userPendingAds, "ad");
+      if (!queueState.canSubmitNew) {
+        return NextResponse.json(
+          {
+            error: queueState.errorMessage || "Queue limit reached.",
+            limitReached: true,
+            limitType: queueState.blockReason,
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     const legacyTargetingAll = Boolean(body?.targetingAll ?? body?.targeting_all);
 
     const { data, error } = await supabaseAdmin.from("adds").insert([
@@ -186,7 +207,7 @@ export async function POST(request: NextRequest) {
 
     if (error) {
       console.error("❌ Supabase insert error:", JSON.stringify(error, null, 2));
-      return NextResponse.json({ error: "Database insert failed: " + error.message }, { status: 500 });
+      return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
     }
 
     console.log("✅ Ad inserted successfully for user:", emailLower);

@@ -12,7 +12,6 @@ export function useAdminDataAndSupport(params: {
   setOverviewLoaded?: (loaded: boolean) => void;
   setRefreshing: (r: boolean) => void;
   setStats: (s: any) => void;
-  setPendingSubscribersCount: (c: number) => void;
   users: any[];
   setUsers: (u: any[]) => void;
   usersPage: number;
@@ -86,7 +85,6 @@ export function useAdminDataAndSupport(params: {
     setOverviewLoaded,
     setRefreshing,
     setStats,
-    setPendingSubscribersCount,
     users,
     setUsers,
     usersPage,
@@ -231,16 +229,10 @@ export function useAdminDataAndSupport(params: {
     const seq = ++overviewSeqRef.current;
 
     try {
-      const [res, subRes] = await Promise.all([
-        fetch(`/api/admin/stats${fresh ? "?fresh=true" : ""}`, {
-          cache: "no-store",
-          signal: controller.signal,
-        }),
-        fetch(`/api/admin/subscribers?limit=1${fresh ? "&fresh=true" : ""}`, {
-          cache: "no-store",
-          signal: controller.signal,
-        }).catch(() => null),
-      ]);
+      const res = await fetch(`/api/admin/stats${fresh ? "?fresh=true" : ""}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
 
       if (seq !== overviewSeqRef.current) return;
 
@@ -279,14 +271,6 @@ export function useAdminDataAndSupport(params: {
           try {
             sessionStorage.setItem("paayh_admin_stats_cache", JSON.stringify(nextStats));
           } catch {}
-        }
-      }
-
-      if (subRes && subRes.ok) {
-        const subData = await subRes.json().catch(() => null);
-        if (seq !== overviewSeqRef.current) return;
-        if (subData?.metrics && typeof subData.metrics.pending === "number") {
-          setPendingSubscribersCount(subData.metrics.pending);
         }
       }
     } catch (e: any) {

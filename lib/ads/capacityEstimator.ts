@@ -196,8 +196,26 @@ export function isConcreteTargetingValue(val: unknown): boolean {
     .some((tok) => tok.length > 0 && !WILDCARDS.has(tok));
 }
 
-function escapeLikePattern(val: string): string {
-  return val.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+function buildCaseVariants(val: string): string[] {
+  const trimmed = String(val ?? "").trim();
+  if (!trimmed) return [];
+  const lower = trimmed.toLowerCase();
+  const titleCase = lower.replace(/\b([a-z])/g, (ch) => ch.toUpperCase());
+  const upper = trimmed.toUpperCase();
+  return Array.from(new Set([trimmed, lower, titleCase, upper]));
+}
+
+function applyExactCaseFilter(query: any, col: string, rawVal: string): any {
+  const variants = buildCaseVariants(rawVal);
+  if (variants.length === 0) return query;
+  if (variants.length === 1) {
+    if (typeof query?.eq === "function") return query.eq(col, variants[0]);
+    if (typeof query?.in === "function") return query.in(col, variants);
+    return query;
+  }
+  if (typeof query?.in === "function") return query.in(col, variants);
+  if (typeof query?.eq === "function") return query.eq(col, variants[0]);
+  return query;
 }
 
 function normalizeTokenList(val: unknown): string[] {
@@ -582,9 +600,8 @@ export async function assessAdDeliveryCapacity(
     let countryCount = globalCount;
 
     if (primaryCountry) {
-      const safeCountry = escapeLikePattern(primaryCountry);
       const countryRes = await runHeadCountQuery(supabaseAdmin, (q) =>
-        typeof q.ilike === "function" ? q.ilike("country", safeCountry) : q
+        applyExactCaseFilter(q, "country", primaryCountry)
       );
       if (countryRes.available) {
         countryCount = countryRes.count;
@@ -606,14 +623,14 @@ export async function assessAdDeliveryCapacity(
       if (hasStrictSqlFilters) {
         const strictRes = await runHeadCountQuery(supabaseAdmin, (q) => {
           let next = q;
-          if (countries.length === 1 && typeof next.ilike === "function") {
-            next = next.ilike("country", escapeLikePattern(countries[0]));
+          if (countries.length === 1) {
+            next = applyExactCaseFilter(next, "country", countries[0]);
           }
-          if (states.length === 1 && typeof next.ilike === "function") {
-            next = next.ilike("state", `%${escapeLikePattern(states[0])}%`);
+          if (states.length === 1) {
+            next = applyExactCaseFilter(next, "state", states[0]);
           }
-          if (genders.length === 1 && typeof next.ilike === "function") {
-            next = next.ilike("gender", escapeLikePattern(genders[0]));
+          if (genders.length === 1) {
+            next = applyExactCaseFilter(next, "gender", genders[0]);
           }
           if (typeof next.overlaps === "function") {
             if (interests.length > 0) next = next.overlaps("interest", interests);

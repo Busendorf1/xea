@@ -6,6 +6,7 @@ import { motion } from "framer-motion";
 import { RotateCw, Plus } from "lucide-react";
 import { Session } from "./types";
 import { exportCampaignToCsv } from "./adUtils";
+import { isAdminEmail } from "@/lib/adminHelper";
 import { clearUserCampaignsCache } from "@/lib/campaignsClient";
 import CampaignKpiSummary from "./CampaignKpiSummary";
 import MyAdsAnalyticsPanel from "./MyAdsAnalyticsPanel";
@@ -299,7 +300,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
                   : activeTab === "paused"
                   ? "No paused campaigns"
                   : activeTab === "completed"
-                  ? "No completed campaigns in the 48h archive window"
+                  ? "No completed campaigns in the 72h archive window"
                   : "No active campaigns running right now"}
               </p>
               <p className={styles.emptyStateSub}>Create a campaign to reach audiences across the feed.</p>
@@ -339,6 +340,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
                       onShare={handleShare}
                       onEdit={handleEditAd}
                       onCancel={handleCancelAd}
+                      onPublish={(a) => setPublishingAd({ ...a, __continueCampaign: true } as any)}
                       onExportCsv={(a) => exportCampaignToCsv(a, timeNow)}
                       onShowNotice={(title, message, adId) => setNoticeModal({ title, message, adId })}
                       actionLoading={actionLoadingId === ad.id}
@@ -370,8 +372,10 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
         onClose={() => setPublishingAd(null)}
         ad={publishingAd}
         userBalance={userWalletBalance}
+        isAdmin={isAdminEmail(session?.user?.email)}
         onSuccess={(_publishedAd) => {
           setPublishingAd(null);
+          setActiveTab("active");
           setNoticeModal({
             title: "Campaign Published & Live!",
             message: "Your campaign has been paid and is now actively delivering in the feed.",
@@ -387,6 +391,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
         reportsCount={boosterAd ? reportsMap[boosterAd.id] || 0 : 0}
         userBalance={userWalletBalance}
         userCountry={userCountry}
+        isAdmin={isAdminEmail(session?.user?.email)}
         onSuccess={(msg) => {
           setNoticeModal({
             title: "Campaign Boosted!",
