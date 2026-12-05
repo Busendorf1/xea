@@ -831,6 +831,7 @@
 .adminSectionCard {
   border-color: rgba(234, 179, 8, 0.35) !important;
   background-color: var(--card-bg);
+  padding: 1rem;
 }
 
 .adminSectionHeader {

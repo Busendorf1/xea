@@ -131,7 +131,7 @@ export function NewsStepMedia({
           lineHeight: 1.45,
         }}
       >
-        <strong style={{ color: "var(--foreground)" }}>What are Highlights?</strong> High-impact visual spotlights for product drops, offers, or urgent announcements. Choose <strong>Status</strong> (₦1,000/day in tray) or <strong>Feed</strong> (₦25,000/day in user feeds).
+        <strong style={{ color: "var(--foreground)" }}>What are Highlights?</strong> High-impact visual spotlights for product drops, offers, or urgent announcements.
       </div>
       <label className={styles.fieldLabel}>Cover Image (Required)</label>
       {mediaPreview ? (

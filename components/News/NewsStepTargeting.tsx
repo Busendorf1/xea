@@ -212,7 +212,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                 </span>
               </div>
               <span style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 400, lineHeight: 1.45 }}>
-                Appears inline in target feeds + tray (spaced &ge;5 ads apart, &lt;20% feed ceiling, up to 3x/24h on 3x tier).
+                Appears inline in target feeds + tray (Up to 3x/24h on 3x tier).
               </span>
             </button>
           </div>
@@ -220,7 +220,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
           {highlightType === "feed" && (
             <div style={{ marginTop: 12 }}>
               <label className={styles.fieldLabel} style={{ fontSize: "0.8rem", marginBottom: 6, display: "block" }}>
-                Daily Audience Retargets (Max 3/day · +175% per tier)
+                Daily Audience Retargets (Max 3/day)
               </label>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
                 {([1, 2, 3] as const).map((tier) => {
@@ -239,7 +239,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                       style={{ textAlign: "left", padding: "10px 12px", height: "auto", display: "flex", flexDirection: "column", gap: 2 }}
                     >
                       <strong style={{ fontSize: "0.82rem" }}>
-                        {tier} {tier === 1 ? "Retarget" : "Retargets"}/day
+                        {tier} {tier === 1 ? "x" : "x"}/day
                       </strong>
                       <span style={{ fontSize: "0.74rem", opacity: 0.85 }}>
                         {currencyCfg.symbol}
@@ -247,14 +247,14 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                           minimumFractionDigits: tierLocal % 1 === 0 ? 0 : 2,
                           maximumFractionDigits: 2,
                         })}
-                        /day
+                        
                       </span>
                     </button>
                   );
                 })}
               </div>
               <p className={styles.sectionDescription} style={{ marginTop: 6, marginBottom: 0 }}>
-                3x retarget tier shows up to 3 spaced views/24h per viewer (every 8h); 1x/2x tiers remain capped at 2 views/brand per 24h.
+                3x retarget tier shows up to 3x per 24h.
               </p>
             </div>
           )}
