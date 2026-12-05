@@ -109,19 +109,63 @@ export async function handleCheckUsername(
   return jsonResponse({ available: true, message: "Username available" });
 }
 
+function generateEdgeReferralCode(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let acc = BigInt(0);
+  for (const b of bytes) {
+    acc = (acc << BigInt(8)) | BigInt(b);
+  }
+  return `PA${acc.toString(36).toUpperCase().padStart(10, "0").slice(0, 10)}`;
+}
+
+export interface PreloadedUserContext {
+  hasDeact?: boolean;
+  // deno-lint-ignore no-explicit-any
+  deactRow?: Record<string, any> | null;
+  hasUser?: boolean;
+  // deno-lint-ignore no-explicit-any
+  userRow?: Record<string, any> | null;
+}
+
 export async function fetchProfileData(
   // deno-lint-ignore no-explicit-any
   supabase: any,
   cleanEmail: string,
   req?: Request,
-): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> {
-  const deactState = await getDeactivationState(supabase, cleanEmail);
+  preloaded?: PreloadedUserContext,
+): Promise<
+  | {
+      ok: true;
+      data: Record<string, unknown>;
+      // deno-lint-ignore no-explicit-any
+      rawUserRow: Record<string, any>;
+    }
+  | { ok: false; response: Response }
+> {
+  const deactState = preloaded?.hasDeact
+    ? (() => {
+        const d = preloaded.deactRow;
+        if (!d) return { isDeactivated: false, isPermBanned: false, deactivatedAtMs: null };
+        const reason = typeof d.reason === "string" ? d.reason.trim().toLowerCase() : "";
+        const parsedAt = d.deactivated_at ? new Date(String(d.deactivated_at)).getTime() : NaN;
+        return {
+          isDeactivated: true,
+          isPermBanned: PERMANENT_BAN_REASONS.has(reason),
+          deactivatedAtMs: Number.isFinite(parsedAt) ? parsedAt : null,
+        };
+      })()
+    : await getDeactivationState(supabase, cleanEmail);
 
-  let { data: userRow } = await supabase
-    .from("users")
-    .select("*")
-    .eq("email", cleanEmail)
-    .maybeSingle();
+  let userRow = preloaded?.hasUser
+    ? preloaded.userRow ?? null
+    : (
+        await supabase
+          .from("users")
+          .select("*")
+          .eq("email", cleanEmail)
+          .maybeSingle()
+      ).data;
 
   if (deactState.isPermBanned || userRow?.ad_account_status === "perm_banned") {
     return {
@@ -178,7 +222,7 @@ export async function fetchProfileData(
   }
 
   if (!userRow) {
-    const referralCode = `XEA${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const referralCode = generateEdgeReferralCode();
     const dummyPhone = `PLACEHOLDER_PHONE_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const dummyPassphrase = `PLACEHOLDER_PASS_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const defaultUsername =
@@ -263,6 +307,7 @@ export async function fetchProfileData(
 
   return {
     ok: true,
+    rawUserRow: userRow,
     data: {
       ...decrypted,
       cooldown_until: userRow.suspended_until || null,

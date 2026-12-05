@@ -1,5 +1,29 @@
 import { errorResponse, jsonResponse } from "../_shared/cors.ts";
+import { checkEdgeRateLimit, delEdgeRedisKeys } from "../_shared/rateLimit.ts";
 import { buildAgentNetworkResponse } from "./agentNetwork.ts";
+
+function generateEdgeAgentCode(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let acc = BigInt(0);
+  for (const b of bytes) {
+    acc = (acc << BigInt(8)) | BigInt(b);
+  }
+  return `PA${acc.toString(36).toUpperCase().padStart(10, "0").slice(0, 10)}`;
+}
+
+async function invalidateAgentCachesEdge(cleanEmail: string, referralCode?: string | null) {
+  const keys = [
+    `agent:status:${cleanEmail}`,
+    `agent:net_cache:${cleanEmail}`,
+    `agent:inv_gate:${cleanEmail}`,
+    `user:profile:${cleanEmail}`,
+  ];
+  if (referralCode) {
+    keys.push(`agent:code:${String(referralCode).trim().toUpperCase()}`);
+  }
+  await delEdgeRedisKeys(keys);
+}
 
 export async function handleAgentNetwork(
   // deno-lint-ignore no-explicit-any
@@ -22,10 +46,17 @@ export async function handleAgentRegister(
   cleanEmail: string,
   body: Record<string, unknown>,
 ): Promise<Response> {
+  const rl = await checkEdgeRateLimit(`agent_reg:${cleanEmail}`, 20, 60);
+  if (!rl.allowed) {
+    return errorResponse("Too many requests. Please wait a moment.", 429, {
+      retryAfter: rl.retryAfter,
+    });
+  }
+
   const enable = body?.enable !== false;
   const { data: existingUser } = await supabase
     .from("users")
-    .select("id, referral_code, username, agent_banned_until, agent_ban_reason")
+    .select("id, is_agent, referral_code, username, agent_banned_until, agent_ban_reason")
     .eq("email", cleanEmail)
     .maybeSingle();
 
@@ -43,37 +74,50 @@ export async function handleAgentRegister(
     }
   }
 
-  let referralCode = existingUser.referral_code ? String(existingUser.referral_code).trim() : "";
-  if (enable && !referralCode) {
-    const base = String(existingUser.username || cleanEmail.split("@")[0] || "AG")
-      .replace(/[^a-zA-Z0-9]/g, "")
-      .toUpperCase()
-      .slice(0, 6) || "AG";
-    const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
-    referralCode = `${base}${suffix}`;
+  const existingCode = existingUser.referral_code ? String(existingUser.referral_code).trim() : "";
+  if (enable && existingUser.is_agent && existingCode) {
+    const network = await buildAgentNetworkResponse(supabase, cleanEmail);
+    return jsonResponse({ ...network, success: true, isAgent: true, alreadyAgent: true });
   }
 
-  const updatePayload: Record<string, unknown> = {
-    is_agent: enable,
-    ...(enable ? { agent_registered_at: new Date().toISOString() } : {}),
-    ...(enable && referralCode && !existingUser.referral_code ? { referral_code: referralCode } : {}),
-  };
+  let referralCode = existingCode;
+  let updErr: { message?: string; code?: string } | null = null;
+  const maxAttempts = !existingCode && enable ? 3 : 1;
 
-  let { error: updErr } = await supabase
-    .from("users")
-    .update(updatePayload)
-    .eq("id", existingUser.id);
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (enable && !existingCode) {
+      referralCode = generateEdgeAgentCode();
+    }
 
-  if (updErr && /agent_registered_at|column .* does not exist/i.test(String(updErr.message || ""))) {
-    const fallbackPayload: Record<string, unknown> = {
+    const updatePayload: Record<string, unknown> = {
       is_agent: enable,
-      ...(enable && referralCode && !existingUser.referral_code ? { referral_code: referralCode } : {}),
+      ...(enable ? { agent_registered_at: new Date().toISOString() } : {}),
+      ...(enable && referralCode && !existingCode ? { referral_code: referralCode } : {}),
     };
-    const fallbackRes = await supabase
+
+    const res = await supabase
       .from("users")
-      .update(fallbackPayload)
+      .update(updatePayload)
       .eq("id", existingUser.id);
-    updErr = fallbackRes.error;
+    updErr = res.error;
+
+    if (updErr && /agent_registered_at|column .* does not exist/i.test(String(updErr.message || ""))) {
+      const fallbackPayload: Record<string, unknown> = {
+        is_agent: enable,
+        ...(enable && referralCode && !existingCode ? { referral_code: referralCode } : {}),
+      };
+      const fallbackRes = await supabase
+        .from("users")
+        .update(fallbackPayload)
+        .eq("id", existingUser.id);
+      updErr = fallbackRes.error;
+    }
+
+    const isUniqueCollision =
+      updErr &&
+      (String(updErr.code || "") === "23505" ||
+        /duplicate key|unique constraint/i.test(String(updErr.message || "")));
+    if (!isUniqueCollision) break;
   }
 
   if (updErr) {
@@ -86,10 +130,13 @@ export async function handleAgentRegister(
       supabase
         .from("referrals")
         .update({ commission_rate: 0.02 })
-        .eq("referee_email", cleanEmail),
+        .eq("referee_email", cleanEmail)
+        .eq("is_opted_out", false)
+        .neq("status", "opted_out"),
     ).catch(() => {});
   }
 
+  await invalidateAgentCachesEdge(cleanEmail, referralCode || existingCode);
   const network = await buildAgentNetworkResponse(supabase, cleanEmail);
   return jsonResponse({ ...network, success: true, isAgent: enable });
 }
@@ -103,6 +150,17 @@ export async function handleAgentOptOut(
   const optAction = String(body?.optOutAction || body?.optAction || body?.subAction || "request")
     .toLowerCase()
     .trim();
+  const rl = await checkEdgeRateLimit(
+    `agent_opt:${optAction}:${cleanEmail}`,
+    optAction === "force" ? 5 : 20,
+    optAction === "force" ? 300 : 60,
+  );
+  if (!rl.allowed) {
+    return errorResponse("Too many requests. Please wait a moment.", 429, {
+      retryAfter: rl.retryAfter,
+    });
+  }
+
   const targetReferee = String(body?.refereeEmail || body?.refereeKey || "").toLowerCase().trim();
   const nowIso = new Date().toISOString();
 
@@ -197,6 +255,10 @@ export async function handleAgentOptOut(
     ]);
   }
 
+  await invalidateAgentCachesEdge(cleanEmail);
+  if (targetReferee) {
+    await invalidateAgentCachesEdge(targetReferee);
+  }
   const network = await buildAgentNetworkResponse(supabase, cleanEmail);
   return jsonResponse({ ...network, success: true });
 }

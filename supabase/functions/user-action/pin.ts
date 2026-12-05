@@ -6,6 +6,7 @@ import {
   isWeakWalletPin,
   PIN_LOCKOUT_MINUTES,
   recordPinAttemptDb,
+  resetWalletPinEdge,
 } from "../_shared/walletPin.ts";
 
 function extractStoredPinHash(userRow: Record<string, unknown> | null): string {
@@ -38,15 +39,19 @@ async function fetchUserForPin(
   return { user: data, error };
 }
 
-async function syncSecurityHoldToRedis(emailLower: string, holdUntilIso: string) {
+async function syncResetSecurityHoldAndClearRedis(emailLower: string, holdUntilIso: string) {
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
   const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
   if (!url || !token) return;
   try {
-    await fetch(
-      `${url.replace(/\/+$/, "")}/set/${encodeURIComponent(`security:hold:${emailLower}`)}/${encodeURIComponent(holdUntilIso)}/EX/86400`,
-      { method: "POST", headers: { Authorization: `Bearer ${token}` } },
-    );
+    await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify([
+        ["SET", `security:hold:${emailLower}`, holdUntilIso, "EX", 86400],
+        ["DEL", `wallet_pin_fail:${emailLower}`, `wallet_pin_reset_fail:${emailLower}`],
+      ]),
+    });
   } catch {
     // Best-effort cache sync; DB users.security_hold_until is authoritative
   }
@@ -287,29 +292,30 @@ export async function handleWalletPinAction(
     }
     const hashed = await hashAndFormatPin(newPin, cleanEmail);
     const securityHoldUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-    await supabase
-      .from("users")
-      .update({
-        wallet_pin_hash: hashed,
-        security_hold_until: securityHoldUntil,
-      })
-      .eq("id", user.id);
-
-    await recordPinAttemptDb(supabase, cleanEmail, true);
-    await syncSecurityHoldToRedis(cleanEmail, securityHoldUntil);
-
-    try {
-      await supabase.from("notifications").insert({
-        user_email: cleanEmail,
-        title: "Security Alert: Wallet PIN Reset",
-        message:
-          "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your protection, withdrawals and P2P transfers are temporarily placed on a 24-hour security hold.",
-        is_read: false,
-        read: false,
-      });
-    } catch {
-      // Non-blocking security alert
+    const resetRes = await resetWalletPinEdge(
+      supabase,
+      String(user.id),
+      cleanEmail,
+      hashed,
+      securityHoldUntil,
+    );
+    if (!resetRes.ok) {
+      return errorResponse("Failed to reset Wallet PIN.", 500);
     }
+
+    await Promise.all([
+      syncResetSecurityHoldAndClearRedis(cleanEmail, securityHoldUntil),
+      Promise.resolve(
+        supabase.from("notifications").insert({
+          user_email: cleanEmail,
+          title: "Security Alert: Wallet PIN Reset",
+          message:
+            "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your protection, withdrawals and P2P transfers are temporarily placed on a 24-hour security hold.",
+          is_read: false,
+          read: false,
+        }),
+      ).catch(() => {}),
+    ]);
 
     return jsonResponse({
       success: true,

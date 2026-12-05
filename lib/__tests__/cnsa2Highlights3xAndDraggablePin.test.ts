@@ -174,12 +174,18 @@ describe("3x Feed Highlight Tier (₦189,062.50), Draggable Wallet PIN Modal & N
       expect(decryptSensitiveField(tampered)).toBeNull();
 
       // Cross-runtime WebCrypto verification (matches Supabase Edge Function decryptSensitiveFieldEdge)
+      const activeMasterSecret = (
+        process.env.PII_ENCRYPTION_KEY ||
+        process.env.EARN_TOKEN_SECRET ||
+        process.env.AUTH0_SECRET ||
+        "xea-default-auth0-secret-key-32ch"
+      ).trim();
       const [saltHex, ivHex, tagHex, cipherHex] = encA!.slice(ENCRYPTION_PREFIX_V2.length).split(":");
       const salt = Buffer.from(saltHex, "hex");
       const iv = Buffer.from(ivHex, "hex");
       const tag = Buffer.from(tagHex, "hex");
       const cipher = Buffer.from(cipherHex, "hex");
-      const keyBytes = hkdfSha384("xea-default-auth0-secret-key-32ch", salt, CNSA2_HKDF_INFO_PII_V2, 32);
+      const keyBytes = hkdfSha384(activeMasterSecret, salt, CNSA2_HKDF_INFO_PII_V2, 32);
       const webKey = await crypto.webcrypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM" }, false, ["decrypt"]);
       const combined = Buffer.concat([cipher, tag]);
       const decryptedBuf = await crypto.webcrypto.subtle.decrypt(
@@ -192,7 +198,7 @@ describe("3x Feed Highlight Tier (₦189,062.50), Draggable Wallet PIN Modal & N
       // Legacy enc:v1: backward compatibility
       const legacyKey = crypto
         .createHash("sha256")
-        .update("xea-aes256gcm:xea-default-auth0-secret-key-32ch")
+        .update(`xea-aes256gcm:${activeMasterSecret}`)
         .digest();
       const legacyIv = crypto.randomBytes(12);
       const legacyCipher = crypto.createCipheriv("aes-256-gcm", legacyKey, legacyIv);
@@ -212,9 +218,15 @@ describe("3x Feed Highlight Tier (₦189,062.50), Draggable Wallet PIN Modal & N
       expect(await verifyWalletPinAsync("4829", "other@paayh.com", pinV2)).toBe(false);
 
       // Legacy pin:v1: (PBKDF2-HMAC-SHA-256, 100k, 256-bit)
+      const activeMasterSecret = (
+        process.env.PII_ENCRYPTION_KEY ||
+        process.env.EARN_TOKEN_SECRET ||
+        process.env.AUTH0_SECRET ||
+        "xea-default-auth0-secret-key-32ch"
+      ).trim();
       const legacyMaster = crypto
         .createHash("sha256")
-        .update("xea-aes256gcm:xea-default-auth0-secret-key-32ch")
+        .update(`xea-aes256gcm:${activeMasterSecret}`)
         .digest();
       const saltV1 = crypto.randomBytes(16);
       const compSaltV1 = crypto

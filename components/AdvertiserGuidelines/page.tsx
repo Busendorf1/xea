@@ -69,9 +69,9 @@ export default function AdvertiserGuidelinesPage() {
               and flash highlight rotations.
             </li>
             <li className={styles.listItem}>
-              <strong>Audience Reward Alignment (15% Minimum Platform Fee):</strong> Verified monetized Listeners earn
-              between 51% baseline and 85% maximum of your campaign impression rate (leaving as little as a 15% platform
-              fee) for completing the focus countdown, retaining real attention without forcing patronage.
+              <strong>Audience Reward Alignment (15% Charge on Value Created):</strong> Verified monetized Listeners earn
+              between 51% baseline and 85% maximum of your campaign impression rate (leaving as little as a 15% charge on
+              the value we create / booked for) for completing the focus countdown, retaining real attention without forcing patronage.
             </li>
             <li className={styles.listItem}>
               <strong>Consumable Bid Fees:</strong> All funds committed to campaigns and attention bids are consumable

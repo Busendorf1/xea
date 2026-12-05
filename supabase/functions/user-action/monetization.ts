@@ -4,22 +4,55 @@ import {
   checkAndInsertEdgeMilestoneNotifications,
   parseNumericAtwLevel,
 } from "../_shared/milestoneNotifications.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
+
+async function invalidateMonetizationCachesEdge(cleanEmail: string): Promise<void> {
+  if (!cleanEmail) return;
+  await upstashPipeline([
+    ["DEL", `monetize:status:v2:${cleanEmail}`],
+    ["DEL", `monetize:status:${cleanEmail}`],
+    ["DEL", `user:profile:${cleanEmail}`],
+    ["DEL", `user:live_clicks:v2:${cleanEmail}`],
+    ["DEL", `user:live_clicks:${cleanEmail}`],
+    ["DEL", `user:live_atw_score:v2:${cleanEmail}`],
+    ["DEL", `notif:milestone:v2:monetized:500:${cleanEmail}`],
+    ["DEL", `notif:milestone:v2:monetized:500:${cleanEmail}:lock`],
+    ["DEL", `notif:milestone:monetized:500:${cleanEmail}`],
+    ["HDEL", "buffer:atw_score_deltas", cleanEmail],
+    ["HDEL", "buffer:user_clicks", cleanEmail],
+  ]).catch(() => {});
+}
 
 export async function fetchMonetizationData(
   // deno-lint-ignore no-explicit-any
   supabase: any,
   cleanEmail: string,
+  preloaded?: {
+    hasDeact?: boolean;
+    // deno-lint-ignore no-explicit-any
+    deactRow?: Record<string, any> | null;
+    hasUser?: boolean;
+    // deno-lint-ignore no-explicit-any
+    userRow?: Record<string, any> | null;
+  },
 ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> {
-  const [{ data: tomb }, { data: user, error: userErr }] = await Promise.all([
-    supabase.from("deactivated_users").select("email").eq("email", cleanEmail).maybeSingle(),
-    supabase
-      .from("users")
-      .select(
-        "id, email, username, balance, monetized, monetized_at, monetization_clicks, has_cancelled_monetization, attention_worth_score, atw_tier, last_active_at, is_affiliate, is_career, ad_account_status, suspended_until",
-      )
-      .eq("email", cleanEmail)
-      .maybeSingle(),
+  const [deactRes, userRes] = await Promise.all([
+    preloaded?.hasDeact
+      ? Promise.resolve({ data: preloaded.deactRow ?? null })
+      : supabase.from("deactivated_users").select("email").eq("email", cleanEmail).maybeSingle(),
+    preloaded?.hasUser
+      ? Promise.resolve({ data: preloaded.userRow ?? null, error: null })
+      : supabase
+          .from("users")
+          .select(
+            "id, email, username, balance, monetized, monetized_at, monetization_clicks, has_cancelled_monetization, attention_worth_score, atw_tier, last_active_at, is_affiliate, is_career, ad_account_status, suspended_until",
+          )
+          .eq("email", cleanEmail)
+          .maybeSingle(),
   ]);
+  const tomb = deactRes.data;
+  const user = userRes.data;
+  const userErr = userRes.error;
 
   if (tomb || user?.ad_account_status === "deactivated") {
     return {
@@ -56,18 +89,22 @@ export async function fetchMonetizationData(
   let score = Number(user.attention_worth_score ?? 0.1);
   let currentTier = user.atw_tier;
 
-  const { data: rpcStatus } = await Promise.resolve(
-    supabase.rpc("check_and_update_monetization_status", { user_email_param: cleanEmail }),
-  ).catch(() => ({ data: null }));
+  // Only invoke the locking DB RPC if inactivity threshold (>=30d) is reached;
+  // active users (<30d inactive) do not need a FOR UPDATE row lock on read.
+  if (!isExempt && daysInactive >= 30 && daysInactive < 60 && (isMonetized || clicks > 0)) {
+    const { data: rpcStatus } = await Promise.resolve(
+      supabase.rpc("check_and_update_monetization_status", { user_email_param: cleanEmail }),
+    ).catch(() => ({ data: null }));
 
-  if (rpcStatus) {
-    clicks = Number(rpcStatus.clicks ?? clicks);
-    wasReset = Boolean(rpcStatus.was_reset);
-    isMonetized =
-      !user.has_cancelled_monetization &&
-      (Boolean(rpcStatus.is_monetized) || isExempt || (!wasReset && dbMonetizedFlag) || clicks >= 500);
-    if (typeof rpcStatus.days_inactive === "number") {
-      daysInactive = Math.max(daysInactive, Number(rpcStatus.days_inactive));
+    if (rpcStatus) {
+      clicks = Number(rpcStatus.clicks ?? clicks);
+      wasReset = Boolean(rpcStatus.was_reset);
+      isMonetized =
+        !user.has_cancelled_monetization &&
+        (Boolean(rpcStatus.is_monetized) || isExempt || (!wasReset && dbMonetizedFlag) || clicks >= 500);
+      if (typeof rpcStatus.days_inactive === "number") {
+        daysInactive = Math.max(daysInactive, Number(rpcStatus.days_inactive));
+      }
     }
   }
 
@@ -100,6 +137,7 @@ export async function fetchMonetizationData(
         .update({
           balance: 0,
           monetized: "false",
+          monetized_at: null,
           monetization_clicks: 0,
           atw_tier: "ATW1",
           attention_worth_score: 0.1,
@@ -114,11 +152,13 @@ export async function fetchMonetizationData(
     currentTier = "ATW1";
     wasReset = true;
     dormantForfeited = true;
+    await invalidateMonetizationCachesEdge(cleanEmail);
   } else if (!isExempt && daysInactive >= 30 && (isMonetized || clicks > 0)) {
     await supabase
       .from("users")
       .update({
         monetized: "false",
+        monetized_at: null,
         monetization_clicks: 0,
         atw_tier: "ATW1",
         attention_worth_score: 0.1,
@@ -130,6 +170,7 @@ export async function fetchMonetizationData(
     score = 0.1;
     currentTier = "ATW1";
     wasReset = true;
+    await invalidateMonetizationCachesEdge(cleanEmail);
   }
 
   const atw = computeAtwTierDetails({
@@ -255,6 +296,7 @@ export async function handleResumeMonetization(
     .from("users")
     .update({
       monetized: "false",
+      monetized_at: null,
       monetization_clicks: 0,
       atw_tier: "ATW1",
       attention_worth_score: 0.1,
@@ -262,6 +304,8 @@ export async function handleResumeMonetization(
       last_active_at: new Date().toISOString(),
     })
     .eq("email", cleanEmail);
+
+  await invalidateMonetizationCachesEdge(cleanEmail);
 
   return jsonResponse({
     success: true,
@@ -288,12 +332,15 @@ export async function handleCancelMonetization(
     .from("users")
     .update({
       monetized: "false",
+      monetized_at: null,
       monetization_clicks: 0,
       atw_tier: "ATW1",
       attention_worth_score: 0.1,
       has_cancelled_monetization: true,
     })
     .eq("email", cleanEmail);
+
+  await invalidateMonetizationCachesEdge(cleanEmail);
 
   return jsonResponse({
     success: true,

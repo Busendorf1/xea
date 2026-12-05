@@ -25,6 +25,58 @@ const PBKDF2_V1_KEYLEN = 32;
 const PBKDF2_V2_ITERATIONS = 210_000;
 const PBKDF2_V2_KEYLEN = 48; // 384-bit CNSA 2.0 derived key
 const PII_V2_AAD = Buffer.from(ENCRYPTION_PREFIX_V2, "utf8");
+const PIN_PROOF_L1_MAX = 10_000;
+const PIN_PROOF_TTL_MS = 5 * 60 * 1000;
+const PIN_PROOF_TTL_SECONDS = 300;
+const l1PinProofCache = new Map<string, number>();
+
+function getL1PinProof(proofKey: string): boolean {
+  const expiresAt = l1PinProofCache.get(proofKey);
+  if (!expiresAt) return false;
+  if (expiresAt <= Date.now()) {
+    l1PinProofCache.delete(proofKey);
+    return false;
+  }
+  return true;
+}
+
+function setL1PinProof(proofKey: string): void {
+  const now = Date.now();
+  if (l1PinProofCache.has(proofKey)) {
+    l1PinProofCache.delete(proofKey);
+  } else if (l1PinProofCache.size >= PIN_PROOF_L1_MAX) {
+    let scanned = 0;
+    for (const [k, exp] of l1PinProofCache.entries()) {
+      if (exp <= now) l1PinProofCache.delete(k);
+      scanned += 1;
+      if (l1PinProofCache.size < PIN_PROOF_L1_MAX || scanned >= 4) break;
+    }
+    if (l1PinProofCache.size >= PIN_PROOF_L1_MAX) {
+      const oldest = l1PinProofCache.keys().next().value;
+      if (oldest) l1PinProofCache.delete(oldest);
+    }
+  }
+  l1PinProofCache.set(proofKey, now + PIN_PROOF_TTL_MS);
+}
+
+/**
+ * Computes a keyed CNSA 2.0 HMAC-SHA-384 proof key bound to `(email, pin, storedHash)`.
+ * Any PIN change or reset changes `storedHash`, automatically invalidating cached proofs.
+ */
+export function computeWalletPinProofKey(
+  email: string,
+  pin: string,
+  storedHash: string
+): string {
+  const emailLower = String(email).trim().toLowerCase();
+  const cleanPin = String(pin).trim();
+  const cleanHash = String(storedHash).trim();
+  const rawSecret = getRawMasterSecret();
+  return crypto
+    .createHmac("sha384", rawSecret)
+    .update(`pin-verified-v1:${emailLower}:${cleanPin}:${cleanHash}`)
+    .digest("hex");
+}
 
 export { isEncryptedFieldValue, isWalletPinHashValue, isOneWayHashValue };
 
@@ -230,8 +282,35 @@ export async function verifyWalletPinAsync(
 
   const cleanEmail = String(email).trim().toLowerCase();
   const rawStored = String(storedHash).trim();
+  if (!rawStored) return false;
 
   try {
+    const proofKey = computeWalletPinProofKey(cleanEmail, cleanPin, rawStored);
+    if (getL1PinProof(proofKey)) {
+      return true;
+    }
+
+    let redisMod: { default?: any; isRedisReady?: () => boolean } | null = null;
+    try {
+      redisMod = await import("../redis");
+    } catch {
+      redisMod = null;
+    }
+    const redisConnection = redisMod?.default;
+    const redisReady = typeof redisMod?.isRedisReady === "function" ? redisMod.isRedisReady() : false;
+
+    if (redisReady && typeof redisConnection?.get === "function") {
+      try {
+        const cachedProof = await redisConnection.get(`pin:verified:v1:${proofKey}`);
+        if (cachedProof === "1") {
+          setL1PinProof(proofKey);
+          return true;
+        }
+      } catch {}
+    }
+
+    let isMatch = false;
+
     if (rawStored.startsWith(WALLET_PIN_PREFIX_V2)) {
       const parts = rawStored.slice(WALLET_PIN_PREFIX_V2.length).split(":");
       if (parts.length !== 2) return false;
@@ -256,10 +335,8 @@ export async function verifyWalletPinAsync(
         "sha512"
       );
 
-      return crypto.timingSafeEqual(candidateBuf, expectedBuf);
-    }
-
-    if (rawStored.startsWith(WALLET_PIN_PREFIX_V1)) {
+      isMatch = crypto.timingSafeEqual(candidateBuf, expectedBuf);
+    } else if (rawStored.startsWith(WALLET_PIN_PREFIX_V1)) {
       const parts = rawStored.slice(WALLET_PIN_PREFIX_V1.length).split(":");
       if (parts.length !== 2) return false;
       const [saltHex, expectedHex] = parts;
@@ -282,10 +359,8 @@ export async function verifyWalletPinAsync(
         "sha256"
       );
 
-      return crypto.timingSafeEqual(candidateBuf, expectedBuf);
-    }
-
-    if (rawStored.startsWith(ONE_WAY_HASH_PREFIX_V1)) {
+      isMatch = crypto.timingSafeEqual(candidateBuf, expectedBuf);
+    } else if (rawStored.startsWith(ONE_WAY_HASH_PREFIX_V1)) {
       const expectedHex = rawStored.slice(ONE_WAY_HASH_PREFIX_V1.length);
       const candidateHex = crypto
         .createHash("sha256")
@@ -294,10 +369,19 @@ export async function verifyWalletPinAsync(
       const a = Buffer.from(candidateHex, "hex");
       const b = Buffer.from(expectedHex, "hex");
       if (a.length !== b.length) return false;
-      return crypto.timingSafeEqual(a, b);
+      isMatch = crypto.timingSafeEqual(a, b);
     }
 
-    return false;
+    if (isMatch) {
+      setL1PinProof(proofKey);
+      if (redisReady && typeof redisConnection?.set === "function") {
+        redisConnection
+          .set(`pin:verified:v1:${proofKey}`, "1", "EX", PIN_PROOF_TTL_SECONDS)
+          .catch(() => {});
+      }
+    }
+
+    return isMatch;
   } catch {
     return false;
   }

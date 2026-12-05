@@ -9,6 +9,7 @@ import { l1AdDetailsCache } from "@/lib/feed/feedCaches";
 import { getUserPollVoteOption, normalizePollOptionsArray } from "@/lib/feed/pollVoteCache";
 
 const MAX_POH_RETRIES = 2;
+const MAX_POH_L1_ENTRIES = 5000;
 const POH_CHALLENGE_TYPES = ["swipe", "hold", "tap"] as const;
 const l1PohRetries = new Map<string, { count: number; expiresAt: number }>();
 
@@ -46,12 +47,11 @@ async function incrementPerAdPohRetry(
   const now = Date.now();
   const existing = l1PohRetries.get(retryKey);
   const nextCount = existing && existing.expiresAt > now ? existing.count + 1 : 1;
-  l1PohRetries.set(retryKey, { count: nextCount, expiresAt: now + 300_000 });
-  if (l1PohRetries.size > 5000) {
-    for (const [k, v] of l1PohRetries) {
-      if (v.expiresAt <= now) l1PohRetries.delete(k);
-    }
+  if (!l1PohRetries.has(retryKey) && l1PohRetries.size >= MAX_POH_L1_ENTRIES) {
+    const oldestKey = l1PohRetries.keys().next().value;
+    if (oldestKey !== undefined) l1PohRetries.delete(oldestKey);
   }
+  l1PohRetries.set(retryKey, { count: nextCount, expiresAt: now + 300_000 });
   return nextCount;
 }
 
@@ -173,6 +173,18 @@ export interface EarnSecurityCheckInput {
   telemetry?: unknown;
   bonusSecondsInput?: unknown;
   rapidClickLockKey?: string;
+  adDetail?: Record<string, any> | null;
+  deferTokenBurn?: boolean;
+}
+
+export interface EarnTokenBurnContext {
+  type: "earn" | "mutual";
+  adId: string;
+  emailKey: string;
+  tokenHash: string;
+  telemetryReplayKey: string;
+  rapidClickLockKey?: string;
+  verifiedViewDurationMs: number;
 }
 
 export interface EarnSecurityCheckResult {
@@ -180,6 +192,134 @@ export interface EarnSecurityCheckResult {
   verifiedViewDurationMs: number;
   bonusSeconds: number;
   attentionSharePercent: number;
+  adDetail?: Record<string, any> | null;
+  burnContext?: EarnTokenBurnContext;
+}
+
+export async function burnEarnTokensAndPace(
+  ctx?: EarnTokenBurnContext | null
+): Promise<NextResponse | null> {
+  if (!ctx) return null;
+  const { type, adId, emailKey, tokenHash, telemetryReplayKey, rapidClickLockKey, verifiedViewDurationMs } = ctx;
+  const tokenBurnKey = `used:feed_token:${tokenHash}`;
+  const legacyBurnKey = `used:earn_token:${tokenHash}`;
+  const progressBurnKey = `used:feed_progress:${tokenHash}`;
+  const globalPaceKey = `lock:attention_pace:${emailKey}`;
+  const retryKey = `user:poh_retries:${emailKey}:${adId}`;
+
+  if (!isRedisReady()) {
+    l1PohRetries.delete(retryKey);
+    return null;
+  }
+
+  try {
+    if (type === "mutual") {
+      if (typeof (redisConnection as any).eval === "function") {
+        const mutualRes = await (redisConnection as any)
+          .eval(ATOMIC_BURN_MUTUAL_LUA, 3, globalPaceKey, tokenBurnKey, progressBurnKey)
+          .catch(() => null);
+        if (mutualRes === "PACE_LOCKED") {
+          return NextResponse.json(
+            { error: "Please view one ad at a time before claiming the next action." },
+            { status: 429 }
+          );
+        }
+        if (mutualRes === "ALREADY_EARNED") {
+          return NextResponse.json(
+            { error: "This verification token has already been used.", code: "ALREADY_EARNED" },
+            { status: 403 }
+          );
+        }
+      } else {
+        const paceAcquired = await redisConnection.set(globalPaceKey, "1", "EX", 10, "NX").catch(() => null);
+        if (!paceAcquired) {
+          return NextResponse.json(
+            { error: "Please view one ad at a time before claiming the next action." },
+            { status: 429 }
+          );
+        }
+        const tokenFresh = await redisConnection.set(tokenBurnKey, "1", "EX", 2100, "NX").catch(() => null);
+        if (!tokenFresh) {
+          return NextResponse.json(
+            { error: "This verification token has already been used.", code: "ALREADY_EARNED" },
+            { status: 403 }
+          );
+        }
+        await redisConnection.set(progressBurnKey, "1", "EX", 2100, "NX").catch(() => {});
+      }
+      return null;
+    }
+
+    if (typeof (redisConnection as any).eval === "function") {
+      const burnStatus = await (redisConnection as any).eval(
+        ATOMIC_BURN_EARN_LUA,
+        7,
+        telemetryReplayKey,
+        rapidClickLockKey || "",
+        globalPaceKey,
+        tokenBurnKey,
+        retryKey,
+        legacyBurnKey,
+        progressBurnKey
+      );
+      if (burnStatus === "TELEMETRY_REPLAY") {
+        const failRes = await buildPohFailureResult({
+          adId,
+          emailKey,
+          reasons: ["Synthetic or replayed interaction detected."],
+          verifiedViewDurationMs,
+          rapidClickLockKey,
+        });
+        return failRes.errorResponse || null;
+      }
+      if (burnStatus === "PACE_LOCKED") {
+        return NextResponse.json(
+          { error: "Please view one ad at a time before claiming the next reward." },
+          { status: 429 }
+        );
+      }
+      if (burnStatus === "ALREADY_EARNED") {
+        return NextResponse.json(
+          { error: "This verification token has already been used.", code: "ALREADY_EARNED" },
+          { status: 403 }
+        );
+      }
+    } else {
+      await redisConnection.del(retryKey).catch(() => {});
+      if (telemetryReplayKey) {
+        const isFreshTelemetry = await redisConnection.set(telemetryReplayKey, "1", "EX", 2100, "NX");
+        if (!isFreshTelemetry) {
+          const failRes = await buildPohFailureResult({
+            adId,
+            emailKey,
+            reasons: ["Synthetic or replayed interaction detected."],
+            verifiedViewDurationMs,
+            rapidClickLockKey,
+          });
+          return failRes.errorResponse || null;
+        }
+      }
+      const paceAcquired = await redisConnection.set(globalPaceKey, "1", "EX", 10, "NX");
+      if (!paceAcquired) {
+        return NextResponse.json(
+          { error: "Please view one ad at a time before claiming the next reward." },
+          { status: 429 }
+        );
+      }
+      const tokenFresh = await redisConnection.set(tokenBurnKey, "1", "EX", 2100, "NX");
+      if (!tokenFresh) {
+        return NextResponse.json(
+          { error: "This verification token has already been used.", code: "ALREADY_EARNED" },
+          { status: 403 }
+        );
+      }
+      await Promise.all([
+        redisConnection.set(legacyBurnKey, "1", "EX", 2100, "NX").catch(() => {}),
+        redisConnection.set(progressBurnKey, "1", "EX", 2100, "NX").catch(() => {}),
+      ]);
+    }
+  } catch {}
+  return null;
 }
 
 /**
@@ -208,7 +348,10 @@ export async function validateEarnSecurityAndPoh(
     telemetry,
     bonusSecondsInput,
     rapidClickLockKey,
+    adDetail: inputAdDetail,
+    deferTokenBurn,
   } = input;
+  let resolvedAdDetail: Record<string, any> | null = inputAdDetail ?? null;
 
   const secretKey = getEarnTokenSecret();
   const fallbackAuth0Key = env.AUTH0_SECRET || process.env.AUTH0_SECRET || "";
@@ -458,6 +601,36 @@ export async function validateEarnSecurityAndPoh(
       if (isRedisReady()) {
         const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
         const unifiedTokenKey = `used:feed_token:${tokenHash}`;
+        if (deferTokenBurn) {
+          const alreadyUsed = await redisConnection.exists(unifiedTokenKey).catch(() => 0);
+          if (alreadyUsed) {
+            return {
+              errorResponse: NextResponse.json(
+                { error: "This verification token has already been used.", code: "ALREADY_EARNED" },
+                { status: 403 }
+              ),
+              verifiedViewDurationMs,
+              bonusSeconds: 0,
+              attentionSharePercent: 0.51,
+            };
+          }
+          return {
+            verifiedViewDurationMs,
+            bonusSeconds: 0,
+            attentionSharePercent: 0.51,
+            adDetail: resolvedAdDetail,
+            burnContext: {
+              type: "mutual",
+              adId,
+              emailKey,
+              tokenHash,
+              telemetryReplayKey: "",
+              rapidClickLockKey,
+              verifiedViewDurationMs,
+            },
+          };
+        }
+
         const progressBurnKey = `used:feed_progress:${tokenHash}`;
         const mutualPaceKey = `lock:attention_pace:${emailKey}`;
 
@@ -567,17 +740,25 @@ export async function validateEarnSecurityAndPoh(
     // Server-Side Poll Gate: Before burning earn_token / attention_pace, ensure viewer voted if ad has a poll
     try {
       let pollOptions: string[] | null = null;
-      const l1Detail = l1AdDetailsCache.get(adId);
-      if (l1Detail?.ad && "poll_options" in (l1Detail.ad as any)) {
-        pollOptions = normalizePollOptionsArray((l1Detail.ad as any).poll_options);
+      if (resolvedAdDetail && "poll_options" in resolvedAdDetail) {
+        pollOptions = normalizePollOptionsArray(resolvedAdDetail.poll_options);
+      } else {
+        const l1Detail = l1AdDetailsCache.get(adId);
+        if (l1Detail?.ad && "poll_options" in (l1Detail.ad as any)) {
+          resolvedAdDetail = l1Detail.ad as Record<string, any>;
+          pollOptions = normalizePollOptionsArray((l1Detail.ad as any).poll_options);
+        }
       }
       if (pollOptions === null && isRedisReady()) {
         const cachedRaw = await redisConnection.get(`ad:detail:${adId}`).catch(() => null);
         if (cachedRaw) {
           try {
             const parsed = JSON.parse(cachedRaw);
-            if (parsed && typeof parsed === "object" && "poll_options" in parsed) {
-              pollOptions = normalizePollOptionsArray(parsed.poll_options);
+            if (parsed && typeof parsed === "object") {
+              resolvedAdDetail = parsed;
+              if ("poll_options" in parsed) {
+                pollOptions = normalizePollOptionsArray(parsed.poll_options);
+              }
             }
           } catch {}
         }
@@ -624,21 +805,57 @@ export async function validateEarnSecurityAndPoh(
       // Fail open only if DB schema does not yet have poll columns
     }
 
+    let telemetryReplayKey = "";
+    if (Array.isArray(telemetry) && telemetry.length > 0) {
+      const normalizedSig = `${adId}::${telemetry
+        .slice(0, 24)
+        .map(
+          (pt: any) =>
+            `${Math.round(Number(pt.x || 0))},${Math.round(Number(pt.y || 0))},${Math.round(Number(pt.p || 0) * 100)},${Math.round(Number(pt.t || 0) / 10)}`
+        )
+        .join("|")}`;
+      const telemetryHash = crypto.createHash("sha256").update(normalizedSig).digest("hex").slice(0, 24);
+      telemetryReplayKey = `used:telemetry:${emailKey}:${telemetryHash}`;
+    }
+
+    if (deferTokenBurn) {
+      if (isRedisReady() && telemetryReplayKey) {
+        const alreadyReplayed = await redisConnection.exists(telemetryReplayKey).catch(() => 0);
+        if (alreadyReplayed) {
+          return await buildPohFailureResult({
+            adId,
+            emailKey,
+            reasons: ["Synthetic or replayed interaction detected."],
+            verifiedViewDurationMs,
+            rapidClickLockKey,
+          });
+        }
+      }
+      const clientBonusSeconds =
+        typeof bonusSecondsInput === "number" && Number.isFinite(bonusSecondsInput) ? bonusSecondsInput : 0;
+      const serverMaxBonusSeconds = Math.max(0, Math.floor(verifiedViewDurationMs / 1000) - 16);
+      const bonusSeconds = Math.max(0, Math.min(16, clientBonusSeconds, serverMaxBonusSeconds));
+      const attentionSharePercent = 0.51 + (bonusSeconds / 16.0) * 0.34;
+      return {
+        verifiedViewDurationMs,
+        bonusSeconds,
+        attentionSharePercent,
+        adDetail: resolvedAdDetail,
+        burnContext: {
+          type: "earn",
+          adId,
+          emailKey,
+          tokenHash,
+          telemetryReplayKey,
+          rapidClickLockKey,
+          verifiedViewDurationMs,
+        },
+      };
+    }
+
     // Post-PoH RTT 2: Telemetry replay check, pacing lock, and atomic token burn in 1 single Redis Lua RTT
     if (isRedisReady()) {
       const retryKey = `user:poh_retries:${emailKey}:${adId}`;
-      let telemetryReplayKey = "";
-      if (Array.isArray(telemetry) && telemetry.length > 0) {
-        const normalizedSig = telemetry
-          .slice(0, 24)
-          .map(
-            (pt: any) =>
-              `${Math.round(Number(pt.x || 0))},${Math.round(Number(pt.y || 0))},${Math.round(Number(pt.p || 0) * 100)}`
-          )
-          .join("|");
-        const telemetryHash = crypto.createHash("sha256").update(normalizedSig).digest("hex").slice(0, 24);
-        telemetryReplayKey = `used:telemetry:${emailKey}:${telemetryHash}`;
-      }
 
       try {
         if (typeof (redisConnection as any).eval === "function") {

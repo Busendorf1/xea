@@ -2,6 +2,7 @@ import redisConnection, { isRedisReady } from "../redis";
 import supabaseAdmin from "./dbAdmin";
 import { invalidateCachedProfile } from "./cache";
 import { isExemptFromBarriersAndInactivity } from "../adminHelper";
+import { clearMonetizationUnlockDedup } from "../notifications/milestoneNotifications";
 
 const ACTIVITY_THROTTLE_TTL_SECONDS = 86400; // 24 Hours
 const ACTIVITY_THROTTLE_MS = ACTIVITY_THROTTLE_TTL_SECONDS * 1000;
@@ -33,7 +34,14 @@ function markL1ActivityTouched(emailLower: string): void {
  */
 export async function touchUserActivity(
   email: string,
-  userProfile?: { last_active_at?: string | null; monetized?: any; monetization_clicks?: any }
+  userProfile?: {
+    last_active_at?: string | null;
+    monetized?: any;
+    monetization_clicks?: any;
+    is_affiliate?: unknown;
+    is_career?: unknown;
+    affiliate_role?: string | null;
+  }
 ): Promise<{ daysInactive: number; isDeMonetized: boolean }> {
   if (!email) return { daysInactive: 0, isDeMonetized: false };
 
@@ -65,12 +73,16 @@ export async function touchUserActivity(
           user_email_param: emailLower,
         });
         await invalidateCachedProfile(emailLower);
+        await clearMonetizationUnlockDedup(emailLower).catch(() => {});
         if (isRedisReady()) {
           await Promise.allSettled([
             redisConnection.del(`user:live_clicks:v2:${emailLower}`),
             redisConnection.del(`user:live_clicks:${emailLower}`),
             redisConnection.del(`monetize:status:v2:${emailLower}`),
             redisConnection.del(`monetize:status:${emailLower}`),
+            typeof (redisConnection as any).hdel === "function"
+              ? (redisConnection as any).hdel("buffer:atw_score_deltas", emailLower)
+              : Promise.resolve(),
           ]);
         }
         markL1ActivityTouched(emailLower);

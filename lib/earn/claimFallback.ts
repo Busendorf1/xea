@@ -68,7 +68,7 @@ export async function runEarnClaimFallback(
     supabaseAdmin
       .from("users")
       .select(
-        "id, balance, monetization_clicks, monetized, has_cancelled_monetization, referral_downloads_count, suspended_until, atw_tier, attention_worth_score, is_affiliate, is_career"
+        "id, balance, monetization_clicks, monetized, has_cancelled_monetization, suspended_until, atw_tier, attention_worth_score, is_affiliate, is_career"
       )
       .eq("email", emailKey)
       .maybeSingle(),
@@ -103,6 +103,33 @@ export async function runEarnClaimFallback(
     return emptyFailure(
       NextResponse.json(
         { success: false, code: "USER_SUSPENDED", error: "Account is currently suspended." },
+        { status: 403 }
+      )
+    );
+  }
+
+  const currentClicks = Number(dbUser.monetization_clicks) || 0;
+  const hasCancelled = Boolean((dbUser as any).has_cancelled_monetization);
+  const monetizedStr = String(dbUser.monetized ?? "").trim().toLowerCase();
+  const isMonetized = Boolean(
+    !hasCancelled &&
+      (isExemptDbUser ||
+        dbUser.monetized === true ||
+        monetizedStr === "true" ||
+        monetizedStr === "yes" ||
+        monetizedStr === "1" ||
+        monetizedStr === "t" ||
+        currentClicks >= 500)
+  );
+
+  if (!isMonetized) {
+    return emptyFailure(
+      NextResponse.json(
+        {
+          success: false,
+          code: "MONETIZATION_REQUIRED",
+          error: "Account is not yet monetized.",
+        },
         { status: 403 }
       )
     );
@@ -239,18 +266,6 @@ export async function runEarnClaimFallback(
   const atomicCap = userFreqCap;
 
   const currentBal = Number(dbUser.balance) || 0;
-  const currentClicks = Number(dbUser.monetization_clicks) || 0;
-  const hasCancelled = Boolean((dbUser as any).has_cancelled_monetization);
-  const isMonetized = Boolean(
-    !hasCancelled &&
-      (isExemptDbUser ||
-        dbUser.monetized === true ||
-        dbUser.monetized === "true" ||
-        dbUser.monetized === "yes" ||
-        dbUser.monetized === "1" ||
-        dbUser.monetized === "t" ||
-        currentClicks >= 500)
-  );
   const attentionWorthScore = (dbUser as any).attention_worth_score;
 
   const liveClicks = currentClicks + 1;

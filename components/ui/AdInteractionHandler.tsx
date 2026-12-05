@@ -7,14 +7,30 @@ import EarningCooldownNotice from "./EarningCooldownNotice";
 
 import { Ad } from "./AdCard";
 import { EarnOutcome, InteractionData } from "@/lib/hooks/useFeedActions";
+import { computeEffectiveMonetizationStatus } from "@/lib/utils/monetizationStatus";
 import { KinematicsCollector } from "./KinematicsCollector";
 import { KinematicVector } from "@/lib/security/kinematicsEvaluator";
 
 const MAX_POH_RETRIES_PER_AD = 2;
+const MAX_SHARED_VIEW_START_ENTRIES = 200;
 const perAdPohStatusMap = new Map<
   string,
   { retries: number; intercepted: boolean; message?: string }
 >();
+const sharedViewStartMap = new Map<
+  string,
+  { adId: string; viewStartedAt: number; viewToken: string }
+>();
+function setSharedViewStart(
+  cacheKey: string,
+  entry: { adId: string; viewStartedAt: number; viewToken: string }
+) {
+  if (!sharedViewStartMap.has(cacheKey) && sharedViewStartMap.size >= MAX_SHARED_VIEW_START_ENTRIES) {
+    const oldestKey = sharedViewStartMap.keys().next().value;
+    if (oldestKey !== undefined) sharedViewStartMap.delete(oldestKey);
+  }
+  sharedViewStartMap.set(cacheKey, entry);
+}
 
 interface AdInteractionHandlerProps {
   ad: Ad;
@@ -26,7 +42,13 @@ interface AdInteractionHandlerProps {
     balance: number;
     mutual_count: number;
     mutuals: string[];
-    monetized: boolean;
+    monetized: boolean | string | null;
+    monetization_clicks?: number | string | null;
+    has_cancelled_monetization?: boolean | string | null;
+    email?: string | null;
+    is_career?: boolean | null;
+    is_affiliate?: boolean | null;
+    affiliate_role?: string | null;
     suspended_until?: string | null;
     cooldown_until?: string | null;
     cooldown_type?: "pacing_15m" | "review_hours" | null;
@@ -165,7 +187,22 @@ export default function AdInteractionHandler({
     }
   }, [derivedHasVotedPoll]);
 
-  const requiresPollVote = (derivedHasPoll && !derivedHasVotedPoll) || pollGateForced;
+  const isMonetizedUser = viewerProfile
+    ? computeEffectiveMonetizationStatus({
+        email: viewerProfile.email ?? _userEmail,
+        monetized: viewerProfile.monetized,
+        monetization_clicks: viewerProfile.monetization_clicks,
+        has_cancelled_monetization: viewerProfile.has_cancelled_monetization,
+        is_career: viewerProfile.is_career,
+        is_affiliate: viewerProfile.is_affiliate,
+        affiliate_role: viewerProfile.affiliate_role,
+      }).isMonetized
+    : false;
+
+  const requiresPollVote =
+    isMonetizedUser &&
+    !isMutualTarget &&
+    ((derivedHasPoll && !derivedHasVotedPoll) || pollGateForced);
 
   const secondsLeft = externalSecondsLeft !== undefined ? externalSecondsLeft : localSecondsLeft;
   const setSecondsLeft = onSecondsLeftChange || setLocalSecondsLeft;
@@ -250,8 +287,14 @@ export default function AdInteractionHandler({
   const ensureViewStarted = useCallback(
     async (debounceMs = 0) => {
       if (isPlatformPost || isOwner || !adId) return null;
+      const cacheKey = `${adId}:${adServedAt}`;
       if (viewStartDataRef.current && viewStartDataRef.current.adId === adId) {
         return viewStartDataRef.current;
+      }
+      const sharedEntry = adServedAt ? sharedViewStartMap.get(cacheKey) : undefined;
+      if (sharedEntry && sharedEntry.adId === adId) {
+        viewStartDataRef.current = sharedEntry;
+        return sharedEntry;
       }
       if (viewStartInFlightRef.current) {
         return viewStartInFlightRef.current;
@@ -264,6 +307,7 @@ export default function AdInteractionHandler({
           const res = await fetch("/api/feed/view-start", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
             body: JSON.stringify({
               adId,
               token: adToken,
@@ -280,6 +324,7 @@ export default function AdInteractionHandler({
               viewToken: String(data.viewToken),
             };
             viewStartDataRef.current = entry;
+            setSharedViewStart(cacheKey, entry);
             return entry;
           }
         } catch {}
@@ -483,7 +528,7 @@ export default function AdInteractionHandler({
       isOwner ||
       fraudIntercepted ||
       stage !== "unlocked" ||
-      !viewerProfile?.monetized ||
+      !isMonetizedUser ||
       isCooldownActive ||
       successAction ||
       activeAction ||
@@ -520,7 +565,7 @@ export default function AdInteractionHandler({
     isOwner,
     stage,
     fraudIntercepted,
-    viewerProfile?.monetized,
+    isMonetizedUser,
     isCooldownActive,
     successAction,
     activeAction,
@@ -702,7 +747,6 @@ export default function AdInteractionHandler({
   const percentage = ((16 - secondsLeft) / 16) * 100;
   const strokeDashoffset = circumference - (percentage / 100) * circumference;
 
-  const isMonetizedUser = Boolean(viewerProfile?.monetized);
   const bonusElapsed = Math.min(16, Math.max(0, 16 - bonusSecondsLeft));
   const currentShareRate = 0.51 + (bonusElapsed / 16.0) * 0.34;
   const currentPercent = Math.round(currentShareRate * 100);
@@ -997,6 +1041,13 @@ export default function AdInteractionHandler({
                           hasTakenAction.current = false;
                           // Preserve watch/dwell progress while refreshing the kinematics sample
                           handleRetryChallenge({ preserveDwellProgress: true });
+                          return false;
+                        }
+                        if (outcome?.code === "VIEW_START_REQUIRED") {
+                          sharedViewStartMap.delete(`${ad.id}:${adServedAt}`);
+                          viewStartDataRef.current = null;
+                          hasTakenAction.current = false;
+                          bonusTimerCancelled.current = false;
                           return false;
                         }
                         if (

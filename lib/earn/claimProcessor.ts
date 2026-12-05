@@ -25,7 +25,15 @@ const LEGIT_REJECTION_CODES = new Set([
   "PLATFORM_POST",
   "USER_NOT_FOUND",
   "POLL_REQUIRED",
+  "MONETIZATION_REQUIRED",
 ]);
+
+function isExplicitlyMonetized(value: unknown): boolean {
+  if (value === true) return true;
+  if (typeof value !== "string") return false;
+  const norm = value.trim().toLowerCase();
+  return norm === "true" || norm === "yes" || norm === "1" || norm === "t";
+}
 
 export interface EarnClaimInput {
   request: NextRequest;
@@ -37,6 +45,9 @@ export interface EarnClaimInput {
   attentionSharePercent: number;
   now: number;
   logToTerminal: (msg: string) => void;
+  cachedProf?: Record<string, any> | null;
+  adDetail?: Record<string, any> | null;
+  liveClicksHint?: number;
 }
 
 export interface EarnClaimOutput {
@@ -52,6 +63,7 @@ export interface EarnClaimOutput {
   milestoneNotified?: boolean;
   monetizationUnlocked?: boolean;
   atwUpgraded?: boolean;
+  pacingSynced?: boolean;
 }
 
 async function evictExhaustedAdCaches(adId: string): Promise<void> {
@@ -90,6 +102,50 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   let fallbackEarningMeta: Record<string, any> | null = null;
 
   const earnedSetKey = `earned:ads:${emailKey}`;
+
+  // 0. Fast-fail unmonetized earn claims BEFORE acquiring earn lock or reserving/incrementing ad impressions
+  const cachedProfPre =
+    input.cachedProf !== undefined
+      ? input.cachedProf
+      : typeof cacheUtils.getCachedProfile === "function"
+      ? await Promise.resolve(cacheUtils.getCachedProfile<any>(emailKey)).catch(() => null)
+      : null;
+  if (cachedProfPre && !isExemptFromBarriersAndInactivity(emailKey, cachedProfPre)) {
+    const hasCancelledPre =
+      cachedProfPre.has_cancelled_monetization === true ||
+      String(cachedProfPre.has_cancelled_monetization ?? "").trim().toLowerCase() === "true";
+    const effectiveClicksPre = Math.max(
+      Number(cachedProfPre.monetization_clicks ?? 0) || 0,
+      Number(input.liveClicksHint ?? 0) || 0
+    );
+    const isMonetizedPre =
+      isExplicitlyMonetized(cachedProfPre.monetized) ||
+      effectiveClicksPre >= 500;
+
+    if (
+      hasCancelledPre ||
+      (cachedProfPre.monetized !== undefined &&
+        cachedProfPre.monetized !== null &&
+        !isMonetizedPre)
+    ) {
+      return {
+        errorResponse: NextResponse.json(
+          {
+            success: false,
+            code: "MONETIZATION_REQUIRED",
+            error: "Account is not yet monetized.",
+          },
+          { status: 403 }
+        ),
+        adIdToUnlock: null,
+        earnedRateNumber: 0,
+        updatedBalance: null,
+        liveClicks: effectiveClicksPre,
+        atomicViews: 1,
+        atomicCap: 1,
+      };
+    }
+  }
 
   // 1. Atomic Redis Lua Lock: Verifies ad is NOT in earned:ads:<email> and acquires 30s lock
   if (isRedisReady()) {
@@ -244,7 +300,9 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     const statusCode =
       atomicResult.code === "CONCURRENT_CLAIM"
         ? 429
-        : atomicResult.code === "USER_SUSPENDED" || atomicResult.code === "ACCOUNT_DEACTIVATED"
+        : atomicResult.code === "USER_SUSPENDED" ||
+          atomicResult.code === "ACCOUNT_DEACTIVATED" ||
+          atomicResult.code === "MONETIZATION_REQUIRED"
         ? 403
         : atomicResult.code === "CAMPAIGN_NOT_FOUND" || atomicResult.code === "AD_NOT_FOUND"
         ? 404
@@ -400,9 +458,10 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
 
   // Capture pre-update cached profile metadata before syncPostEarnCaches overwrites it
   const prevCachedProf =
-    typeof cacheUtils.getCachedProfile === "function"
-      ? await cacheUtils.getCachedProfile<any>(emailKey).catch(() => null)
-      : null;
+    cachedProfPre ??
+    (typeof cacheUtils.getCachedProfile === "function"
+      ? await Promise.resolve(cacheUtils.getCachedProfile<any>(emailKey)).catch(() => null)
+      : null);
 
   // 4. Sync Redis caches, statement/monetize invalidation & live broadcasts
   try {
@@ -412,6 +471,10 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
       });
     }
   } catch {}
+  const hasCancelledResolved = Boolean(
+    atomicResult?.has_cancelled_monetization ?? prevCachedProf?.has_cancelled_monetization
+  );
+
   await syncPostEarnCaches({
     emailKey,
     adId,
@@ -421,6 +484,9 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     atomicCap,
     maxCap,
     attentionWorthScore: attentionWorthScore ?? prevCachedProf?.attention_worth_score,
+    cachedProf: prevCachedProf,
+    includePacingAndSeen: true,
+    hasCancelledMonetization: hasCancelledResolved,
   });
 
   const isExemptEarn = isExemptFromBarriersAndInactivity(emailKey, prevCachedProf);
@@ -429,9 +495,7 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
 
   if (atomicResult && atomicResult.success && !isExemptEarn) {
     const prevClicksApprox = Math.max(0, liveClicks - 1);
-    const hasCancelledAtomic = Boolean(
-      atomicResult.has_cancelled_monetization ?? prevCachedProf?.has_cancelled_monetization
-    );
+    const hasCancelledAtomic = hasCancelledResolved;
     const prevMonetizedAtomic =
       typeof atomicResult.prev_monetized === "boolean"
         ? atomicResult.prev_monetized
@@ -477,6 +541,7 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     liveClicks,
     atwTierCode: earnTier.tierCode,
     deviceId,
+    viewerProfile: prevCachedProf,
   });
 
   return {
@@ -491,5 +556,6 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     milestoneNotified,
     monetizationUnlocked,
     atwUpgraded,
+    pacingSynced: true,
   };
 }

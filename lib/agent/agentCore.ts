@@ -4,21 +4,33 @@ import redisConnection, { isRedisReady } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { OptOutStatusType, StoredReferralEdge } from "./agentTypes";
 import {
+  BoundedMap,
+  MAX_L1_ENTRIES,
   memoryAgentFlags,
   memoryCodeToEmail,
   memoryReferralEdges,
   invalidateAgentCaches,
 } from "./agentCache";
 
+const CODE_MISS_SENTINEL = "__MISS__";
+const CODE_MISS_TTL_MS = 5 * 60 * 1000;
+const CODE_MISS_TTL_SEC = 300;
+const l1MissedCodeCache = new BoundedMap<string, number>(MAX_L1_ENTRIES);
+
+export function generateRandomReferralCode(): string {
+  const raw = crypto.randomBytes(8).readBigUInt64BE(0).toString(36).toUpperCase();
+  const padded = raw.padStart(10, "0").slice(0, 10);
+  return `PA${padded}`;
+}
+
 export function generateDeterministicCode(email: string): string {
   const clean = email.toLowerCase().trim();
   const hash = crypto.createHash("sha256").update(`paayh_agent_code:${clean}`).digest("hex").toUpperCase();
-  return `PA${hash.slice(0, 6)}`;
+  return `PA${hash.slice(0, 8)}`;
 }
 
 export async function ensureUserReferralCode(email: string): Promise<string> {
   const cleanEmail = email.toLowerCase().trim();
-  const fallbackCode = generateDeterministicCode(cleanEmail);
 
   try {
     const { data: userRow } = await supabaseAdmin
@@ -27,16 +39,34 @@ export async function ensureUserReferralCode(email: string): Promise<string> {
       .eq("email", cleanEmail)
       .maybeSingle();
 
-    let finalCode = userRow?.referral_code ? String(userRow.referral_code).toUpperCase().trim() : "";
-
-    if (!finalCode) {
-      finalCode = fallbackCode;
-      await supabaseAdmin
-        .from("users")
-        .update({ referral_code: finalCode })
-        .eq("email", cleanEmail);
+    const existingCode = userRow?.referral_code ? String(userRow.referral_code).toUpperCase().trim() : "";
+    if (existingCode) {
+      l1MissedCodeCache.delete(existingCode);
+      memoryCodeToEmail.set(existingCode, cleanEmail);
+      if (isRedisReady()) {
+        await redisConnection.set(`agent:code:${existingCode}`, cleanEmail, "EX", 86400 * 90).catch(() => {});
+      }
+      return existingCode;
     }
 
+    let finalCode = generateRandomReferralCode();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const candidate = attempt === 0 ? finalCode : generateRandomReferralCode();
+      const { error: updErr } = await supabaseAdmin
+        .from("users")
+        .update({ referral_code: candidate })
+        .eq("email", cleanEmail);
+
+      if (!updErr) {
+        finalCode = candidate;
+        break;
+      }
+      if (updErr.code !== "23505" && !String(updErr.message || "").includes("duplicate")) {
+        break;
+      }
+    }
+
+    l1MissedCodeCache.delete(finalCode);
     memoryCodeToEmail.set(finalCode, cleanEmail);
     if (isRedisReady()) {
       await redisConnection.set(`agent:code:${finalCode}`, cleanEmail, "EX", 86400 * 90).catch(() => {});
@@ -44,10 +74,8 @@ export async function ensureUserReferralCode(email: string): Promise<string> {
 
     return finalCode;
   } catch {
+    const fallbackCode = generateRandomReferralCode();
     memoryCodeToEmail.set(fallbackCode, cleanEmail);
-    if (isRedisReady()) {
-      await redisConnection.set(`agent:code:${fallbackCode}`, cleanEmail, "EX", 86400 * 90).catch(() => {});
-    }
     return fallbackCode;
   }
 }
@@ -160,9 +188,18 @@ export async function resolveReferrerEmailByCode(rawCode: string): Promise<strin
   if (!code || !/^[a-zA-Z0-9_.@-]{1,64}$/.test(code)) return null;
   const upperCode = code.toUpperCase();
 
+  const missedUntil = l1MissedCodeCache.get(upperCode);
+  if (missedUntil && missedUntil > Date.now()) {
+    return null;
+  }
+
   if (isRedisReady()) {
     try {
       const cachedEmail = await redisConnection.get(`agent:code:${upperCode}`);
+      if (cachedEmail === CODE_MISS_SENTINEL) {
+        l1MissedCodeCache.set(upperCode, Date.now() + CODE_MISS_TTL_MS);
+        return null;
+      }
       if (cachedEmail) return cachedEmail.toLowerCase().trim();
     } catch {}
   }
@@ -182,6 +219,8 @@ export async function resolveReferrerEmailByCode(rawCode: string): Promise<strin
 
     if (byCode?.email) {
       const resolved = byCode.email.toLowerCase().trim();
+      l1MissedCodeCache.delete(upperCode);
+      memoryCodeToEmail.set(upperCode, resolved);
       if (isRedisReady()) {
         await redisConnection.set(`agent:code:${upperCode}`, resolved, "EX", 86400 * 30).catch(() => {});
       }
@@ -206,6 +245,8 @@ export async function resolveReferrerEmailByCode(rawCode: string): Promise<strin
 
     if (eqUser?.email) {
       const resolved = eqUser.email.toLowerCase().trim();
+      l1MissedCodeCache.delete(upperCode);
+      memoryCodeToEmail.set(upperCode, resolved);
       if (isRedisReady()) {
         await redisConnection.set(`agent:code:${upperCode}`, resolved, "EX", 86400 * 30).catch(() => {});
       }
@@ -227,6 +268,8 @@ export async function resolveReferrerEmailByCode(rawCode: string): Promise<strin
 
       if (exactUser?.email) {
         const resolved = exactUser.email.toLowerCase().trim();
+        l1MissedCodeCache.delete(upperCode);
+        memoryCodeToEmail.set(upperCode, resolved);
         if (isRedisReady()) {
           await redisConnection.set(`agent:code:${upperCode}`, resolved, "EX", 86400 * 30).catch(() => {});
         }
@@ -235,10 +278,15 @@ export async function resolveReferrerEmailByCode(rawCode: string): Promise<strin
     }
   } catch {}
 
+  // Negative cache missed lookups for 5 minutes to protect DB under invalid ref link floods
+  l1MissedCodeCache.set(upperCode, Date.now() + CODE_MISS_TTL_MS);
+  if (isRedisReady()) {
+    await redisConnection.set(`agent:code:${upperCode}`, CODE_MISS_SENTINEL, "EX", CODE_MISS_TTL_SEC).catch(() => {});
+  }
   return null;
 }
 
-const l1AgencyToggleHistory = new Map<string, number[]>();
+export const l1AgencyToggleHistory = new BoundedMap<string, number[]>(MAX_L1_ENTRIES);
 
 export async function checkAgencyStatusChangeRateLimit(email: string): Promise<{
   allowed: boolean;
@@ -304,6 +352,7 @@ export async function registerUserAsAgent(email: string): Promise<{
   success: boolean;
   referralCode: string;
   registeredAt: string;
+  alreadyAgent?: boolean;
   error?: string;
 }> {
   const cleanEmail = email.toLowerCase().trim();
@@ -316,33 +365,76 @@ export async function registerUserAsAgent(email: string): Promise<{
       error: `Agency privileges are currently suspended${banStatus.bannedUntil ? ` until ${new Date(banStatus.bannedUntil).toLocaleDateString()}` : ""}${banStatus.banReason ? ` (Reason: ${banStatus.banReason})` : ""}.`,
     };
   }
-  const effectiveRegisteredAt =
-    banStatus.isAgent && banStatus.registeredAt ? banStatus.registeredAt : new Date().toISOString();
-  const referralCode = await ensureUserReferralCode(cleanEmail);
 
+  // Short-circuit cleanly if user is already an active agent (never resend upline notification or overwrite code)
+  if (banStatus.isAgent) {
+    const existingCode = await ensureUserReferralCode(cleanEmail);
+    return {
+      success: true,
+      alreadyAgent: true,
+      referralCode: existingCode,
+      registeredAt: banStatus.registeredAt || new Date().toISOString(),
+    };
+  }
+
+  const effectiveRegisteredAt = new Date().toISOString();
+
+  // Preserve any existing referral_code (never overwrite existing codes!)
+  let existingCode = "";
+  try {
+    const { data: existingRow } = await supabaseAdmin
+      .from("users")
+      .select("referral_code")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+    if (existingRow?.referral_code) {
+      existingCode = String(existingRow.referral_code).toUpperCase().trim();
+    }
+  } catch {}
+
+  let updatedRow: any = null;
+  let assignedCode = existingCode;
   try {
     let updateErr: any = null;
-    const primaryRes = await supabaseAdmin
-      .from("users")
-      .update({
+    for (let attempt = 0; attempt < (existingCode ? 1 : 3); attempt++) {
+      const candidateCode = existingCode || generateRandomReferralCode();
+      const updatePayload: Record<string, any> = {
         is_agent: true,
         agent_registered_at: effectiveRegisteredAt,
-        referral_code: referralCode,
-      })
-      .eq("email", cleanEmail)
-      .select("email");
+        ...(existingCode ? {} : { referral_code: candidateCode }),
+      };
 
-    updateErr = primaryRes.error;
-    if (updateErr && /agent_registered_at|column .* does not exist/i.test(String(updateErr.message || ""))) {
-      const fallbackRes = await supabaseAdmin
+      const primaryRes = await supabaseAdmin
         .from("users")
-        .update({
-          is_agent: true,
-          referral_code: referralCode,
-        })
+        .update(updatePayload)
         .eq("email", cleanEmail)
-        .select("email");
-      updateErr = fallbackRes.error;
+        .select('email, referral_code, username, "firstName", "lastName", business_name')
+        .maybeSingle();
+
+      updatedRow = primaryRes.data;
+      updateErr = primaryRes.error;
+      if (updateErr && /agent_registered_at|column .* does not exist/i.test(String(updateErr.message || ""))) {
+        const fallbackPayload: Record<string, any> = {
+          is_agent: true,
+          ...(existingCode ? {} : { referral_code: candidateCode }),
+        };
+        const fallbackRes = await supabaseAdmin
+          .from("users")
+          .update(fallbackPayload)
+          .eq("email", cleanEmail)
+          .select('email, referral_code, username, "firstName", "lastName", business_name')
+          .maybeSingle();
+        updatedRow = fallbackRes.data;
+        updateErr = fallbackRes.error;
+      }
+
+      if (!updateErr) {
+        assignedCode = candidateCode;
+        break;
+      }
+      if (updateErr.code !== "23505" && !String(updateErr.message || "").includes("duplicate")) {
+        break;
+      }
     }
 
     if (updateErr) {
@@ -364,40 +456,80 @@ export async function registerUserAsAgent(email: string): Promise<{
     };
   }
 
+  const referralCode = String(updatedRow?.referral_code || assignedCode || generateRandomReferralCode())
+    .toUpperCase()
+    .trim();
+  l1MissedCodeCache.delete(referralCode);
   memoryAgentFlags.set(cleanEmail, { isAgent: true, registeredAt: effectiveRegisteredAt });
-  if (isRedisReady()) {
-    await Promise.all([
-      redisConnection
-        .set(
+  memoryCodeToEmail.set(referralCode, cleanEmail);
+
+  let uplineEmail: string | null = null;
+  const redisReady = isRedisReady();
+
+  const [refResult, redisEdgeRaw] = await Promise.all([
+    (async () => {
+      try {
+        const { data: refRow } = await supabaseAdmin
+          .from("referrals")
+          .select("*")
+          .eq("referee_email", cleanEmail)
+          .maybeSingle();
+
+        const optOut = refRow ? resolveOptOutFromDbRow(refRow) : "none";
+        if (
+          refRow &&
+          refRow.status !== "opted_out" &&
+          optOut !== "accepted" &&
+          optOut !== "forced"
+        ) {
+          const refUpline = refRow.referrer_email?.toLowerCase().trim() || null;
+          await supabaseAdmin.from("referrals").update({ commission_rate: 0.02 }).eq("id", refRow.id);
+          return refUpline;
+        }
+      } catch {}
+      return null;
+    })(),
+    (async () => {
+      if (!redisReady) return null;
+      const pipe = typeof (redisConnection as any).pipeline === "function" ? redisConnection.pipeline() : null;
+      if (
+        pipe &&
+        typeof (pipe as any).set === "function" &&
+        typeof (pipe as any).get === "function" &&
+        typeof (pipe as any).del === "function" &&
+        typeof (pipe as any).exec === "function"
+      ) {
+        pipe.set(
           `agent:status:${cleanEmail}`,
           JSON.stringify({ isAgent: true, registeredAt: effectiveRegisteredAt }),
           "EX",
           86400 * 365
-        )
-        .catch(() => {}),
-      redisConnection.del(`agent:net_cache:${cleanEmail}`).catch(() => {}),
-    ]);
-  }
+        );
+        pipe.set(`agent:code:${referralCode}`, cleanEmail, "EX", 86400 * 90);
+        pipe.del(`agent:net_cache:${cleanEmail}`);
+        pipe.get(`agent:edge:${cleanEmail}`);
+        const pipeRes = await pipe.exec().catch(() => null);
+        return Array.isArray(pipeRes) ? ((pipeRes[3]?.[1] as string | null) ?? null) : null;
+      }
 
-  let uplineEmail: string | null = null;
-  try {
-    const { data: refRow } = await supabaseAdmin
-      .from("referrals")
-      .select("*")
-      .eq("referee_email", cleanEmail)
-      .maybeSingle();
+      const [, , , edgeRaw] = await Promise.all([
+        redisConnection
+          .set(
+            `agent:status:${cleanEmail}`,
+            JSON.stringify({ isAgent: true, registeredAt: effectiveRegisteredAt }),
+            "EX",
+            86400 * 365
+          )
+          .catch(() => {}),
+        redisConnection.set(`agent:code:${referralCode}`, cleanEmail, "EX", 86400 * 90).catch(() => {}),
+        redisConnection.del(`agent:net_cache:${cleanEmail}`).catch(() => {}),
+        redisConnection.get(`agent:edge:${cleanEmail}`).catch(() => null),
+      ]);
+      return edgeRaw;
+    })(),
+  ]);
 
-    const optOut = refRow ? resolveOptOutFromDbRow(refRow) : "none";
-    if (
-      refRow &&
-      refRow.status !== "opted_out" &&
-      optOut !== "accepted" &&
-      optOut !== "forced"
-    ) {
-      uplineEmail = refRow.referrer_email?.toLowerCase().trim() || null;
-      await supabaseAdmin.from("referrals").update({ commission_rate: 0.02 }).eq("id", refRow.id);
-    }
-  } catch {}
+  uplineEmail = refResult;
 
   const memEdge = memoryReferralEdges.get(cleanEmail);
   if (memEdge && memEdge.optOutStatus !== "accepted" && memEdge.optOutStatus !== "forced") {
@@ -405,46 +537,50 @@ export async function registerUserAsAgent(email: string): Promise<{
     uplineEmail = uplineEmail || memEdge.referrerEmail;
   }
 
-  if (isRedisReady()) {
+  let updatedEdgeJson: string | null = null;
+  if (redisEdgeRaw) {
     try {
-      const rawEdge = await redisConnection.get(`agent:edge:${cleanEmail}`);
-      if (rawEdge) {
-        const edge: StoredReferralEdge = JSON.parse(rawEdge);
-        if (edge.optOutStatus !== "accepted" && edge.optOutStatus !== "forced") {
-          edge.commissionRate = 0.02;
-          uplineEmail = uplineEmail || edge.referrerEmail;
-          await redisConnection.set(`agent:edge:${cleanEmail}`, JSON.stringify(edge), "EX", 86400 * 365);
-        }
+      const edge: StoredReferralEdge = JSON.parse(redisEdgeRaw);
+      if (edge.optOutStatus !== "accepted" && edge.optOutStatus !== "forced") {
+        edge.commissionRate = 0.02;
+        uplineEmail = uplineEmail || edge.referrerEmail;
+        updatedEdgeJson = JSON.stringify(edge);
       }
     } catch {}
   }
 
-  if (uplineEmail && uplineEmail !== cleanEmail) {
-    try {
-      const { data: refereeUser } = await supabaseAdmin
-        .from("users")
-        .select("username, firstName, lastName, business_name")
-        .eq("email", cleanEmail)
-        .maybeSingle();
+  const postTasks: Promise<unknown>[] = [
+    invalidateAgentCaches([cleanEmail, uplineEmail]),
+    invalidateCachedProfile(cleanEmail).catch(() => {}),
+  ];
 
-      const refereeDisplayName = refereeUser?.username
-        ? `@${refereeUser.username.replace(/^@/, "")}`
-        : refereeUser?.business_name ||
-          `${refereeUser?.firstName || ""} ${refereeUser?.lastName || ""}`.trim() ||
-          cleanEmail;
-
-      await supabaseAdmin.from("notifications").insert({
-        user_email: uplineEmail,
-        title: "Network Member Became an Agent (2% Commission Activated)",
-        message: `${refereeDisplayName} in your network has registered as an Agent. Your commission on their personal ad earnings has increased from 1% to 2%. Whenever they view ads and earn, you will now receive 2% of their earnings (up from 1%).`,
-      });
-    } catch (notifErr) {
-      console.warn("⚠️ Error creating agent upgrade notification:", notifErr);
-    }
+  if (redisReady && updatedEdgeJson) {
+    postTasks.push(
+      redisConnection.set(`agent:edge:${cleanEmail}`, updatedEdgeJson, "EX", 86400 * 365).catch(() => {})
+    );
   }
 
-  await invalidateAgentCaches([cleanEmail, uplineEmail]);
-  await invalidateCachedProfile(cleanEmail).catch(() => {});
+  if (uplineEmail && uplineEmail !== cleanEmail) {
+    const refereeDisplayName = updatedRow?.username
+      ? `@${String(updatedRow.username).replace(/^@+/, "")}`
+      : updatedRow?.business_name ||
+        `${updatedRow?.firstName || ""} ${updatedRow?.lastName || ""}`.trim() ||
+        cleanEmail;
+
+    postTasks.push(
+      Promise.resolve(
+        supabaseAdmin.from("notifications").insert({
+          user_email: uplineEmail,
+          title: "Network Member Became an Agent (2% Commission Activated)",
+          message: `${refereeDisplayName} in your network has registered as an Agent. Your commission on their personal ad earnings has increased from 1% to 2%. Whenever they view ads and earn, you will now receive 2% of their earnings (up from 1%).`,
+        })
+      ).catch((notifErr) => {
+        console.warn("⚠️ Error creating agent upgrade notification:", notifErr);
+      })
+    );
+  }
+
+  await Promise.all(postTasks);
 
   return {
     success: true,

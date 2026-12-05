@@ -3,64 +3,106 @@ import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.t
 import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
 import { evaluateKinematics } from "../_shared/kinematics.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
-import { archiveExhaustedAd, verifyEarnDwellAndTokens } from "./tokenAndArchive.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
+import {
+  archiveExhaustedAd,
+  burnEdgeEarnTokensAndPace,
+  checkEdgeEarnTokenReplay,
+  extractFeedTokenParams,
+  verifyEarnDwellAndTokens,
+} from "./tokenAndArchive.ts";
 
 const MAX_POH_RETRIES = 2;
+const MAX_LOCAL_POH_L1 = 5000;
 const POH_CHALLENGE_TYPES = ["swipe", "hold", "tap"] as const;
 const localPohRetries = new Map<string, { count: number; expiresAt: number }>();
 
+const RESERVE_BUDGET_LUA = `
+local cur = redis.call("GET", KEYS[1])
+if not cur then
+  return {-1, 0}
+end
+local rem = tonumber(cur)
+if not rem or rem <= 0 then
+  return {0, 0}
+end
+local nextRem = redis.call("DECR", KEYS[1])
+return {1, nextRem}
+`;
+
+async function reserveEdgeAdBudgetSlot(
+  adId: string,
+  // deno-lint-ignore no-explicit-any
+  adRow: Record<string, any>,
+): Promise<{ reserved: boolean; exhausted: boolean; skipAdCounter: boolean }> {
+  const target = Number(adRow.impressions || 0);
+  if (!adId || adRow.is_admin_post || target <= 0) {
+    return { reserved: false, exhausted: false, skipAdCounter: false };
+  }
+  const budgetKey = `ad:budget_rem:${adId}`;
+  const firstRes = await upstashPipeline([
+    ["EVAL", RESERVE_BUDGET_LUA, 1, budgetKey],
+  ]);
+  if (!firstRes) {
+    return { reserved: false, exhausted: false, skipAdCounter: false };
+  }
+  let evalVal = firstRes[0]?.result as unknown;
+  let code = Array.isArray(evalVal) ? Number(evalVal[0]) : -2;
+
+  if (code === -1) {
+    const remaining = Math.max(0, target - Number(adRow.impression_count || 0));
+    const initRes = await upstashPipeline([
+      ["SET", budgetKey, String(remaining), "EX", 1800, "NX"],
+      ["EVAL", RESERVE_BUDGET_LUA, 1, budgetKey],
+    ]);
+    evalVal = initRes?.[1]?.result;
+    code = Array.isArray(evalVal) ? Number(evalVal[0]) : -2;
+  }
+
+  if (code === 1) return { reserved: true, exhausted: false, skipAdCounter: true };
+  if (code === 0) return { reserved: false, exhausted: true, skipAdCounter: false };
+  return { reserved: false, exhausted: false, skipAdCounter: false };
+}
+
+async function releaseEdgeAdBudgetSlot(adId: string): Promise<void> {
+  if (!adId) return;
+  await upstashPipeline([["INCR", `ad:budget_rem:${adId}`]]).catch(() => {});
+}
+
 async function incrementEdgePerAdPohRetry(cleanEmail: string, adId: string): Promise<number> {
   const retryKey = `user:poh_retries:${cleanEmail}:${adId}`;
-  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
-  const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-
-  if (url && token) {
-    try {
-      const base = url.replace(/\/+$/, "");
-      const res = await fetch(`${base}/pipeline`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify([
-          ["INCR", retryKey],
-          ["EXPIRE", retryKey, 300],
-        ]),
-      });
-      if (res.ok) {
-        const json = await res.json().catch(() => null);
-        const count = Number(json?.[0]?.result ?? 0);
-        if (count > 0) return count;
-      }
-    } catch {
-      // Fall back to local isolate bucket
-    }
+  const res = await upstashPipeline([
+    ["INCR", retryKey],
+    ["EXPIRE", retryKey, 300],
+  ]);
+  if (res) {
+    const count = Number(res[0]?.result ?? 0);
+    if (count > 0) return count;
   }
 
   const now = Date.now();
   const existing = localPohRetries.get(retryKey);
   const nextCount = existing && existing.expiresAt > now ? existing.count + 1 : 1;
-  localPohRetries.set(retryKey, { count: nextCount, expiresAt: now + 300_000 });
-  if (localPohRetries.size > 5000) {
-    for (const [k, v] of localPohRetries) {
-      if (v.expiresAt <= now) localPohRetries.delete(k);
-    }
+  if (!localPohRetries.has(retryKey) && localPohRetries.size >= MAX_LOCAL_POH_L1) {
+    const oldest = localPohRetries.keys().next().value;
+    if (oldest) localPohRetries.delete(oldest);
   }
+  localPohRetries.set(retryKey, { count: nextCount, expiresAt: now + 300_000 });
   return nextCount;
 }
 
-async function clearEdgePerAdPohRetry(cleanEmail: string, adId: string): Promise<void> {
+async function clearEdgePerAdPohRetry(
+  cleanEmail: string,
+  adId: string,
+  body?: Record<string, unknown>,
+): Promise<void> {
   const retryKey = `user:poh_retries:${cleanEmail}:${adId}`;
-  localPohRetries.delete(retryKey);
-  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
-  const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (url && token) {
-    await fetch(`${url.replace(/\/+$/, "")}/del/${encodeURIComponent(retryKey)}`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    }).catch(() => {});
-  }
+  const hadLocalRetry = localPohRetries.delete(retryKey);
+  const maybeHadRemoteRetry =
+    hadLocalRetry ||
+    Boolean(body?.isPohRetry || body?.retryAttempt || Number(body?.pohRetryAttempt || 0) > 0);
+  if (!maybeHadRemoteRetry) return;
+  await upstashPipeline([["DEL", retryKey]]).catch(() => {});
 }
 
 export async function handleEarnClaim(
@@ -134,13 +176,31 @@ export async function handleEarnClaim(
       400,
     );
   }
-  await clearEdgePerAdPohRetry(cleanEmail, adId);
+  await clearEdgePerAdPohRetry(cleanEmail, adId, body);
 
-  const { data: adRow, error: adErr } = await supabase
-    .from("addsactive")
-    .select("*")
-    .eq("id", adId)
-    .maybeSingle();
+  const { token: earnToken } = extractFeedTokenParams(body);
+  const replayPrecheck = await checkEdgeEarnTokenReplay(cleanEmail, earnToken);
+  if (!replayPrecheck.ok) {
+    return jsonResponse(
+      { success: false, code: replayPrecheck.code, error: replayPrecheck.error },
+      replayPrecheck.status,
+    );
+  }
+
+  const [{ data: adRow, error: adErr }, { data: preUserRow }] = await Promise.all([
+    supabase
+      .from("addsactive")
+      .select("*")
+      .eq("id", adId)
+      .maybeSingle(),
+    supabase
+      .from("users")
+      .select(
+        "id, email, balance, monetization_clicks, monetized, has_cancelled_monetization, suspended_until, ad_account_status, attention_worth_score, atw_tier, is_affiliate, is_career",
+      )
+      .eq("email", cleanEmail)
+      .maybeSingle(),
+  ]);
 
   if (adErr || !adRow) {
     return jsonResponse({
@@ -244,6 +304,52 @@ export async function handleEarnClaim(
     });
   }
 
+  // Enforce monetization BEFORE reserving an ad budget slot, burning earn tokens, or touching addsactive.impression_count
+  if (preUserRow) {
+    const preExempt = Boolean(
+      preUserRow.is_affiliate || preUserRow.is_career || AFFILIATE_EMAILS.has(cleanEmail),
+    );
+    const preHasCancelled = Boolean(preUserRow.has_cancelled_monetization);
+    const preIsMonetized =
+      !preHasCancelled &&
+      (preExempt ||
+        ["true", "yes", "1", "t"].includes(String(preUserRow.monetized || "").toLowerCase().trim()) ||
+        Number(preUserRow.monetization_clicks || 0) >= 500);
+    if (!preIsMonetized) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "MONETIZATION_REQUIRED",
+          error: "Account is not yet monetized.",
+        },
+        403,
+      );
+    }
+  }
+
+  // Reserve ad budget in Redis + atomically burn earn token & pace lock right before DB claim
+  const [budgetSlot, burnRes] = await Promise.all([
+    reserveEdgeAdBudgetSlot(adId, adRow),
+    burnEdgeEarnTokensAndPace(cleanEmail, replayPrecheck.tokenHash),
+  ]);
+
+  if (!burnRes.ok) {
+    if (budgetSlot.reserved) await releaseEdgeAdBudgetSlot(adId);
+    return jsonResponse(
+      { success: false, code: burnRes.code, error: burnRes.error },
+      burnRes.status,
+    );
+  }
+
+  if (budgetSlot.exhausted) {
+    await archiveExhaustedAd(supabase, adRow, Math.max(currentImpCount, targetImpressions));
+    return jsonResponse({
+      success: false,
+      code: "CAMPAIGN_COMPLETED",
+      error: "This ad campaign has completed its impression budget.",
+    });
+  }
+
   const rawCpi = Number(adRow.cost_per_impression);
   const clientBonusSeconds =
     typeof body?.bonusSeconds === "number" && Number.isFinite(body.bonusSeconds)
@@ -264,7 +370,7 @@ export async function handleEarnClaim(
       p_user_email: cleanEmail,
       p_expected_rate: earnedRate,
       p_device_id: deviceId,
-      p_skip_ad_counter: false,
+      p_skip_ad_counter: budgetSlot.skipAdCounter,
     });
     rpcResult = res.data;
     rpcError = res.error;
@@ -274,11 +380,14 @@ export async function handleEarnClaim(
 
   if (!rpcError && rpcResult) {
     if (rpcResult.success === false) {
+      if (budgetSlot.reserved) await releaseEdgeAdBudgetSlot(adId);
       const code = String(rpcResult.code || "EARN_REJECTED");
       const status =
         code === "ALREADY_EARNED" || code === "FREQUENCY_CAP_REACHED"
           ? 409
-          : code === "ACCOUNT_DEACTIVATED"
+          : code === "ACCOUNT_DEACTIVATED" ||
+            code === "USER_SUSPENDED" ||
+            code === "MONETIZATION_REQUIRED"
           ? 403
           : 200;
       return jsonResponse(
@@ -381,19 +490,25 @@ export async function handleEarnClaim(
       } catch {}
     }
 
-    // Bump Redis statement version so user statement reflects new earning immediately
-    if (netCredited > 0) {
-      const rUrl = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
-      const rTok = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-      if (rUrl && rTok) {
-        fetch(`${rUrl.replace(/\/+$/, "")}/incr/${encodeURIComponent(`statement:ver:${cleanEmail}`)}`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${rTok}` },
-        }).catch(() => {});
-      }
-    }
-
+    // Pipeline post-earn Redis budget buffering, velocity history & cache sync
     const resultClicks = Number(rpcResult.new_clicks ?? rpcResult.clicks ?? 0);
+    const postEarnCmds: Array<Array<string | number>> = [
+      ["DEL", `user:profile:${cleanEmail}`],
+      ["DEL", `monetize:status:v2:${cleanEmail}`],
+      ["DEL", `monetize:status:${cleanEmail}`],
+      ["SET", `user:live_clicks:v2:${cleanEmail}`, String(resultClicks), "EX", 86400],
+      ["LPUSH", `user:earn_history:${cleanEmail}`, String(Date.now())],
+      ["LTRIM", `user:earn_history:${cleanEmail}`, 0, 49],
+      ["EXPIRE", `user:earn_history:${cleanEmail}`, 86400],
+    ];
+    if (budgetSlot.skipAdCounter) {
+      postEarnCmds.push(["HINCRBY", "buffer:ad_impressions", adId, 1]);
+    }
+    if (netCredited > 0) {
+      postEarnCmds.push(["INCR", `statement:ver:${cleanEmail}`]);
+    }
+    upstashPipeline(postEarnCmds).catch(() => {});
+
     const resultHasCancelled = Boolean(rpcResult.has_cancelled_monetization);
     const resultMonetized =
       !resultHasCancelled &&
@@ -465,6 +580,25 @@ export async function handleEarnClaim(
     );
   }
 
+  const isExempt = Boolean(user.is_affiliate || user.is_career || AFFILIATE_EMAILS.has(cleanEmail));
+  const hasCancelled = Boolean(user.has_cancelled_monetization);
+  const currentlyMonetized =
+    !hasCancelled &&
+    (isExempt ||
+      ["true", "yes", "1", "t"].includes(String(user.monetized || "").toLowerCase().trim()) ||
+      Number(user.monetization_clicks || 0) >= 500);
+
+  if (!currentlyMonetized) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "MONETIZATION_REQUIRED",
+        error: "Account is not yet monetized.",
+      },
+      403,
+    );
+  }
+
   const freqCap = Math.max(1, Number(adRow.user_frequency_cap ?? adRow.frequency_cap ?? 1));
   const { data: existingImp } = await supabase
     .from("ad_impressions")
@@ -519,12 +653,6 @@ export async function handleEarnClaim(
       { ad_id: adId, user_email: cleanEmail, view_count: 1, today_view_count: 1, last_viewed_at: nowIso },
     ]);
   }
-
-  const isExempt = Boolean(user.is_affiliate || user.is_career || AFFILIATE_EMAILS.has(cleanEmail));
-  const hasCancelled = Boolean(user.has_cancelled_monetization);
-  const currentlyMonetized =
-    !hasCancelled &&
-    (isExempt || ["true", "yes", "1", "t"].includes(String(user.monetized || "").toLowerCase()));
 
   const nextClicks = Number(user.monetization_clicks || 0) + 1;
   const atwAfter = computeAtwTierDetails({

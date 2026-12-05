@@ -295,7 +295,8 @@ export async function handleAgentOptOut({
       }
     }
 
-    // Bounded chunked SQL updates (case-insensitive, safe at 500M+ scale without giant locks)
+    // Bounded chunked SQL updates (safe at 500M+ scale without giant locks)
+    const clearedDownlineEmails: string[] = [];
     try {
       const BATCH_SIZE = 1000;
       const MAX_CHUNKS = 500;
@@ -303,7 +304,7 @@ export async function handleAgentOptOut({
       const [upRefRes] = await Promise.all([
         supabaseAdmin
           .from("referrals")
-          .update({ status: "opted_out", opt_out_status: "forced" })
+          .update({ status: "opted_out", opt_out_status: "forced", is_opted_out: true })
           .eq("referee_email", cleanActor),
         supabaseAdmin
           .from("users")
@@ -328,7 +329,7 @@ export async function handleAgentOptOut({
         if (refSelErr || refBatch === null) {
           const { error: downErr } = await supabaseAdmin
             .from("referrals")
-            .update({ status: "opted_out", opt_out_status: "forced" })
+            .update({ status: "opted_out", opt_out_status: "forced", is_opted_out: true })
             .eq("referrer_email", cleanActor)
             .neq("status", "opted_out");
           if (downErr) {
@@ -346,10 +347,13 @@ export async function handleAgentOptOut({
           .map((r: any) => String(r?.referee_email || "").toLowerCase().trim())
           .filter(Boolean);
         if (batchEmails.length === 0) break;
+        if (clearedDownlineEmails.length < 5000) {
+          clearedDownlineEmails.push(...batchEmails.slice(0, 5000 - clearedDownlineEmails.length));
+        }
 
         const { error: updErr } = await supabaseAdmin
           .from("referrals")
-          .update({ status: "opted_out", opt_out_status: "forced" })
+          .update({ status: "opted_out", opt_out_status: "forced", is_opted_out: true })
           .eq("referrer_email", cleanActor)
           .in("referee_email", batchEmails);
         if (updErr) {
@@ -391,22 +395,25 @@ export async function handleAgentOptOut({
       }
     } catch {}
 
-    // Clear in-memory & Redis downline set in bounded chunks
-    for (const [k, v] of memoryReferralEdges.entries()) {
+    // Clear in-memory & Redis downline state safely without mutating during Map iteration or calling O(N) SMEMBERS
+    for (const refEmail of clearedDownlineEmails) {
+      memoryReferralEdges.delete(refEmail);
+    }
+    const memEdgeSnapshot = Array.from(memoryReferralEdges.entries());
+    for (const [k, v] of memEdgeSnapshot) {
       if (v.referrerEmail === cleanActor) {
-        memoryReferralEdges.set(k, { ...v, optOutStatus: "forced", optOutRequestedAt: nowIso });
+        memoryReferralEdges.delete(k);
       }
     }
-    memoryAgentFlags.set(cleanActor, { isAgent: false, registeredAt: nowIso });
+    memoryAgentFlags.set(cleanActor, { isAgent: false, registeredAt: null });
 
     if (isRedisReady()) {
       try {
-        const downlineMembers = await redisConnection.smembers(`agent:downline:${cleanActor}`).catch(() => []);
-        if (Array.isArray(downlineMembers) && downlineMembers.length > 0) {
-          if (downlineMembers.length <= 500) {
-            affectedEmails.push(...downlineMembers);
+        if (clearedDownlineEmails.length > 0) {
+          if (clearedDownlineEmails.length <= 500) {
+            affectedEmails.push(...clearedDownlineEmails);
           }
-          const edgeKeys = downlineMembers.map((m) => `agent:edge:${String(m).toLowerCase().trim()}`);
+          const edgeKeys = clearedDownlineEmails.map((m) => `agent:edge:${m}`);
           for (let i = 0; i < edgeKeys.length; i += 500) {
             await redisConnection.del(...edgeKeys.slice(i, i + 500)).catch(() => {});
           }
@@ -499,52 +506,80 @@ export async function removeAllAgentFollowers({
   reason?: string;
 }): Promise<{ success: boolean; count: number; error?: string }> {
   const cleanAgent = agentEmail.toLowerCase().trim();
+  const BATCH_SIZE = 5000;
+  const MAX_BATCHES = 100;
 
   try {
-    const { data: refs } = await supabaseAdmin
-      .from("referrals")
-      .select("referee_email")
-      .eq("referrer_email", cleanAgent);
+    let totalRemoved = 0;
+    const sampleAffected: string[] = [];
 
-    const refereeEmails = (refs || []).map((r: any) => r.referee_email).filter(Boolean);
+    for (let b = 0; b < MAX_BATCHES; b++) {
+      const { data: refs } = await supabaseAdmin
+        .from("referrals")
+        .select("referee_email")
+        .eq("referrer_email", cleanAgent)
+        .limit(BATCH_SIZE);
 
-    await supabaseAdmin
-      .from("referrals")
-      .delete()
-      .eq("referrer_email", cleanAgent);
+      const batchEmails = Array.from(
+        new Set(
+          (refs || [])
+            .map((r: any) => String(r?.referee_email || "").toLowerCase().trim())
+            .filter(Boolean)
+        )
+      );
+      if (batchEmails.length === 0) break;
 
-    await supabaseAdmin
-      .from("users")
-      .update({ referred_by: null })
-      .eq("referred_by", cleanAgent);
+      await Promise.all([
+        supabaseAdmin
+          .from("referrals")
+          .delete()
+          .eq("referrer_email", cleanAgent)
+          .in("referee_email", batchEmails),
+        supabaseAdmin
+          .from("users")
+          .update({ referred_by: null })
+          .eq("referred_by", cleanAgent)
+          .in("email", batchEmails),
+      ]);
 
-    for (const ref of refereeEmails) {
-      memoryReferralEdges.delete(ref.toLowerCase().trim());
-    }
-    if (isRedisReady()) {
-      const keysToDelete = [
-        `agent:net_cache:${cleanAgent}`,
-        ...refereeEmails.flatMap((em: string) => [
-          `agent:edge:${em.toLowerCase().trim()}`,
-          `agent:upline_fast:${em.toLowerCase().trim()}`,
-          `agent:net_cache:${em.toLowerCase().trim()}`,
-        ]),
-      ];
-      for (let i = 0; i < keysToDelete.length; i += 500) {
-        await redisConnection.del(...keysToDelete.slice(i, i + 500)).catch(() => {});
+      for (const ref of batchEmails) {
+        memoryReferralEdges.delete(ref);
       }
+
+      if (isRedisReady()) {
+        const keysToDelete = batchEmails.flatMap((em) => [
+          `agent:edge:${em}`,
+          `agent:upline_fast:${em}`,
+          `agent:net_cache:${em}`,
+        ]);
+        for (let i = 0; i < keysToDelete.length; i += 500) {
+          await redisConnection.del(...keysToDelete.slice(i, i + 500)).catch(() => {});
+        }
+      }
+
+      if (sampleAffected.length < 500) {
+        sampleAffected.push(...batchEmails.slice(0, 500 - sampleAffected.length));
+      }
+      totalRemoved += batchEmails.length;
+      if (batchEmails.length < BATCH_SIZE) break;
     }
-    await invalidateAgentCaches([cleanAgent, ...refereeEmails]);
+
+    if (isRedisReady()) {
+      await redisConnection
+        .del(`agent:net_cache:${cleanAgent}`, `agent:downline:${cleanAgent}`)
+        .catch(() => {});
+    }
+    await invalidateAgentCaches([cleanAgent, ...sampleAffected]);
 
     try {
       await supabaseAdmin.from("notifications").insert({
         user_email: cleanAgent,
         title: "All Followers Detached",
-        message: `All ${refereeEmails.length} downline followers have been detached from your agency network${reason ? ` (Reason: "${reason}")` : ""}.`,
+        message: `All ${totalRemoved} downline followers have been detached from your agency network${reason ? ` (Reason: "${reason}")` : ""}.`,
       });
     } catch {}
 
-    return { success: true, count: refereeEmails.length };
+    return { success: true, count: totalRemoved };
   } catch (e: any) {
     return { success: false, count: 0, error: e.message };
   }

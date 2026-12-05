@@ -40,102 +40,30 @@ export function formatCompactCount(count: number): string {
   return `${val}K`;
 }
 
+let cachedEmailKey = "";
 let cachedNetworkData: AgentNetworkPayload | null = null;
 let cachedAt = 0;
 let inflightFetch: Promise<AgentNetworkPayload | null> | null = null;
 const CACHE_TTL_MS = 20000;
 
-function applyOptimisticTransform(
-  snapshot: AgentNetworkPayload,
-  optOutAction: OptOutActionType,
-  cleanRef: string
-): AgentNetworkPayload {
-  if (optOutAction === "accept" && cleanRef) {
-    const remaining = snapshot.invites.filter((i) => i.refereeKey !== cleanRef);
-    return {
-      ...snapshot,
-      invites: remaining,
-      invitesCount: Math.max(0, snapshot.invitesCount - 1),
-      pendingOptOutRequestsCount: Math.max(0, snapshot.pendingOptOutRequestsCount - 1),
-    };
-  }
-  if (optOutAction === "reject" && cleanRef) {
-    return {
-      ...snapshot,
-      invites: snapshot.invites.map((i) =>
-        i.refereeKey === cleanRef ? { ...i, optOutStatus: "rejected" } : i
-      ),
-      pendingOptOutRequestsCount: Math.max(0, snapshot.pendingOptOutRequestsCount - 1),
-    };
-  }
-  if (optOutAction === "agent_request" && cleanRef) {
-    return {
-      ...snapshot,
-      invites: snapshot.invites.map((i) =>
-        i.refereeKey === cleanRef ? { ...i, optOutStatus: "agent_requested" } : i
-      ),
-    };
-  }
-  if (optOutAction === "agent_cancel" && cleanRef) {
-    return {
-      ...snapshot,
-      invites: snapshot.invites.map((i) =>
-        i.refereeKey === cleanRef ? { ...i, optOutStatus: "none" } : i
-      ),
-    };
-  }
-  if (optOutAction === "request" && snapshot.uplineAgent) {
-    return {
-      ...snapshot,
-      uplineAgent: {
-        ...snapshot.uplineAgent,
-        optOutStatus: "requested",
-      },
-    };
-  }
-  if (optOutAction === "cancel_request" && snapshot.uplineAgent) {
-    return {
-      ...snapshot,
-      uplineAgent: {
-        ...snapshot.uplineAgent,
-        optOutStatus: "none",
-      },
-    };
-  }
-  if (optOutAction === "referee_accept") {
-    return {
-      ...snapshot,
-      uplineAgent: null,
-      uplineAgentsCount: 0,
-      pendingOptOutRequestsCount: Math.max(0, snapshot.pendingOptOutRequestsCount - 1),
-    };
-  }
-  if (optOutAction === "referee_reject" && snapshot.uplineAgent) {
-    return {
-      ...snapshot,
-      uplineAgent: {
-        ...snapshot.uplineAgent,
-        optOutStatus: "none",
-      },
-      pendingOptOutRequestsCount: Math.max(0, snapshot.pendingOptOutRequestsCount - 1),
-    };
-  }
-  if (optOutAction === "force") {
-    return {
-      ...snapshot,
-      isAgent: false,
-      agentRegisteredAt: null,
-      invites: [],
-      invitesCount: 0,
-      uplineAgent: null,
-      uplineAgentsCount: 0,
-      pendingOptOutRequestsCount: 0,
-    };
-  }
-  return snapshot;
+export function clearAgentNetworkCache(): void {
+  cachedEmailKey = "";
+  cachedNetworkData = null;
+  cachedAt = 0;
+  inflightFetch = null;
 }
 
-export function useAgentNetwork() {
+export function useAgentNetwork(userEmail?: string | null) {
+  const normalizedEmail = String(userEmail || "").toLowerCase().trim();
+  if (normalizedEmail && cachedEmailKey && cachedEmailKey !== normalizedEmail) {
+    cachedNetworkData = null;
+    cachedAt = 0;
+    inflightFetch = null;
+  }
+  if (normalizedEmail) {
+    cachedEmailKey = normalizedEmail;
+  }
+
   const [data, setData] = useState<AgentNetworkPayload>(() => cachedNetworkData || EMPTY_NETWORK);
   const [loading, setLoading] = useState<boolean>(() => !cachedNetworkData);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
@@ -143,22 +71,28 @@ export function useAgentNetwork() {
   const [activeActionKey, setActiveActionKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const broadcastUpdate = useCallback((nextData: AgentNetworkPayload) => {
-    const list = Array.isArray(nextData.invites) ? nextData.invites : [];
-    const hasMore = Boolean(nextData.hasMoreInvites || nextData.nextCursor);
-    const serverCount = Number(nextData.invitesCount) || 0;
-    const normalized: AgentNetworkPayload = {
-      ...nextData,
-      invites: list,
-      invitesCount: hasMore ? Math.max(list.length, serverCount) : list.length,
-    };
-    cachedNetworkData = normalized;
-    cachedAt = Date.now();
-    setData(normalized);
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("paayh:agent_network_loaded", { detail: normalized }));
-    }
-  }, []);
+  const broadcastUpdate = useCallback(
+    (nextData: AgentNetworkPayload) => {
+      const list = Array.isArray(nextData.invites) ? nextData.invites : [];
+      const hasMore = Boolean(nextData.hasMoreInvites || nextData.nextCursor);
+      const serverCount = Number(nextData.invitesCount) || 0;
+      const normalized: AgentNetworkPayload = {
+        ...nextData,
+        invites: list,
+        invitesCount: hasMore ? Math.max(list.length, serverCount) : list.length,
+      };
+      if (normalizedEmail) {
+        cachedEmailKey = normalizedEmail;
+      }
+      cachedNetworkData = normalized;
+      cachedAt = Date.now();
+      setData(normalized);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("paayh:agent_network_loaded", { detail: normalized }));
+      }
+    },
+    [normalizedEmail]
+  );
 
   const refreshNetwork = useCallback(
     async (force = false) => {
@@ -204,14 +138,14 @@ export function useAgentNetwork() {
               let nextCursorVal = json.nextCursor ?? null;
               let hasMoreVal = Boolean(json.hasMoreInvites);
 
-              // Preserve extra pages already loaded if user paginated beyond page 1
-              if (prevInvites.length > list.length && cachedNetworkData?.nextCursor !== undefined) {
+              // Preserve extra pages already loaded ONLY if user paginated beyond page 1 (cursor present)
+              if (prevInvites.length > list.length && Boolean(cachedNetworkData?.nextCursor)) {
                 const seenKeys = new Set(list.map((i: any) => i.refereeKey));
                 const tail = prevInvites.filter((i) => !seenKeys.has(i.refereeKey));
                 if (tail.length > 0) {
                   mergedInvites = [...list, ...tail];
-                  nextCursorVal = cachedNetworkData.nextCursor;
-                  hasMoreVal = Boolean(cachedNetworkData.hasMoreInvites);
+                  nextCursorVal = cachedNetworkData!.nextCursor;
+                  hasMoreVal = Boolean(cachedNetworkData!.hasMoreInvites);
                 }
               }
 
@@ -291,15 +225,9 @@ export function useAgentNetwork() {
       }
     };
 
-    const handleFocus = () => {
-      refreshNetwork(true);
-    };
-
     window.addEventListener("paayh:agent_network_loaded", handleSync);
-    window.addEventListener("focus", handleFocus);
     return () => {
       window.removeEventListener("paayh:agent_network_loaded", handleSync);
-      window.removeEventListener("focus", handleFocus);
     };
   }, [refreshNetwork]);
 
@@ -307,17 +235,13 @@ export function useAgentNetwork() {
     setActionLoading(true);
     setActiveActionKey("register");
     setFeedback(null);
-    const snapshot = cachedNetworkData || data;
 
     try {
-      const [res] = await Promise.all([
-        fetch("/api/agent", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "register" }),
-        }),
-        new Promise((resolve) => setTimeout(resolve, 340)),
-      ]);
+      const res = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "register" }),
+      });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.success) {
         broadcastUpdate(json);
@@ -345,18 +269,15 @@ export function useAgentNetwork() {
     setFeedback(null);
 
     try {
-      const [res] = await Promise.all([
-        fetch("/api/agent", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "opt_out",
-            optOutAction,
-            refereeEmail: cleanRef || undefined,
-          }),
+      const res = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "opt_out",
+          optOutAction,
+          refereeEmail: cleanRef || undefined,
         }),
-        new Promise((resolve) => setTimeout(resolve, 340)),
-      ]);
+      });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.success) {
         broadcastUpdate(json);

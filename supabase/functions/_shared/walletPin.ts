@@ -135,6 +135,20 @@ export async function recordPinAttemptDb(
 ): Promise<PinLockStatus> {
   const cleanEmail = email.toLowerCase().trim();
 
+  if (success) {
+    const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
+    const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+    if (url && token) {
+      await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify([
+          ["DEL", `wallet_pin_fail:${cleanEmail}`, `wallet_pin_reset_fail:${cleanEmail}`],
+        ]),
+      }).catch(() => {});
+    }
+  }
+
   try {
     const { data, error } = await supabaseAdmin.rpc("record_wallet_pin_attempt", {
       p_user_email: cleanEmail,
@@ -364,4 +378,58 @@ export function isWeakWalletPin(pin: string): boolean {
 
 export async function hashAndFormatPin(pin: string, email: string): Promise<string> {
   return await hashWalletPinEdge(pin, email.toLowerCase().trim());
+}
+
+/**
+ * Atomically resets a user's Wallet PIN, clears failed attempt counters, and applies
+ * a 24-hour withdrawal/transfer security hold via `reset_wallet_pin_atomic` RPC
+ * with a single-UPDATE fallback on `public.users`.
+ */
+export async function resetWalletPinEdge(
+  // deno-lint-ignore no-explicit-any
+  supabaseAdmin: any,
+  userId: string,
+  email: string,
+  hashedPin: string,
+  securityHoldUntilIso: string,
+): Promise<{ ok: boolean; error?: unknown }> {
+  const cleanEmail = email.toLowerCase().trim();
+  try {
+    const { data, error } = await supabaseAdmin.rpc("reset_wallet_pin_atomic", {
+      p_email: cleanEmail,
+      p_pin_hash: hashedPin,
+      p_hold_until: securityHoldUntilIso,
+    });
+    if (!error && data && data.success === true) {
+      return { ok: true };
+    }
+  } catch {
+    // Fallback to single-update reset below
+  }
+
+  let { error: updErr } = await supabaseAdmin
+    .from("users")
+    .update({
+      wallet_pin_hash: hashedPin,
+      security_hold_until: securityHoldUntilIso,
+      wallet_pin_failed_attempts: 0,
+      wallet_pin_locked_until: null,
+    })
+    .eq("id", userId);
+
+  if (updErr && String(updErr.message || "").includes("wallet_pin")) {
+    const fallbackPayload: Record<string, unknown> = {
+      ...(String(updErr.message || "").includes("wallet_pin_hash")
+        ? { passphrase: hashedPin }
+        : { wallet_pin_hash: hashedPin }),
+      security_hold_until: securityHoldUntilIso,
+    };
+    const fb = await supabaseAdmin.from("users").update(fallbackPayload).eq("id", userId);
+    updErr = fb.error;
+  }
+
+  if (updErr) {
+    return { ok: false, error: updErr };
+  }
+  return { ok: true };
 }

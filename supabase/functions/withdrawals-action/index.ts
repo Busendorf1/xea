@@ -3,6 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { getUserCurrencyEdge } from "../_shared/adPricing.ts";
 import { checkAccountBlockedEdge, getVerifiedUserEmail } from "../_shared/auth.ts";
 import {
+  AFFILIATE_EMAILS,
   computePhoneHash,
   errorResponse,
   handleCorsOptions,
@@ -192,7 +193,7 @@ serve(async (req: Request) => {
       const { data: user, error: userErr } = await supabase
         .from("users")
         .select(
-          "email, country, balance, withdrawal, phone, phone_hash, ad_account_status, suspended_until, security_hold_until, firstName, lastName, username",
+          "email, country, balance, withdrawal, phone, phone_hash, ad_account_status, suspended_until, security_hold_until, firstName, lastName, username, is_agent, agent_invites_count, is_affiliate, is_career",
         )
         .eq("email", cleanEmail)
         .maybeSingle();
@@ -307,10 +308,49 @@ serve(async (req: Request) => {
         );
       }
 
-      if (Number(user.balance || 0) < amount) {
+      // Flush sharded agent commissions & affiliate platform yield into users.balance BEFORE balance check
+      const needsAgentFlush =
+        Boolean(user.is_agent) || Number(user.agent_invites_count || 0) > 0;
+      const needsAffiliateFlush =
+        Boolean(user.is_affiliate) ||
+        Boolean(user.is_career) ||
+        AFFILIATE_EMAILS.has(cleanEmail);
+      let availableBalance = Number(user.balance || 0);
+      if (needsAgentFlush || needsAffiliateFlush) {
+        const flushJobs: Promise<unknown>[] = [];
+        if (needsAgentFlush) {
+          flushJobs.push(
+            Promise.resolve(
+              supabase.rpc("flush_agent_commission_shards_atomic", {
+                p_target_email: cleanEmail,
+              }),
+            ).catch(() => {}),
+          );
+        }
+        if (needsAffiliateFlush) {
+          flushJobs.push(
+            Promise.resolve(
+              supabase.rpc("flush_affiliate_yield_shards_atomic", {
+                p_target_email: cleanEmail,
+              }),
+            ).catch(() => {}),
+          );
+        }
+        await Promise.all(flushJobs);
+        const { data: refreshedBalRow } = await supabase
+          .from("users")
+          .select("balance")
+          .eq("email", cleanEmail)
+          .maybeSingle();
+        if (refreshedBalRow && typeof refreshedBalRow.balance !== "undefined") {
+          availableBalance = Number(refreshedBalRow.balance || 0);
+        }
+      }
+
+      if (availableBalance < amount) {
         return withCors(
           errorResponse(
-            `Insufficient balance. Your available balance is ₦${Number(user.balance || 0).toLocaleString()}.`,
+            `Insufficient balance. Your available balance is ₦${availableBalance.toLocaleString()}.`,
             400,
           ),
           req,

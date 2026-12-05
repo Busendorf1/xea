@@ -2994,7 +2994,7 @@ img.avatarImg {
   padding: 0.5rem 0.85rem;
   box-sizing: border-box;
   border-radius: 10px;
-  border: 1px solid var(--primary);
+  border: 1px solid var(--card-border);
   background-color: transparent;
   color: var(--foreground);
   font-size: 0.84rem;
@@ -3011,12 +3011,14 @@ img.avatarImg {
 }
 
 .pollOptionBtn:hover:not(:disabled) {
-  background-color: rgba(29, 155, 240, 0.12);
+  background-color: var(--primary-glow);
+  border-color: var(--primary);
 }
 
 :global([data-theme='white']) .pollOptionBtn:hover:not(:disabled),
 :global([data-theme='light']) .pollOptionBtn:hover:not(:disabled) {
-  background-color: rgba(29, 155, 240, 0.08);
+  background-color: rgba(15, 23, 42, 0.05);
+  border-color: var(--primary);
 }
 
 .pollOptionBtn:active:not(:disabled) {
@@ -3070,12 +3072,12 @@ img.avatarImg {
 }
 
 .pollResultFillSelected {
-  background-color: rgba(29, 155, 240, 0.26);
+  background-color: rgba(255, 255, 255, 0.24);
 }
 
 :global([data-theme='white']) .pollResultFillSelected,
 :global([data-theme='light']) .pollResultFillSelected {
-  background-color: rgba(29, 155, 240, 0.18);
+  background-color: rgba(15, 23, 42, 0.16);
 }
 
 .pollResultContent {
@@ -3119,7 +3121,7 @@ img.avatarImg {
   height: 16px;
   border-radius: 50%;
   background-color: var(--primary);
-  color: #ffffff;
+  color: var(--background);
   flex-shrink: 0;
 }
 

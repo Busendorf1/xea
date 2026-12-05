@@ -22,7 +22,7 @@ export interface RoleStarBadgesProps {
 /**
  * Renders small, crisp vector Star icons (via Lucide React) for:
  * - Career Badge: Purple Star (earns 0%)
- * - Affiliate Badge: Yellow / Gold Star (earns 10% platform share)
+ * - Affiliate Badge: Yellow / Gold Star (earns 10% of the 15% charge on value created = 1.5%)
  *
  * Only the stars are shown by default (no inline text pills).
  * The role title is revealed on hover via a floating tooltip, or via onBadgeClick
@@ -62,6 +62,7 @@ export default function RoleStarBadges({
 
   const effectiveSize = size || (variant === "compact" ? 14 : 16);
   const roleText = (resolved.affiliateRole || "Platform Affiliate").trim();
+  const affiliateTitle = `${roleText} · 10% of the 15% charge on value created (1.5%)`;
 
   const handleActivate = (
     e: React.MouseEvent | React.KeyboardEvent,
@@ -117,11 +118,11 @@ export default function RoleStarBadges({
         </span>
       )}
 
-      {/* Affiliate Badge: Yellow Star (earns 10% platform share) */}
+      {/* Affiliate Badge: Yellow Star (earns 10% of the 15% charge on value created) */}
       {resolved.isAffiliate && (
         <span
           className={`${styles.starItem} ${!suppressTooltip && activeRole === "affiliate" ? styles.starItemActive : ""}`.trim()}
-          title={roleText}
+          title={affiliateTitle}
           aria-label={roleText}
           role="button"
           tabIndex={0}

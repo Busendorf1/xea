@@ -1,4 +1,89 @@
 import { jsonResponse } from "../_shared/cors.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
+
+export async function hashEdgeToken(token: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export async function tryBurnEdgeFeedProgress(token: string): Promise<boolean> {
+  if (!token) return true;
+  const tokenHash = await hashEdgeToken(token).catch(() => "");
+  if (!tokenHash) return true;
+  const res = await upstashPipeline([
+    ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 1800, "NX"],
+  ]);
+  if (!res) return true;
+  return res[0]?.result === "OK";
+}
+
+export async function checkEdgeEarnTokenReplay(
+  cleanEmail: string,
+  token: string,
+): Promise<{ ok: true; tokenHash: string } | { ok: false; code: string; status: number; error: string }> {
+  const tokenHash = await hashEdgeToken(token).catch(() => "");
+  if (!tokenHash) return { ok: true, tokenHash: "" };
+  const res = await upstashPipeline([
+    ["GET", `used:feed_token:${tokenHash}`],
+    ["GET", `used:earn_token:${tokenHash}`],
+    ["GET", `lock:attention_pace:${cleanEmail}`],
+  ]);
+  if (res) {
+    if (res[0]?.result != null || res[1]?.result != null) {
+      return {
+        ok: false,
+        code: "TOKEN_REPLAYED",
+        status: 409,
+        error: "Reward for this view session has already been claimed.",
+      };
+    }
+    if (res[2]?.result != null) {
+      return {
+        ok: false,
+        code: "RATE_PACING",
+        status: 429,
+        error: "Please spend time viewing this campaign before claiming again.",
+      };
+    }
+  }
+  return { ok: true, tokenHash };
+}
+
+export async function burnEdgeEarnTokensAndPace(
+  cleanEmail: string,
+  tokenHash: string,
+): Promise<{ ok: true } | { ok: false; code: string; status: number; error: string }> {
+  if (!tokenHash) return { ok: true };
+  const res = await upstashPipeline([
+    ["SET", `used:feed_token:${tokenHash}`, cleanEmail, "EX", 1800, "NX"],
+    ["SET", `used:earn_token:${tokenHash}`, cleanEmail, "EX", 1800, "NX"],
+    ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 1800, "NX"],
+    ["SET", `lock:attention_pace:${cleanEmail}`, "1", "EX", 12, "NX"],
+  ]);
+  if (res) {
+    const feedOk = res[0]?.result === "OK";
+    const earnOk = res[1]?.result === "OK";
+    if (!feedOk || !earnOk) {
+      return {
+        ok: false,
+        code: "TOKEN_REPLAYED",
+        status: 409,
+        error: "Reward for this view session has already been claimed.",
+      };
+    }
+    if (res[3]?.result !== "OK") {
+      return {
+        ok: false,
+        code: "RATE_PACING",
+        status: 429,
+        error: "Please spend time viewing this campaign before claiming again.",
+      };
+    }
+  }
+  return { ok: true };
+}
 
 export function getEarnSigningSecret(): string {
   return (

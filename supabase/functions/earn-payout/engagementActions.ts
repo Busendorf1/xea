@@ -1,12 +1,15 @@
 import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
 import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
 import { computeCampaignBroadeningPlanEdge } from "../_shared/targeting.ts";
 import {
   archiveExhaustedAd,
   extractFeedTokenParams,
   getEarnSigningSecret,
+  hashEdgeToken,
   signHmacToken,
+  tryBurnEdgeFeedProgress,
   verifyFeedTokenMandatory,
   verifyHmacToken,
 } from "./tokenAndArchive.ts";
@@ -20,8 +23,9 @@ async function syncUserClickMilestone(
   // deno-lint-ignore no-explicit-any
   clickProg: any,
 ): Promise<{ nextClicks: number; milestoneNotified: boolean }> {
+  const progRow = Array.isArray(clickProg) ? clickProg[0] : clickProg;
   const prevClicks = Number(userBefore.monetization_clicks || 0);
-  const nextClicks = Number(clickProg?.[0]?.new_click_count ?? 0) || prevClicks + 1;
+  const nextClicks = Number(progRow?.new_click_count ?? progRow?.clicks ?? 0) || prevClicks + 1;
   const hasCancelled = Boolean(userBefore.has_cancelled_monetization);
   const isExempt = Boolean(
     userBefore.is_affiliate || userBefore.is_career || AFFILIATE_EMAILS.has(cleanEmail),
@@ -31,7 +35,7 @@ async function syncUserClickMilestone(
     (isExempt || ["true", "yes", "1", "t"].includes(String(userBefore.monetized || "").toLowerCase()));
   const nextMonetized =
     !hasCancelled &&
-    (isExempt || Boolean(clickProg?.[0]?.is_now_monetized) || prevMonetized || nextClicks >= 500);
+    (isExempt || Boolean(progRow?.is_now_monetized) || prevMonetized || nextClicks >= 500);
 
   const atw = computeAtwTierDetails({
     email: cleanEmail,
@@ -112,20 +116,58 @@ export async function handleMutualAction(
     return errorResponse("Mutual limit reached (50 max).", 400);
   }
 
-  const { data: rpcRes, error: rpcErr } = await supabase.rpc("handle_mutual_click", {
+  const { token } = extractFeedTokenParams(body);
+  const tokenHash = token ? await hashEdgeToken(token).catch(() => "") : "";
+  if (tokenHash) {
+    const gateRes = await upstashPipeline([
+      ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 1800, "NX"],
+    ]);
+    if (gateRes && gateRes[0]?.result !== "OK") {
+      return jsonResponse({ success: true, duplicate: true, progressAlreadyRecorded: true });
+    }
+  }
+
+  let { data: rpcRes, error: rpcErr } = await supabase.rpc("record_mutual_click_atomic", {
     p_ad_id: adId,
     p_user_email: cleanEmail,
+    p_skip_ad_impression: true,
   });
 
+  if (rpcErr && /record_mutual_click_atomic|could not find|does not exist/i.test(String(rpcErr.message || ""))) {
+    const legacy = await supabase.rpc("handle_mutual_click", {
+      p_ad_id: adId,
+      p_user_email: cleanEmail,
+    });
+    rpcRes = legacy.data;
+    rpcErr = legacy.error;
+  }
+
   let milestoneNotified = false;
-  if (userBefore) {
+  let newClicks = Number(userBefore?.monetization_clicks || 0);
+  if (userBefore && (!rpcRes || typeof (rpcRes as Record<string, unknown>).new_click_count !== "number")) {
     const { data: clickProg } = await supabase.rpc("increment_user_click_progress", {
       p_email: cleanEmail,
       p_count: 1,
     });
     const synced = await syncUserClickMilestone(supabase, cleanEmail, userBefore, clickProg);
     milestoneNotified = synced.milestoneNotified;
+    newClicks = synced.nextClicks;
+  } else if (userBefore && rpcRes && typeof (rpcRes as Record<string, unknown>).new_click_count === "number") {
+    newClicks = Number((rpcRes as Record<string, unknown>).new_click_count);
+    const synced = await syncUserClickMilestone(
+      supabase,
+      cleanEmail,
+      userBefore,
+      [{ new_click_count: newClicks, is_now_monetized: (rpcRes as Record<string, unknown>).is_now_monetized }],
+    );
+    milestoneNotified = synced.milestoneNotified;
   }
+
+  await upstashPipeline([
+    ["HINCRBY", "buffer:ad_mutual_adds", adId, 1],
+    ["DEL", `user:profile:${cleanEmail}`],
+    ["SET", `user:live_clicks:v2:${cleanEmail}`, String(newClicks), "EX", 86400],
+  ]).catch(() => {});
 
   if (!rpcErr && rpcRes && typeof rpcRes === "object") {
     return jsonResponse({ success: true, ...rpcRes, milestoneNotified });
@@ -149,6 +191,12 @@ export async function handleSeenAction(
     minDwellMs: 0,
   });
   if (tokErr) return tokErr;
+
+  const { token } = extractFeedTokenParams(body);
+  const tokenAllowed = await tryBurnEdgeFeedProgress(token);
+  if (!tokenAllowed) {
+    return jsonResponse({ success: true, duplicate: true, progressAlreadyRecorded: true });
+  }
 
   const [{ data: activeAd }, { data: userBefore }, { data: impBefore }] = await Promise.all([
     supabase

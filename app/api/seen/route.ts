@@ -4,16 +4,14 @@ import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
-import { incrementCachedMonetizationClicks } from "@/lib/utils/cache";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { computeCampaignBroadeningPlan, getEarnTokenSecret, verifyHmacSignature } from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
 import { recordCoalescedAdSeen } from "@/lib/impressionBuffer";
 import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
 import { dispatchImpressionWebhook } from "@/lib/webhookDispatcher";
-import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
-import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
+import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgress";
 
 export const dynamic = "force-dynamic";
 
@@ -21,21 +19,32 @@ export const dynamic = "force-dynamic";
 const l1SeenLocks = new Map<string, number>();
 const l1PaceLocks = new Map<string, number>();
 
+const DECREMENT_BUDGET_IF_INIT_LUA = `
+local cur = redis.call("GET", KEYS[1])
+if cur and tonumber(cur) and tonumber(cur) > 0 then
+  return redis.call("DECR", KEYS[1])
+end
+return -1
+`;
+
 export async function POST(request: NextRequest) {
   try {
-    // 1. Edge Rate Limit: Max 15 seen actions per minute (since each ad requires >= 10-12s attention)
+    const email = await getAuthenticatedEmail(request, { allowMobileHeader: true });
+    if (!email) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const emailKey = email.toLowerCase().trim();
+
+    // 1. User-keyed Edge Rate Limit: Max 15 seen actions per minute
     const rateLimit = await checkRateLimit(request, {
       limit: 15,
       windowSeconds: 60,
       identifierPrefix: "seen",
+      identifier: emailKey,
     });
     if (!rateLimit.allowed && rateLimit.response) {
       return rateLimit.response;
-    }
-
-    const email = await getAuthenticatedEmail(request, { allowMobileHeader: true });
-    if (!email) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const body = await request.json();
@@ -45,7 +54,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "adId is required" }, { status: 400 });
     }
 
-    const emailKey = email.toLowerCase().trim();
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
 
@@ -84,7 +92,6 @@ export async function POST(request: NextRequest) {
     }
 
     // L1 In-Memory Anti-Bot Pacing & Deduplication Lock
-    // Pacing per unique ad: 2500ms (prevents double tap). Inter-ad pacing: 500ms (blocks robot flood, allows human feed scrolls)
     const l1SeenKey = `${emailKey}:${adId}`;
     const existingSeenExpiry = l1SeenLocks.get(l1SeenKey);
     const existingPaceExpiry = l1PaceLocks.get(emailKey);
@@ -113,7 +120,6 @@ export async function POST(request: NextRequest) {
     }
 
     // 3. Server-side Anti-Bot Pacing Lock, Token Burn & Atomic Frequency Cap Enforcement
-    const todayDate = nowIso.slice(0, 10);
     let userCap = 1;
     let maxPossibleCap = 3;
     let isPlatformPost = false;
@@ -125,20 +131,30 @@ export async function POST(request: NextRequest) {
     let dbImpressionCount = 0;
 
     let existingLifetimeCached: string | null = null;
+    let freqSeeded = false;
 
     if (isRedisReady()) {
       try {
         const lockKey = `lock:click:${emailKey}:${adId}:seen`;
         const globalPaceKey = `lock:seen_pace:${emailKey}`;
 
-        const [lockAcquired, paceAcquired, cached, existingLifetimeStr, activeCooldownRaw] = await Promise.all([
+        const [
+          lockAcquired,
+          paceAcquired,
+          cached,
+          existingLifetimeStr,
+          activeCooldownRaw,
+          freqSeededRaw,
+        ] = await Promise.all([
           redisConnection.set(lockKey, "1", "EX", 3, "NX"),
           redisConnection.set(globalPaceKey, "1", "PX", 500, "NX"),
           redisConnection.get(`ad:detail:${adId}`).catch(() => null),
           redisConnection.hget(`user:freq_lifetime:${emailKey}`, adId).catch(() => null),
           redisConnection.get(`user:cooldown:${emailKey}`).catch(() => null),
+          redisConnection.get(`user:freq_seeded:${emailKey}`).catch(() => null),
         ]);
         existingLifetimeCached = existingLifetimeStr;
+        freqSeeded = freqSeededRaw === "1";
 
         if (activeCooldownRaw) {
           try {
@@ -170,7 +186,6 @@ export async function POST(request: NextRequest) {
 
         if (token) {
           const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
-          // Burn unified progress token shared across /earn, /seen, /monetize, /click (C-16)
           const tokenBurnKey = `used:feed_progress:${tokenHash}`;
           const tokenFresh = await redisConnection.set(tokenBurnKey, "1", "EX", 1800, "NX");
           if (!tokenFresh) {
@@ -241,17 +256,51 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Enforce per-user frequency cap BEFORE incrementing monetization_clicks or ad impressions
-    if (existingLifetimeCached === null || existingLifetimeCached === undefined) {
+    // Enforce per-user frequency cap BEFORE incrementing monetization_clicks or ad impressions.
+    // Skip Postgres ad_impressions SELECT when Redis freq_lifetime is already seeded for this user!
+    if ((existingLifetimeCached === null || existingLifetimeCached === undefined) && !freqSeeded) {
       try {
-        const { data: impRow } = await supabaseAdmin
+        const { data: seedRows, error: seedErr } = await supabaseAdmin
           .from("ad_impressions")
-          .select("view_count")
-          .eq("ad_id", adId)
+          .select("ad_id, view_count")
           .eq("user_email", emailKey)
-          .maybeSingle();
-        if (impRow) {
-          currentLifetimeViews = Number(impRow.view_count || 0);
+          .limit(1000);
+
+        if (!seedErr && Array.isArray(seedRows)) {
+          const seedMap: Record<string, string> = {};
+          for (const row of seedRows) {
+            const rowAdId = String((row as any)?.ad_id || "");
+            const views = Number((row as any)?.view_count || 0);
+            if (rowAdId) {
+              seedMap[rowAdId] = String(views);
+              if (rowAdId === adId) {
+                currentLifetimeViews = views;
+              }
+            }
+          }
+          if (isRedisReady()) {
+            const freqKey = `user:freq_lifetime:${emailKey}`;
+            const tasks: Promise<unknown>[] = [
+              redisConnection.set(`user:freq_seeded:${emailKey}`, "1", "EX", 86400 * 30).catch(() => {}),
+            ];
+            if (Object.keys(seedMap).length > 0 && typeof (redisConnection as any).hset === "function") {
+              for (const [k, v] of Object.entries(seedMap)) {
+                tasks.push(redisConnection.hset(freqKey, k, v).catch(() => {}));
+              }
+              tasks.push(redisConnection.expire(freqKey, 86400 * 30).catch(() => {}));
+            }
+            Promise.allSettled(tasks).catch(() => {});
+          }
+        } else {
+          const { data: impRow } = await supabaseAdmin
+            .from("ad_impressions")
+            .select("view_count")
+            .eq("ad_id", adId)
+            .eq("user_email", emailKey)
+            .maybeSingle();
+          if (impRow) {
+            currentLifetimeViews = Number(impRow.view_count || 0);
+          }
         }
       } catch {}
     }
@@ -261,8 +310,6 @@ export async function POST(request: NextRequest) {
         const ops: Promise<any>[] = [
           redisConnection.hset(`user:freq_lifetime:${emailKey}`, adId, String(currentLifetimeViews)).catch(() => {}),
         ];
-        // Only mark in long-lived seen:ads when user reaches max rollover cap (or platform post)
-        // so Stage 1 / Stage 2 rollover cap expansion automatically unlocks eligible viewers.
         if (isPlatformPost || currentLifetimeViews >= maxPossibleCap) {
           ops.push(
             redisConnection.sadd(`seen:ads:${emailKey}`, adId).catch(() => {}),
@@ -285,31 +332,6 @@ export async function POST(request: NextRequest) {
       console.log("ℹ️ Seen recorded via client feed interaction without verification token for ad:", adId);
     }
 
-    if (isRedisReady()) {
-      try {
-        const newLifetimeViews = currentLifetimeViews + 1;
-
-        // Atomically increment frequency, pacing, and last_viewed_at in a single Redis pipeline
-        const freqPipe = redisConnection.pipeline();
-        freqPipe.hincrby(`user:freq:${emailKey}:${todayDate}`, adId, 1);
-        freqPipe.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2);
-        freqPipe.hincrby(`user:pacing:${emailKey}:${todayDate}`, adId, 1);
-        freqPipe.expire(`user:pacing:${emailKey}:${todayDate}`, 86400);
-        freqPipe.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1);
-        freqPipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 30);
-        freqPipe.hset(`user:last_viewed:${emailKey}`, adId, nowIso);
-        freqPipe.expire(`user:last_viewed:${emailKey}`, 86400 * 30);
-
-        if (isPlatformPost || newLifetimeViews >= maxPossibleCap) {
-          freqPipe.sadd(`seen:ads:${emailKey}`, adId);
-          freqPipe.expire(`seen:ads:${emailKey}`, 86400 * 30);
-        }
-        freqPipe.del(`monetize:status:v2:${emailKey}`);
-        freqPipe.del(`monetize:status:${emailKey}`);
-        await freqPipe.exec().catch(() => {});
-      } catch {}
-    }
-
     // Extract client device type and geo headers for ClickHouse telemetry
     const ua = request.headers.get("user-agent") || "";
     const deviceType = /Mobile|Android|iP(hone|od|ad)/i.test(ua) ? "mobile" : "desktop";
@@ -318,20 +340,22 @@ export async function POST(request: NextRequest) {
       request.headers.get("cf-ipcountry") ||
       "Global";
 
-    // Run single atomic DB impression record and click progress increment concurrently
-    let clicksCount: number | undefined;
-    let isMonetized: boolean | undefined;
-    let impressionCount: number | undefined;
-    let resolvedAtwTier: string | null | undefined;
-    let resolvedAtwScore: number | null | undefined;
-    let resolvedIsExempt = isExemptFromBarriersAndInactivity(emailKey);
-    let milestoneNotified = false;
-    let monetizationUnlocked = false;
-    let atwUpgraded = false;
+    const newLifetimeViews = currentLifetimeViews + 1;
+    const markSeenAds = isPlatformPost || newLifetimeViews >= maxPossibleCap;
 
-    await Promise.all([
+    // Run impression recording (+ optional budget decrement & referral qualification) and click progress concurrently
+    let impressionCount: number | undefined;
+
+    const [, progressResult] = await Promise.all([
       (async () => {
         try {
+          const budgetTask =
+            !isPlatformPost && isRedisReady() && typeof (redisConnection as any).eval === "function"
+              ? (redisConnection as any)
+                  .eval(DECREMENT_BUDGET_IF_INIT_LUA, 1, `ad:budget_rem:${adId}`)
+                  .catch(() => null)
+              : Promise.resolve(null);
+
           const [updatedImpCount] = await Promise.all([
             recordCoalescedAdSeen(adId, emailKey, {
               userCap,
@@ -339,10 +363,9 @@ export async function POST(request: NextRequest) {
               adOwnerEmail,
               dbImpressionsTarget,
               dbImpressionCount,
+              markSeenAds,
             }),
-            supabaseAdmin.rpc("qualify_referral_on_interaction", {
-              p_referee_email: emailKey,
-            }),
+            budgetTask,
           ]);
           if (typeof updatedImpCount === "number") {
             impressionCount = updatedImpCount;
@@ -360,151 +383,46 @@ export async function POST(request: NextRequest) {
           },
         ]).catch(() => {});
       })(),
-      (async () => {
-        const { data: prevUserRow } = await supabaseAdmin
-          .from("users")
-          .select("id, monetization_clicks, monetized, has_cancelled_monetization, atw_tier, attention_worth_score, is_affiliate, is_career")
-          .eq("email", emailKey)
-          .maybeSingle();
-
-        const prevClicks = Number(prevUserRow?.monetization_clicks || 0);
-        const prevMonetized =
-          prevUserRow?.monetized === true ||
-          prevUserRow?.monetized === "true" ||
-          prevUserRow?.monetized === "yes" ||
-          prevUserRow?.monetized === "1" ||
-          prevUserRow?.monetized === "t";
-        const hasCancelled = Boolean(prevUserRow?.has_cancelled_monetization);
-        const existingAtwTier: string | null | undefined = prevUserRow?.atw_tier;
-        const existingAtwScore: number | null | undefined = prevUserRow?.attention_worth_score;
-        const isExempt = isExemptFromBarriersAndInactivity(emailKey, prevUserRow as any);
-        resolvedIsExempt = isExempt;
-
-        const [rpcRes, liveVal] = await Promise.all([
-          supabaseAdmin.rpc("increment_user_click_progress", {
-            p_email: emailKey,
-            p_count: 1,
-          }),
-          isRedisReady() ? incrementCachedMonetizationClicks(emailKey, 1).catch(() => 0) : Promise.resolve(0),
-        ]);
-
-        const rpcCount =
-          !rpcRes.error &&
-          rpcRes.data &&
-          rpcRes.data.length > 0 &&
-          typeof rpcRes.data[0].new_click_count === "number"
-            ? Number(rpcRes.data[0].new_click_count)
-            : null;
-
-        if (rpcCount !== null && rpcCount > 0) {
-          clicksCount = Math.max(rpcCount, liveVal || 0);
-          isMonetized = hasCancelled
-            ? false
-            : Boolean(isExempt || rpcRes.data[0]?.is_now_monetized || prevMonetized || clicksCount >= 500);
-        } else {
-          const nextDbClicks = Math.max(prevClicks + 1, liveVal || 0);
-          const nextMon = hasCancelled
-            ? false
-            : (isExempt || prevMonetized || nextDbClicks >= 500);
-
-          if (prevUserRow?.id) {
-            await supabaseAdmin
-              .from("users")
-              .update({
-                monetization_clicks: nextDbClicks,
-                monetized: nextMon ? "true" : "false",
-                ...(nextMon && !prevMonetized ? { monetized_at: nowIso } : {}),
-              })
-              .eq("id", prevUserRow.id);
-          }
-          clicksCount = nextDbClicks;
-          isMonetized = nextMon;
-        }
-
-        const tierDetails = computeAtwTierDetails(clicksCount || 0, existingAtwTier, isExempt, existingAtwScore);
-        const nextAtwTier = tierDetails.tierCode;
-
-        const needsUserSync =
-          (nextAtwTier && nextAtwTier !== existingAtwTier) ||
-          (Boolean(isMonetized || isExempt) && !hasCancelled && !prevMonetized) ||
-          (rpcCount !== null && clicksCount !== undefined && clicksCount > rpcCount);
-
-        if (needsUserSync) {
-          const syncPayload: Record<string, unknown> = {
-            atw_tier: nextAtwTier,
-          };
-          if (rpcCount !== null && clicksCount !== undefined && clicksCount > rpcCount) {
-            syncPayload.monetization_clicks = clicksCount;
-          }
-          if (!hasCancelled && (isMonetized || isExempt) && !prevMonetized) {
-            syncPayload.monetized = "true";
-            syncPayload.monetized_at = nowIso;
-          }
-          const updateQuery = prevUserRow?.id
-            ? supabaseAdmin.from("users").update(syncPayload).eq("id", prevUserRow.id)
-            : supabaseAdmin.from("users").update(syncPayload).eq("email", emailKey);
-          await Promise.resolve(updateQuery).catch(() => {});
-        }
-
-        const milestoneRes = await checkAndNotifyClickAndAtwMilestones({
-          email: emailKey,
-          prevClicks,
-          prevMonetized,
-          prevAtwTier: existingAtwTier,
-          nextClicks: clicksCount || 0,
-          nextMonetized: Boolean(isMonetized),
-          nextAtwTier,
-          attentionWorthScore: existingAtwScore,
-          isExempt,
-          hasCancelled,
-        }).catch(() => null);
-
-        if (milestoneRes) {
-          monetizationUnlocked = Boolean(milestoneRes.monetizationNotified);
-          atwUpgraded = Boolean(milestoneRes.atwNotified);
-          milestoneNotified = monetizationUnlocked || atwUpgraded;
-        }
-
-        if (clicksCount !== undefined && clicksCount > 0 && isRedisReady()) {
-          redisConnection.set(`user:live_clicks:v2:${emailKey}`, String(clicksCount), "EX", 86400 * 30).catch(() => {});
-          redisConnection.del(`monetize:status:v2:${emailKey}`).catch(() => {});
-          redisConnection.del(`monetize:status:${emailKey}`).catch(() => {});
-        }
-
-        resolvedAtwTier = nextAtwTier || existingAtwTier;
-        resolvedAtwScore = existingAtwScore;
-      })(),
+      recordUserClickProgress({
+        email: emailKey,
+        count: 1,
+        nowIso,
+      }),
     ]);
 
-    const tierDetails = computeAtwTierDetails(clicksCount || 0, resolvedAtwTier, resolvedIsExempt, resolvedAtwScore);
-    if (typeof clicksCount === "number") {
-      dispatchImpressionWebhook({
-        event: "ad.seen",
-        timestamp: Date.now(),
-        data: {
-          userEmail: emailKey,
-          adId,
-          clicksCount,
-          isMonetized: Boolean(isMonetized || resolvedIsExempt),
-          impressionCount,
-          atwTier: tierDetails.tierCode,
-        },
-      }).catch(() => {});
-    }
+    const tierDetails = computeAtwTierDetails(
+      progressResult.clicksCount,
+      progressResult.atwTier,
+      progressResult.isExempt,
+      progressResult.attentionWorthScore
+    );
+
+    dispatchImpressionWebhook({
+      event: "ad.seen",
+      timestamp: Date.now(),
+      data: {
+        userEmail: emailKey,
+        adId,
+        clicksCount: progressResult.clicksCount,
+        isMonetized: Boolean(progressResult.isMonetized || progressResult.isExempt),
+        impressionCount,
+        atwTier: tierDetails.tierCode,
+      },
+    }).catch(() => {});
 
     return NextResponse.json(
       {
         success: true,
         queued: false,
-        clicksCount,
-        isMonetized: Boolean(isMonetized || resolvedIsExempt),
+        clicksCount: progressResult.clicksCount,
+        isMonetized: Boolean(progressResult.isMonetized || progressResult.isExempt),
         atwTier: tierDetails.tierCode,
         holdingCap: tierDetails.isUnlimited ? null : tierDetails.holdingCap,
         impressionCount,
         seen: impressionCount,
-        milestoneNotified,
-        monetizationUnlocked,
-        atwUpgraded,
+        milestoneNotified: progressResult.milestoneNotified,
+        monetizationUnlocked: progressResult.monetizationUnlocked,
+        atwUpgraded: progressResult.atwUpgraded,
       },
       {
         headers: { "Cache-Control": "no-store, max-age=0" },
@@ -515,4 +433,3 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Try again later" }, { status: 500 });
   }
 }
-

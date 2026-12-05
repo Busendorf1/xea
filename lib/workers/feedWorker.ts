@@ -44,12 +44,6 @@ export const flushBatch = async (): Promise<void> => {
               p_user_email: s.job.data?.email,
             });
             if (seenErr) throw seenErr;
-            const { error: refErr } = await supabaseAdmin.rpc("qualify_referral_on_interaction", {
-              p_referee_email: s.job.data?.email,
-            });
-            if (refErr) {
-              console.warn("⚠️ qualify_referral_on_interaction warning:", refErr.message);
-            }
           } catch (err: unknown) {
             console.error(`❌ Error recording ad seen for ${s.job.data?.adId}:`, (err as Error)?.message || err);
             if (s.job.id) failedJobIds.add(s.job.id);
@@ -87,12 +81,6 @@ export const flushBatch = async (): Promise<void> => {
                 p_user_email: e.job.data?.email,
               });
               if (earnErr) throw earnErr;
-              const { error: refErr } = await supabaseAdmin.rpc("qualify_referral_on_interaction", {
-                p_referee_email: e.job.data?.email,
-              });
-              if (refErr) {
-                console.warn("⚠️ qualify_referral_on_interaction warning:", refErr.message);
-              }
             } catch (err: unknown) {
               console.error(`❌ Error handling earn click for ${e.job.data?.adId}:`, (err as Error)?.message || err);
               if (e.job.id) failedJobIds.add(e.job.id);
@@ -120,12 +108,6 @@ export const flushBatch = async (): Promise<void> => {
               p_user_email: m.job.data?.email,
             });
             if (mutualErr) throw mutualErr;
-            const { error: refErr } = await supabaseAdmin.rpc("qualify_referral_on_interaction", {
-              p_referee_email: m.job.data?.email,
-            });
-            if (refErr) {
-              console.warn("⚠️ qualify_referral_on_interaction warning:", refErr.message);
-            }
           } catch (err: unknown) {
             console.error(`❌ Error handling mutual click for ${m.job.data?.adId}:`, (err as Error)?.message || err);
             if (m.job.id) failedJobIds.add(m.job.id);
@@ -152,12 +134,6 @@ export const flushBatch = async (): Promise<void> => {
               p_click_type: act.job.data?.clickType,
             });
             if (clickErr) throw clickErr;
-            const { error: refErr } = await supabaseAdmin.rpc("qualify_referral_on_interaction", {
-              p_referee_email: act.job.data?.email,
-            });
-            if (refErr) {
-              console.warn("⚠️ qualify_referral_on_interaction warning:", refErr.message);
-            }
           } catch (err: unknown) {
             console.error(`❌ Error incrementing ad click for ${act.job.data?.adId}:`, (err as Error)?.message || err);
             if (act.job.id) failedJobIds.add(act.job.id);

@@ -20,7 +20,9 @@ export interface AccountAccessStatus {
 
 const AUTH_STATUS_L1_TTL_MS = 60_000; // 60s L1 negative/positive auth status cache
 const AUTH_STATUS_REDIS_TTL_S = 300; // 5m L2 Redis cache (explicitly invalidated on block/unblock/ban/deactivation)
+const TOKEN_REVOCATION_L1_TTL_MS = 10_000; // 10s bounded L1 negative cache for token revocation checks
 const authStatusCache = new Map<string, { status: AccountAccessStatus; expiresAt: number }>();
+const tokenRevocationNegCache = new Map<string, number>();
 
 const PERMANENT_BAN_REASONS = new Set(["admin_perm_banned", "perm_banned"]);
 
@@ -59,10 +61,26 @@ function setL1AuthStatus(cleanEmail: string, status: AccountAccessStatus) {
   });
 }
 
+function setL1TokenRevocationNegCache(negKey: string, now: number) {
+  if (tokenRevocationNegCache.has(negKey)) {
+    tokenRevocationNegCache.delete(negKey);
+  } else if (tokenRevocationNegCache.size >= MAX_CACHE_SIZE) {
+    const oldest = tokenRevocationNegCache.keys().next().value;
+    if (oldest) tokenRevocationNegCache.delete(oldest);
+  }
+  tokenRevocationNegCache.set(negKey, now + TOKEN_REVOCATION_L1_TTL_MS);
+}
+
 export function revokeUserTokensLocally(email: string) {
   const cleanEmail = email.toLowerCase().trim();
   if (!cleanEmail) return;
   authStatusCache.delete(cleanEmail);
+  const negPrefix = `${cleanEmail}|`;
+  for (const k of tokenRevocationNegCache.keys()) {
+    if (k.startsWith(negPrefix)) {
+      tokenRevocationNegCache.delete(k);
+    }
+  }
   for (const [tok, val] of tokenCache.entries()) {
     if (val.email === cleanEmail) {
       tokenCache.delete(tok);
@@ -368,11 +386,122 @@ async function evaluateBearerOrSessionAccess(
   tokenDigest?: string
 ): Promise<{ allowed: boolean; blockedStatus?: AccountAccessStatus }> {
   const cleanEmail = email.toLowerCase().trim();
-  if (await isTokenIssuedBeforeRevocation(cleanEmail, iatMs, tokenDigest)) {
-    return { allowed: false };
+  const now = Date.now();
+  const negKey = `${cleanEmail}|${tokenDigest || ""}|${iatMs || 0}`;
+  const revNegExp = tokenRevocationNegCache.get(negKey);
+  const hasRevNegHit = Boolean(revNegExp && revNegExp > now);
+
+  let status: AccountAccessStatus | null = null;
+  const l1Status = authStatusCache.get(cleanEmail);
+  if (l1Status && l1Status.expiresAt > now) {
+    if (l1Status.status.state === "temp_blocked" && l1Status.status.blockedUntil) {
+      const untilMs = new Date(l1Status.status.blockedUntil).getTime();
+      if (!Number.isNaN(untilMs) && untilMs <= now) {
+        authStatusCache.delete(cleanEmail);
+      } else {
+        status = l1Status.status;
+      }
+    } else {
+      status = l1Status.status;
+    }
   }
 
-  const status = await getAccountAccessStatus(cleanEmail);
+  // Pipeline revoked_before + auth:revoked_token + auth:status (+ perm_banned/deactivated) in 1 Redis RTT
+  if (!hasRevNegHit || !status) {
+    try {
+      const { default: redisConnection, isRedisReady } = await import("./redis");
+      if (isRedisReady()) {
+        const readKeys: Array<{ field: string; key: string }> = [];
+        if (!hasRevNegHit) {
+          if (iatMs) readKeys.push({ field: "revokedBefore", key: `revoked_before:${cleanEmail}` });
+          if (tokenDigest) readKeys.push({ field: "revokedToken", key: `auth:revoked_token:${tokenDigest}` });
+        }
+        if (!status) {
+          readKeys.push({ field: "authStatus", key: `auth:status:${cleanEmail}` });
+          readKeys.push({ field: "permBanned", key: `perm_banned:${cleanEmail}` });
+          readKeys.push({ field: "deactivated", key: `deactivated:${cleanEmail}` });
+        }
+
+        const results: Record<string, string | null> = {};
+        if (readKeys.length > 0) {
+          if (typeof (redisConnection as any).pipeline === "function") {
+            const pipe = (redisConnection as any).pipeline();
+            for (const item of readKeys) {
+              pipe.get(item.key);
+            }
+            const pipeOut = (await pipe.exec().catch(() => null)) as Array<[Error | null, string | null]> | null;
+            if (Array.isArray(pipeOut)) {
+              readKeys.forEach((item, idx) => {
+                const tuple = pipeOut[idx];
+                results[item.field] = tuple && !tuple[0] ? (tuple[1] ?? null) : null;
+              });
+            }
+          } else {
+            const vals = await Promise.all(
+              readKeys.map((item) => redisConnection.get(item.key).catch(() => null))
+            );
+            readKeys.forEach((item, idx) => {
+              results[item.field] = vals[idx] ?? null;
+            });
+          }
+        }
+
+        if (!hasRevNegHit) {
+          if (results.revokedToken) {
+            return { allowed: false };
+          }
+          if (iatMs && results.revokedBefore && iatMs + 2000 < Number(results.revokedBefore)) {
+            return { allowed: false };
+          }
+          setL1TokenRevocationNegCache(negKey, now);
+        }
+
+        if (!status) {
+          if (results.authStatus) {
+            try {
+              const parsed = JSON.parse(results.authStatus) as AccountAccessStatus;
+              if (parsed && parsed.state) {
+                if (parsed.state === "temp_blocked" && parsed.blockedUntil) {
+                  const untilMs = new Date(parsed.blockedUntil).getTime();
+                  if (!Number.isNaN(untilMs) && untilMs <= now) {
+                    await redisConnection.del(`auth:status:${cleanEmail}`).catch(() => {});
+                  } else {
+                    setL1AuthStatus(cleanEmail, parsed);
+                    status = parsed;
+                  }
+                } else if (parsed.state === "active" && !results.permBanned && !results.deactivated) {
+                  setL1AuthStatus(cleanEmail, parsed);
+                  status = parsed;
+                } else if (parsed.state !== "active") {
+                  setL1AuthStatus(cleanEmail, parsed);
+                  status = parsed;
+                }
+              }
+            } catch {}
+          }
+          if (!status && results.permBanned) {
+            status = {
+              state: "perm_banned",
+              blocked: true,
+              blockType: "permanent",
+              blockedUntil: null,
+              reason: null,
+              message: formatAccountBlockedMessage({ blockType: "permanent" }),
+            };
+            setL1AuthStatus(cleanEmail, status);
+          } else if (!status && results.deactivated) {
+            status = { state: "deactivated", blocked: false };
+            setL1AuthStatus(cleanEmail, status);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (!status) {
+    status = await getAccountAccessStatus(cleanEmail);
+  }
+
   if (status.state === "perm_banned" || status.state === "temp_blocked") {
     return { allowed: false, blockedStatus: status };
   }

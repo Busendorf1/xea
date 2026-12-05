@@ -1,5 +1,13 @@
 import crypto from "crypto";
-import supabaseAdmin from "@/lib/utils/dbAdmin";
+import supabaseAdmin, * as dbAdminNs from "@/lib/utils/dbAdmin";
+
+function getSafeReadDb() {
+  try {
+    return dbAdminNs.supabaseReadOnly || supabaseAdmin;
+  } catch {
+    return supabaseAdmin;
+  }
+}
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { decryptProfilePII } from "@/lib/security/piiCrypto";
 import type { AdvertiserProfileData } from "@/components/ui/AdvertiserHoverCard";
@@ -230,62 +238,30 @@ export async function fetchUserDisplayMap(emails: string[]): Promise<
   }
 
   try {
+    const readDb = getSafeReadDb();
     const selectCols =
       'email, username, "firstName", "lastName", business_name, "profileImage", bio, location, country, monetized, monetization_clicks, created_at, gender, is_agent, is_career, is_affiliate, affiliate_role';
-    const { data: rows, error } = await supabaseAdmin.from("users").select(selectCols).in("email", uniqueEmails);
+    const [{ data: rows, error }, deactRes] = await Promise.all([
+      readDb.from("users").select(selectCols).in("email", uniqueEmails),
+      readDb
+        .from("deactivated_users")
+        .select("email")
+        .in("email", uniqueEmails)
+        .then((r: any) => r, () => ({ data: [] })),
+    ]);
 
     if (!error && Array.isArray(rows)) dbLookupSucceeded = true;
-    const baseRows =
-      !error && Array.isArray(rows)
-        ? [...rows]
-        : (
-            await supabaseAdmin
-              .from("users")
-              .select(selectCols)
-              .in("email", uniqueEmails)
-          ).data || [];
-
-    const matchedLower = new Set(
-      (baseRows as any[]).map((row) => String(row?.email || "").toLowerCase().trim()).filter(Boolean)
-    );
-    const missingEmails = uniqueEmails.filter(
-      (e) => !matchedLower.has(e) && SAFE_EMAIL_FOR_OR_FILTER.test(e)
-    );
-    const finalRows: any[] = [...(baseRows as any[])];
-
-    // Exact normalized B-Tree lookup fallback (no .ilike() full-table scans at 500M+ scale)
-    if (missingEmails.length > 0) {
-      const normalizedMissing = Array.from(
-        new Set(missingEmails.map((e) => String(e || "").toLowerCase().trim()).filter(Boolean))
-      );
-      for (let i = 0; i < normalizedMissing.length; i += 80) {
-        const batch = normalizedMissing.slice(i, i + 80);
-        try {
-          const { data: exactRows } = await supabaseAdmin
-            .from("users")
-            .select(selectCols)
-            .in("email", batch);
-          if (Array.isArray(exactRows)) {
-            finalRows.push(...exactRows);
-          }
-        } catch {}
-      }
-    }
+    const finalRows: any[] = !error && Array.isArray(rows) ? [...rows] : [];
 
     // Check bounded deactivated_users set so deactivated accounts never surface in follower lists
     const deactivatedSet = new Set<string>();
-    try {
-      const { data: deactRows } = await supabaseAdmin
-        .from("deactivated_users")
-        .select("email")
-        .in("email", uniqueEmails);
-      if (Array.isArray(deactRows)) {
-        for (const d of deactRows) {
-          const de = String(d?.email || "").toLowerCase().trim();
-          if (de) deactivatedSet.add(de);
-        }
+    const deactRows = (deactRes as any)?.data;
+    if (Array.isArray(deactRows)) {
+      for (const d of deactRows) {
+        const de = String(d?.email || "").toLowerCase().trim();
+        if (de) deactivatedSet.add(de);
       }
-    } catch {}
+    }
 
     for (const rawRow of finalRows as any[]) {
       const r = decryptProfilePII(rawRow) || rawRow;
@@ -411,24 +387,11 @@ export async function getAgentNetworkData(
     }
   }
 
-  const [referralCode, agentStatus] = await Promise.all([
-    ensureUserReferralCode(cleanEmail),
-    checkIsUserAgent(cleanEmail),
-  ]);
-
-  // Drain any overflowed 64-shard commissions before reading agent_total_earned
-  if (agentStatus.isAgent && typeof (supabaseAdmin as any).rpc === "function") {
-    try {
-      await (supabaseAdmin as any).rpc("flush_agent_commission_shards_atomic", {
-        p_target_email: cleanEmail,
-      });
-    } catch {}
-  }
-
+  const readDb = getSafeReadDb();
   const downlineMap = new Map<string, StoredReferralEdge>();
   let uplineEdge: StoredReferralEdge | null = null;
 
-  let downlineQuery = supabaseAdmin
+  let downlineQuery = readDb
     .from("referrals")
     .select("*")
     .eq("referrer_email", cleanEmail)
@@ -440,34 +403,72 @@ export async function getAgentNetworkData(
     );
   }
 
-  const [dlRes, upRes, userMutualRes] = await Promise.all([
+  const fetchSingleUserMeta = async () => {
+    const primary = await readDb
+      .from("users")
+      .select(
+        "referral_code, is_agent, agent_registered_at, agent_banned_until, agent_ban_reason, mutual_count, mutuals, agent_invites_count, agent_total_earned"
+      )
+      .eq("email", cleanEmail)
+      .maybeSingle();
+    if (!primary.error) return primary;
+    return readDb
+      .from("users")
+      .select("referral_code, is_agent, agent_registered_at, mutual_count, mutuals, agent_invites_count, agent_total_earned")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+  };
+
+  const [dlRes, upRes, userMutualRes, flushRes, banRaw] = await Promise.all([
     downlineQuery
       .order("created_at", { ascending: false })
       .order("referee_email", { ascending: false })
       .limit(pageLimit + 1),
-    supabaseAdmin.from("referrals").select("*").eq("referee_email", cleanEmail).maybeSingle(),
-    supabaseAdmin
-      .from("users")
-      .select("mutual_count, mutuals, agent_invites_count, agent_total_earned")
-      .eq("email", cleanEmail)
-      .maybeSingle(),
+    readDb.from("referrals").select("*").eq("referee_email", cleanEmail).maybeSingle(),
+    fetchSingleUserMeta(),
+    typeof (supabaseAdmin as any)?.rpc === "function"
+      ? Promise.resolve(
+          (supabaseAdmin as any).rpc("flush_agent_commission_shards_atomic", {
+            p_target_email: cleanEmail,
+          })
+        ).catch(() => null)
+      : Promise.resolve(null),
+    isRedisReady()
+      ? redisConnection.get(`agent:ban:${cleanEmail}`).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
-  if (
-    !agentStatus.isAgent &&
-    Number(userMutualRes.data?.agent_invites_count || 0) > 0 &&
-    typeof (supabaseAdmin as any).rpc === "function"
-  ) {
+  const userRow: any = userMutualRes?.data || null;
+  let redisBanData: any = null;
+  if (banRaw) {
     try {
-      const flushRes = await (supabaseAdmin as any).rpc("flush_agent_commission_shards_atomic", {
-        p_target_email: cleanEmail,
-      });
-      const flushedAmt = Number(flushRes?.data?.credited || 0);
-      if (flushedAmt > 0 && userMutualRes.data) {
-        userMutualRes.data.agent_total_earned =
-          Math.round((Number(userMutualRes.data.agent_total_earned || 0) + flushedAmt) * 100) / 100;
+      const parsed = JSON.parse(banRaw);
+      if (parsed?.banned && parsed.bannedUntil && new Date(parsed.bannedUntil).getTime() > Date.now()) {
+        redisBanData = parsed;
       }
     } catch {}
+  }
+
+  const dbBanned = Boolean(
+    userRow?.agent_banned_until && new Date(userRow.agent_banned_until).getTime() > Date.now()
+  );
+  const isBanned = Boolean(redisBanData || dbBanned);
+  const agentStatus = {
+    isAgent: isBanned ? false : Boolean(userRow?.is_agent ?? memoryAgentFlags.get(cleanEmail)?.isAgent),
+    registeredAt: userRow?.agent_registered_at || memoryAgentFlags.get(cleanEmail)?.registeredAt || null,
+    isBanned,
+    bannedUntil: redisBanData?.bannedUntil || (dbBanned ? userRow?.agent_banned_until : null),
+    banReason: redisBanData?.reason || (dbBanned ? userRow?.agent_ban_reason : null),
+  };
+
+  const referralCode = userRow?.referral_code
+    ? String(userRow.referral_code).toUpperCase().trim()
+    : await ensureUserReferralCode(cleanEmail);
+
+  const flushedAmt = Number((flushRes as any)?.data?.credited || 0);
+  if (flushedAmt > 0 && userRow) {
+    userRow.agent_total_earned =
+      Math.round((Number(userRow.agent_total_earned || 0) + flushedAmt) * 100) / 100;
   }
 
   const rawMutualEmails: string[] = Array.isArray(userMutualRes.data?.mutuals)

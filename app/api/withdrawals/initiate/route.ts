@@ -264,13 +264,14 @@ export async function POST(req: NextRequest) {
     emailLower = email.toLowerCase().trim();
     const { isExemptFromBarriersAndInactivity } = await import("@/lib/adminHelper");
     const { flushPendingAffiliateYield } = await import("@/lib/affiliateEngine");
-    if (isExemptFromBarriersAndInactivity(emailLower)) {
+    const isExemptPre = isExemptFromBarriersAndInactivity(emailLower);
+    if (isExemptPre) {
       await flushPendingAffiliateYield(emailLower).catch(() => {});
     }
 
     let { data: user, error: userFetchErr } = await supabaseAdmin
       .from("users")
-      .select("balance, withdrawal, phone, country, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, wallet_pin_hash, passphrase, ad_account_status, suspended_until, security_hold_until")
+      .select("balance, withdrawal, phone, country, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, is_agent, agent_invites_count, wallet_pin_hash, passphrase, ad_account_status, suspended_until, security_hold_until")
       .eq("email", emailLower)
       .maybeSingle();
 
@@ -278,7 +279,8 @@ export async function POST(req: NextRequest) {
       userFetchErr &&
       (userFetchErr.code === "42703" ||
         String(userFetchErr.message || "").includes("wallet_pin_hash") ||
-        String(userFetchErr.message || "").includes("security_hold_until"))
+        String(userFetchErr.message || "").includes("security_hold_until") ||
+        String(userFetchErr.message || "").includes("agent_invites_count"))
     ) {
       const fb = await supabaseAdmin
         .from("users")
@@ -292,6 +294,40 @@ export async function POST(req: NextRequest) {
     if (userFetchErr || !user) {
       console.error("❌ Error fetching user for withdrawal:", userFetchErr);
       return NextResponse.json({ error: "Failed to verify account balance" }, { status: 500 });
+    }
+
+    // Flush pending sharded agent commissions & DB-flagged affiliate yield before balance check
+    let flushedAgentCredit = 0;
+    const shouldFlushAgentShards =
+      Boolean((user as any).is_agent) || Number((user as any).agent_invites_count || 0) > 0;
+    const shouldFlushDbAffiliate =
+      !isExemptPre && isExemptFromBarriersAndInactivity(emailLower, user as any);
+
+    if (shouldFlushAgentShards || shouldFlushDbAffiliate) {
+      const [agentFlushRes] = await Promise.all([
+        shouldFlushAgentShards && typeof (supabaseAdmin as any)?.rpc === "function"
+          ? Promise.resolve(
+              supabaseAdmin.rpc("flush_agent_commission_shards_atomic", {
+                p_target_email: emailLower,
+              })
+            ).catch(() => null)
+          : Promise.resolve(null),
+        shouldFlushDbAffiliate
+          ? flushPendingAffiliateYield(emailLower).catch(() => {})
+          : Promise.resolve(),
+      ]);
+      flushedAgentCredit = Number((agentFlushRes as any)?.data?.credited || 0);
+      if (shouldFlushDbAffiliate) {
+        const { data: refreshedBalRow } = await supabaseAdmin
+          .from("users")
+          .select("balance")
+          .eq("email", emailLower)
+          .maybeSingle();
+        if (refreshedBalRow && refreshedBalRow.balance !== undefined) {
+          user.balance = refreshedBalRow.balance;
+          flushedAgentCredit = 0; // already included in refreshed DB balance
+        }
+      }
     }
 
     const securityHoldMs = (user as any).security_hold_until
@@ -343,7 +379,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const currentBalance = parseFloat(user.balance || 0);
+    const currentBalance = Math.round((parseFloat(user.balance || 0) + flushedAgentCredit) * 100) / 100;
     const currentWithdrawal = parseFloat(user.withdrawal || 0);
     const minWithdrawal = getMinWithdrawalAmount((user as any).country);
     const minWithdrawalNgn = minWithdrawal.amountNgn;

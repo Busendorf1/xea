@@ -5,29 +5,27 @@ import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
 import {
-  incrementCachedMonetizationClicks,
-  invalidateCachedProfile,
-} from "@/lib/utils/cache";
-import {
   recordCoalescedAdClick,
   recordCoalescedAdSeen,
   CanonicalClickType,
 } from "@/lib/impressionBuffer";
 import { dispatchImpressionWebhook } from "@/lib/webhookDispatcher";
-import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
-import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { getEarnTokenSecret, verifyHmacSignature } from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
 import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
 import { evaluateKinematics } from "@/lib/security/kinematicsEvaluator";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
+import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgress";
 
 // L1 In-Memory click deduplication map (15s TTL) so CTA clicks never fail when Redis is in quota cooldown
 const l1ClickLocks = new Map<string, number>();
 // L1 per-token progress burn fallback so rapid click-type cycling cannot farm monetization clicks
 const l1ProgressBurn = new Map<string, number>();
+
+const AD_DETAIL_TTL_MS = 120_000;
+const AD_DETAIL_TTL_S = 300;
 
 const CLICK_TYPE_CANONICAL_MAP: Record<string, string> = {
   phone: "phone",
@@ -59,19 +57,6 @@ const CLICK_TYPE_CANONICAL_MAP: Record<string, string> = {
   download: "product_cta",
   apply: "product_cta",
   contact: "product_cta",
-};
-
-const CLICK_COLUMN_MAP: Record<string, string> = {
-  phone: "clicks_phone",
-  whatsapp: "clicks_whatsapp",
-  website: "clicks_website",
-  email: "clicks_email",
-  ios: "clicks_ios",
-  android: "clicks_android",
-  read_more: "clicks_read_more",
-  watch_now: "clicks_watch_now",
-  product_cta: "clicks_product_cta",
-  poll: "clicks_poll",
 };
 
 export async function POST(request: NextRequest) {
@@ -147,32 +132,97 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 2. Verify ad exists in addsactive (or recently archived in completed_ads), is not paused, and is NOT owned by caller (C-13)
-    const { data: activeAdRow } = await supabaseAdmin
-      .from("addsactive")
-      .select("id, ad_type, user_email, is_paused, completed_at, is_admin_post, impressions, impression_count, user_frequency_cap")
-      .eq("id", adId)
-      .maybeSingle();
+    const rawClickType = String(clickType).toLowerCase().trim();
+    const canonicalClickType = CLICK_TYPE_CANONICAL_MAP[rawClickType] || "product_cta";
+    const lockKey = `lock:click:${emailLower}:${adId}:${canonicalClickType}`;
 
-    let targetAd = activeAdRow;
+    // 2. Check L1 & Redis 15s deduplication BEFORE hitting Postgres
+    const existingL1 = l1ClickLocks.get(lockKey);
+    if (existingL1 && existingL1 > now) {
+      return NextResponse.json({ success: true, duplicate: true });
+    }
+    l1ClickLocks.set(lockKey, now + 15_000);
+    if (l1ClickLocks.size > 5000) {
+      for (const [k, exp] of l1ClickLocks) {
+        if (exp <= now) l1ClickLocks.delete(k);
+      }
+    }
+
+    if (isRedisReady()) {
+      const lockAcquired = await redisConnection.set(lockKey, "1", "EX", 15, "NX").catch(() => null);
+      if (!lockAcquired) {
+        return NextResponse.json({ success: true, duplicate: true });
+      }
+    }
+
+    // 3. Resolve ad metadata from L1 l1AdDetailsCache -> Redis ad:detail -> Postgres fallback
+    let targetAd: any = null;
     let isRecentlyCompleted = false;
+    let feedCachesRef: { l1AdDetailsCache?: Map<string, { ad: any; expiresAt: number }> } | null = null;
+    try {
+      feedCachesRef = await import("@/lib/feed/feedCaches");
+    } catch {
+      feedCachesRef = null;
+    }
+
+    const l1Entry = feedCachesRef?.l1AdDetailsCache?.get(String(adId));
+    if (l1Entry && l1Entry.expiresAt > now && l1Entry.ad) {
+      targetAd = l1Entry.ad;
+    }
+
+    if (!targetAd && isRedisReady()) {
+      const cachedAdRaw = await redisConnection.get(`ad:detail:${adId}`).catch(() => null);
+      if (cachedAdRaw) {
+        try {
+          const parsedAd = JSON.parse(cachedAdRaw);
+          if (parsedAd && parsedAd.id) {
+            targetAd = parsedAd;
+            feedCachesRef?.l1AdDetailsCache?.set(String(adId), {
+              ad: parsedAd,
+              expiresAt: now + AD_DETAIL_TTL_MS,
+            });
+          }
+        } catch {}
+      }
+    }
 
     if (!targetAd) {
-      const { data: completedAdRow } = await supabaseAdmin
-        .from("completed_ads")
-        .select("id, ad_type, user_email, completed_at, impressions, impression_count")
+      const { data: activeAdRow } = await supabaseAdmin
+        .from("addsactive")
+        .select("id, ad_type, user_email, is_paused, completed_at, is_admin_post, impressions, impression_count, user_frequency_cap")
         .eq("id", adId)
         .maybeSingle();
-      if (completedAdRow?.completed_at) {
-        const completedAgeMs = now - new Date(String(completedAdRow.completed_at)).getTime();
-        if (Number.isFinite(completedAgeMs) && completedAgeMs >= -60_000 && completedAgeMs <= 24 * 60 * 60 * 1000) {
-          targetAd = {
-            ...completedAdRow,
-            is_paused: false,
-            is_admin_post: false,
-            user_frequency_cap: 1,
-          } as any;
-          isRecentlyCompleted = true;
+
+      if (activeAdRow) {
+        targetAd = activeAdRow;
+        if (!activeAdRow.is_paused && !activeAdRow.completed_at) {
+          feedCachesRef?.l1AdDetailsCache?.set(String(adId), {
+            ad: activeAdRow as any,
+            expiresAt: now + AD_DETAIL_TTL_MS,
+          });
+          if (isRedisReady()) {
+            redisConnection
+              .set(`ad:detail:${adId}`, JSON.stringify(activeAdRow), "EX", AD_DETAIL_TTL_S)
+              .catch(() => {});
+          }
+        }
+      } else {
+        const { data: completedAdRow } = await supabaseAdmin
+          .from("completed_ads")
+          .select("id, ad_type, user_email, completed_at, impressions, impression_count")
+          .eq("id", adId)
+          .maybeSingle();
+        if (completedAdRow?.completed_at) {
+          const completedAgeMs = now - new Date(String(completedAdRow.completed_at)).getTime();
+          if (Number.isFinite(completedAgeMs) && completedAgeMs >= -60_000 && completedAgeMs <= 24 * 60 * 60 * 1000) {
+            targetAd = {
+              ...completedAdRow,
+              is_paused: false,
+              is_admin_post: false,
+              user_frequency_cap: 1,
+            };
+            isRecentlyCompleted = true;
+          }
         }
       }
     }
@@ -191,9 +241,6 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const rawClickType = String(clickType).toLowerCase().trim();
-    const canonicalClickType = CLICK_TYPE_CANONICAL_MAP[rawClickType] || "product_cta";
-
     if (!isCtaButtonAllowedForCategory((activeAd as any).ad_type, canonicalClickType)) {
       await recordFraudIntercepted(String(adId)).catch(() => {});
       return NextResponse.json(
@@ -202,31 +249,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const lockKey = `lock:click:${emailLower}:${adId}:${canonicalClickType}`;
-
-    // 3. L1 In-Memory 15s deduplication check per (user, adId, clickType)
-    const existingL1 = l1ClickLocks.get(lockKey);
-    if (existingL1 && existingL1 > now) {
-      return NextResponse.json({ success: true, duplicate: true });
-    }
-    l1ClickLocks.set(lockKey, now + 15_000);
-    if (l1ClickLocks.size > 5000) {
-      for (const [k, exp] of l1ClickLocks) {
-        if (exp <= now) l1ClickLocks.delete(k);
-      }
-    }
-
-    // 4. L2 Redis 15s deduplication check
-    if (isRedisReady()) {
-      const lockAcquired = await redisConnection.set(lockKey, "1", "EX", 15, "NX").catch(() => null);
-      if (!lockAcquired) {
-        return NextResponse.json({ success: true, duplicate: true });
-      }
-    }
-
-    // 5. Decouple repeated CTA clicks from monetization progression & impression consumption:
-    //    Burn unified `used:feed_progress:<tokenHash>` so at most ONE progression/seen credit
-    //    is ever awarded per ad view across /earn, /seen, /monetize, and all 9 CTA click types (C-13/C-16).
+    // 4. Burn unified `used:feed_progress:<tokenHash>` so at most ONE progression/seen credit
+    //    is ever awarded per ad view across /earn, /seen, /monetize, and all CTA click types
     const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
     const progressBurnKey = `used:feed_progress:${tokenHash}`;
     let canCreditProgress = false;
@@ -242,7 +266,6 @@ export async function POST(request: NextRequest) {
         const burned = await redisConnection.set(progressBurnKey, "1", "EX", 1800, "NX").catch(() => null);
         canCreditProgress = Boolean(burned);
       } else {
-        // When Redis is offline, require adId not already viewed up to cap in ad_impressions
         const { data: impRow } = await supabaseAdmin
           .from("ad_impressions")
           .select("view_count")
@@ -260,13 +283,13 @@ export async function POST(request: NextRequest) {
       request.headers.get("cf-ipcountry") ||
       "Global";
 
-    // 6. Always record CTA click analytics; ONLY credit seen impression & monetization click once per ad view
+    // 5. Buffer CTA click in Redis when ready; ONLY credit seen impression & monetization click once per ad view
     let clicksCount: number | undefined;
     let isMonetized: boolean | undefined;
     let impressionCount: number | undefined;
     let resolvedAtwTier: string | null | undefined;
     let resolvedAtwScore: number | null | undefined;
-    let resolvedIsExempt = isExemptFromBarriersAndInactivity(emailLower);
+    let resolvedIsExempt = false;
     let milestoneNotified = false;
     let monetizationUnlocked = false;
     let atwUpgraded = false;
@@ -291,114 +314,19 @@ export async function POST(request: NextRequest) {
               } catch {}
             })(),
             (async () => {
-              const { data: prevUserRow } = await supabaseAdmin
-                .from("users")
-                .select("id, monetization_clicks, monetized, has_cancelled_monetization, atw_tier, attention_worth_score, is_affiliate, is_career")
-                .eq("email", emailLower)
-                .maybeSingle();
-
-              const prevClicks = Number(prevUserRow?.monetization_clicks || 0);
-              const prevMonetized =
-                prevUserRow?.monetized === true ||
-                prevUserRow?.monetized === "true" ||
-                prevUserRow?.monetized === "yes" ||
-                prevUserRow?.monetized === "1" ||
-                prevUserRow?.monetized === "t";
-              const hasCancelled = Boolean(prevUserRow?.has_cancelled_monetization);
-              const existingAtwTier: string | null | undefined = prevUserRow?.atw_tier;
-              const existingAtwScore: number | null | undefined = prevUserRow?.attention_worth_score;
-              const isExempt = isExemptFromBarriersAndInactivity(emailLower, prevUserRow as any);
-              resolvedIsExempt = isExempt;
-
-              const [rpcRes, liveVal] = await Promise.all([
-                supabaseAdmin.rpc("increment_user_click_progress", {
-                  p_email: emailLower,
-                  p_count: 1,
-                }),
-                incrementCachedMonetizationClicks(emailLower, 1).catch(() => 0),
-              ]);
-
-              const rpcCount =
-                !rpcRes.error &&
-                rpcRes.data &&
-                rpcRes.data.length > 0 &&
-                typeof rpcRes.data[0].new_click_count === "number"
-                  ? Number(rpcRes.data[0].new_click_count)
-                  : null;
-
-              if (rpcCount !== null && rpcCount > 0) {
-                clicksCount = Math.max(rpcCount, liveVal || 0);
-                isMonetized = hasCancelled
-                  ? false
-                  : Boolean(isExempt || rpcRes.data[0].is_now_monetized || prevMonetized || clicksCount >= 500);
-              } else {
-                const nextDbClicks = Math.max(prevClicks + 1, liveVal || 0);
-                const nextMon = hasCancelled ? false : (isExempt || prevMonetized || nextDbClicks >= 500);
-                if (prevUserRow?.id) {
-                  await supabaseAdmin
-                    .from("users")
-                    .update({
-                      monetization_clicks: nextDbClicks,
-                      ...(nextMon ? { monetized: "true" } : {}),
-                      ...(nextMon && !prevMonetized ? { monetized_at: nowIso } : {}),
-                    })
-                    .eq("id", prevUserRow.id);
-                }
-                clicksCount = nextDbClicks;
-                isMonetized = nextMon;
-              }
-
-              const tierDetails = computeAtwTierDetails(clicksCount || 0, existingAtwTier, isExempt, existingAtwScore);
-
-              const needsUserSync =
-                tierDetails.tierCode !== existingAtwTier ||
-                (!hasCancelled && Boolean(isMonetized || isExempt) && !prevMonetized) ||
-                (rpcCount !== null && clicksCount !== undefined && clicksCount > rpcCount);
-
-              if (needsUserSync) {
-                const syncPayload: Record<string, unknown> = {
-                  atw_tier: tierDetails.tierCode,
-                };
-                if (rpcCount !== null && clicksCount !== undefined && clicksCount > rpcCount) {
-                  syncPayload.monetization_clicks = clicksCount;
-                }
-                if (!hasCancelled && (isMonetized || isExempt) && !prevMonetized) {
-                  syncPayload.monetized = "true";
-                  syncPayload.monetized_at = nowIso;
-                }
-                const updateQuery = prevUserRow?.id
-                  ? supabaseAdmin.from("users").update(syncPayload).eq("id", prevUserRow.id)
-                  : supabaseAdmin.from("users").update(syncPayload).eq("email", emailLower);
-                await Promise.resolve(updateQuery).catch(() => {});
-              }
-
-              const milestoneRes = await checkAndNotifyClickAndAtwMilestones({
+              const progressResult = await recordUserClickProgress({
                 email: emailLower,
-                prevClicks,
-                prevMonetized,
-                prevAtwTier: existingAtwTier,
-                nextClicks: clicksCount || 0,
-                nextMonetized: Boolean(isMonetized),
-                nextAtwTier: tierDetails.tierCode,
-                attentionWorthScore: existingAtwScore,
-                isExempt,
-                hasCancelled,
-              }).catch(() => null);
-
-              if (milestoneRes) {
-                monetizationUnlocked = Boolean(milestoneRes.monetizationNotified);
-                atwUpgraded = Boolean(milestoneRes.atwNotified);
-                milestoneNotified = monetizationUnlocked || atwUpgraded;
-              }
-
-              if (clicksCount !== undefined && clicksCount > 0 && isRedisReady()) {
-                redisConnection.set(`user:live_clicks:v2:${emailLower}`, String(clicksCount), "EX", 86400 * 30).catch(() => {});
-                redisConnection.del(`monetize:status:v2:${emailLower}`).catch(() => {});
-                redisConnection.del(`monetize:status:${emailLower}`).catch(() => {});
-              }
-              invalidateCachedProfile(emailLower).catch(() => {});
-              resolvedAtwTier = tierDetails.tierCode;
-              resolvedAtwScore = existingAtwScore;
+                count: 1,
+                nowIso,
+              });
+              clicksCount = progressResult.clicksCount;
+              isMonetized = progressResult.isMonetized;
+              resolvedAtwTier = progressResult.atwTier;
+              resolvedAtwScore = progressResult.attentionWorthScore;
+              resolvedIsExempt = progressResult.isExempt;
+              monetizationUnlocked = progressResult.monetizationUnlocked;
+              atwUpgraded = progressResult.atwUpgraded;
+              milestoneNotified = progressResult.milestoneNotified;
             })(),
           ]
         : []),
@@ -420,7 +348,6 @@ export async function POST(request: NextRequest) {
       }).catch(() => {});
     }
 
-    // 4. Stream action click once to ClickHouse Cloud (non-blocking)
     streamImpressionsToClickHouse([
       {
         ad_id: adId,
@@ -450,8 +377,8 @@ export async function POST(request: NextRequest) {
         headers: { "Cache-Control": "no-store, max-age=0" },
       }
     );
-  } catch (err: any) {
-    console.error("❌ Unexpected error in POST /api/campaigns/click:", err);
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("❌ Error in POST /api/campaigns/click:", err);
+    return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
 }

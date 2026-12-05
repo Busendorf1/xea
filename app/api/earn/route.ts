@@ -6,8 +6,8 @@ import redisConnection, { isRedisReady } from "@/lib/redis";
 import { releaseEarnLock } from "@/lib/utils/cache";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
-import { validateEarnSecurityAndPoh } from "../../../lib/earn/pohValidator";
-import { checkVelocityAndAdCache, syncPacingAndSeenSet } from "../../../lib/earn/redisSync";
+import { validateEarnSecurityAndPoh, burnEarnTokensAndPace } from "../../../lib/earn/pohValidator";
+import { checkVelocityAndAdCache, recordEarnVelocityHistory, syncPacingAndSeenSet } from "../../../lib/earn/redisSync";
 import { processEarnClaim } from "../../../lib/earn/claimProcessor";
 import { processMutualClaim } from "../../../lib/earn/mutualHandler";
 
@@ -18,15 +18,6 @@ function logToTerminal(message: string) {
 }
 
 export async function POST(request: NextRequest) {
-  const rateLimit = await checkRateLimit(request, {
-    limit: 60,
-    windowSeconds: 60,
-    identifierPrefix: "earn",
-  });
-  if (!rateLimit.allowed && rateLimit.response) {
-    return rateLimit.response;
-  }
-
   let emailKey = "";
   let adIdToUnlock: string | null = null;
   let atomicViews = 1;
@@ -37,6 +28,17 @@ export async function POST(request: NextRequest) {
     const email = await getAuthenticatedEmail(request);
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    emailKey = email.toLowerCase().trim();
+    const rateLimit = await checkRateLimit(request, {
+      limit: 60,
+      windowSeconds: 60,
+      identifier: emailKey,
+      identifierPrefix: "earn",
+    });
+    if (!rateLimit.allowed && rateLimit.response) {
+      return rateLimit.response;
     }
 
     const body = await request.json();
@@ -59,7 +61,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid type" }, { status: 400 });
     }
 
-    emailKey = email.toLowerCase().trim();
     const rapidClickLockKey = `lock:click:${emailKey}:${adId}:${type}`;
 
     if (isRedisReady()) {
@@ -73,7 +74,7 @@ export async function POST(request: NextRequest) {
 
     const now = Date.now();
 
-    // Validate HMAC, dwell time & PoH kinematics BEFORE burning earn_token / attention_pace
+    // 1. Validate HMAC, dwell time, Poll gate & PoH kinematics WITHOUT burning token/pace yet
     const securityResult = await validateEarnSecurityAndPoh({
       adId,
       type,
@@ -94,24 +95,83 @@ export async function POST(request: NextRequest) {
       telemetry,
       bonusSecondsInput: bodyBonusSeconds,
       rapidClickLockKey,
+      deferTokenBurn: true,
     });
     if (securityResult.errorResponse) {
       return securityResult.errorResponse;
     }
 
-    const velocityResult = await checkVelocityAndAdCache(emailKey, adId, type, now);
+    // 2. Check velocity, cooldown, ad detail & cached profile WITHOUT polluting user:earn_history yet
+    const velocityResult = await checkVelocityAndAdCache(emailKey, adId, type, now, {
+      preFetchedAdDetail: securityResult.adDetail,
+      deferHistoryPush: true,
+    });
     if (velocityResult.errorResponse) {
       return velocityResult.errorResponse;
     }
 
-    if (type === "earn" && velocityResult.isPlatformPost) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "This is a platform post without an earning budget. Users cannot earn from platform posts.",
-        },
-        { status: 400 }
-      );
+    if (type === "earn") {
+      if (velocityResult.isPlatformPost) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "This is a platform post without an earning budget. Users cannot earn from platform posts.",
+          },
+          { status: 400 }
+        );
+      }
+      const adOwner = String(velocityResult.adDetail?.user_email || "").toLowerCase().trim();
+      if (adOwner && adOwner === emailKey) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: "SELF_EARN_FORBIDDEN",
+            error: "You cannot earn from your own advertisement.",
+          },
+          { status: 400 }
+        );
+      }
+      const cp = velocityResult.cachedProf;
+      if (cp && !isExemptFromBarriersAndInactivity(emailKey, cp)) {
+        const hasCancelled =
+          cp.has_cancelled_monetization === true ||
+          String(cp.has_cancelled_monetization ?? "").trim().toLowerCase() === "true";
+        const monetizedStr = String(cp.monetized ?? "").trim().toLowerCase();
+        const effectiveClicks = Math.max(
+          Number(cp.monetization_clicks ?? 0) || 0,
+          Number(velocityResult.liveClicks ?? 0) || 0
+        );
+        const isMonetizedVal =
+          cp.monetized === true ||
+          monetizedStr === "true" ||
+          monetizedStr === "yes" ||
+          monetizedStr === "1" ||
+          monetizedStr === "t" ||
+          effectiveClicks >= 500;
+        if (
+          hasCancelled ||
+          (cp.monetized !== undefined && cp.monetized !== null && !isMonetizedVal)
+        ) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: "MONETIZATION_REQUIRED",
+              error: "Account is not yet monetized.",
+            },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
+    // 3. Burn feed/earn token & acquire attention pace lock ONLY after eligibility & cooldown checks pass
+    const burnErrorResponse = await burnEarnTokensAndPace(securityResult.burnContext);
+    if (burnErrorResponse) {
+      return burnErrorResponse;
+    }
+
+    if (type === "earn" && !isExemptFromBarriersAndInactivity(emailKey, velocityResult.cachedProf)) {
+      recordEarnVelocityHistory(emailKey, now).catch(() => {});
     }
 
     let updatedBalance: number | null = null;
@@ -121,6 +181,7 @@ export async function POST(request: NextRequest) {
     let milestoneNotified = false;
     let monetizationUnlocked = false;
     let atwUpgraded = false;
+    let pacingSyncedInClaim = false;
 
     if (type === "earn") {
       const claimResult = await processEarnClaim({
@@ -133,6 +194,9 @@ export async function POST(request: NextRequest) {
         attentionSharePercent: securityResult.attentionSharePercent,
         now,
         logToTerminal,
+        cachedProf: velocityResult.cachedProf,
+        adDetail: velocityResult.adDetail,
+        liveClicksHint: velocityResult.liveClicks,
       });
       adIdToUnlock = claimResult.adIdToUnlock;
       if (claimResult.errorResponse) {
@@ -153,22 +217,33 @@ export async function POST(request: NextRequest) {
       milestoneNotified = Boolean(claimResult.milestoneNotified);
       monetizationUnlocked = Boolean(claimResult.monetizationUnlocked);
       atwUpgraded = Boolean(claimResult.atwUpgraded);
+      pacingSyncedInClaim = Boolean(claimResult.pacingSynced);
     } else {
-      const mutualResult = await processMutualClaim({ adId, emailKey, deviceId });
+      const mutualResult = await processMutualClaim({
+        adId,
+        emailKey,
+        deviceId,
+        cachedProf: velocityResult.cachedProf,
+        adDetail: velocityResult.adDetail,
+      });
       if (mutualResult.errorResponse) {
         return mutualResult.errorResponse;
       }
       updatedBalance = mutualResult.updatedBalance;
       liveClicks = mutualResult.liveClicks;
+      atomicCap = mutualResult.atomicCap ?? 1;
+      maxCap = mutualResult.maxCap ?? atomicCap;
       attentionWorthScore = mutualResult.attentionWorthScore;
       milestoneNotified = Boolean(mutualResult.milestoneNotified);
       monetizationUnlocked = Boolean(mutualResult.monetizationUnlocked);
       atwUpgraded = Boolean(mutualResult.atwUpgraded);
     }
 
-    await syncPacingAndSeenSet(emailKey, adId, atomicViews, atomicCap, maxCap);
+    if (!pacingSyncedInClaim) {
+      await syncPacingAndSeenSet(emailKey, adId, atomicViews, atomicCap, maxCap);
+    }
 
-    const isExemptFinal = isExemptFromBarriersAndInactivity(emailKey);
+    const isExemptFinal = isExemptFromBarriersAndInactivity(emailKey, velocityResult.cachedProf);
     const finalTier = computeAtwTierDetails(liveClicks, undefined, isExemptFinal, attentionWorthScore);
 
     return NextResponse.json(

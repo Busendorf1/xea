@@ -499,6 +499,48 @@ export default function Step3ContactButtonsSection({
                     Viewers see &quot;Vote to earn&quot; until they vote.
                   </span>
                 </div>
+                <div
+                  data-testid="poll-frequency-guidance"
+                  style={{
+                    marginTop: "0.75rem",
+                    paddingTop: "0.65rem",
+                    borderTop: "1px solid var(--divider-hairline, var(--card-border))",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "0.5rem",
+                  }}
+                >
+                  <span className={styles.inputHelperText} style={{ flex: "1 1 220px", lineHeight: 1.45 }}>
+                    Each person votes once. Keep frequency at 1x to reach more unique voters, unless you want repeat reminders.
+                  </span>
+                  {Number(formSelections.userFrequencyCap || 1) > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormSelections((prev) => ({
+                          ...prev,
+                          userFrequencyCap: 1,
+                        }))
+                      }
+                      style={{
+                        appearance: "none",
+                        border: "1px solid var(--foreground)",
+                        background: "transparent",
+                        color: "var(--foreground)",
+                        borderRadius: "9999px",
+                        padding: "0.28rem 0.75rem",
+                        fontSize: "0.75rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      Use 1x
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}

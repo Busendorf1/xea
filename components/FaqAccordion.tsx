@@ -63,7 +63,7 @@ export const faqs: FaqItem[] = [
   {
     question: "What is the Earn+ button and how are rewards calculated?",
     answer:
-      "Monetized Listeners earn between 51% and 85% of the campaign impression rate (leaving as little as a 15% platform fee) across two 16 second timers:\n\n1. First Countdown (51% Baseline): Complete the initial 16 second human verification countdown to unlock action buttons and secure 51%.\n\n2. Second Countdown (Up to 85% Max): A second 16 second timer counts down beside Earn+. Tap early for a prorated share between 51% and 85%, or let it reach 0s (32 seconds total focus) for the full 85% share."
+      "Monetized Listeners earn between 51% and 85% of the campaign impression rate (with Paayh taking as little as a 15% charge on the value we create / booked for) across two 16 second timers:\n\n1. First Countdown (51% Baseline): Complete the initial 16 second human verification countdown to unlock action buttons and secure 51%.\n\n2. Second Countdown (Up to 85% Max): A second 16 second timer counts down beside Earn+. Tap early for a prorated share between 51% and 85%, or let it reach 0s (32 seconds total focus) for the full 85% share."
   },
   {
     question: "What happens to inactive, banned, deactivated, or deleted accounts?",

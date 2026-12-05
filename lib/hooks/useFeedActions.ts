@@ -4,6 +4,7 @@ import { ViewerProfileState } from "./useViewerProfile";
 import { KinematicVector } from "@/lib/security/kinematicsEvaluator";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
+import { computeEffectiveMonetizationStatus } from "@/lib/utils/monetizationStatus";
 import { shareAdToDeviceOrClipboard } from "@/lib/utils/adShare";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { NGN_AD_RATES } from "@/lib/utils/currency";
@@ -15,6 +16,8 @@ export type EarnOutcomeCode =
   | "COOLDOWN_ACTIVE"
   | "USER_SUSPENDED"
   | "POLL_REQUIRED"
+  | "MONETIZATION_REQUIRED"
+  | "VIEW_START_REQUIRED"
   | "ERROR";
 
 export interface EarnOutcome {
@@ -295,8 +298,24 @@ export function useFeedActions({
       const expectedRate = Math.round(rawCpi * shareRate * 100) / 100;
 
       // 1. INSTANT OPTIMISTIC UI: Only monetized users receive balance increment
-      const isExempt = isExemptFromBarriersAndInactivity(userEmail);
-      const isMonetized = Boolean(isExempt || viewerProfile?.monetized === true || (viewerProfile?.monetization_clicks || 0) >= 500);
+      const vpAny = viewerProfile as (ViewerProfileState & {
+        email?: string | null;
+        has_cancelled_monetization?: boolean | string | null;
+        is_career?: boolean | null;
+        is_affiliate?: boolean | null;
+        affiliate_role?: string | null;
+      }) | null;
+      const monStatus = computeEffectiveMonetizationStatus({
+        email: userEmail || vpAny?.email,
+        monetized: vpAny?.monetized,
+        monetization_clicks: vpAny?.monetization_clicks,
+        has_cancelled_monetization: vpAny?.has_cancelled_monetization,
+        is_career: vpAny?.is_career,
+        is_affiliate: vpAny?.is_affiliate,
+        affiliate_role: vpAny?.affiliate_role,
+      });
+      const isExempt = monStatus.isExempt;
+      const isMonetized = Boolean(monStatus.isMonetized);
       const effectiveRate = isMonetized ? expectedRate : 0;
       const hadAlreadySeen = seenIdsRef.current.has(ad.id);
 
@@ -344,8 +363,25 @@ export function useFeedActions({
         });
 
         if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          console.error("❌ Earn API rejected claim:", response.status, errData);
+          const rawErrText = await response.text().catch(() => "");
+          let errData: Record<string, any> = {};
+          if (rawErrText) {
+            try {
+              const parsed = JSON.parse(rawErrText);
+              if (parsed && typeof parsed === "object") {
+                errData = parsed;
+              }
+            } catch {}
+          }
+          const errCode = typeof errData?.code === "string" ? errData.code : "";
+          const errMessage =
+            (typeof errData?.error === "string" && errData.error) ||
+            (typeof errData?.message === "string" && errData.message) ||
+            rawErrText.slice(0, 200) ||
+            "No error body";
+          console.warn(
+            `⚠️ Earn API rejected claim (${response.status}${errCode ? ` ${errCode}` : ""}): ${errMessage}`
+          );
           if (errData?.code === "POLL_REQUIRED") {
             rollbackOptimisticEarn(false);
             const pollMsg = errData?.error || "Vote to earn";
@@ -466,6 +502,46 @@ export function useFeedActions({
               message: retryMsg,
               retryAttempt,
               maxRetries,
+            });
+            return false;
+          }
+          if (errData?.code === "MONETIZATION_REQUIRED") {
+            rollbackOptimisticEarn(false);
+            const monMsg = errData?.error || "Complete monetization to earn from ads.";
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(
+                new CustomEvent("xea:toast", {
+                  detail: {
+                    message: monMsg,
+                    type: "warning",
+                  },
+                })
+              );
+            }
+            interactionData?.onEarnOutcome?.({
+              ok: false,
+              code: "MONETIZATION_REQUIRED",
+              message: monMsg,
+            });
+            return false;
+          }
+          if (errData?.code === "VIEW_START_REQUIRED") {
+            rollbackOptimisticEarn(false);
+            const viewMsg = errData?.error || "Please wait a moment and try claiming again.";
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(
+                new CustomEvent("xea:toast", {
+                  detail: {
+                    message: viewMsg,
+                    type: "warning",
+                  },
+                })
+              );
+            }
+            interactionData?.onEarnOutcome?.({
+              ok: false,
+              code: "VIEW_START_REQUIRED",
+              message: viewMsg,
             });
             return false;
           }

@@ -13,6 +13,7 @@ import {
   handleSeenAction,
   handleViewStartAction,
 } from "./engagementActions.ts";
+import { checkEdgeRateLimit } from "../_shared/rateLimit.ts";
 
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
@@ -59,26 +60,17 @@ serve(async (req: Request) => {
       return withCors(errorResponse("Missing campaign ID or user session.", 400), req);
     }
 
-    const { data: tombstone } = await supabase
-      .from("deactivated_users")
-      .select("email")
-      .eq("email", cleanEmail)
-      .maybeSingle();
-    if (tombstone) {
-      return withCors(
-        jsonResponse(
-          {
-            success: false,
-            code: "ACCOUNT_DEACTIVATED",
-            error: "This account has been deactivated.",
-          },
-          403,
-        ),
-        req,
-      );
-    }
-
     if (verifiedEmail !== "service_role") {
+      const rl = await checkEdgeRateLimit(`earn_action:${actionType}:${cleanEmail}`, 60, 60);
+      if (!rl.allowed) {
+        return withCors(
+          errorResponse("Too many requests. Please wait a moment.", 429, {
+            retryAfter: rl.retryAfter,
+          }),
+          req,
+        );
+      }
+
       const blockStatus = await checkAccountBlockedEdge(supabase, cleanEmail);
       if (blockStatus.blocked) {
         return withCors(

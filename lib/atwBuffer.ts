@@ -1,9 +1,7 @@
 import redisConnection, * as redisModule from "./redis";
 import supabaseAdmin from "./utils/dbAdmin";
-import {
-  snapshotUserLevelsByEmails,
-  notifyUpgradedUsersFromLevelMap,
-} from "./notifications/milestoneNotifications";
+import { syncSqlAtwUpgradeNotifications } from "./notifications/milestoneNotifications";
+import { recoverOrphanedProcessingKeys } from "./ads/impressionFlushWorker";
 
 function isRedisAvailable(): boolean {
   try {
@@ -187,6 +185,8 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
   const processingKey = `${REDIS_KEY_ATW_BUFFER}:processing:${batchId}`;
 
   try {
+    await recoverOrphanedProcessingKeys(REDIS_KEY_ATW_BUFFER, LUA_RESTORE_BUFFER);
+
     const rawPairs = (await redisConnection.eval(
       LUA_RENAME_BUFFER,
       2,
@@ -215,6 +215,8 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
       return { flushedUsers: 0, totalScoreFlushed: 0 };
     }
 
+    updates.sort((a, b) => a.email.localeCompare(b.email));
+
     for (const u of updates) {
       l1InFlightAtw.set(u.email, (l1InFlightAtw.get(u.email) || 0) + u.delta);
     }
@@ -226,9 +228,8 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
         const batch = updates.slice(i, i + BATCH_SIZE);
         const emails = batch.map((u) => u.email);
         const deltas = batch.map((u) => u.delta);
-        const beforeSnapshot = await snapshotUserLevelsByEmails(emails).catch(() => new Map<string, number>());
 
-        const { error: rpcErr } = await supabaseAdmin.rpc("bulk_apply_atw_deltas", {
+        const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc("bulk_apply_atw_deltas", {
           p_emails: emails,
           p_deltas: deltas,
         });
@@ -240,8 +241,22 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
           throw rpcErr;
         }
 
-        if (beforeSnapshot.size > 0) {
-          await notifyUpgradedUsersFromLevelMap(beforeSnapshot).catch(() => {});
+        if (typeof (redisConnection as any).hdel === "function") {
+          await (redisConnection as any).hdel(processingKey, ...emails).catch(() => {});
+        }
+
+        const payloadObj = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+        const upgradedUsers =
+          payloadObj && typeof payloadObj === "object"
+            ? (payloadObj as any).upgraded_users
+            : undefined;
+        if (Array.isArray(upgradedUsers) && upgradedUsers.length > 0) {
+          const normalizedUpgraded = upgradedUsers.map((u: any) => ({
+            email: String(u?.email || ""),
+            atw_tier: String(u?.atw_tier || "ATW2"),
+            level: Number(u?.new_level ?? u?.level ?? 2),
+          }));
+          await syncSqlAtwUpgradeNotifications(normalizedUpgraded).catch(() => {});
         }
       }
 

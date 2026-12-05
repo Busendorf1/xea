@@ -108,3 +108,39 @@ export async function checkEdgeRateLimit(
     return checkLocalRateLimit(key, limit, windowSeconds);
   }
 }
+
+export async function upstashPipeline(
+  commands: Array<Array<string | number>>,
+  timeoutMs = 1500,
+): Promise<Array<{ result?: unknown; error?: string }> | null> {
+  if (!Array.isArray(commands) || commands.length === 0) return [];
+  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
+  const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+  if (!url || !token) return null;
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const res = await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      signal: controller.signal,
+      body: JSON.stringify(commands),
+    });
+    clearTimeout(timeout);
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function delEdgeRedisKeys(keys: string[]): Promise<void> {
+  const cleanKeys = keys.filter(Boolean);
+  if (cleanKeys.length === 0) return;
+  await upstashPipeline(cleanKeys.map((k) => ["DEL", k])).catch(() => null);
+}

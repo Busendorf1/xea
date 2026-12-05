@@ -1,5 +1,14 @@
 import crypto from "crypto";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import { after } from "next/server";
+import redisConnection, * as redisModule from "@/lib/redis";
+
+function isRedisAvailable(): boolean {
+  try {
+    const readyFn = (redisModule as any).isRedisReady;
+    if (typeof readyFn === "function") return Boolean(readyFn());
+  } catch {}
+  return Boolean(redisConnection && (redisConnection as any).status === "ready");
+}
 
 const RELEASE_LOCK_IF_OWNER_LUA = `
 if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -11,7 +20,7 @@ return 0
 export interface JobDefinition {
   name: string;
   maxIntervalSeconds: number; // Maximum time allowed before self-healing trigger
-  lockTtlSeconds: number;
+  lockTtlMs: number;
   run: () => Promise<any>;
 }
 
@@ -19,16 +28,31 @@ const JOBS: Record<string, JobDefinition> = {
   "flush-impression-buffer": {
     name: "flush-impression-buffer",
     maxIntervalSeconds: 10, // 10 seconds fail-safe
-    lockTtlSeconds: 8,
+    lockTtlMs: 8000,
     run: async () => {
-      const { flushImpressionBuffersToDB } = await import("@/lib/impressionBuffer");
-      return flushImpressionBuffersToDB();
+      const [{ flushImpressionBuffersToDB }, { flushAtwScoreBufferToDB }, { default: supabaseAdmin }] =
+        await Promise.all([
+          import("@/lib/impressionBuffer"),
+          import("@/lib/atwBuffer"),
+          import("@/lib/utils/dbAdmin"),
+        ]);
+      const [impRes, atwRes] = await Promise.all([
+        flushImpressionBuffersToDB(),
+        flushAtwScoreBufferToDB().catch(() => ({ flushedUsers: 0, totalScoreFlushed: 0 })),
+        supabaseAdmin
+          .rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 })
+          .then(() => {}, () => {}),
+        supabaseAdmin
+          .rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null })
+          .then(() => {}, () => {}),
+      ]);
+      return { impRes, atwRes };
     },
   },
   "approved-campaigns-cleanup": {
     name: "approved-campaigns-cleanup",
     maxIntervalSeconds: 300, // 5 minutes
-    lockTtlSeconds: 60,
+    lockTtlMs: 60_000,
     run: async () => {
       const { cleanupExpiredApprovedCampaigns } = await import("./cleanupService");
       return cleanupExpiredApprovedCampaigns(true);
@@ -37,7 +61,7 @@ const JOBS: Record<string, JobDefinition> = {
   "process-rollover": {
     name: "process-rollover",
     maxIntervalSeconds: 180, // 3 minutes self-healing catch-up between daily crons
-    lockTtlSeconds: 120,
+    lockTtlMs: 120_000,
     run: async () => {
       const { runRolloverSweep } = await import("./rolloverService");
       return runRolloverSweep({ batchSize: 200, maxBatches: 5 });
@@ -46,11 +70,17 @@ const JOBS: Record<string, JobDefinition> = {
   "database-cleanup": {
     name: "database-cleanup",
     maxIntervalSeconds: 43200, // 12 hours
-    lockTtlSeconds: 300,
+    lockTtlMs: 300_000,
     run: async () => {
       const { default: supabaseAdmin } = await import("@/lib/utils/dbAdmin");
       const { runRolloverSweep } = await import("./rolloverService");
       const { cleanupExpiredApprovedCampaigns } = await import("./cleanupService");
+      const { flushAtwScoreBufferToDB } = await import("@/lib/atwBuffer");
+      await Promise.allSettled([
+        flushAtwScoreBufferToDB(),
+        supabaseAdmin.rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 }),
+        supabaseAdmin.rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null }),
+      ]);
       await runRolloverSweep({ batchSize: 200, maxBatches: 10 }).catch(() => {});
       // Archive expired platform ads
       await supabaseAdmin.rpc("archive_expired_platform_ads", { p_batch_size: 250 });
@@ -63,11 +93,19 @@ const JOBS: Record<string, JobDefinition> = {
 let lastLocalCheckEpoch = 0;
 const LOCAL_CHECK_THROTTLE_SECONDS = 60;
 
+function scheduleBackgroundTask(task: () => Promise<void>): void {
+  try {
+    after(task);
+  } catch {
+    // Fallback when invoked outside Next.js request lifecycle (e.g. standalone workers/tests)
+    task().catch(() => {});
+  }
+}
+
 /**
  * Self-healing job dispatcher.
  * Checks if any critical maintenance job is overdue.
- * If overdue, acquires a distributed Redis lock and runs asynchronously in the background.
- * Guarantees execution regardless of whether Vercel cron fires or fails.
+ * If overdue, acquires a distributed Redis lock (`lock:flush:<job>`) and schedules via `next/server` `after()`.
  */
 export async function triggerSelfHealingJobsIfDue(): Promise<void> {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -76,24 +114,24 @@ export async function triggerSelfHealingJobsIfDue(): Promise<void> {
   }
   lastLocalCheckEpoch = nowSec;
 
-  if (!isRedisReady()) return;
+  if (!isRedisAvailable()) return;
 
   for (const [jobKey, job] of Object.entries(JOBS)) {
     try {
       const lastRunKey = `cron:last_run:${jobKey}`;
-      const lockKey = `cron:lock:${jobKey}`;
+      const lockKey = `lock:flush:${jobKey}`;
 
       const lastRunStr = await redisConnection.get(lastRunKey).catch(() => null);
       const lastRun = lastRunStr ? parseInt(lastRunStr, 10) : 0;
       const now = Math.floor(Date.now() / 1000);
 
       if (now - lastRun >= job.maxIntervalSeconds) {
-        // Overdue! Attempt to acquire distributed lock with unique owner UUID
         const lockOwner = crypto.randomUUID();
-        const locked = await redisConnection.set(lockKey, lockOwner, "EX", job.lockTtlSeconds, "NX").catch(() => null);
+        const locked = await redisConnection
+          .set(lockKey, lockOwner, "PX", job.lockTtlMs, "NX")
+          .catch(() => null);
         if (locked) {
-          // Lock acquired: execute in background
-          (async () => {
+          scheduleBackgroundTask(async () => {
             try {
               console.log(`⚡ Self-healing Cron Orchestrator: Running overdue job [${jobKey}]...`);
               await job.run();
@@ -103,15 +141,17 @@ export async function triggerSelfHealingJobsIfDue(): Promise<void> {
               console.error(`❌ Self-healing job [${jobKey}] failed:`, err);
             } finally {
               if (typeof (redisConnection as any).eval === "function") {
-                await (redisConnection as any).eval(RELEASE_LOCK_IF_OWNER_LUA, 1, lockKey, lockOwner).catch(() => {});
+                await (redisConnection as any)
+                  .eval(RELEASE_LOCK_IF_OWNER_LUA, 1, lockKey, lockOwner)
+                  .catch(() => {});
               } else {
                 await redisConnection.del(lockKey).catch(() => {});
               }
             }
-          })().catch(() => {});
+          });
         }
       }
-    } catch (e) {
+    } catch {
       // Non-blocking fail-safe
     }
   }

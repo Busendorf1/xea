@@ -149,7 +149,6 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
           </div>
         )}
         <div className={styles.previewContent}>
-          <span className={styles.previewBadge}>{interest}</span>
           <h3 className={styles.previewTitle}>{capitalizeFirst(title)}</h3>
           <p className={styles.previewText}>{content}</p>
           <div className={styles.previewTargeting}>

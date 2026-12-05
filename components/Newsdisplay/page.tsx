@@ -2,7 +2,6 @@
 
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import styles from "../Newsdisplay/page.module.css";
-import { formatDistanceToNow } from "date-fns";
 import Image from "next/image";
 import { isConfiguredNextImageSrc } from "@/lib/utils/nextImageSafety";
 import Skeleton from "../ui/Skeleton";
@@ -16,7 +15,6 @@ import {
   resolvePublisherDisplayName,
 } from "../../lib/utils/profileDisplay";
 import {
-  formatHighlightInterests,
   HighlightLike,
   isHighlightCurrentlyActive,
   sortHighlightsByBidAndRecency,
@@ -60,13 +58,6 @@ function readHighlightsCache(): { items: Ad[]; profiles: Record<string, Advertis
     }
   } catch {}
   return { items: [], profiles: {} };
-}
-
-function safeRelativeTime(dateInput?: string | null): string {
-  if (!dateInput) return "just now";
-  const parsed = new Date(dateInput);
-  if (Number.isNaN(parsed.getTime())) return "recently";
-  return `${formatDistanceToNow(parsed)} ago`;
 }
 
 export default function AdDisplay({
@@ -333,8 +324,6 @@ export default function AdDisplay({
         const hasMedia = Boolean(ad.image_url && String(ad.image_url).trim());
         const isExpanded = Boolean(expandedMap[ad.id]);
         const isLongContent = (ad.content || "").length > 90;
-        const isBidded = Boolean(ad.is_bidded || Number(ad.bid_price || 0) > 0);
-        const interestText = formatHighlightInterests(ad.interest);
         const pubKey = typeof (ad as any).publisher_key === "string" ? (ad as any).publisher_key.trim() : "";
         const emailLower = typeof ad.user_email === "string" ? ad.user_email.toLowerCase().trim() : "";
         const pubProfile = (pubKey ? profilesMap[pubKey] : null) || (emailLower ? profilesMap[emailLower] : null);
@@ -400,11 +389,6 @@ export default function AdDisplay({
                     loading="lazy"
                   />
                 )}
-                {isBidded && (
-                  <span className={styles.adBidBadge}>
-                    {ad.is_highest_bidder ? "Top Bid" : "Featured"}
-                  </span>
-                )}
               </div>
             )}
 
@@ -412,11 +396,6 @@ export default function AdDisplay({
               <h4 className={styles.adTitle} title={ad.title || undefined}>
                 {ad.title}
               </h4>
-              {!hasMedia && isBidded && (
-                <span className={styles.adBidBadgeInline}>
-                  {ad.is_highest_bidder ? "Top Bid" : "Featured"}
-                </span>
-              )}
             </div>
 
             {ad.content && (
@@ -442,11 +421,6 @@ export default function AdDisplay({
                 {isExpanded ? "Show less" : "Read more"}
               </button>
             )}
-
-            <span className={styles.adTag} title={`${interestText} · ${safeRelativeTime(ad.created_at)}`}>
-              <span className={styles.adTagInterest}>{interestText}</span>
-              <small className={styles.adTagTime}>· {safeRelativeTime(ad.created_at)}</small>
-            </span>
           </article>
         );
       })}

@@ -114,12 +114,44 @@ export function resolveStoredWalletPinHash(
   return null;
 }
 
-export async function getPinLockoutStatus(bucketKey: string): Promise<{
+export interface PinDbLockState {
+  wallet_pin_locked_until?: string | null;
+  wallet_pin_failed_attempts?: number | null;
+}
+
+export async function getPinLockoutStatus(
+  bucketKey: string,
+  dbLockState?: PinDbLockState | null
+): Promise<{
   locked: boolean;
   secondsLeft: number;
   minsLeft: number;
 }> {
   const now = Date.now();
+
+  if (dbLockState) {
+    const lockedUntilRaw = dbLockState.wallet_pin_locked_until;
+    if (lockedUntilRaw) {
+      const lockedMs = new Date(lockedUntilRaw).getTime();
+      if (Number.isFinite(lockedMs) && lockedMs > now) {
+        const secondsLeft = Math.max(1, Math.ceil((lockedMs - now) / 1000));
+        return {
+          locked: true,
+          secondsLeft,
+          minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
+        };
+      }
+    } else if (
+      lockedUntilRaw === undefined &&
+      Number(dbLockState.wallet_pin_failed_attempts ?? 0) >= MAX_FAILED_PIN_ATTEMPTS
+    ) {
+      return {
+        locked: true,
+        secondsLeft: PIN_LOCKOUT_SECONDS,
+        minsLeft: PIN_LOCKOUT_MINUTES,
+      };
+    }
+  }
 
   if (isRedisReady()) {
     try {
@@ -134,7 +166,7 @@ export async function getPinLockoutStatus(bucketKey: string): Promise<{
           minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
         };
       }
-      if (!bucketKey.startsWith("wallet_pin_reset_fail:")) {
+      if (dbLockState) {
         return { locked: false, secondsLeft: 0, minsLeft: 0 };
       }
     } catch {
@@ -142,9 +174,9 @@ export async function getPinLockoutStatus(bucketKey: string): Promise<{
     }
   }
 
-  // Cross-instance DB fallback (and durable check for wallet_pin_reset_fail:*)
+  // Cross-instance DB fallback when Redis < max or unavailable (unless caller already supplied DB lock state)
   const cleanEmail = extractEmailFromBucket(bucketKey);
-  if (cleanEmail.includes("@") && isDbBackedPinBucket(bucketKey)) {
+  if (!dbLockState && cleanEmail.includes("@") && isDbBackedPinBucket(bucketKey)) {
     try {
       const { default: supabaseAdmin } = await import("../utils/dbAdmin");
       if (typeof supabaseAdmin?.rpc === "function") {
@@ -165,7 +197,7 @@ export async function getPinLockoutStatus(bucketKey: string): Promise<{
     }
   }
 
-  if (isRedisReady() && bucketKey.startsWith("wallet_pin_reset_fail:")) {
+  if (isRedisReady() && isDbBackedPinBucket(bucketKey)) {
     return { locked: false, secondsLeft: 0, minsLeft: 0 };
   }
 
@@ -219,19 +251,32 @@ export async function recordFailedPinAttempt(bucketKey: string): Promise<{
         ttl = count >= MAX_FAILED_PIN_ATTEMPTS ? await redisConnection.ttl(bucketKey) : PIN_LOCKOUT_SECONDS;
       }
 
-      // Always persist reset failures to Postgres so Redis eviction/restart cannot reset brute-force counters
-      const cleanResetEmail = extractEmailFromBucket(bucketKey);
-      if (cleanResetEmail.includes("@") && bucketKey.startsWith("wallet_pin_reset_fail:")) {
+      // Always mirror PIN & reset failures to Postgres so Redis eviction/restart cannot reset brute-force counters
+      const cleanDbEmail = extractEmailFromBucket(bucketKey);
+      if (cleanDbEmail.includes("@") && isDbBackedPinBucket(bucketKey)) {
         try {
           const { default: supabaseAdmin } = await import("../utils/dbAdmin");
           if (typeof supabaseAdmin?.rpc === "function") {
             const { data: dbData } = await supabaseAdmin.rpc("record_wallet_pin_attempt", {
-              p_user_email: cleanResetEmail,
+              p_user_email: cleanDbEmail,
               p_success: false,
               p_max_attempts: MAX_FAILED_PIN_ATTEMPTS,
               p_lock_minutes: PIN_LOCKOUT_MINUTES,
             });
+            const dbAttempts = Number(dbData?.failed_attempts ?? 0);
+            if (dbAttempts > count) {
+              count = dbAttempts;
+            }
             if (dbData && Boolean(dbData.is_locked) && count < MAX_FAILED_PIN_ATTEMPTS) {
+              const dbSecs = Math.max(1, Number(dbData.remaining_seconds ?? PIN_LOCKOUT_SECONDS));
+              return {
+                locked: true,
+                attemptsRemaining: 0,
+                secondsLeft: dbSecs,
+                minsLeft: Math.max(1, Math.ceil(dbSecs / 60)),
+              };
+            }
+            if (dbData && Boolean(dbData.is_locked)) {
               const dbSecs = Math.max(1, Number(dbData.remaining_seconds ?? PIN_LOCKOUT_SECONDS));
               return {
                 locked: true,
@@ -323,24 +368,52 @@ export async function recordFailedPinAttempt(bucketKey: string): Promise<{
   };
 }
 
-export async function clearFailedPinAttempts(bucketKey: string): Promise<void> {
+export async function clearFailedPinAttempts(
+  bucketKey: string,
+  options?: { skipDb?: boolean }
+): Promise<void> {
+  const cleanEmail = extractEmailFromBucket(bucketKey);
+  const isDbBucket = cleanEmail.includes("@") && isDbBackedPinBucket(bucketKey);
+  const pinBucket = isDbBucket ? getPinAttemptBucket(cleanEmail) : bucketKey;
+  const resetBucket = isDbBucket ? getPinResetAttemptBucket(cleanEmail) : null;
+
   memoryPinFailStore.delete(bucketKey);
+  memoryPinFailStore.delete(pinBucket);
+  if (resetBucket) memoryPinFailStore.delete(resetBucket);
+
   if (isRedisReady()) {
     try {
-      await redisConnection.del(bucketKey);
+      if (resetBucket) {
+        await redisConnection.del(pinBucket, resetBucket);
+      } else {
+        await redisConnection.del(bucketKey);
+      }
     } catch {}
   }
-  const cleanEmail = extractEmailFromBucket(bucketKey);
-  if (cleanEmail.includes("@") && isDbBackedPinBucket(bucketKey)) {
+
+  if (!options?.skipDb && isDbBucket) {
+    let rpcOk = false;
     try {
       const { default: supabaseAdmin } = await import("../utils/dbAdmin");
       if (typeof supabaseAdmin?.rpc === "function") {
-        await supabaseAdmin.rpc("record_wallet_pin_attempt", {
+        const res = await supabaseAdmin.rpc("record_wallet_pin_attempt", {
           p_user_email: cleanEmail,
           p_success: true,
           p_max_attempts: MAX_FAILED_PIN_ATTEMPTS,
           p_lock_minutes: PIN_LOCKOUT_MINUTES,
         });
+        if (!res?.error) {
+          rpcOk = true;
+        }
+      }
+      if (!rpcOk && typeof supabaseAdmin?.from === "function") {
+        await supabaseAdmin
+          .from("users")
+          .update({
+            wallet_pin_failed_attempts: 0,
+            wallet_pin_locked_until: null,
+          })
+          .eq("email", cleanEmail);
       }
     } catch {}
   }

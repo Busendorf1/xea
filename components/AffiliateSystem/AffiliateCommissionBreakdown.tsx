@@ -31,7 +31,7 @@ export function AffiliateCommissionBreakdown({
           <div>
             <h4 className={styles.title}>Revenue Split Architecture</h4>
             <p className={styles.subtitle}>
-              85% Max Earner / 15% Platform Fee (10% of fee = 1.5% Affiliate · 13.5% Net Reserve)
+              85% Max Earner / 15% Charge on Value Created (10% of charge = 1.5% Affiliate · 13.5% Net Reserve)
             </p>
           </div>
         </div>
@@ -48,7 +48,7 @@ export function AffiliateCommissionBreakdown({
         />
         <div
           className={styles.barAffiliate}
-          title={`Affiliate Pool: 1.5% (10% of 15% fee · ${formatCurrency(affiliateAmount)})`}
+          title={`Affiliate Pool: 1.5% (10% of 15% charge on value created · ${formatCurrency(affiliateAmount)})`}
         />
         <div
           className={styles.barPlatform}
@@ -64,7 +64,7 @@ export function AffiliateCommissionBreakdown({
         </div>
         <div className={styles.legendItem}>
           <span className={styles.legendColorAffiliate} />
-          <span className={styles.legendLabel}>Affiliate Pool (10% of 15% Fee)</span>
+          <span className={styles.legendLabel}>Affiliate Pool (10% of 15% Charge on Value Created)</span>
           <span className={styles.legendShare}>1.5% ({formatCurrency(affiliateAmount)})</span>
         </div>
         <div className={styles.legendItem}>

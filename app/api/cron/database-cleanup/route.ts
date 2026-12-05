@@ -1,13 +1,25 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
+import redisConnection, * as redisModule from "@/lib/redis";
 import { purgeStorageMedia } from "@/lib/utils/storageCleaner";
 import { cleanupExpiredApprovedCampaigns } from "@/lib/services/cleanupService";
 import { runRolloverSweep } from "../../../../lib/services/rolloverService";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import { flushPendingAffiliateYield } from "@/lib/affiliateEngine";
+import { flushAtwScoreBufferToDB } from "@/lib/atwBuffer";
+import { flushImpressionBuffersToDB } from "@/lib/impressionBuffer";
 
 const CRON_DELETE_BATCH_SIZE = 500;
 const CRON_DELETE_MAX_BATCHES = 5;
+
+function isRedisAvailable(): boolean {
+  try {
+    const readyFn = (redisModule as any).isRedisReady;
+    if (typeof readyFn === "function") return Boolean(readyFn());
+  } catch {}
+  return Boolean(redisConnection && (redisConnection as any).status === "ready");
+}
 
 async function deleteTableRowsInBoundedBatches(
   table: string,
@@ -46,6 +58,10 @@ export async function POST(req: NextRequest) {
 }
 
 async function handleCron(req: NextRequest) {
+  const lockKey = "lock:flush:database-cleanup";
+  const lockOwner = crypto.randomUUID();
+  let lockAcquired = false;
+
   try {
     // 1. Authenticate the request
     const authHeader = req.headers.get("authorization");
@@ -56,12 +72,30 @@ async function handleCron(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    if (isRedisAvailable() && typeof (redisConnection as any)?.set === "function") {
+      const acquired = await redisConnection
+        .set(lockKey, lockOwner, "PX", 8000, "NX")
+        .catch(() => null);
+      if (!acquired) {
+        return NextResponse.json({
+          success: true,
+          skipped: true,
+          reason: "lock_held",
+        });
+      }
+      lockAcquired = true;
+    }
+
     console.log("🧹 Cron: Starting database-cleanup task...");
 
-    // Flush any buffered/sharded affiliate yield
-    try {
-      await flushPendingAffiliateYield();
-    } catch {}
+    // Flush buffered impressions/clicks, ATW deltas, agent commission shards & affiliate yield shards
+    await Promise.allSettled([
+      flushImpressionBuffersToDB(),
+      flushAtwScoreBufferToDB(),
+      flushPendingAffiliateYield(),
+      supabaseAdmin.rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null }),
+      supabaseAdmin.rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 }),
+    ]);
 
     // Refresh O(1) ad capacity rollup stats (advisory-locked + TABLESAMPLE at scale, non-fatal)
     try {
@@ -528,5 +562,9 @@ async function handleCron(req: NextRequest) {
   } catch (err: any) {
     console.error("❌ Cron: Unexpected crash in database-cleanup:", err);
     return NextResponse.json({ error: err.message || "Cron task failed" }, { status: 500 });
+  } finally {
+    if (lockAcquired && isRedisAvailable() && typeof (redisConnection as any)?.del === "function") {
+      await redisConnection.del(lockKey).catch(() => {});
+    }
   }
 }

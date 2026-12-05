@@ -98,12 +98,30 @@ serve(async (req: Request) => {
     }
 
     if (action === "boot_bundle") {
-      const [profRes, monRes, unreadCount] = await Promise.all([
-        fetchProfileData(supabase, cleanEmail, req),
-        fetchMonetizationData(supabase, cleanEmail),
+      const [{ data: deactRow }, { data: initialUserRow }, unreadCount] = await Promise.all([
+        supabase
+          .from("deactivated_users")
+          .select("email, reason, deactivated_at")
+          .eq("email", cleanEmail)
+          .maybeSingle(),
+        supabase.from("users").select("*").eq("email", cleanEmail).maybeSingle(),
         fetchUnreadNotificationsCount(supabase, cleanEmail),
       ]);
+
+      const profRes = await fetchProfileData(supabase, cleanEmail, req, {
+        hasDeact: true,
+        deactRow: deactRow ?? null,
+        hasUser: true,
+        userRow: initialUserRow ?? null,
+      });
       if (!profRes.ok) return withCors(profRes.response, req);
+
+      const monRes = await fetchMonetizationData(supabase, cleanEmail, {
+        hasDeact: true,
+        deactRow: null,
+        hasUser: true,
+        userRow: profRes.rawUserRow,
+      });
       if (!monRes.ok) return withCors(monRes.response, req);
       return withCors(
         jsonResponse({

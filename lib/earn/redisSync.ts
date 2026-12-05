@@ -11,25 +11,57 @@ export interface VelocityAndAdCheckResult {
   errorResponse?: NextResponse;
   rawCpi: number;
   isPlatformPost: boolean;
+  adDetail?: Record<string, any> | null;
+  cachedProf?: Record<string, any> | null;
+  liveClicks?: number;
+}
+
+export async function recordEarnVelocityHistory(emailKey: string, now: number): Promise<void> {
+  if (!isRedisReady()) return;
+  try {
+    const historyKey = `user:earn_history:${emailKey}`;
+    if (typeof (redisConnection as any).pipeline === "function") {
+      const pipe = redisConnection.pipeline();
+      pipe.lpush(historyKey, String(now));
+      pipe.ltrim(historyKey, 0, 19);
+      pipe.expire(historyKey, 24 * 3600);
+      await pipe.exec().catch(() => {});
+    } else {
+      await Promise.all([
+        redisConnection.lpush(historyKey, String(now)).catch(() => {}),
+        redisConnection.ltrim(historyKey, 0, 19).catch(() => {}),
+        redisConnection.expire(historyKey, 24 * 3600).catch(() => {}),
+      ]);
+    }
+  } catch {}
 }
 
 export async function checkVelocityAndAdCache(
   emailKey: string,
   adId: string,
   type: "earn" | "mutual",
-  now: number
+  now: number,
+  options?: {
+    preFetchedAdDetail?: Record<string, any> | null;
+    deferHistoryPush?: boolean;
+  }
 ): Promise<VelocityAndAdCheckResult> {
   let rawCpi = 25.0;
   let isPlatformPost = false;
+  let resolvedAdDetail: Record<string, any> | null = options?.preFetchedAdDetail ?? null;
+  let cachedProf: any = null;
+  let liveClicksHint: number | undefined;
 
   if (!isRedisReady()) {
-    return { rawCpi, isPlatformPost };
+    cachedProf = await getCachedProfile<any>(emailKey).catch(() => null);
+    return { rawCpi, isPlatformPost, adDetail: resolvedAdDetail, cachedProf, liveClicks: liveClicksHint };
   }
 
   try {
     const cooldownKey = `user:cooldown:${emailKey}`;
     const historyKey = `user:earn_history:${emailKey}`;
     const violationsKey = `user:violations:${emailKey}`;
+    const liveClicksKey = `user:live_clicks:v2:${emailKey}`;
     const adDetailKey = `ad:detail:${adId}`;
 
     const prePipe = typeof (redisConnection as any).pipeline === "function" ? redisConnection.pipeline() : null;
@@ -41,15 +73,19 @@ export async function checkVelocityAndAdCache(
     let cachedCooldownRaw: string | null = null;
     let historyListRaw: string[] = [];
     let violationsCountRaw: string | null = "0";
+    let liveClicksRaw: string | null = null;
     let cachedAd: string | null = null;
-    let cachedProf: any = null;
 
     if (canPipeline && prePipe) {
       prePipe.get(cooldownKey);
-      prePipe.get(adDetailKey);
+      const shouldFetchAd = !resolvedAdDetail;
+      if (shouldFetchAd) {
+        prePipe.get(adDetailKey);
+      }
       if (type === "earn") {
         prePipe.lrange(historyKey, 0, 19);
         prePipe.get(violationsKey);
+        prePipe.get(liveClicksKey);
       }
       const [pipeRes, profRes] = await Promise.all([
         prePipe.exec().catch(() => null),
@@ -57,21 +93,54 @@ export async function checkVelocityAndAdCache(
       ]);
       cachedProf = profRes;
       if (Array.isArray(pipeRes)) {
-        cachedCooldownRaw = (pipeRes[0]?.[1] as string | null) ?? null;
-        cachedAd = (pipeRes[1]?.[1] as string | null) ?? null;
+        let idx = 0;
+        cachedCooldownRaw = (pipeRes[idx++]?.[1] as string | null) ?? null;
+        if (shouldFetchAd) {
+          cachedAd = (pipeRes[idx++]?.[1] as string | null) ?? null;
+        }
         if (type === "earn") {
-          historyListRaw = Array.isArray(pipeRes[2]?.[1]) ? (pipeRes[2][1] as string[]) : [];
-          violationsCountRaw = (pipeRes[3]?.[1] as string | null) ?? "0";
+          historyListRaw = Array.isArray(pipeRes[idx]?.[1]) ? (pipeRes[idx][1] as string[]) : [];
+          idx++;
+          violationsCountRaw = (pipeRes[idx++]?.[1] as string | null) ?? "0";
+          liveClicksRaw = (pipeRes[idx++]?.[1] as string | null) ?? null;
         }
       }
     } else {
-      [cachedCooldownRaw, historyListRaw, violationsCountRaw, cachedAd, cachedProf] = await Promise.all([
+      [cachedCooldownRaw, historyListRaw, violationsCountRaw, liveClicksRaw, cachedAd, cachedProf] = await Promise.all([
         redisConnection.get(cooldownKey).catch(() => null),
         type === "earn" ? redisConnection.lrange(historyKey, 0, 19).catch(() => []) : Promise.resolve([]),
         type === "earn" ? redisConnection.get(violationsKey).catch(() => "0") : Promise.resolve("0"),
-        redisConnection.get(adDetailKey).catch(() => null),
+        type === "earn" ? redisConnection.get(liveClicksKey).catch(() => null) : Promise.resolve(null),
+        !resolvedAdDetail ? redisConnection.get(adDetailKey).catch(() => null) : Promise.resolve(null),
         getCachedProfile<any>(emailKey).catch(() => null),
       ]);
+    }
+
+    if (liveClicksRaw !== null && liveClicksRaw !== undefined) {
+      const parsedLive = Number.parseInt(String(liveClicksRaw), 10);
+      if (Number.isFinite(parsedLive) && parsedLive >= 0) {
+        liveClicksHint = parsedLive;
+      }
+    }
+
+    if (!resolvedAdDetail && cachedAd) {
+      try {
+        resolvedAdDetail = JSON.parse(cachedAd);
+      } catch {}
+    }
+
+    if (resolvedAdDetail) {
+      isPlatformPost = Boolean(
+        isAdminEmail(resolvedAdDetail.user_email) ||
+          resolvedAdDetail.is_admin_post ||
+          !resolvedAdDetail.cost_per_impression ||
+          Number(resolvedAdDetail.cost_per_impression) <= 0 ||
+          !resolvedAdDetail.impressions ||
+          Number(resolvedAdDetail.impressions) <= 0
+      );
+      if (resolvedAdDetail.cost_per_impression && Number(resolvedAdDetail.cost_per_impression) > 0) {
+        rawCpi = parseFloat(String(resolvedAdDetail.cost_per_impression));
+      }
     }
 
     const isExemptAccount = isExemptFromBarriersAndInactivity(emailKey, cachedProf);
@@ -90,6 +159,8 @@ export async function checkVelocityAndAdCache(
         ),
         rawCpi,
         isPlatformPost,
+        adDetail: resolvedAdDetail,
+        cachedProf,
       };
     }
 
@@ -106,6 +177,8 @@ export async function checkVelocityAndAdCache(
           }),
           rawCpi,
           isPlatformPost,
+          adDetail: resolvedAdDetail,
+          cachedProf,
         };
       }
     }
@@ -178,37 +251,24 @@ export async function checkVelocityAndAdCache(
           }),
           rawCpi,
           isPlatformPost,
+          adDetail: resolvedAdDetail,
+          cachedProf,
         };
       }
 
-    if (canPipeline) {
-      const pipe = redisConnection.pipeline();
-      pipe.lpush(historyKey, String(now));
-      pipe.ltrim(historyKey, 0, 19);
-      pipe.expire(historyKey, 24 * 3600);
-      pipe.exec().catch(() => {});
-    }
-    }
-
-    if (cachedAd) {
-      const parsed = JSON.parse(cachedAd);
-      isPlatformPost = Boolean(
-        isAdminEmail(parsed.user_email) ||
-          parsed.is_admin_post ||
-          !parsed.cost_per_impression ||
-          Number(parsed.cost_per_impression) <= 0 ||
-          !parsed.impressions ||
-          Number(parsed.impressions) <= 0
-      );
-      if (parsed.cost_per_impression && Number(parsed.cost_per_impression) > 0) {
-        rawCpi = parseFloat(String(parsed.cost_per_impression));
+      if (!options?.deferHistoryPush && canPipeline) {
+        const pipe = redisConnection.pipeline();
+        pipe.lpush(historyKey, String(now));
+        pipe.ltrim(historyKey, 0, 19);
+        pipe.expire(historyKey, 24 * 3600);
+        pipe.exec().catch(() => {});
       }
     }
   } catch (botErr) {
     console.warn("⚠️ Pipelined earn Redis check warning:", botErr);
   }
 
-  return { rawCpi, isPlatformPost };
+  return { rawCpi, isPlatformPost, adDetail: resolvedAdDetail, cachedProf, liveClicks: liveClicksHint };
 }
 
 export async function syncPostEarnCaches(params: {
@@ -220,8 +280,23 @@ export async function syncPostEarnCaches(params: {
   atomicCap: number;
   maxCap?: number;
   attentionWorthScore?: number | null;
+  cachedProf?: Record<string, any> | null;
+  includePacingAndSeen?: boolean;
+  hasCancelledMonetization?: boolean;
 }): Promise<void> {
-  const { emailKey, adId, liveClicks, updatedBalance, atomicViews, atomicCap, maxCap, attentionWorthScore } = params;
+  const {
+    emailKey,
+    adId,
+    liveClicks,
+    updatedBalance,
+    atomicViews,
+    atomicCap,
+    maxCap,
+    attentionWorthScore,
+    cachedProf: suppliedProf,
+    includePacingAndSeen,
+    hasCancelledMonetization,
+  } = params;
   if (!isRedisReady()) return;
 
   try {
@@ -230,6 +305,8 @@ export async function syncPostEarnCaches(params: {
     const nowIso = new Date().toISOString();
     const todayDate = nowIso.slice(0, 10);
     const earnedSetKey = `earned:ads:${emailKey}`;
+    const seenSetKey = `seen:ads:${emailKey}`;
+    const pacingHashKey = `user:pacing:${emailKey}:${todayDate}`;
 
     const profileKey = `user:profile:${emailKey}`;
     const pipe = typeof (redisConnection as any).pipeline === "function" ? redisConnection.pipeline() : null;
@@ -240,6 +317,7 @@ export async function syncPostEarnCaches(params: {
       typeof (pipe as any).hincrby === "function" &&
       typeof (pipe as any).exec === "function";
     let cachedRaw: string | null = null;
+    const shouldFetchProfile = updatedBalance !== null && !suppliedProf;
 
     if (canPipeline && pipe) {
       pipe.set(`user:live_clicks:v2:${emailKey}`, String(liveClicks), "EX", 86400 * 30);
@@ -263,11 +341,19 @@ export async function syncPostEarnCaches(params: {
         pipe.sadd(earnedSetKey, adId);
         pipe.expire(earnedSetKey, 86400 * 30);
       }
-      if (updatedBalance !== null) {
+      if (includePacingAndSeen) {
+        pipe.hincrby(pacingHashKey, adId, 1);
+        pipe.expire(pacingHashKey, 86400);
+        if (reachedCap) {
+          pipe.sadd(seenSetKey, adId);
+          pipe.expire(seenSetKey, 86400);
+        }
+      }
+      if (shouldFetchProfile) {
         pipe.get(profileKey);
       }
       const pipeRes = await pipe.exec().catch(() => null);
-      if (updatedBalance !== null && Array.isArray(pipeRes) && pipeRes.length > 0) {
+      if (shouldFetchProfile && Array.isArray(pipeRes) && pipeRes.length > 0) {
         cachedRaw = (pipeRes[pipeRes.length - 1]?.[1] as string | null) ?? null;
       }
     } else {
@@ -294,14 +380,26 @@ export async function syncPostEarnCaches(params: {
           redisConnection.expire(earnedSetKey, 86400 * 30).catch(() => null)
         );
       }
+      if (includePacingAndSeen) {
+        syncPromises.push(
+          redisConnection.hincrby(pacingHashKey, adId, 1).catch(() => null),
+          redisConnection.expire(pacingHashKey, 86400).catch(() => null)
+        );
+        if (reachedCap) {
+          syncPromises.push(
+            redisConnection.sadd(seenSetKey, adId).catch(() => null),
+            redisConnection.expire(seenSetKey, 86400).catch(() => null)
+          );
+        }
+      }
       await Promise.all(syncPromises);
-      if (updatedBalance !== null) {
+      if (shouldFetchProfile) {
         cachedRaw = await redisConnection.get(profileKey).catch(() => null);
       }
     }
 
-    let parsed: Record<string, any> | null = null;
-    if (typeof cachedRaw === "string" && cachedRaw.trim().startsWith("{")) {
+    let parsed: Record<string, any> | null = suppliedProf ? { ...suppliedProf } : null;
+    if (!parsed && typeof cachedRaw === "string" && cachedRaw.trim().startsWith("{")) {
       try {
         parsed = JSON.parse(cachedRaw);
       } catch {
@@ -329,6 +427,7 @@ export async function syncPostEarnCaches(params: {
       delete parsed.bvn_hash;
       delete parsed.nin_hash;
 
+      const hasCancelled = Boolean(hasCancelledMonetization ?? parsed.has_cancelled_monetization);
       const isExemptSync = isExemptFromBarriersAndInactivity(emailKey, parsed);
       const effectiveScore = attentionWorthScore ?? parsed?.attention_worth_score;
       const syncTier = computeAtwTierDetails(liveClicks, parsed?.atw_tier, isExemptSync, effectiveScore);
@@ -338,7 +437,7 @@ export async function syncPostEarnCaches(params: {
       if (effectiveScore !== undefined && effectiveScore !== null) {
         parsed.attention_worth_score = effectiveScore;
       }
-      if (liveClicks >= 500 || isExemptSync) parsed.monetized = "true";
+      if (!hasCancelled && (liveClicks >= 500 || isExemptSync)) parsed.monetized = "true";
       await setCachedProfile(emailKey, parsed).catch(() => {});
     }
   } catch (rErr) {
@@ -396,9 +495,19 @@ export async function publishEarnSideEffects(params: {
   liveClicks: number;
   atwTierCode: string;
   deviceId?: string | null;
+  viewerProfile?: Record<string, any> | null;
 }): Promise<void> {
-  const { emailKey, adId, earnedRateNumber, updatedBalance, liveClicks, atwTierCode, deviceId } = params;
-  const isExemptEarn = isExemptFromBarriersAndInactivity(emailKey);
+  const {
+    emailKey,
+    adId,
+    earnedRateNumber,
+    updatedBalance,
+    liveClicks,
+    atwTierCode,
+    deviceId,
+    viewerProfile,
+  } = params;
+  const isExemptEarn = isExemptFromBarriersAndInactivity(emailKey, viewerProfile);
 
   await publishLiveBalanceUpdate(emailKey, {
     delta: earnedRateNumber,
@@ -416,13 +525,9 @@ export async function publishEarnSideEffects(params: {
       amount: earnedRateNumber,
       newBalance: updatedBalance,
       clicks: liveClicks,
-      monetized: liveClicks >= 500 || isExemptEarn,
+      monetized: (!viewerProfile?.has_cancelled_monetization && liveClicks >= 500) || isExemptEarn,
       atwTier: atwTierCode,
       deviceId: deviceId || null,
     },
   }).catch(() => {});
-
-  try {
-    await supabaseAdmin.rpc("qualify_referral_on_interaction", { p_referee_email: emailKey });
-  } catch {}
 }

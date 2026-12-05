@@ -227,10 +227,10 @@ export default function TermsEligibilityAndEarnSections() {
         </p>
         <ul className={styles.list}>
           <li className={styles.listItem}>
-            <strong>Attention Duration Dynamic Revenue Share (51% Base to 85% Max, 15% Minimum Platform Fee):</strong>{" "}
+            <strong>Attention Duration Dynamic Revenue Share (51% Base to 85% Max, 15% Charge on Value Created):</strong>{" "}
             Eligible monetized Listeners earn a dynamic variable share ranging from{" "}
             <strong>fifty one percent (51%) up to eighty five percent (85%)</strong> of the campaign cost per
-            impression (CPI), leaving as little as a <strong>fifteen percent (15%) minimum platform fee</strong> at
+            impression (CPI), leaving as little as a <strong>fifteen percent (15%) charge on value created</strong> (booked for) at
             maximum verified focus. Attention duration is measured using a transparent two stage countdown system:
             <ul className={styles.list} style={{ marginTop: "0.5rem" }}>
               <li className={styles.listItem}>
@@ -247,11 +247,11 @@ export default function TermsEligibilityAndEarnSections() {
                 the timer and calculates a prorated share between 51% and 85%; allowing the full second countdown to
                 reach 0s (32 seconds total verified focus) qualifies for the maximum{" "}
                 <strong>eighty five percent (85%)</strong> Listener share, with Paayh retaining a{" "}
-                <strong>15% platform fee</strong>.
+                <strong>15% charge on value created</strong>.
               </li>
             </ul>
             Revenue share percentages are dynamic and not fixed; they may adjust based on platform liquidity, campaign
-            budgets, and network health. Paayh retains the platform fee (starting at 15% at maximum focus) to cover
+            budgets, and network health. Paayh retains this charge on the value created / booked for (starting at 15% at maximum focus) to cover
             digital hosting infrastructure, anti fraud protection, payment processor gateway fees, affiliate yield
             allocations, and administrative operations.
           </li>

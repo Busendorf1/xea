@@ -54,6 +54,8 @@ export const CLICK_TYPE_TO_COLUMN: Record<CanonicalClickType, string> = {
 
 const REDIS_KEY_IMPRESSIONS = "buffer:ad_impressions";
 const REDIS_KEY_HIGHLIGHT_IMPRESSIONS = "buffer:highlight_impressions";
+const REDIS_KEY_POLL_VOTES = "buffer:ad_poll_votes";
+const REDIS_KEY_MUTUAL_ADDS = "buffer:ad_mutual_adds";
 const REDIS_BUDGET_PREFIX = "ad:budget_rem:";
 
 // Atomic Lua reservation: decrements remaining impression budget only if > 0.
@@ -273,7 +275,19 @@ const l1PendingSeen = new Map<string, PendingSeenBatch>();
 const l1InFlightSeen = new Map<string, number>();
 const l1ActiveSeenFlushers = new Set<string>();
 const l1LastKnownImpCount = new Map<string, { count: number; updatedAt: number }>();
+const MAX_L1_LAST_KNOWN_IMP = 5000;
 const l1InFlightHighlightImpressions = new Map<string, number>();
+
+function setL1LastKnownImpCount(adId: string, count: number): void {
+  if (!adId) return;
+  if (l1LastKnownImpCount.has(adId)) {
+    l1LastKnownImpCount.delete(adId);
+  } else if (l1LastKnownImpCount.size >= MAX_L1_LAST_KNOWN_IMP) {
+    const oldestKey = l1LastKnownImpCount.keys().next().value;
+    if (oldestKey !== undefined) l1LastKnownImpCount.delete(oldestKey);
+  }
+  l1LastKnownImpCount.set(adId, { count, updatedAt: Date.now() });
+}
 
 function addL1InFlightSeen(adId: string, delta: number): void {
   if (!adId || delta <= 0) return;
@@ -323,13 +337,7 @@ async function drainSeenBufferForAd(adId: string): Promise<number | undefined> {
       batch.adOwnerEmail
     );
     if (typeof updatedCount === "number") {
-      l1LastKnownImpCount.set(adId, { count: updatedCount, updatedAt: Date.now() });
-      if (l1LastKnownImpCount.size > 5000) {
-        const cutoff = Date.now() - 60_000;
-        for (const [k, v] of l1LastKnownImpCount) {
-          if (v.updatedAt < cutoff) l1LastKnownImpCount.delete(k);
-        }
-      }
+      setL1LastKnownImpCount(adId, updatedCount);
     }
     return updatedCount;
   } finally {
@@ -353,13 +361,17 @@ export async function recordCoalescedAdSeen(
     adOwnerEmail?: string | null;
     dbImpressionsTarget?: number;
     dbImpressionCount?: number;
+    markSeenAds?: boolean;
   }
 ): Promise<number | undefined> {
   const nowIso = new Date().toISOString();
   recordL1UserAdImpression(emailKey, adId, { nowIso });
 
-  // Also synchronize Redis per-user frequency hashes so immediate /api/feed hits never serve capped ads
-  if (isRedisAvailable()) {
+  const redisAvailable = isRedisAvailable();
+
+  // Synchronize Redis per-user frequency hashes AND buffer ad impression write-behind
+  // (enabled even when VERCEL === "1" whenever Redis is ready)
+  if (redisAvailable) {
     const todayUtc = nowIso.slice(0, 10);
     try {
       if (typeof (redisConnection as any).pipeline === "function") {
@@ -372,25 +384,16 @@ export async function recordCoalescedAdSeen(
         pipe.expire(`user:pacing:${emailKey}:${todayUtc}`, 86400);
         pipe.hset(`user:last_viewed:${emailKey}`, adId, nowIso);
         pipe.expire(`user:last_viewed:${emailKey}`, 86400 * 30);
-        pipe.exec().catch(() => {});
+        if (meta.markSeenAds) {
+          pipe.sadd(`seen:ads:${emailKey}`, adId);
+          pipe.expire(`seen:ads:${emailKey}`, 86400 * 30);
+        }
+        pipe.hincrby(REDIS_KEY_IMPRESSIONS, adId, 1);
+        await pipe.exec().catch(() => {});
+      } else {
+        await bufferAdImpression(adId, 1).catch(() => {});
       }
     } catch {}
-  }
-
-  // Queue increment into L1 hot-row coalescer
-  const existingBatch = l1PendingSeen.get(adId);
-  if (existingBatch) {
-    existingBatch.delta += 1;
-    if (meta.adOwnerEmail && !existingBatch.adOwnerEmail) {
-      existingBatch.adOwnerEmail = meta.adOwnerEmail;
-    }
-    existingBatch.isPlatformPost = existingBatch.isPlatformPost || meta.isPlatformPost;
-  } else {
-    l1PendingSeen.set(adId, {
-      delta: 1,
-      adOwnerEmail: meta.adOwnerEmail,
-      isPlatformPost: meta.isPlatformPost,
-    });
   }
 
   // Record user-level ad_impressions row asynchronously / concurrently (isolated per user, no hot-row lock)
@@ -436,6 +439,33 @@ export async function recordCoalescedAdSeen(
       }
     } catch {}
   })();
+
+  if (redisAvailable) {
+    await userImpPromise;
+    const baseKnown = l1LastKnownImpCount.get(adId)?.count ?? meta.dbImpressionCount ?? 0;
+    const optimisticCount = baseKnown + 1;
+    setL1LastKnownImpCount(adId, optimisticCount);
+    if (meta.adOwnerEmail) {
+      invalidateCachedUserCampaigns(meta.adOwnerEmail).catch(() => {});
+    }
+    return optimisticCount;
+  }
+
+  // Fallback to L1 hot-row coalescer only when Redis is offline/unavailable
+  const existingBatch = l1PendingSeen.get(adId);
+  if (existingBatch) {
+    existingBatch.delta += 1;
+    if (meta.adOwnerEmail && !existingBatch.adOwnerEmail) {
+      existingBatch.adOwnerEmail = meta.adOwnerEmail;
+    }
+    existingBatch.isPlatformPost = existingBatch.isPlatformPost || meta.isPlatformPost;
+  } else {
+    l1PendingSeen.set(adId, {
+      delta: 1,
+      adOwnerEmail: meta.adOwnerEmail,
+      isPlatformPost: meta.isPlatformPost,
+    });
+  }
 
   // If another request is already flushing/shielding this hot adId, return optimistic count in 0ms!
   if (l1ActiveSeenFlushers.has(adId)) {
@@ -614,6 +644,14 @@ export async function recordCoalescedAdClick(
   clickType: CanonicalClickType,
   adOwnerEmail?: string | null
 ): Promise<void> {
+  if (isRedisAvailable()) {
+    await bufferAdClick(adId, clickType);
+    if (adOwnerEmail) {
+      invalidateCachedUserCampaigns(adOwnerEmail).catch(() => {});
+    }
+    return;
+  }
+
   const existing = l1PendingClicks.get(adId) || {};
   existing[clickType] = (existing[clickType] || 0) + 1;
   l1PendingClicks.set(adId, existing);
@@ -1398,6 +1436,51 @@ async function flushHighlightImpressionsBufferToDB(): Promise<number> {
 }
 
 /**
+ * Buffer poll vote counts in Redis (`buffer:ad_poll_votes` with field `<adId>:<optionIndex>`)
+ * when Redis is ready (even on VERCEL === "1").
+ */
+export async function bufferAdPollVote(
+  adId: string,
+  optionIndex: number,
+  count: number = 1
+): Promise<boolean> {
+  const cleanAdId = String(adId || "").trim();
+  const safeOpt = Math.floor(Number(optionIndex));
+  const safeCount = Math.max(0, Math.floor(Number(count) || 0));
+  if (!cleanAdId || !Number.isInteger(safeOpt) || safeOpt < 0 || safeOpt >= 5 || safeCount <= 0) {
+    return false;
+  }
+  try {
+    if (isRedisAvailable() && typeof (redisConnection as any).hincrby === "function") {
+      await redisConnection.hincrby(REDIS_KEY_POLL_VOTES, `${cleanAdId}:${safeOpt}`, safeCount);
+      return true;
+    }
+  } catch (e) {
+    console.warn("⚠️ Redis poll vote buffer fallback:", e);
+  }
+  return false;
+}
+
+/**
+ * Buffer mutual_adds_count increments in Redis (`buffer:ad_mutual_adds`)
+ * when Redis is ready (even on VERCEL === "1").
+ */
+export async function bufferAdMutualAdd(adId: string, count: number = 1): Promise<boolean> {
+  const cleanAdId = String(adId || "").trim();
+  const safeCount = Math.max(0, Math.floor(Number(count) || 0));
+  if (!cleanAdId || safeCount <= 0) return false;
+  try {
+    if (isRedisAvailable() && typeof (redisConnection as any).hincrby === "function") {
+      await redisConnection.hincrby(REDIS_KEY_MUTUAL_ADDS, cleanAdId, safeCount);
+      return true;
+    }
+  } catch (e) {
+    console.warn("⚠️ Redis mutual add buffer fallback:", e);
+  }
+  return false;
+}
+
+/**
  * Bulk Flush Worker: Flushes accumulated Redis impression & click counts to PostgreSQL safely.
  * Guarantees Zero Data Loss via Two-Phase In-Flight Archiving & Rollback.
  */
@@ -1406,6 +1489,8 @@ export async function flushImpressionBuffersToDB(): Promise<{ flushedImpressions
     drainL1: drainL1CoalescedBuffers,
     redisKeyImpressions: REDIS_KEY_IMPRESSIONS,
     clickBufferRedisKeys: CLICK_BUFFER_REDIS_KEYS,
+    redisKeyPollVotes: REDIS_KEY_POLL_VOTES,
+    redisKeyMutualAdds: REDIS_KEY_MUTUAL_ADDS,
   });
   await flushHighlightImpressionsBufferToDB().catch(() => 0);
   return result;

@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 import {
   getAgentNetworkData,
   registerUserAsAgent,
   bindUserToAgentByCode,
   handleAgentOptOut,
+  checkIsUserAgent,
   checkAgencyStatusChangeRateLimit,
   recordAgencyStatusChange,
 } from "@/lib/agentSystem";
@@ -22,6 +24,16 @@ export async function GET(req: NextRequest) {
     const pendingRefCookie = req.cookies.get("paayh_ref_code")?.value?.trim();
     const queryRefCode = req.nextUrl.searchParams.get("bindRef")?.trim();
     const codeToBind = queryRefCode || pendingRefCookie;
+
+    const rl = await checkRateLimit(req, {
+      limit: codeToBind ? 15 : 60,
+      windowSeconds: 60,
+      identifier: emailLower,
+      identifierPrefix: codeToBind ? "agent_bind_get" : "agent_get",
+    });
+    if (!rl.allowed && rl.response) {
+      return rl.response;
+    }
 
     if (codeToBind) {
       const forwardedFor = req.headers.get("x-forwarded-for");
@@ -72,17 +84,39 @@ export async function POST(req: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
+    const rl = await checkRateLimit(req, {
+      limit: 20,
+      windowSeconds: 60,
+      identifier: emailLower,
+      identifierPrefix: "agent_post",
+    });
+    if (!rl.allowed && rl.response) {
+      return rl.response;
+    }
+
     const body = await req.json();
     const { action, referralCode, optOutAction, refereeEmail } = body || {};
 
     if (action === "register" || action === "agent_register") {
+      // Short-circuit cleanly if already an active agent without burning 2/week quota
+      const currentStatus = await checkIsUserAgent(emailLower);
+      if (currentStatus.isAgent && !currentStatus.isBanned) {
+        const networkData = await getAgentNetworkData(emailLower);
+        return NextResponse.json({
+          success: true,
+          alreadyAgent: true,
+          message: "You are already registered as a Paayh Agent!",
+          ...networkData,
+        });
+      }
+
       const rateCheck = await checkAgencyStatusChangeRateLimit(emailLower);
       if (!rateCheck.allowed) {
         return NextResponse.json({ error: rateCheck.cooldownMessage }, { status: 429 });
       }
 
       const regResult = await registerUserAsAgent(emailLower);
-      if (regResult.success) {
+      if (regResult.success && !regResult.alreadyAgent) {
         await recordAgencyStatusChange(emailLower);
       }
       if (!regResult.success) {

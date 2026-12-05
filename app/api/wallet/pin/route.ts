@@ -46,6 +46,57 @@ async function ensurePinAttemptResetForEpoch(emailLower: string, pinBucket: stri
   }
 }
 
+async function precheckPinBucketsPipelined(
+  emailLower: string,
+  pinBucket: string,
+  resetBucket: string,
+  activeBucket: string | null
+): Promise<{ locked: boolean; secondsLeft: number; minsLeft: number }> {
+  if (!isRedisReady()) {
+    return { locked: false, secondsLeft: 0, minsLeft: 0 };
+  }
+  const markerKey = `wallet_pin_attempts_cleared_20261203:${emailLower}`;
+  const pipe = typeof (redisConnection as any).pipeline === "function" ? redisConnection.pipeline() : null;
+  if (pipe && typeof (pipe as any).get === "function" && typeof (pipe as any).exec === "function") {
+    try {
+      pipe.get(markerKey);
+      if (activeBucket) {
+        pipe.get(activeBucket);
+        pipe.ttl(activeBucket);
+      }
+      const res = await pipe.exec().catch(() => null);
+      if (Array.isArray(res)) {
+        const alreadyCleared = res[0]?.[1];
+        if (!alreadyCleared) {
+          await clearFailedPinAttempts(pinBucket).catch(() => {});
+          await clearFailedPinAttempts(resetBucket).catch(() => {});
+          await redisConnection.set(markerKey, "1", "EX", 30 * 24 * 60 * 60).catch(() => {});
+          return { locked: false, secondsLeft: 0, minsLeft: 0 };
+        }
+        if (activeBucket) {
+          const count = Number(res[1]?.[1] || 0);
+          if (count >= 5) {
+            const ttl = Number(res[2]?.[1] || 0);
+            const secondsLeft = ttl > 0 ? ttl : 45 * 60;
+            return {
+              locked: true,
+              secondsLeft,
+              minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
+            };
+          }
+        }
+        return { locked: false, secondsLeft: 0, minsLeft: 0 };
+      }
+    } catch {}
+  }
+
+  await ensurePinAttemptResetForEpoch(emailLower, pinBucket, resetBucket);
+  if (activeBucket) {
+    return getPinLockoutStatus(activeBucket);
+  }
+  return { locked: false, secondsLeft: 0, minsLeft: 0 };
+}
+
 async function fetchUserForPin(emailLower: string): Promise<{
   user: Record<string, any> | null;
   usePassphraseFallback: boolean;
@@ -56,7 +107,7 @@ async function fetchUserForPin(emailLower: string): Promise<{
   if (!skipDedicatedCol) {
     const { data, error } = await supabaseAdmin
       .from("users")
-      .select("id, email, phone, username, passphrase, wallet_pin_hash")
+      .select("id, email, phone, username, passphrase, wallet_pin_hash, wallet_pin_failed_attempts, wallet_pin_locked_until")
       .eq("email", emailLower)
       .maybeSingle();
 
@@ -64,8 +115,28 @@ async function fetchUserForPin(emailLower: string): Promise<{
       return { user: data, usePassphraseFallback: false, error: null };
     }
 
-    if (error.code === "42703" || String(error.message || "").includes("wallet_pin_hash")) {
-      walletPinColumnMissingUntil = Date.now() + 10 * 60 * 1000;
+    if (
+      error.code === "42703" ||
+      String(error.message || "").includes("wallet_pin_hash") ||
+      String(error.message || "").includes("wallet_pin_")
+    ) {
+      if (String(error.message || "").includes("wallet_pin_hash")) {
+        walletPinColumnMissingUntil = Date.now() + 10 * 60 * 1000;
+      } else {
+        const { data: basicData, error: basicErr } = await supabaseAdmin
+          .from("users")
+          .select("id, email, phone, username, passphrase, wallet_pin_hash")
+          .eq("email", emailLower)
+          .maybeSingle();
+        if (!basicErr) {
+          return { user: basicData, usePassphraseFallback: false, error: null };
+        }
+        if (basicErr.code === "42703" || String(basicErr.message || "").includes("wallet_pin_hash")) {
+          walletPinColumnMissingUntil = Date.now() + 10 * 60 * 1000;
+        } else {
+          return { user: null, usePassphraseFallback: false, error: basicErr };
+        }
+      }
     } else {
       return { user: null, usePassphraseFallback: false, error };
     }
@@ -120,10 +191,10 @@ export async function GET(req: NextRequest) {
     // Per-user + IP rate limiting to prevent PIN brute-forcing and reset flooding
     const ip = getClientIp(req);
     const rl = await checkRateLimit(req, {
-      limit: 12,
+      limit: 60,
       windowSeconds: 60,
       identifier: `${emailLower}:${ip}`,
-      identifierPrefix: "wallet_pin",
+      identifierPrefix: "wallet_pin_status",
     });
     if (!rl.allowed) {
       return NextResponse.json(
@@ -155,10 +226,10 @@ export async function POST(req: NextRequest) {
     // Per-user + IP rate limiting to prevent PIN brute-forcing and reset flooding
     const ip = getClientIp(req);
     const rl = await checkRateLimit(req, {
-      limit: 12,
+      limit: 20,
       windowSeconds: 60,
       identifier: `${emailLower}:${ip}`,
-      identifierPrefix: "wallet_pin",
+      identifierPrefix: "wallet_pin_action",
     });
     if (!rl.allowed) {
       return NextResponse.json(
@@ -173,36 +244,31 @@ export async function POST(req: NextRequest) {
     // User-scoped lockout buckets (prevents X-Forwarded-For spoofing bypass & syncs with wallet transactions)
     const pinAttemptBucket = getPinAttemptBucket(emailLower);
     const resetAttemptBucket = getPinResetAttemptBucket(emailLower);
-    await ensurePinAttemptResetForEpoch(emailLower, pinAttemptBucket, resetAttemptBucket);
+    const activeLockBucket =
+      action === "verify" || action === "change"
+        ? pinAttemptBucket
+        : action === "reset"
+        ? resetAttemptBucket
+        : null;
 
-    // Check active lockout for PIN verification / change
-    if (action === "verify" || action === "change") {
-      const lockStatus = await getPinLockoutStatus(pinAttemptBucket);
-      if (lockStatus.locked) {
-        return NextResponse.json(
-          {
-            error: `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(lockStatus.minsLeft)}.`,
-            retryAfter: lockStatus.secondsLeft,
-            retryAfterMinutes: lockStatus.minsLeft,
-          },
-          { status: 429 }
-        );
-      }
-    }
-
-    // Check active lockout for Forgot PIN reset
-    if (action === "reset") {
-      const resetLockStatus = await getPinLockoutStatus(resetAttemptBucket);
-      if (resetLockStatus.locked) {
-        return NextResponse.json(
-          {
-            error: `Too many failed reset attempts. Try again in ${formatTryAgainMins(resetLockStatus.minsLeft)}.`,
-            retryAfter: resetLockStatus.secondsLeft,
-            retryAfterMinutes: resetLockStatus.minsLeft,
-          },
-          { status: 429 }
-        );
-      }
+    const precheckLock = await precheckPinBucketsPipelined(
+      emailLower,
+      pinAttemptBucket,
+      resetAttemptBucket,
+      activeLockBucket
+    );
+    if (precheckLock.locked) {
+      return NextResponse.json(
+        {
+          error:
+            action === "reset"
+              ? `Too many failed reset attempts. Try again in ${formatTryAgainMins(precheckLock.minsLeft)}.`
+              : `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(precheckLock.minsLeft)}.`,
+          retryAfter: precheckLock.secondsLeft,
+          retryAfterMinutes: precheckLock.minsLeft,
+        },
+        { status: 429 }
+      );
     }
 
     const { user, usePassphraseFallback, error: fetchErr } = await fetchUserForPin(emailLower);
@@ -217,6 +283,33 @@ export async function POST(req: NextRequest) {
 
     if (!user) {
       return NextResponse.json({ error: "User profile not found" }, { status: 404 });
+    }
+
+    if (activeLockBucket) {
+      const hasDbLockCols =
+        "wallet_pin_locked_until" in user || "wallet_pin_failed_attempts" in user;
+      const dbLockStatus = await getPinLockoutStatus(
+        activeLockBucket,
+        hasDbLockCols
+          ? {
+              wallet_pin_locked_until: user.wallet_pin_locked_until,
+              wallet_pin_failed_attempts: user.wallet_pin_failed_attempts,
+            }
+          : undefined
+      );
+      if (dbLockStatus.locked) {
+        return NextResponse.json(
+          {
+            error:
+              action === "reset"
+                ? `Too many failed reset attempts. Try again in ${formatTryAgainMins(dbLockStatus.minsLeft)}.`
+                : `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(dbLockStatus.minsLeft)}.`,
+            retryAfter: dbLockStatus.secondsLeft,
+            retryAfterMinutes: dbLockStatus.minsLeft,
+          },
+          { status: 429 }
+        );
+      }
     }
 
     const storedPinHash = resolveStoredWalletPinHash(user) || "";
@@ -442,35 +535,86 @@ export async function POST(req: NextRequest) {
       }
 
       const hashedPin = await hashWalletPinAsync(newPin, emailLower);
-      const { error: updateErr } = await saveUserPinHash(user.id, hashedPin, usePassphraseFallback);
-
-      if (updateErr) {
-        console.error("[WalletPIN] Reset update error:", updateErr);
-        return NextResponse.json(
-          { error: "Try again later" },
-          { status: 500 }
-        );
-      }
-
-      // Enforce 24-hour withdrawal/transfer security hold on PIN reset (DB + Redis)
       const securityHoldUntil = new Date(Date.now() + SECURITY_HOLD_SECONDS * 1000).toISOString();
-      await supabaseAdmin
-        .from("users")
-        .update({ security_hold_until: securityHoldUntil })
-        .eq("id", user.id);
 
-      if (isRedisReady()) {
-        await redisConnection
-          .set(`security:hold:${emailLower}`, securityHoldUntil, "EX", SECURITY_HOLD_SECONDS)
-          .catch(() => {});
+      let atomicResetDone = false;
+      try {
+        const { data: resetRpcData, error: resetRpcErr } = await supabaseAdmin.rpc(
+          "reset_wallet_pin_atomic",
+          {
+            p_email: emailLower,
+            p_pin_hash: hashedPin,
+            p_hold_until: securityHoldUntil,
+          }
+        );
+        if (!resetRpcErr && resetRpcData && (resetRpcData as any).success === true) {
+          atomicResetDone = true;
+        }
+      } catch {
+        // Fallback to single direct UPDATE below
       }
 
-      await clearFailedPinAttempts(pinAttemptBucket);
-      await clearFailedPinAttempts(resetAttemptBucket);
+      if (!atomicResetDone) {
+        const singleUpdatePayload: Record<string, any> = {
+          ...(usePassphraseFallback ? { passphrase: hashedPin } : { wallet_pin_hash: hashedPin }),
+          security_hold_until: securityHoldUntil,
+          wallet_pin_failed_attempts: 0,
+          wallet_pin_locked_until: null,
+        };
+        let { error: updateErr } = await supabaseAdmin
+          .from("users")
+          .update(singleUpdatePayload)
+          .eq("id", user.id);
 
-      // Create an in-app security notification for the user (no external OTP)
-      try {
-        await supabaseAdmin.from("notifications").insert({
+        if (
+          updateErr &&
+          (updateErr.code === "42703" || String(updateErr.message || "").includes("wallet_pin"))
+        ) {
+          const fallbackPayload: Record<string, any> = {
+            ...(usePassphraseFallback || String(updateErr.message || "").includes("wallet_pin_hash")
+              ? { passphrase: hashedPin }
+              : { wallet_pin_hash: hashedPin }),
+            security_hold_until: securityHoldUntil,
+          };
+          const fbRes = await supabaseAdmin
+            .from("users")
+            .update(fallbackPayload)
+            .eq("id", user.id);
+          updateErr = fbRes.error;
+        }
+
+        if (updateErr) {
+          console.error("[WalletPIN] Reset update error:", updateErr);
+          return NextResponse.json(
+            { error: "Try again later" },
+            { status: 500 }
+          );
+        }
+      }
+
+      const redisCleanupPromise = (async () => {
+        await clearFailedPinAttempts(pinAttemptBucket, { skipDb: true }).catch(() => {});
+        if (!isRedisReady()) return;
+        const pipe =
+          typeof (redisConnection as any).pipeline === "function"
+            ? redisConnection.pipeline()
+            : null;
+        if (pipe && typeof (pipe as any).set === "function" && typeof (pipe as any).del === "function") {
+          pipe.set(`security:hold:${emailLower}`, securityHoldUntil, "EX", SECURITY_HOLD_SECONDS);
+          pipe.del(pinAttemptBucket, resetAttemptBucket);
+          await pipe.exec().catch(() => {});
+        } else {
+          await Promise.all([
+            redisConnection
+              .set(`security:hold:${emailLower}`, securityHoldUntil, "EX", SECURITY_HOLD_SECONDS)
+              .catch(() => {}),
+            redisConnection.del(pinAttemptBucket, resetAttemptBucket).catch(() => {}),
+          ]);
+        }
+      })();
+
+      const notificationPromise = Promise.resolve(
+        supabaseAdmin.from("notifications").insert({
           user_email: emailLower,
           title: "Security Alert: Wallet PIN Reset",
           message:
@@ -478,13 +622,17 @@ export async function POST(req: NextRequest) {
           is_read: false,
           read: false,
           is_global: false,
-        });
-        await invalidateUserNotificationCaches(emailLower).catch(() => {});
-      } catch {
-        // Non-blocking notification insert
-      }
+        })
+      )
+        .then(() => invalidateUserNotificationCaches(emailLower).catch(() => {}))
+        .catch(() => {});
 
-      await invalidateCachedProfile(emailLower);
+      await Promise.all([
+        redisCleanupPromise,
+        notificationPromise,
+        invalidateCachedProfile(emailLower).catch(() => {}),
+      ]);
+
       return NextResponse.json({
         success: true,
         hasPin: true,

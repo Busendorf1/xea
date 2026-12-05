@@ -102,7 +102,6 @@ export async function dispatchEarningWebhook(payload: EarningWebhookPayload): Pr
         pipe.set(`user:live_clicks:v2:${emailKey}`, String(payload.data.clicks), "EX", 86400 * 30);
         pipe.set(`user:live_clicks:${emailKey}`, String(payload.data.clicks), "EX", 3600);
       }
-      pipe.publish(`live:monetization:${emailKey}`, payloadString);
       await pipe.exec().catch(() => {});
     }
   } catch {}
@@ -132,17 +131,6 @@ export async function dispatchEarningWebhook(payload: EarningWebhookPayload): Pr
             },
           },
         ];
-        if (payload.data.adId) {
-          messages.push({
-            topic: "campaigns_realtime",
-            event: "campaign_impression",
-            payload: {
-              adId: payload.data.adId,
-              impressionCount: payload.data.impressionCount,
-              timestamp: payload.timestamp,
-            },
-          });
-        }
         await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
           method: "POST",
           headers: {
@@ -218,7 +206,6 @@ export async function dispatchImpressionWebhook(payload: ImpressionWebhookPayloa
         pipe.set(`user:live_clicks:v2:${emailKey}`, String(payload.data.clicksCount), "EX", 86400 * 30);
         pipe.set(`user:live_clicks:${emailKey}`, String(payload.data.clicksCount), "EX", 3600);
       }
-      pipe.publish(`live:monetization:${emailKey}`, payloadString);
       await pipe.exec().catch(() => {});
     }
   } catch {}
@@ -244,17 +231,6 @@ export async function dispatchImpressionWebhook(payload: ImpressionWebhookPayloa
             },
           },
         ];
-        if (payload.data.adId) {
-          messages.push({
-            topic: "campaigns_realtime",
-            event: "campaign_impression",
-            payload: {
-              adId: payload.data.adId,
-              impressionCount: payload.data.impressionCount,
-              timestamp: payload.timestamp,
-            },
-          });
-        }
         await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
           method: "POST",
           headers: {

@@ -87,7 +87,7 @@ export function AffiliateRoleEditorModal({
               onChange={(e) => setIsAffiliate(e.target.checked)}
             />
             <span>
-              <strong>Affiliate Badge</strong> (Yellow Star · 10% of 15% platform fee · 1.5% spend)
+              <strong>Affiliate Badge</strong> (Yellow Star · 10% of 15% charge on value created · 1.5% booked spend)
             </span>
           </label>
 

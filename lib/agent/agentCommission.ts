@@ -83,7 +83,7 @@ export async function resolveLightweightUplineForEarner(earnerEmail: string): Pr
     checkIsUserAgent(earnerEmail),
     supabaseAdmin
       .from("users")
-      .select("monetized, monetization_clicks")
+      .select("monetized, monetization_clicks, has_cancelled_monetization")
       .eq("email", earnerEmail)
       .maybeSingle(),
   ]);
@@ -91,11 +91,13 @@ export async function resolveLightweightUplineForEarner(earnerEmail: string): Pr
   const earnerRow = earnerRowRes.data;
   const isEarnerMonetized =
     !earnerRow ||
-    earnerRow.monetized === true ||
-    earnerRow.monetized === "true" ||
-    earnerRow.monetized === "yes" ||
-    earnerRow.monetized === "1" ||
-    Number(earnerRow.monetization_clicks || 0) >= 500;
+    (!earnerRow.has_cancelled_monetization &&
+      (earnerRow.monetized === true ||
+        earnerRow.monetized === "true" ||
+        earnerRow.monetized === "yes" ||
+        earnerRow.monetized === "1" ||
+        earnerRow.monetized === "t" ||
+        Number(earnerRow.monetization_clicks || 0) >= 500));
 
   if (!isEarnerMonetized) {
     return {
@@ -292,18 +294,31 @@ export async function applyAgentCommissionOnEarning({
           ? Number((commRes as any).agent1_new_balance)
           : undefined;
 
-      // Invalidate profile caches & notify real-time listeners
+      // Throttle mega-agent cache invalidation & pub/sub fan-out (5s gate per upline)
       invalidateCachedProfile(cleanEarner).catch(() => {});
       publishLiveBalanceUpdate(cleanEarner, { delta: -deductedAmount, newBalance: adjustedEarnerBalance }).catch(() => {});
 
       if (uplineEmail) {
-        invalidateCachedProfile(uplineEmail).catch(() => {});
-        if (agentNewBal !== undefined) {
-          publishLiveBalanceUpdate(uplineEmail, { delta: agentCredit, newBalance: agentNewBal }).catch(() => {});
+        let shouldNotifyUpline = true;
+        if (isRedisReady() && typeof (redisConnection as any).set === "function") {
+          shouldNotifyUpline = Boolean(
+            await redisConnection
+              .set(`agent:inv_gate:${uplineEmail}`, "1", "EX", 5, "NX")
+              .catch(() => "OK")
+          );
         }
+        if (shouldNotifyUpline) {
+          invalidateCachedProfile(uplineEmail).catch(() => {});
+          if (agentNewBal !== undefined) {
+            publishLiveBalanceUpdate(uplineEmail, { delta: agentCredit, newBalance: agentNewBal }).catch(() => {});
+          }
+          await invalidateAgentCaches([cleanEarner, uplineEmail]);
+        } else {
+          await invalidateAgentCaches([cleanEarner]);
+        }
+      } else {
+        await invalidateAgentCaches([cleanEarner]);
       }
-
-      await invalidateAgentCaches([cleanEarner, uplineEmail].filter(Boolean) as string[]);
 
       return {
         netEarnerAmount,

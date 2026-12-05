@@ -20,6 +20,7 @@ import {
 } from "@/lib/notifications/milestoneNotifications";
 import { getPendingAtwScoreDelta } from "@/lib/atwBuffer";
 import { recordCoalescedAdSeen } from "@/lib/impressionBuffer";
+import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgress";
 
 export const dynamic = "force-dynamic";
 
@@ -41,9 +42,23 @@ export async function GET(req: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
+
+    const rateLimit = await checkRateLimit(req, {
+      limit: 60,
+      windowSeconds: 60,
+      identifierPrefix: "monetize_get",
+      identifier: emailLower,
+    });
+    if (!rateLimit.allowed && rateLimit.response) {
+      return rateLimit.response;
+    }
+
     const cacheKey = `monetize:status:v2:${emailLower}`;
     const ifNoneMatch = req.headers.get("if-none-match");
     const pendingAtwDelta = await getPendingAtwScoreDelta(emailLower).catch(() => 0);
+
+    let liveClicksDelta = 0;
+    let hasReadLiveClicksFromRedis = false;
 
     if (isRedisReady()) {
       try {
@@ -51,11 +66,12 @@ export async function GET(req: NextRequest) {
           cacheKey,
           `user:live_clicks:v2:${emailLower}`
         );
+        hasReadLiveClicksFromRedis = true;
+        liveClicksDelta = liveClicksStr ? Number(liveClicksStr) || 0 : 0;
         if (cached) {
           const parsed = JSON.parse(cached);
-          const liveVal = liveClicksStr ? Number(liveClicksStr) || 0 : 0;
           const isExempt = isExemptFromBarriersAndInactivity(emailLower) || Boolean(parsed.isUnlimited);
-          const liveClicks = Math.max(Number(parsed.clicksCount || 0), liveVal);
+          const liveClicks = Math.max(Number(parsed.clicksCount || 0), liveClicksDelta);
           const baseScore =
             parsed.attentionWorthScore !== undefined
               ? Number(parsed.attentionWorthScore)
@@ -101,35 +117,36 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    if (isExemptFromBarriersAndInactivity(emailLower)) {
+    const { data: uData, error: uErr } = await supabaseReadOnly
+      .from("users")
+      .select(
+        "id, balance, monetized, monetized_at, monetization_clicks, referral_code, atw_tier, attention_worth_score, last_active_at, created_at, is_affiliate, is_career, has_cancelled_monetization"
+      )
+      .eq("email", emailLower)
+      .maybeSingle();
+
+    if (!hasReadLiveClicksFromRedis && isRedisReady()) {
+      const rawLiveClicks = await redisConnection
+        .get(`user:live_clicks:v2:${emailLower}`)
+        .catch(() => null);
+      liveClicksDelta = rawLiveClicks ? Number(rawLiveClicks) || 0 : 0;
+    }
+
+    if (isExemptFromBarriersAndInactivity(emailLower, uData as any)) {
       await flushPendingAffiliateYield(emailLower).catch(() => {});
     }
 
-    const [{ data: uData, error: uErr }, rawLiveClicks] = await Promise.all([
-      supabaseReadOnly
-        .from("users")
-        .select(
-          "id, balance, monetized, monetized_at, monetization_clicks, referral_code, atw_tier, attention_worth_score, last_active_at, created_at, is_affiliate, is_career, has_cancelled_monetization"
-        )
-        .eq("email", emailLower)
-        .maybeSingle(),
-      isRedisReady()
-        ? redisConnection.get(`user:live_clicks:v2:${emailLower}`).catch(() => null)
-        : Promise.resolve(null),
-    ]);
-
     let payload: any;
-    const liveClicksDelta = rawLiveClicks ? Number(rawLiveClicks) || 0 : 0;
 
     if (uErr || !uData) {
       const { data: fbUser } = await supabaseReadOnly
         .from("users")
-        .select("id, balance, monetized, monetization_clicks, referral_code, atw_tier, created_at, has_cancelled_monetization")
+        .select("id, balance, monetized, monetization_clicks, referral_code, atw_tier, created_at, has_cancelled_monetization, is_affiliate, is_career")
         .eq("email", emailLower)
         .maybeSingle();
 
       const rClicks = Number(fbUser?.monetization_clicks ?? 0);
-      const isExempt = isExemptFromBarriersAndInactivity(emailLower);
+      const isExempt = isExemptFromBarriersAndInactivity(emailLower, fbUser as any);
       const clicksCount = Math.max(rClicks, liveClicksDelta);
       const hasCancelled = Boolean(fbUser?.has_cancelled_monetization);
       const score = Math.round((DEFAULT_ATTENTION_WORTH_SCORE + pendingAtwDelta) * 10000) / 10000;
@@ -206,7 +223,12 @@ export async function GET(req: NextRequest) {
           } catch {}
         }
         if (isRedisReady()) {
-          await redisConnection.del(`user:live_clicks:v2:${emailLower}`).catch(() => {});
+          await Promise.allSettled([
+            redisConnection.del(`user:live_clicks:v2:${emailLower}`),
+            typeof (redisConnection as any).hdel === "function"
+              ? (redisConnection as any).hdel("buffer:atw_score_deltas", emailLower)
+              : Promise.resolve(),
+          ]);
         }
         await clearMonetizationUnlockDedup?.(emailLower).catch(() => {});
         effectiveMonetized = false;
@@ -341,21 +363,22 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const rateLimit = await checkRateLimit(req, {
-      limit: 10,
-      windowSeconds: 60,
-      identifierPrefix: "monetize_post",
-    });
-    if (!rateLimit.allowed && rateLimit.response) {
-      return rateLimit.response;
-    }
-
     const email = await getAuthenticatedEmail(req, { allowMobileHeader: true });
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const emailLower = email.toLowerCase().trim();
+    const rateLimit = await checkRateLimit(req, {
+      limit: 15,
+      windowSeconds: 60,
+      identifierPrefix: "monetize_post",
+      identifier: emailLower,
+    });
+    if (!rateLimit.allowed && rateLimit.response) {
+      return rateLimit.response;
+    }
+
     const body = await req.json().catch(() => ({}));
 
     // Read-only status query when no adId is supplied
@@ -467,7 +490,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Validate campaign exists, is not own ad, and frequency cap has not been exhausted
-    const [{ data: adRow }, { data: impRow }, { data: uBefore }] = await Promise.all([
+    const [{ data: adRow }, { data: impRow }] = await Promise.all([
       supabaseReadOnly
         .from("addsactive")
         .select("id, user_email, user_frequency_cap, is_paused, completed_at, is_admin_post, impressions, impression_count")
@@ -478,11 +501,6 @@ export async function POST(req: NextRequest) {
         .select("id, view_count")
         .eq("ad_id", adId)
         .eq("user_email", emailLower)
-        .maybeSingle(),
-      supabaseReadOnly
-        .from("users")
-        .select("id, monetized, monetization_clicks, has_cancelled_monetization, atw_tier, attention_worth_score, is_affiliate, is_career")
-        .eq("email", emailLower)
         .maybeSingle(),
     ]);
 
@@ -511,78 +529,24 @@ export async function POST(req: NextRequest) {
       dbImpressionCount: Number(adRow.impression_count || 0),
     }).catch(() => {});
 
-    const { data, error } = await supabaseAdmin.rpc("increment_user_click_progress", {
-      p_email: emailLower,
+    const progressResult = await recordUserClickProgress({
+      email: emailLower,
+      count: 1,
     });
 
-    if (error) {
-      console.error("❌ RPC increment_user_click_progress error:", error);
-      return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
-    }
-
-    const row = data?.[0] || { new_click_count: 0, is_now_monetized: false };
-    const prevClicks = Number(uBefore?.monetization_clicks || 0);
-    const prevMonetized =
-      uBefore?.monetized === true ||
-      uBefore?.monetized === "true" ||
-      uBefore?.monetized === "yes" ||
-      uBefore?.monetized === "1" ||
-      uBefore?.monetized === "t";
-    const nextClicks = Number(row.new_click_count || 0);
-    const hasCancelled = Boolean(uBefore?.has_cancelled_monetization);
-    const isExempt = isExemptFromBarriersAndInactivity(emailLower, uBefore as any);
-    const nextMonetized =
-      !hasCancelled && (Boolean(row.is_now_monetized) || nextClicks >= 500 || isExempt);
+    const nextClicks = progressResult.clicksCount;
+    const hasCancelled = progressResult.hasCancelled;
+    const isExempt = progressResult.isExempt;
+    const nextMonetized = progressResult.isMonetized;
     const tierDetails = computeAtwTierDetails(
       nextClicks,
-      uBefore?.atw_tier,
+      progressResult.atwTier,
       isExempt,
-      uBefore?.attention_worth_score
+      progressResult.attentionWorthScore
     );
-
-    if (tierDetails.tierCode !== uBefore?.atw_tier || (nextMonetized && !prevMonetized)) {
-      const syncPayload: Record<string, unknown> = {
-        atw_tier: tierDetails.tierCode,
-        ...(nextMonetized ? { monetized: "true" } : {}),
-        ...(nextMonetized && !prevMonetized ? { monetized_at: new Date().toISOString() } : {}),
-      };
-      const upd = uBefore?.id
-        ? supabaseAdmin.from("users").update(syncPayload).eq("id", uBefore.id)
-        : supabaseAdmin.from("users").update(syncPayload).eq("email", emailLower);
-      await Promise.resolve(upd).catch(() => {});
-    }
-
-    let milestoneNotified = false;
-    let monetizationUnlocked = false;
-    let atwUpgraded = false;
-    if (typeof checkAndNotifyClickAndAtwMilestones === "function") {
-      const milestoneRes = await checkAndNotifyClickAndAtwMilestones({
-        email: emailLower,
-        prevClicks,
-        prevMonetized,
-        prevAtwTier: uBefore?.atw_tier,
-        nextClicks,
-        nextMonetized,
-        nextAtwTier: tierDetails.tierCode,
-        attentionWorthScore: uBefore?.attention_worth_score,
-        isExempt,
-        hasCancelled,
-      }).catch(() => null);
-      if (milestoneRes) {
-        monetizationUnlocked = Boolean(milestoneRes.monetizationNotified);
-        atwUpgraded = Boolean(milestoneRes.atwNotified);
-        milestoneNotified = monetizationUnlocked || atwUpgraded;
-      }
-    }
-
-    invalidateCachedProfile(emailLower).catch(() => {});
-    if (isRedisReady()) {
-      await Promise.all([
-        redisConnection.set(`user:live_clicks:v2:${emailLower}`, String(nextClicks), "EX", 86400 * 30).catch(() => {}),
-        redisConnection.del(`monetize:status:v2:${emailLower}`).catch(() => {}),
-        redisConnection.del(`monetize:status:${emailLower}`).catch(() => {}),
-      ]);
-    }
+    const milestoneNotified = progressResult.milestoneNotified;
+    const monetizationUnlocked = progressResult.monetizationUnlocked;
+    const atwUpgraded = progressResult.atwUpgraded;
 
     return NextResponse.json(
       {

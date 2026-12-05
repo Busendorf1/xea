@@ -60,31 +60,49 @@ async function isTokenRevokedEdge(
   if (!url || !token) return false;
 
   const base = url.replace(/\/+$/, "");
-  const checkKey = async (key: string): Promise<string | null> => {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 1500);
-      const res = await fetch(`${base}/get/${encodeURIComponent(key)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-      if (!res.ok) return null;
-      const data = await res.json().catch(() => null);
-      return data?.result != null ? String(data.result) : null;
-    } catch {
-      return null;
-    }
-  };
+  const cmds: Array<string[]> = [];
+  let revokedBeforeIdx = -1;
+  let revokedTokenIdx = -1;
+  if (iatMs) {
+    revokedBeforeIdx = cmds.length;
+    cmds.push(["GET", `revoked_before:${email}`]);
+  }
+  if (tokenDigest) {
+    revokedTokenIdx = cmds.length;
+    cmds.push(["GET", `auth:revoked_token:${tokenDigest}`]);
+  }
+  if (cmds.length === 0) return false;
 
   try {
-    const [revokedBeforeRaw, revokedTokenFlag] = await Promise.all([
-      iatMs ? checkKey(`revoked_before:${email}`) : Promise.resolve(null),
-      tokenDigest ? checkKey(`auth:revoked_token:${tokenDigest}`) : Promise.resolve(null),
-    ]);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 1500);
+    const res = await fetch(`${base}/pipeline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(cmds),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!res.ok) return false;
+
+    const data = await res.json().catch(() => null);
+    if (!Array.isArray(data)) return false;
+
+    const revokedTokenFlag =
+      revokedTokenIdx >= 0 && data[revokedTokenIdx]?.result != null
+        ? String(data[revokedTokenIdx].result)
+        : null;
     if (revokedTokenFlag) {
       return true;
     }
+
+    const revokedBeforeRaw =
+      revokedBeforeIdx >= 0 && data[revokedBeforeIdx]?.result != null
+        ? String(data[revokedBeforeIdx].result)
+        : null;
     const revokedBeforeMs = Number(revokedBeforeRaw);
     if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0 && iatMs && iatMs + 2000 < revokedBeforeMs) {
       return true;
@@ -167,6 +185,50 @@ export async function evaluateAccountBlockRows(
   return { blocked: false };
 }
 
+const MAX_ACCOUNT_BLOCK_L1 = 5000;
+const ACCOUNT_BLOCK_L1_TTL_MS = 30 * 1000;
+const ACCOUNT_BLOCK_REDIS_TTL_SEC = 30;
+const accountBlockCache = new Map<
+  string,
+  { status: EdgeAccountBlockStatus; expiresAt: number }
+>();
+
+function getL1BlockStatus(email: string): EdgeAccountBlockStatus | null {
+  const hit = accountBlockCache.get(email);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    accountBlockCache.delete(email);
+    return null;
+  }
+  return hit.status;
+}
+
+function setL1BlockStatus(
+  email: string,
+  status: EdgeAccountBlockStatus,
+  ttlMs = ACCOUNT_BLOCK_L1_TTL_MS,
+) {
+  if (!accountBlockCache.has(email) && accountBlockCache.size >= MAX_ACCOUNT_BLOCK_L1) {
+    const oldest = accountBlockCache.keys().next().value;
+    if (oldest) accountBlockCache.delete(oldest);
+  }
+  accountBlockCache.set(email, {
+    status,
+    expiresAt: Date.now() + Math.max(1000, ttlMs),
+  });
+}
+
+function computeBlockCacheTtlMs(status: EdgeAccountBlockStatus): number {
+  if (status.blocked && status.blockType === "temporary" && status.blockedUntil) {
+    const untilMs = new Date(status.blockedUntil).getTime();
+    if (Number.isFinite(untilMs)) {
+      const rem = untilMs - Date.now();
+      return Math.max(1000, Math.min(ACCOUNT_BLOCK_L1_TTL_MS, rem));
+    }
+  }
+  return ACCOUNT_BLOCK_L1_TTL_MS;
+}
+
 /**
  * Checks whether an authenticated user is temporarily or permanently blocked by an admin.
  */
@@ -177,6 +239,38 @@ export async function checkAccountBlockedEdge(
 ): Promise<EdgeAccountBlockStatus> {
   const cleanEmail = email.toLowerCase().trim();
   if (!cleanEmail || cleanEmail === "service_role") return { blocked: false };
+
+  const l1Hit = getL1BlockStatus(cleanEmail);
+  if (l1Hit) return l1Hit;
+
+  const redisUrl = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim().replace(/\/+$/, "");
+  const redisToken = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+  const redisKey = `acct:block_status:v1:${cleanEmail}`;
+
+  if (redisUrl && redisToken) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 1200);
+      const res = await fetch(`${redisUrl}/get/${encodeURIComponent(redisKey)}`, {
+        headers: { Authorization: `Bearer ${redisToken}` },
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (typeof data?.result === "string" && data.result.length > 0) {
+          const parsed = JSON.parse(data.result) as EdgeAccountBlockStatus;
+          if (parsed && typeof parsed.blocked === "boolean") {
+            const ttlMs = computeBlockCacheTtlMs(parsed);
+            setL1BlockStatus(cleanEmail, parsed, ttlMs);
+            return parsed;
+          }
+        }
+      }
+    } catch {
+      // Fall through to Postgres lookup
+    }
+  }
 
   try {
     const [{ data: deact }, { data: userRow }] = await Promise.all([
@@ -192,7 +286,22 @@ export async function checkAccountBlockedEdge(
         .maybeSingle(),
     ]);
 
-    return await evaluateAccountBlockRows(supabase, deact, userRow);
+    const status = await evaluateAccountBlockRows(supabase, deact, userRow);
+    const ttlMs = computeBlockCacheTtlMs(status);
+    setL1BlockStatus(cleanEmail, status, ttlMs);
+
+    if (redisUrl && redisToken) {
+      const ttlSec = Math.max(1, Math.min(ACCOUNT_BLOCK_REDIS_TTL_SEC, Math.floor(ttlMs / 1000)));
+      fetch(
+        `${redisUrl}/set/${encodeURIComponent(redisKey)}/${encodeURIComponent(JSON.stringify(status))}?EX=${ttlSec}`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${redisToken}` },
+        },
+      ).catch(() => {});
+    }
+
+    return status;
   } catch {
     return { blocked: false };
   }

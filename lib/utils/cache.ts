@@ -205,36 +205,55 @@ export async function incrementCachedMutualCount(email: string): Promise<void> {
   }
 }
 
+export function evictL1ProfileCache(email: string): void {
+  if (!email) return;
+  l1ProfileCache.delete(email.toLowerCase().trim());
+}
+
 export async function incrementCachedMonetizationClicks(email: string, count: number = 1): Promise<number> {
   if (!email) return 0;
   const emailLower = email.toLowerCase().trim();
-  l1ProfileCache.delete(emailLower);
 
   if (!isRedisReady()) return 0;
   try {
     const liveKey = `user:live_clicks:v2:${emailLower}`;
     const exists = await redisConnection.exists(liveKey).catch(() => 0);
     let liveClicks = 0;
+    let prevClicks = 0;
     if (!exists) {
       let base = 0;
       try {
         const { data: u } = await supabaseAdmin.from("users").select("monetization_clicks").eq("email", emailLower).maybeSingle();
         base = Number(u?.monetization_clicks || 0);
       } catch {}
+      prevClicks = base;
       liveClicks = base + count;
       await redisConnection.set(liveKey, String(liveClicks), "EX", 86400 * 30).catch(() => {});
     } else {
       liveClicks = await redisConnection.incrby(liveKey, count);
+      prevClicks = Math.max(0, liveClicks - count);
       await redisConnection.expire(liveKey, 86400 * 30); // 30-day retention
     }
 
-    // Invalidate profile & monetize status cache to force fresh real-time calculation
-    await Promise.all([
+    const monetizationFlipped = prevClicks < 500 && liveClicks >= 500;
+    const dels: Promise<unknown>[] = [
       redisConnection.del(`monetize:status:v2:${emailLower}`),
       redisConnection.del(`monetize:status:${emailLower}`),
-      redisConnection.del(`user:profile:${emailLower}`),
-      redisConnection.del(`profile:${emailLower}`),
-    ]);
+    ];
+    if (monetizationFlipped) {
+      l1ProfileCache.delete(emailLower);
+      dels.push(
+        redisConnection.del(`user:profile:${emailLower}`),
+        redisConnection.del(`profile:${emailLower}`)
+      );
+    } else {
+      const l1 = getL1Profile<any>(emailLower);
+      if (l1) {
+        l1.monetization_clicks = liveClicks;
+        setL1Profile(emailLower, l1);
+      }
+    }
+    await Promise.all(dels);
 
     return liveClicks;
   } catch (err: any) {

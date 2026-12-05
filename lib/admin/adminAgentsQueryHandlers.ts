@@ -52,12 +52,19 @@ export async function handleGetAgentsList(searchParams: URLSearchParams) {
   const buildAgentsQuery = (cols: string) => {
     let q = dbClient.from("users").select(cols);
     if (cleanSearch) {
-      // Search indexed plaintext columns only (firstName/lastName are AES-256-GCM ciphertexts)
-      q = q.or(
-        `email.ilike.%${cleanSearch}%,username.ilike.%${cleanSearch}%,business_name.ilike.%${cleanSearch}%,referral_code.ilike.%${cleanSearch}%`
-      );
+      // Exact indexed B-tree lookups only (zero leading-wildcard ilike full-table scans at 500M+ scale)
+      const lowerSearch = cleanSearch.toLowerCase();
+      const upperSearch = cleanSearch.toUpperCase();
+      const handleSearch = lowerSearch.replace(/^@+/, "");
+      if (lowerSearch.includes("@") && !cleanSearch.startsWith("@")) {
+        q = q.eq("email", lowerSearch);
+      } else {
+        q = q.or(
+          `username.eq.${handleSearch},referral_code.eq.${upperSearch},email.eq.${lowerSearch}`
+        );
+      }
     } else {
-      q = q.or("is_agent.eq.true,referral_code.not.is.null");
+      q = q.eq("is_agent", true);
     }
     return q.order("created_at", { ascending: false }).limit(200);
   };
@@ -175,14 +182,15 @@ export async function handleGetFollowersList(searchParams: URLSearchParams) {
     .from("referrals")
     .select(
       "id, referrer_email, referee_email, commission_rate, total_commission_earned, status, opt_out_status, created_at, interactions_count",
-      { count: "exact" }
+      { count: "estimated" }
     );
 
   if (agentEmail) {
     query = query.eq("referrer_email", agentEmail);
   }
   if (cleanSearch) {
-    query = query.or(`referee_email.ilike.%${cleanSearch}%,referrer_email.ilike.%${cleanSearch}%`);
+    const lowerSearch = cleanSearch.toLowerCase();
+    query = query.or(`referee_email.eq.${lowerSearch},referrer_email.eq.${lowerSearch}`);
   }
 
   const { data: rows, count, error } = await query
@@ -288,13 +296,16 @@ export async function handleGetAffiliatesList(searchParams: URLSearchParams) {
     .from("users")
     .select(
       'id, username, email, "firstName", "lastName", "profileImage", balance, is_career, is_affiliate, affiliate_role, affiliate_earned_total, referral_code, monetized, created_at, phone, country',
-      { count: "exact" }
+      { count: "estimated" }
     )
     .eq("is_affiliate", true);
 
   if (cleanSearch) {
+    const lowerSearch = cleanSearch.toLowerCase();
+    const upperSearch = cleanSearch.toUpperCase();
+    const handleSearch = lowerSearch.replace(/^@+/, "");
     affQuery = affQuery.or(
-      `email.ilike.%${cleanSearch}%,username.ilike.%${cleanSearch}%,affiliate_role.ilike.%${cleanSearch}%,referral_code.ilike.%${cleanSearch}%`
+      `email.eq.${lowerSearch},username.eq.${handleSearch},referral_code.eq.${upperSearch}`
     );
   }
 

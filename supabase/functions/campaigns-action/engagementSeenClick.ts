@@ -3,7 +3,22 @@ import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
 import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.ts";
 import { evaluateKinematics } from "../_shared/kinematics.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
-import { checkEdgeRateLimit } from "../_shared/rateLimit.ts";
+import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+
+async function tryBurnSeenFeedProgress(token: string): Promise<boolean> {
+  if (!token) return true;
+  try {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+    const tokenHash = Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const res = await upstashPipeline([
+      ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 1800, "NX"],
+    ]);
+    if (res) return res[0]?.result === "OK";
+  } catch {}
+  return true;
+}
 import { computeCampaignBroadeningPlanEdge } from "../_shared/targeting.ts";
 
 const CLICK_TYPE_CANONICAL_MAP: Record<string, string> = {
@@ -129,6 +144,11 @@ export async function handleRecordSeen(
       code: "FRAUD_INTERCEPTED",
       intercepted: true,
     });
+  }
+
+  const progressAllowed = await tryBurnSeenFeedProgress(token);
+  if (!progressAllowed) {
+    return jsonResponse({ success: true, duplicate: true, progressAlreadyRecorded: true });
   }
 
   const [{ data: user }, { data: activeAdRow }] = await Promise.all([
@@ -272,11 +292,12 @@ export async function handleRecordSeen(
     !hasCancelled &&
     (isExempt || ["true", "yes", "1", "t"].includes(String(user.monetized || "").toLowerCase()));
 
+  const progRow = Array.isArray(clickProgress) ? clickProgress[0] : clickProgress;
   let newCount =
-    clickProgress && clickProgress.length > 0 && typeof clickProgress[0].new_click_count === "number"
-      ? Number(clickProgress[0].new_click_count)
+    progRow && typeof progRow.new_click_count === "number"
+      ? Number(progRow.new_click_count)
       : 0;
-  let isMon = Boolean(clickProgress?.[0]?.is_now_monetized);
+  let isMon = Boolean(progRow?.is_now_monetized);
 
   const usedRpc = newCount > 0;
   if (!usedRpc) {
@@ -321,6 +342,13 @@ export async function handleRecordSeen(
     isExempt,
     hasCancelled,
   });
+
+  upstashPipeline([
+    ["DEL", `user:profile:${cleanEmail}`],
+    ["DEL", `monetize:status:v2:${cleanEmail}`],
+    ["DEL", `monetize:status:${cleanEmail}`],
+    ["SET", `user:live_clicks:v2:${cleanEmail}`, String(newCount), "EX", 86400],
+  ]).catch(() => {});
 
   return jsonResponse({
     success: true,

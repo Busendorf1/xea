@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import redisConnection from "@/lib/redis";
+import redisConnection, { isRedisReady } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { clearMonetizationUnlockDedup } from "@/lib/notifications/milestoneNotifications";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 
 export async function POST(req: NextRequest) {
   try {
@@ -12,10 +13,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const cleanUserEmail = userEmail.toLowerCase().trim();
+    const rateLimit = await checkRateLimit(req, {
+      limit: 10,
+      windowSeconds: 60,
+      identifierPrefix: "monetize_cancel",
+      identifier: cleanUserEmail,
+    });
+    if (!rateLimit.allowed && rateLimit.response) {
+      return rateLimit.response;
+    }
+
     const body = await req.json().catch(() => ({}));
     const { confirmEmail, holdConfirmed, confirmText } = body;
 
-    const cleanUserEmail = userEmail.toLowerCase().trim();
     let isConfirmed = Boolean(holdConfirmed);
 
     const inputConfirm = String(confirmText || confirmEmail || "").trim();
@@ -46,13 +57,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Update user record: Cancel monetization & reset progress (Balance is preserved!)
+    // Update user record: Cancel monetization & reset progress + ATW tier/score (Balance is preserved!)
     const { error: updateErr } = await supabaseAdmin
       .from("users")
       .update({
         monetized: "false",
         monetized_at: null,
         monetization_clicks: 0,
+        atw_tier: "ATW1",
+        attention_worth_score: 0.1,
         has_cancelled_monetization: true,
       })
       .eq("email", cleanUserEmail);
@@ -62,15 +75,27 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: updateErr.message }, { status: 500 });
     }
 
-    // Invalidate L1 & L2 Redis Caches including live_clicks counter so GET /api/monetize never re-monetizes
-    await Promise.all([
+    // Invalidate L1 & L2 Redis Caches including live_clicks & buffered ATW score deltas
+    const cleanupTasks: Promise<unknown>[] = [
       invalidateCachedProfile(cleanUserEmail),
       clearMonetizationUnlockDedup(cleanUserEmail).catch(() => {}),
-      redisConnection.del(`monetize:status:${cleanUserEmail}`).catch(() => {}),
-      redisConnection.del(`monetize:status:v2:${cleanUserEmail}`).catch(() => {}),
-      redisConnection.del(`user:live_clicks:${cleanUserEmail}`).catch(() => {}),
-      redisConnection.del(`user:live_clicks:v2:${cleanUserEmail}`).catch(() => {}),
-    ]).catch((err) => console.warn("⚠️ Redis cache invalidation error:", err));
+    ];
+    if (isRedisReady()) {
+      cleanupTasks.push(
+        redisConnection.del(`monetize:status:${cleanUserEmail}`).catch(() => {}),
+        redisConnection.del(`monetize:status:v2:${cleanUserEmail}`).catch(() => {}),
+        redisConnection.del(`user:live_clicks:${cleanUserEmail}`).catch(() => {}),
+        redisConnection.del(`user:live_clicks:v2:${cleanUserEmail}`).catch(() => {})
+      );
+      if (typeof (redisConnection as any).hdel === "function") {
+        cleanupTasks.push(
+          (redisConnection as any).hdel("buffer:atw_score_deltas", cleanUserEmail).catch(() => {})
+        );
+      }
+    }
+    await Promise.all(cleanupTasks).catch((err) =>
+      console.warn("⚠️ Redis cache invalidation error:", err)
+    );
 
     return NextResponse.json(
       {

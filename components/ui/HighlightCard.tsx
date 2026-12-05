@@ -277,9 +277,6 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
               <AiContentTag />
             )}
           </div>
-          <span className={`${styles.sponsorLabel} ${styles.highlightLabel}`}>
-            {(ad as any).is_highest_bidder ? "Top Highlight" : "Highlight"}
-          </span>
         </div>
 
         {ad.title && ad.title.trim() !== publisherName && (
@@ -413,7 +410,6 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
                     <polyline points="12 19 5 12 12 5" />
                   </svg>
                 </button>
-                <span className={styles.lightboxSlidePill}>Highlight</span>
                 <div style={{ width: 42 }} />
               </div>
 

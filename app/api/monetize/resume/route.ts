@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import redisConnection from "@/lib/redis";
+import redisConnection, { isRedisReady } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { clearMonetizationUnlockDedup } from "@/lib/notifications/milestoneNotifications";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 
 export async function POST(req: NextRequest) {
   try {
@@ -13,6 +14,15 @@ export async function POST(req: NextRequest) {
     }
 
     const cleanUserEmail = userEmail.toLowerCase().trim();
+    const rateLimit = await checkRateLimit(req, {
+      limit: 10,
+      windowSeconds: 60,
+      identifierPrefix: "monetize_resume",
+      identifier: cleanUserEmail,
+    });
+    if (!rateLimit.allowed && rateLimit.response) {
+      return rateLimit.response;
+    }
 
     // Guard (M-03): Only allow resuming/resetting monetization if user actually opted out (`has_cancelled_monetization === true`)
     const { data: currentUser, error: fetchErr } = await supabaseAdmin
@@ -49,15 +59,27 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: updateErr.message }, { status: 500 });
     }
 
-    // Invalidate Redis Caches
-    await Promise.all([
+    // Invalidate Redis Caches & buffered ATW score deltas
+    const cleanupTasks: Promise<unknown>[] = [
       invalidateCachedProfile(cleanUserEmail),
       clearMonetizationUnlockDedup(cleanUserEmail).catch(() => {}),
-      redisConnection.del(`monetize:status:${cleanUserEmail}`).catch(() => {}),
-      redisConnection.del(`monetize:status:v2:${cleanUserEmail}`).catch(() => {}),
-      redisConnection.del(`user:live_clicks:${cleanUserEmail}`).catch(() => {}),
-      redisConnection.del(`user:live_clicks:v2:${cleanUserEmail}`).catch(() => {}),
-    ]).catch((err) => console.warn("⚠️ Redis cache invalidation error:", err));
+    ];
+    if (isRedisReady()) {
+      cleanupTasks.push(
+        redisConnection.del(`monetize:status:${cleanUserEmail}`).catch(() => {}),
+        redisConnection.del(`monetize:status:v2:${cleanUserEmail}`).catch(() => {}),
+        redisConnection.del(`user:live_clicks:${cleanUserEmail}`).catch(() => {}),
+        redisConnection.del(`user:live_clicks:v2:${cleanUserEmail}`).catch(() => {})
+      );
+      if (typeof (redisConnection as any).hdel === "function") {
+        cleanupTasks.push(
+          (redisConnection as any).hdel("buffer:atw_score_deltas", cleanUserEmail).catch(() => {})
+        );
+      }
+    }
+    await Promise.all(cleanupTasks).catch((err) =>
+      console.warn("⚠️ Redis cache invalidation error:", err)
+    );
 
     return NextResponse.json(
       {

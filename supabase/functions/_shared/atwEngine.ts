@@ -91,8 +91,12 @@ export function computeAtwTierDetails(params: {
     };
   }
 
+  const scoreDeltaTenThousandths = Math.max(
+    0,
+    Math.round(rawScore * 10000) - Math.round(DEFAULT_ATTENTION_WORTH_SCORE * 10000),
+  );
   const ratingBonusClicks = Math.floor(
-    Math.max(0, rawScore - DEFAULT_ATTENTION_WORTH_SCORE) * CLICKS_PER_ATW_STEP,
+    (scoreDeltaTenThousandths * CLICKS_PER_ATW_STEP) / 10000,
   );
   const effectiveClicks = safeClicks + ratingBonusClicks;
   const computedLevel =
@@ -104,13 +108,22 @@ export function computeAtwTierDetails(params: {
   const holdingCap = Math.min(MAX_ATW_HOLDING_CAP, tierLevel * HOLDING_CAP_PER_TIER);
 
   const nextLevelThreshold =
-    tierLevel < MAX_ATW_LEVEL ? (tierLevel + 1) * CLICKS_PER_ATW_STEP : null;
-  const currentTierFloor = tierLevel <= 1 ? 0 : tierLevel * CLICKS_PER_ATW_STEP;
-  const span = nextLevelThreshold !== null ? Math.max(1, nextLevelThreshold - currentTierFloor) : 1;
+    tierLevel < MAX_ATW_LEVEL
+      ? (effectiveClicks < CLICKS_PER_ATW_STEP
+          ? CLICKS_PER_ATW_STEP
+          : (tierLevel + 1) * CLICKS_PER_ATW_STEP)
+      : null;
+  const stepBase =
+    effectiveClicks < CLICKS_PER_ATW_STEP
+      ? 0
+      : Math.floor(effectiveClicks / CLICKS_PER_ATW_STEP) * CLICKS_PER_ATW_STEP;
   const progressPercent =
-    nextLevelThreshold === null
+    tierLevel >= MAX_ATW_LEVEL
       ? 100
-      : Math.max(0, Math.min(100, Math.round(((effectiveClicks - currentTierFloor) / span) * 100)));
+      : Math.max(
+          0,
+          Math.min(100, Math.round(((effectiveClicks - stepBase) / CLICKS_PER_ATW_STEP) * 100)),
+        );
 
   return {
     tier: `ATW${tierLevel}`,

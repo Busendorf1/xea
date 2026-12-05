@@ -19,19 +19,21 @@ const MAX_CLIENT_DEBOUNCE_MS = 2500;
  * a per-card HMAC-signed `viewToken` anchored to `viewStartedAt`.
  */
 export async function POST(request: NextRequest) {
-  const rateLimit = await checkRateLimit(request, {
-    limit: 120,
-    windowSeconds: 60,
-    identifierPrefix: "feed_view_start",
-  });
-  if (!rateLimit.allowed && rateLimit.response) {
-    return rateLimit.response;
-  }
-
   try {
     const email = await getAuthenticatedEmail(request);
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const emailKey = email.toLowerCase().trim();
+    const rateLimit = await checkRateLimit(request, {
+      limit: 120,
+      windowSeconds: 60,
+      identifierPrefix: "feed_view_start",
+      identifier: emailKey,
+    });
+    if (!rateLimit.allowed && rateLimit.response) {
+      return rateLimit.response;
     }
 
     const body = await request.json().catch(() => ({}));
@@ -69,7 +71,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const emailKey = email.toLowerCase().trim();
     const candidateKeys = Array.from(new Set([secretKey, fallbackAuth0Key].filter(Boolean)));
     const fastPayloads = [
       `${adId}:${emailKey}:${servedAtRaw}`,

@@ -186,7 +186,6 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
     last_active_at,
     has_updated_profile,
     referral_code,
-    referral_downloads_count,
     atw_tier,
     attention_worth_score,
     wallet_pin_hash,
@@ -226,6 +225,7 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
     } catch {}
   }
 
+  let dbFetchedProfile = false;
   if (user) {
     console.log(`🚀 Profile cache hit in Server Component for: ${email}`);
   } else {
@@ -280,9 +280,7 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
     }
 
     user = dbData;
-    if (user) {
-      await setCachedProfile(email, user);
-    }
+    dbFetchedProfile = Boolean(user);
   }
 
   // Reconcile monetization_clicks with live Redis counter if present to ensure SSR matches real-time clicks
@@ -308,16 +306,31 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
         redirectUrl: "/auth/logout",
       };
     }
+
+    let profileMutatedDuringReconcile = false;
     if (prefetchedLiveClicksStr && !user.has_cancelled_monetization) {
       const liveClicks = Number(prefetchedLiveClicksStr) || 0;
       if (liveClicks > (user.monetization_clicks || 0)) {
         user.monetization_clicks = liveClicks;
+        profileMutatedDuringReconcile = true;
       }
     }
     if (user.has_cancelled_monetization) {
-      user.monetized = false;
+      if (user.monetized !== false) {
+        user.monetized = false;
+        profileMutatedDuringReconcile = true;
+      }
     } else if ((user.monetization_clicks || 0) >= 500) {
-      user.monetized = true;
+      if (user.monetized !== true && user.monetized !== "true") {
+        user.monetized = true;
+        profileMutatedDuringReconcile = true;
+      }
+    }
+
+    // Write profile cache AFTER banning checks and AFTER live monetization reconciliation
+    // so /api/earn never reads raw un-reconciled DB `monetized: false` when clicks >= 500.
+    if (dbFetchedProfile || profileMutatedDuringReconcile) {
+      await setCachedProfile(email, user);
     }
     if (prefetchedCooldownStr) {
       try {

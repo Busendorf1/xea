@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
     // 1. Fetch user referral stats
     const { data: user, error: uErr } = await supabaseReadOnly
       .from("users")
-      .select("referral_code, referral_downloads_count, monetization_clicks, atw_tier")
+      .select("referral_code, monetization_clicks, atw_tier")
       .eq("email", emailLower)
       .maybeSingle();
 
@@ -28,15 +28,15 @@ export async function GET(req: NextRequest) {
     // Auto-generate referral code if missing
     let refCode = user.referral_code;
     if (!refCode) {
-      const crypto = await import("crypto");
-      refCode = crypto.randomBytes(4).toString("hex").toUpperCase();
+      const { generateRandomReferralCode } = await import("@/lib/agent/agentCore");
+      refCode = generateRandomReferralCode();
       await supabaseAdmin.from("users").update({ referral_code: refCode }).eq("email", emailLower);
     }
 
     // 2. Fetch referral breakdown list (scrub referee_email PII from selection & payload)
     const { data: referralsList } = await supabaseReadOnly
       .from("referrals")
-      .select("id, status, interactions_count, created_at, qualified_at")
+      .select("id, status, opt_out_status, is_opted_out, interactions_count, created_at, qualified_at")
       .eq("referrer_email", emailLower)
       .order("created_at", { ascending: false })
       .limit(100);
@@ -60,7 +60,9 @@ export async function GET(req: NextRequest) {
       qualified_at: r.qualified_at ?? null,
     }));
 
-    const qualifiedCount = user.referral_downloads_count ?? 0;
+    const qualifiedCount = sanitizedReferrals.filter(
+      (r) => String(r.status || "").toLowerCase() === "qualified"
+    ).length;
     const clicksCount = user.monetization_clicks ?? 0;
     const { tier, holdingLimit, level } = calculateAtwTier(clicksCount);
 

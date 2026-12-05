@@ -560,8 +560,9 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
     }
 
     const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       void fetchStatus();
-    }, 15000);
+    }, 60000);
 
     return () => {
       abortControllerRef.current?.abort();

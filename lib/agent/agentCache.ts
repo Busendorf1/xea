@@ -6,9 +6,46 @@ import {
 } from "./agentTypes";
 
 export const MAX_L1_ENTRIES = 5000;
-export const l1UplineMeta = new Map<string, FastUplineMeta>();
-export const l1NetworkCache = new Map<string, { data: AgentNetworkPayload; expiresAt: number }>();
-export const memoryAgentFlags = new Map<
+
+/**
+ * Size-bounded Map with FIFO (and optional expired-entry) eviction so L1 caches
+ * never grow unboundedly under 500M+ traffic.
+ */
+export class BoundedMap<K, V> extends Map<K, V> {
+  constructor(private readonly maxEntries: number = MAX_L1_ENTRIES) {
+    super();
+  }
+
+  override set(key: K, value: V): this {
+    if (this.has(key)) {
+      return super.set(key, value);
+    }
+    if (this.size >= this.maxEntries) {
+      const now = Date.now();
+      let scanned = 0;
+      for (const [k, v] of this.entries()) {
+        const exp = (v as any)?.expiresAt;
+        if (typeof exp === "number" && exp <= now) {
+          this.delete(k);
+        }
+        scanned += 1;
+        if (this.size < this.maxEntries || scanned >= 4) break;
+      }
+      while (this.size >= this.maxEntries) {
+        const firstKey = this.keys().next().value;
+        if (firstKey === undefined) break;
+        this.delete(firstKey);
+      }
+    }
+    return super.set(key, value);
+  }
+}
+
+export const l1UplineMeta = new BoundedMap<string, FastUplineMeta>(MAX_L1_ENTRIES);
+export const l1NetworkCache = new BoundedMap<string, { data: AgentNetworkPayload; expiresAt: number }>(
+  MAX_L1_ENTRIES
+);
+export const memoryAgentFlags = new BoundedMap<
   string,
   {
     isAgent: boolean;
@@ -17,15 +54,11 @@ export const memoryAgentFlags = new Map<
     bannedUntil?: string | null;
     banReason?: string | null;
   }
->();
-export const memoryCodeToEmail = new Map<string, string>();
-export const memoryReferralEdges = new Map<string, StoredReferralEdge>();
+>(MAX_L1_ENTRIES);
+export const memoryCodeToEmail = new BoundedMap<string, string>(MAX_L1_ENTRIES);
+export const memoryReferralEdges = new BoundedMap<string, StoredReferralEdge>(MAX_L1_ENTRIES);
 
 export function setL1Upline(email: string, meta: FastUplineMeta) {
-  if (l1UplineMeta.size >= MAX_L1_ENTRIES) {
-    const firstKey = l1UplineMeta.keys().next().value;
-    if (firstKey) l1UplineMeta.delete(firstKey);
-  }
   l1UplineMeta.set(email, meta);
 }
 

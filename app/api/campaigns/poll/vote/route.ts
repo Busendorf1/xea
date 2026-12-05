@@ -1,19 +1,13 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
-import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
-import {
-  incrementCachedMonetizationClicks,
-  invalidateCachedProfile,
-  invalidateCachedUserCampaigns,
-} from "@/lib/utils/cache";
-import { recordCoalescedAdSeen } from "@/lib/impressionBuffer";
+import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
+import * as impressionBuffer from "@/lib/impressionBuffer";
 import { dispatchImpressionWebhook } from "@/lib/webhookDispatcher";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
-import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { getEarnTokenSecret, verifyHmacSignature } from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
@@ -22,15 +16,19 @@ import { evaluateKinematics } from "@/lib/security/kinematicsEvaluator";
 import { l1AdDetailsCache, l1SharedCampaignsPool } from "@/lib/feed/feedCaches";
 import {
   computePollPercentages,
+  getUserPollVoteL1,
   getUserPollVoteOption,
   normalizePollOptionsArray,
   normalizePollVoteCountsArray,
   persistUserPollVoteCache,
 } from "@/lib/feed/pollVoteCache";
+import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgress";
 
 export const dynamic = "force-dynamic";
 
 const l1PollProgressBurn = new Map<string, number>();
+const AD_DETAIL_TTL_MS = 120_000;
+const AD_DETAIL_TTL_S = 300;
 
 function syncPollCountsIntoFeedCaches(
   adId: string,
@@ -150,38 +148,98 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Lookup campaign in addsactive (or recently completed / pending adds)
+    // 1. Check L1/Redis poll vote dedup & ad detail cache BEFORE hitting Postgres
+    let cachedExistingVote: number | null = getUserPollVoteL1(adId, emailLower);
     let targetAd: any = null;
     let isRecentlyCompleted = false;
 
-    const { data: activeAdRow } = await supabaseAdmin
-      .from("addsactive")
-      .select(
-        "id, ad_type, user_email, is_paused, completed_at, is_admin_post, impressions, impression_count, user_frequency_cap, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll"
-      )
-      .eq("id", adId)
-      .maybeSingle();
+    const l1Entry = l1AdDetailsCache.get(adId);
+    if (
+      l1Entry &&
+      l1Entry.expiresAt > now &&
+      l1Entry.ad &&
+      (Array.isArray(l1Entry.ad.poll_options) || typeof l1Entry.ad.poll_options === "string")
+    ) {
+      targetAd = l1Entry.ad;
+    }
 
-    if (activeAdRow) {
-      targetAd = activeAdRow;
-    } else {
-      const { data: completedAdRow } = await supabaseAdmin
-        .from("completed_ads")
+    if (isRedisReady()) {
+      const [redisVoteRaw, redisAdRaw] = await Promise.all([
+        cachedExistingVote === null
+          ? redisConnection.get(`poll:voted:${adId}:${emailLower}`).catch(() => null)
+          : Promise.resolve(null),
+        !targetAd
+          ? redisConnection.get(`ad:detail:${adId}`).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (cachedExistingVote === null && redisVoteRaw !== null && redisVoteRaw !== undefined) {
+        const parsedVote = parseInt(String(redisVoteRaw), 10);
+        if (Number.isInteger(parsedVote) && parsedVote >= 0 && parsedVote < 5) {
+          cachedExistingVote = parsedVote;
+        }
+      }
+
+      if (!targetAd && redisAdRaw) {
+        try {
+          const parsedAd = JSON.parse(redisAdRaw);
+          if (
+            parsedAd &&
+            parsedAd.id &&
+            (Array.isArray(parsedAd.poll_options) || typeof parsedAd.poll_options === "string")
+          ) {
+            targetAd = parsedAd;
+            l1AdDetailsCache.set(adId, {
+              ad: parsedAd,
+              expiresAt: now + AD_DETAIL_TTL_MS,
+            });
+          }
+        } catch {}
+      }
+    }
+
+    // 2. Postgres fallback on ad cache miss
+    if (!targetAd) {
+      const { data: activeAdRow } = await supabaseAdmin
+        .from("addsactive")
         .select(
-          "id, ad_type, user_email, completed_at, impressions, impression_count, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll"
+          "id, ad_type, user_email, is_paused, completed_at, is_admin_post, impressions, impression_count, user_frequency_cap, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll"
         )
         .eq("id", adId)
         .maybeSingle();
-      if (completedAdRow?.completed_at) {
-        const completedAgeMs = now - new Date(String(completedAdRow.completed_at)).getTime();
-        if (Number.isFinite(completedAgeMs) && completedAgeMs >= -60_000 && completedAgeMs <= 24 * 60 * 60 * 1000) {
-          targetAd = {
-            ...completedAdRow,
-            is_paused: false,
-            is_admin_post: false,
-            user_frequency_cap: 1,
-          };
-          isRecentlyCompleted = true;
+
+      if (activeAdRow) {
+        targetAd = activeAdRow;
+        if (!activeAdRow.is_paused && !activeAdRow.completed_at) {
+          l1AdDetailsCache.set(adId, {
+            ad: activeAdRow as any,
+            expiresAt: now + AD_DETAIL_TTL_MS,
+          });
+          if (isRedisReady()) {
+            redisConnection
+              .set(`ad:detail:${adId}`, JSON.stringify(activeAdRow), "EX", AD_DETAIL_TTL_S)
+              .catch(() => {});
+          }
+        }
+      } else {
+        const { data: completedAdRow } = await supabaseAdmin
+          .from("completed_ads")
+          .select(
+            "id, ad_type, user_email, completed_at, impressions, impression_count, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll"
+          )
+          .eq("id", adId)
+          .maybeSingle();
+        if (completedAdRow?.completed_at) {
+          const completedAgeMs = now - new Date(String(completedAdRow.completed_at)).getTime();
+          if (Number.isFinite(completedAgeMs) && completedAgeMs >= -60_000 && completedAgeMs <= 24 * 60 * 60 * 1000) {
+            targetAd = {
+              ...completedAdRow,
+              is_paused: false,
+              is_admin_post: false,
+              user_frequency_cap: 1,
+            };
+            isRecentlyCompleted = true;
+          }
         }
       }
     }
@@ -224,7 +282,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Execute atomic PostgreSQL RPC vote_ad_poll_atomic (with JS fallback if migration not yet applied)
     let alreadyVoted = false;
     let resolvedOptionIndex = optionIndex;
     let counts = normalizePollVoteCountsArray(targetAd.poll_vote_counts, pollOptions.length);
@@ -235,25 +292,89 @@ export async function POST(request: NextRequest) {
     let percentages = computePollPercentages(counts, totalVotes);
     let nextClicksPoll = Math.max(0, Number(targetAd.clicks_poll || 0));
 
-    const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("vote_ad_poll_atomic", {
-      p_ad_id: adId,
-      p_user_email: emailLower,
-      p_option_index: optionIndex,
-    });
+    // Short-circuit immediately on L1/Redis dedup hit without touching Postgres!
+    if (cachedExistingVote !== null) {
+      alreadyVoted = true;
+      resolvedOptionIndex = cachedExistingVote;
+      return NextResponse.json(
+        {
+          success: true,
+          alreadyVoted: true,
+          optionIndex: resolvedOptionIndex,
+          counts,
+          totalVotes,
+          percentages,
+          poll_vote_counts: counts,
+          poll_total_votes: totalVotes,
+          user_poll_vote: resolvedOptionIndex,
+          clicks_poll: nextClicksPoll,
+        },
+        { headers: { "Cache-Control": "no-store, max-age=0" } }
+      );
+    }
+
+    // 3. Execute lock-free PostgreSQL RPC vote_ad_poll_atomic (buffering ad counter into Redis when ready)
+    const canBufferPollInRedis =
+      isRedisReady() && typeof (impressionBuffer as any).bufferAdPollVote === "function";
+    let bufferedWithSkipFlag = false;
+
+    let rpcOut = canBufferPollInRedis
+      ? await supabaseAdmin.rpc("vote_ad_poll_atomic", {
+          p_ad_id: adId,
+          p_user_email: emailLower,
+          p_option_index: optionIndex,
+          p_skip_ad_counter: true,
+        })
+      : await supabaseAdmin.rpc("vote_ad_poll_atomic", {
+          p_ad_id: adId,
+          p_user_email: emailLower,
+          p_option_index: optionIndex,
+        });
+
+    if (canBufferPollInRedis && !rpcOut.error && rpcOut.data?.success) {
+      bufferedWithSkipFlag = true;
+    } else if (
+      canBufferPollInRedis &&
+      rpcOut.error &&
+      /function|parameter|p_skip_ad_counter|42883/i.test(String(rpcOut.error.message || rpcOut.error.code || ""))
+    ) {
+      rpcOut = await supabaseAdmin.rpc("vote_ad_poll_atomic", {
+        p_ad_id: adId,
+        p_user_email: emailLower,
+        p_option_index: optionIndex,
+      });
+    }
+
+    const { data: rpcRes, error: rpcErr } = rpcOut;
 
     if (!rpcErr && rpcRes && rpcRes.success) {
       alreadyVoted = Boolean(rpcRes.already_voted);
       resolvedOptionIndex =
         typeof rpcRes.option_index === "number" ? Number(rpcRes.option_index) : optionIndex;
+      const prevTotal = totalVotes;
       counts = normalizePollVoteCountsArray(rpcRes.counts, pollOptions.length);
       totalVotes = Math.max(
         counts.reduce((s, n) => s + n, 0),
         Number(rpcRes.total_votes ?? 0)
       );
-      percentages = Array.isArray(rpcRes.percentages)
-        ? rpcRes.percentages.map((p: unknown) => Math.max(0, Math.round(Number(p) || 0)))
-        : computePollPercentages(counts, totalVotes);
+      if (!alreadyVoted && bufferedWithSkipFlag && totalVotes <= prevTotal) {
+        counts = [...counts];
+        counts[resolvedOptionIndex] = (counts[resolvedOptionIndex] || 0) + 1;
+        totalVotes = counts.reduce((s, n) => s + n, 0);
+      }
+      percentages =
+        !alreadyVoted && bufferedWithSkipFlag && totalVotes > Number(rpcRes.total_votes ?? 0)
+          ? computePollPercentages(counts, totalVotes)
+          : Array.isArray(rpcRes.percentages)
+          ? rpcRes.percentages.map((p: unknown) => Math.max(0, Math.round(Number(p) || 0)))
+          : computePollPercentages(counts, totalVotes);
       nextClicksPoll = alreadyVoted ? nextClicksPoll : nextClicksPoll + 1;
+
+      if (!alreadyVoted && bufferedWithSkipFlag) {
+        await (impressionBuffer as any)
+          .bufferAdPollVote(adId, resolvedOptionIndex, 1)
+          .catch(() => false);
+      }
     } else {
       // JS Fallback when migration is not yet applied
       const existingVote = await getUserPollVoteOption(supabaseAdmin, adId, emailLower);
@@ -295,19 +416,28 @@ export async function POST(request: NextRequest) {
           percentages = computePollPercentages(counts, totalVotes);
           nextClicksPoll = nextClicksPoll + 1;
 
-          const tables = isRecentlyCompleted ? ["completed_ads", "adds"] : ["addsactive", "adds"];
-          await Promise.allSettled(
-            tables.map((t) =>
-              supabaseAdmin
-                .from(t)
-                .update({
-                  poll_vote_counts: counts,
-                  poll_total_votes: totalVotes,
-                  clicks_poll: nextClicksPoll,
-                })
-                .eq("id", adId)
-            )
-          );
+          let bufferedInRedis = false;
+          if (canBufferPollInRedis) {
+            bufferedInRedis = await (impressionBuffer as any)
+              .bufferAdPollVote(adId, optionIndex, 1)
+              .catch(() => false);
+          }
+
+          if (!bufferedInRedis) {
+            const tables = isRecentlyCompleted ? ["completed_ads", "adds"] : ["addsactive", "adds"];
+            await Promise.allSettled(
+              tables.map((t) =>
+                supabaseAdmin
+                  .from(t)
+                  .update({
+                    poll_vote_counts: counts,
+                    poll_total_votes: totalVotes,
+                    clicks_poll: nextClicksPoll,
+                  })
+                  .eq("id", adId)
+              )
+            );
+          }
         }
       }
       percentages = computePollPercentages(counts, totalVotes);
@@ -321,7 +451,7 @@ export async function POST(request: NextRequest) {
     let impressionCount: number | undefined;
     let resolvedAtwTier: string | null | undefined;
     let resolvedAtwScore: number | null | undefined;
-    let resolvedIsExempt = isExemptFromBarriersAndInactivity(emailLower);
+    let resolvedIsExempt = false;
     let milestoneNotified = false;
     let monetizationUnlocked = false;
     let atwUpgraded = false;
@@ -367,7 +497,7 @@ export async function POST(request: NextRequest) {
         await Promise.all([
           (async () => {
             try {
-              const updatedImp = await recordCoalescedAdSeen(adId, emailLower, {
+              const updatedImp = await impressionBuffer.recordCoalescedAdSeen(adId, emailLower, {
                 userCap: Math.max(1, Number(targetAd.user_frequency_cap || 1)),
                 isPlatformPost: Boolean(targetAd.is_admin_post),
                 adOwnerEmail,
@@ -380,123 +510,19 @@ export async function POST(request: NextRequest) {
             } catch {}
           })(),
           (async () => {
-            const { data: prevUserRow } = await supabaseAdmin
-              .from("users")
-              .select(
-                "id, monetization_clicks, monetized, has_cancelled_monetization, atw_tier, attention_worth_score, is_affiliate, is_career"
-              )
-              .eq("email", emailLower)
-              .maybeSingle();
-
-            const prevClicks = Number(prevUserRow?.monetization_clicks || 0);
-            const prevMonetized =
-              prevUserRow?.monetized === true ||
-              prevUserRow?.monetized === "true" ||
-              prevUserRow?.monetized === "yes" ||
-              prevUserRow?.monetized === "1" ||
-              prevUserRow?.monetized === "t";
-            const hasCancelled = Boolean(prevUserRow?.has_cancelled_monetization);
-            const existingAtwTier: string | null | undefined = prevUserRow?.atw_tier;
-            const existingAtwScore: number | null | undefined = prevUserRow?.attention_worth_score;
-            const isExempt = isExemptFromBarriersAndInactivity(emailLower, prevUserRow as any);
-            resolvedIsExempt = isExempt;
-
-            const [rpcClickRes, liveVal] = await Promise.all([
-              supabaseAdmin.rpc("increment_user_click_progress", {
-                p_email: emailLower,
-                p_count: 1,
-              }),
-              incrementCachedMonetizationClicks(emailLower, 1).catch(() => 0),
-            ]);
-
-            const rpcCount =
-              !rpcClickRes.error &&
-              rpcClickRes.data &&
-              rpcClickRes.data.length > 0 &&
-              typeof rpcClickRes.data[0].new_click_count === "number"
-                ? Number(rpcClickRes.data[0].new_click_count)
-                : null;
-
-            if (rpcCount !== null && rpcCount > 0) {
-              clicksCount = Math.max(rpcCount, liveVal || 0);
-              isMonetized = hasCancelled
-                ? false
-                : Boolean(isExempt || rpcClickRes.data[0].is_now_monetized || prevMonetized || clicksCount >= 500);
-            } else {
-              const nextDbClicks = Math.max(prevClicks + 1, liveVal || 0);
-              const nextMon = hasCancelled ? false : Boolean(isExempt || prevMonetized || nextDbClicks >= 500);
-              if (prevUserRow?.id) {
-                await supabaseAdmin
-                  .from("users")
-                  .update({
-                    monetization_clicks: nextDbClicks,
-                    ...(nextMon ? { monetized: "true" } : {}),
-                    ...(nextMon && !prevMonetized ? { monetized_at: nowIso } : {}),
-                  })
-                  .eq("id", prevUserRow.id);
-              }
-              clicksCount = nextDbClicks;
-              isMonetized = nextMon;
-            }
-
-            const tierDetails = computeAtwTierDetails(
-              clicksCount || 0,
-              existingAtwTier,
-              isExempt,
-              existingAtwScore
-            );
-
-            const needsUserSync =
-              tierDetails.tierCode !== existingAtwTier ||
-              (!hasCancelled && Boolean(isMonetized || isExempt) && !prevMonetized) ||
-              (rpcCount !== null && clicksCount !== undefined && clicksCount > rpcCount);
-
-            if (needsUserSync) {
-              const syncPayload: Record<string, unknown> = {
-                atw_tier: tierDetails.tierCode,
-              };
-              if (rpcCount !== null && clicksCount !== undefined && clicksCount > rpcCount) {
-                syncPayload.monetization_clicks = clicksCount;
-              }
-              if (!hasCancelled && (isMonetized || isExempt) && !prevMonetized) {
-                syncPayload.monetized = "true";
-                syncPayload.monetized_at = nowIso;
-              }
-              const updateQuery = prevUserRow?.id
-                ? supabaseAdmin.from("users").update(syncPayload).eq("id", prevUserRow.id)
-                : supabaseAdmin.from("users").update(syncPayload).eq("email", emailLower);
-              await Promise.resolve(updateQuery).catch(() => {});
-            }
-
-            const milestoneRes = await checkAndNotifyClickAndAtwMilestones({
+            const progressResult = await recordUserClickProgress({
               email: emailLower,
-              prevClicks,
-              prevMonetized,
-              prevAtwTier: existingAtwTier,
-              nextClicks: clicksCount || 0,
-              nextMonetized: Boolean(isMonetized),
-              nextAtwTier: tierDetails.tierCode,
-              attentionWorthScore: existingAtwScore,
-              isExempt,
-              hasCancelled,
-            }).catch(() => null);
-
-            if (milestoneRes) {
-              monetizationUnlocked = Boolean(milestoneRes.monetizationNotified);
-              atwUpgraded = Boolean(milestoneRes.atwNotified);
-              milestoneNotified = monetizationUnlocked || atwUpgraded;
-            }
-
-            if (clicksCount !== undefined && clicksCount > 0 && isRedisReady()) {
-              redisConnection
-                .set(`user:live_clicks:v2:${emailLower}`, String(clicksCount), "EX", 86400 * 30)
-                .catch(() => {});
-              redisConnection.del(`monetize:status:v2:${emailLower}`).catch(() => {});
-              redisConnection.del(`monetize:status:${emailLower}`).catch(() => {});
-            }
-            invalidateCachedProfile(emailLower).catch(() => {});
-            resolvedAtwTier = tierDetails.tierCode;
-            resolvedAtwScore = existingAtwScore;
+              count: 1,
+              nowIso,
+            });
+            clicksCount = progressResult.clicksCount;
+            isMonetized = progressResult.isMonetized;
+            resolvedAtwTier = progressResult.atwTier;
+            resolvedAtwScore = progressResult.attentionWorthScore;
+            resolvedIsExempt = progressResult.isExempt;
+            monetizationUnlocked = progressResult.monetizationUnlocked;
+            atwUpgraded = progressResult.atwUpgraded;
+            milestoneNotified = progressResult.milestoneNotified;
           })(),
         ]);
       }

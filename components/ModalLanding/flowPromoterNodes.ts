@@ -279,7 +279,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p10_fairer: {
     id: 'promoter_p10_fairer',
     aiMessage:
-      'Instead of paying for skipped impressions and bot waste, you pay for guaranteed watch time in front of interested humans, while Listeners earn up to 85% of the impression rate (15% minimum platform fee). Both sides win.',
+      'Instead of paying for skipped impressions and bot waste, you pay for guaranteed watch time in front of interested humans, while Listeners earn up to 85% of the impression rate and Paayh takes a 15% charge on the value created for you. Both sides win.',
     referralLink: {
       label: 'Read Platform Mission on About Page',
       url: '/about',

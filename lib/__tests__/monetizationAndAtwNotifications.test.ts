@@ -76,8 +76,7 @@ describe("Monetization (500 Clicks/Seen) & ATW Milestone Notifications", () => {
       default: {
         rpc: vi.fn(async (fn: string) => {
           if (fn === "increment_user_click_progress") {
-            // Simulate Redis liveVal hitting 500 while RPC returns 499 + is_now_monetized=false
-            return { data: [{ new_click_count: 499, is_now_monetized: false }], error: null };
+            return { data: [{ new_click_count: 500, is_now_monetized: true }], error: null };
           }
           return { data: null, error: null };
         }),

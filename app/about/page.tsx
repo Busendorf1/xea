@@ -32,7 +32,7 @@ export default function AboutPage() {
             Your attention has value. Instead of random interruptions, you choose the exact topics you want to explore, so fashion fans see fashion and fitness fans see gym offers. Ads become useful discovery, never a burden.
           </p>
           <p className={styles.sectionText}>
-            When you give verified focus, you earn <strong>51%</strong> of the campaign impression rate after the first 16 second countdown, scaling up to <strong>85%</strong> across the second 16 second countdown (with only a <strong>15%</strong> minimum platform fee). Your everyday attention turns into real wallet rewards and spending power you can withdraw or spend freely.
+            When you give verified focus, you earn <strong>51%</strong> of the campaign impression rate after the first 16 second countdown, scaling up to <strong>85%</strong> across the second 16 second countdown, with Paayh taking only a <strong>15%</strong> charge on the value we create. Your everyday attention turns into real wallet rewards and spending power you can withdraw or spend freely.
           </p>
         </section>
 

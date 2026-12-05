@@ -103,18 +103,12 @@ export async function POST(req: NextRequest) {
     }
 
     try {
-      const [{ data: hlRow }, pendingMap] = await Promise.all([
-        supabaseReadOnly
-          .from("newsactive")
-          .select("impression_count")
-          .eq("id", cleanHighlightId)
-          .maybeSingle(),
-        getPendingHighlightImpressionDeltas([cleanHighlightId]).catch(() => ({} as Record<string, number>)),
-      ]);
-      const base = Math.max(0, Number((hlRow as any)?.impression_count || 0));
+      const pendingMap = await getPendingHighlightImpressionDeltas([cleanHighlightId]).catch(
+        () => ({} as Record<string, number>)
+      );
       const pending = Math.max(0, Number(pendingMap[cleanHighlightId] || 0));
-      if (base > 0 || pending > 0) {
-        impressionCount = base + pending;
+      if (initialBaseCount > 0 || pending > 0) {
+        impressionCount = initialBaseCount + pending;
       }
     } catch {}
 

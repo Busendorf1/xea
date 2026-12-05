@@ -21,6 +21,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: UV_THREADPOOL_SIZE
+        value: "32"
       - key: REDIS_HOST
         sync: false
       - key: REDIS_PORT

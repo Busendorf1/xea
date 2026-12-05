@@ -65,14 +65,25 @@ export async function buildAgentNetworkResponse(
   const decodedCursor = decodeEdgeInviteCursor(options?.cursor);
   const pageLimit = Math.max(1, Math.min(100, Number(options?.limit) || 50));
 
-  const { data: userData } = await supabase
+  const { data: initialUserData } = await supabase
     .from("users")
     .select("email, username, is_agent, agent_registered_at, referral_code, mutuals, mutual_count, agent_total_earned, agent_invites_count")
     .eq("email", emailLower)
     .maybeSingle();
 
-  if (!userData) {
+  if (!initialUserData) {
     return { error: "User profile not found." };
+  }
+
+  let userData = initialUserData;
+  const shouldFlushShards =
+    Boolean(userData.is_agent) || Number(userData.agent_invites_count || 0) > 0;
+  if (shouldFlushShards) {
+    await Promise.resolve(
+      supabase.rpc("flush_agent_commission_shards_atomic", {
+        p_target_email: emailLower,
+      }),
+    ).catch(() => {});
   }
 
   const isAgent = Boolean(userData.is_agent);
@@ -90,7 +101,7 @@ export async function buildAgentNetworkResponse(
     );
   }
 
-  const [dlRes, upRes] = await Promise.all([
+  const [dlRes, upRes, refreshedUserRes] = await Promise.all([
     dlQuery
       .order("created_at", { ascending: false })
       .order("referee_email", { ascending: false })
@@ -100,7 +111,18 @@ export async function buildAgentNetworkResponse(
       .select("id, referrer_email, referee_email, status, opt_out_status, is_opted_out, opt_out_requested_by, opt_out_requested_at, commission_rate, total_commission_earned, created_at")
       .eq("referee_email", emailLower)
       .limit(5),
+    shouldFlushShards
+      ? supabase
+          .from("users")
+          .select("email, username, is_agent, agent_registered_at, referral_code, mutuals, mutual_count, agent_total_earned, agent_invites_count")
+          .eq("email", emailLower)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
   ]);
+
+  if (refreshedUserRes?.data) {
+    userData = refreshedUserRes.data;
+  }
 
   const allDownlineRows = (dlRes.data || []) as Record<string, unknown>[];
   const hasMoreInvites = allDownlineRows.length > pageLimit;
@@ -166,43 +188,47 @@ export async function buildAgentNetworkResponse(
       if (de) deactivatedSet.add(de);
     }
 
-    for (const r of profRows || []) {
-      const e = String(r.email || "").toLowerCase().trim();
-      if (!e || deactivatedSet.has(e)) continue;
-      const handle = String(r.username || e).split("@")[0].replace(/^@/, "").trim();
-      const firstName =
-        typeof r.firstName === "string" ? (await decryptSensitiveFieldEdge(r.firstName)) || "" : "";
-      const lastName =
-        typeof r.lastName === "string" ? (await decryptSensitiveFieldEdge(r.lastName)) || "" : "";
-      const fullName =
-        r.business_name && String(r.business_name).trim()
-          ? String(r.business_name).trim()
-          : `${firstName} ${lastName}`.trim() || handle;
-      const isMonetized =
-        r.monetized === true ||
-        ["true", "yes", "1", "t"].includes(String(r.monetized || "").toLowerCase()) ||
-        Number(r.monetization_clicks || 0) >= 500;
+    await Promise.all(
+      (profRows || []).map(async (r: Record<string, unknown>) => {
+        const e = String(r.email || "").toLowerCase().trim();
+        if (!e || deactivatedSet.has(e)) return;
+        const handle = String(r.username || e).split("@")[0].replace(/^@/, "").trim();
+        const [firstNameRaw, lastNameRaw] = await Promise.all([
+          typeof r.firstName === "string" ? decryptSensitiveFieldEdge(r.firstName) : Promise.resolve(""),
+          typeof r.lastName === "string" ? decryptSensitiveFieldEdge(r.lastName) : Promise.resolve(""),
+        ]);
+        const firstName = firstNameRaw || "";
+        const lastName = lastNameRaw || "";
+        const fullName =
+          r.business_name && String(r.business_name).trim()
+            ? String(r.business_name).trim()
+            : `${firstName} ${lastName}`.trim() || handle;
+        const isMonetized =
+          r.monetized === true ||
+          ["true", "yes", "1", "t"].includes(String(r.monetized || "").toLowerCase()) ||
+          Number(r.monetization_clicks || 0) >= 500;
 
-      profileMap[e] = {
-        username: handle,
-        displayName: fullName,
-        profileImage: r.profileImage || null,
-        isAgent: Boolean(r.is_agent),
-        profile: {
-          business_name: r.business_name || undefined,
-          firstName: firstName || undefined,
-          lastName: lastName || undefined,
+        profileMap[e] = {
           username: handle,
-          profileImage: r.profileImage || undefined,
-          bio: r.bio || undefined,
-          location: r.location && r.location !== "PLACEHOLDER" ? r.location : undefined,
-          country: r.country && r.country !== "PLACEHOLDER" ? r.country : undefined,
-          monetized: isMonetized,
-          created_at: r.created_at || undefined,
-          gender: r.gender || undefined,
-        },
-      };
-    }
+          displayName: fullName,
+          profileImage: r.profileImage || null,
+          isAgent: Boolean(r.is_agent),
+          profile: {
+            business_name: r.business_name || undefined,
+            firstName: firstName || undefined,
+            lastName: lastName || undefined,
+            username: handle,
+            profileImage: r.profileImage || undefined,
+            bio: r.bio || undefined,
+            location: r.location && r.location !== "PLACEHOLDER" ? r.location : undefined,
+            country: r.country && r.country !== "PLACEHOLDER" ? r.country : undefined,
+            monetized: isMonetized,
+            created_at: r.created_at || undefined,
+            gender: r.gender || undefined,
+          },
+        };
+      }),
+    );
   }
 
   let totalAgentEarned = 0;

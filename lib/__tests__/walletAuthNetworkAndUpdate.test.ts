@@ -529,7 +529,6 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
       maybeSingle: vi.fn().mockResolvedValue({
         data: {
           referral_code: "PA123456",
-          referral_downloads_count: 1,
           monetization_clicks: 50,
           atw_tier: 1,
         },
