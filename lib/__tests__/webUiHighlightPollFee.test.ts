@@ -97,7 +97,7 @@ describe("Web UI: Unmonetized Earn Removal, Poll Styling, Highlight Labels & 15%
       expect(stringFalseLockedHtml).not.toContain("Vote to earn");
       expect(stringFalseLockedHtml).toContain("Verify in 10s");
 
-      // Case B: String "false" in unlocked stage -> Seen visible, no Vote to earn, no Earn+, no Mutual+
+      // Case B: String "false" in unlocked stage -> Seen + Mutual+ visible, no Vote to earn, no Earn+
       const stringFalseUnlockedHtml = renderToStaticMarkup(
         React.createElement(AdInteractionHandler, {
           ...commonProps,
@@ -113,9 +113,9 @@ describe("Web UI: Unmonetized Earn Removal, Poll Styling, Highlight Labels & 15%
       expect(stringFalseUnlockedHtml).toContain("Seen");
       expect(stringFalseUnlockedHtml).not.toContain("Vote to earn");
       expect(stringFalseUnlockedHtml).not.toContain("Earn+");
-      expect(stringFalseUnlockedHtml).not.toContain("Mutual+");
+      expect(stringFalseUnlockedHtml).toContain("Mutual+");
 
-      // Case C: Cancelled monetization (monetized: true, has_cancelled_monetization: true)
+      // Case C: Cancelled monetization (monetized: true, has_cancelled_monetization: true) -> Seen + Mutual+ visible, no Earn+
       const cancelledUnlockedHtml = renderToStaticMarkup(
         React.createElement(AdInteractionHandler, {
           ...commonProps,
@@ -132,7 +132,7 @@ describe("Web UI: Unmonetized Earn Removal, Poll Styling, Highlight Labels & 15%
       expect(cancelledUnlockedHtml).toContain("Seen");
       expect(cancelledUnlockedHtml).not.toContain("Vote to earn");
       expect(cancelledUnlockedHtml).not.toContain("Earn+");
-      expect(cancelledUnlockedHtml).not.toContain("Mutual+");
+      expect(cancelledUnlockedHtml).toContain("Mutual+");
 
       // Case D: Truly monetized user on unvoted poll ad -> sees Vote to earn + Seen, then Earn+ once voted
       const monetizedUnvotedHtml = renderToStaticMarkup(

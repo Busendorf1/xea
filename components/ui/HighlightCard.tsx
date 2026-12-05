@@ -231,7 +231,12 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
   }, [ad.ad_media]);
 
   return (
-    <div ref={cardRef} key={`hl-${ad.id}`} className={styles.card} style={style}>
+    <div
+      ref={cardRef}
+      key={`hl-${ad.id}`}
+      className={styles.card}
+      style={{ ...style, border: "none", background: "transparent", backgroundColor: "transparent" }}
+    >
       {/* Left Column: Publisher Logo / Avatar */}
       <div className={styles.avatarCol}>
         <AdvertiserHoverCard

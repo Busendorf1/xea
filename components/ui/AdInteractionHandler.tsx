@@ -1083,8 +1083,8 @@ export default function AdInteractionHandler({
                 </button>
               ) : null}
 
-              {/* Mutual+ Button — visible to monetized users when not explicitly disabled */}
-              {isMonetizedUser && ad.display_mutual_button !== false && !isAlreadyMutual && (
+              {/* Mutual+ Button — visible to both unmonetized and monetized users when not explicitly disabled */}
+              {ad.display_mutual_button !== false && !isAlreadyMutual && (
                 <button
                   className={
                     viewerProfile && viewerProfile.mutual_count >= 50
