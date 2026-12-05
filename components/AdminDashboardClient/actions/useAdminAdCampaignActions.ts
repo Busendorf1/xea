@@ -39,6 +39,8 @@ export const DEFAULT_DIRECT_AD_FORM: DirectAdFormState = {
   pollOptions: ["", ""],
   costPerImpression: 0,
   userEmail: "admin@paayh.com",
+  targetBehaviorSegments: [],
+  targetUserEmails: "",
 };
 
 export interface AdminAdCampaignParams {
@@ -473,6 +475,10 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
         enable_poll: !isPlain && adForm.enablePoll,
         poll_question: !isPlain && adForm.enablePoll ? adForm.pollQuestion.trim() : null,
         poll_options: !isPlain && adForm.enablePoll ? cleanPollOptions : [],
+        target_behavior_segments: Array.isArray(adForm.targetBehaviorSegments)
+          ? adForm.targetBehaviorSegments
+          : [],
+        target_user_emails: adForm.targetUserEmails || "",
         cost_per_impression: 0,
         total_cost: 0,
         impression_count: 0,

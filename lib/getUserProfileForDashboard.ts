@@ -18,6 +18,10 @@ import { signAdImpressionToken, evaluateAdTargeting } from "@/lib/targetingEngin
 import { isHighlightCurrentlyActive, sortHighlightsByBidAndRecency } from "@/lib/highlights/highlightLifecycle";
 import { hydratePublisherProfiles, sanitizePublicFeedItems } from "./feed/publisherProfiles";
 import { decryptProfilePII, encryptSensitiveField } from "@/lib/security/piiCrypto";
+import {
+  isCancelledMonetizationFlag,
+  isExplicitlyDisabledMonetized,
+} from "@/lib/utils/monetizationStatus";
 
 export interface DashboardProfileResult {
   user?: UserProfile;
@@ -308,19 +312,21 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
     }
 
     let profileMutatedDuringReconcile = false;
-    if (prefetchedLiveClicksStr && !user.has_cancelled_monetization) {
+    const hasCancelled = isCancelledMonetizationFlag(user.has_cancelled_monetization);
+    const explicitlyDisabled = isExplicitlyDisabledMonetized(user.monetized);
+    if (prefetchedLiveClicksStr && !hasCancelled) {
       const liveClicks = Number(prefetchedLiveClicksStr) || 0;
       if (liveClicks > (user.monetization_clicks || 0)) {
         user.monetization_clicks = liveClicks;
         profileMutatedDuringReconcile = true;
       }
     }
-    if (user.has_cancelled_monetization) {
+    if (hasCancelled) {
       if (user.monetized !== false) {
         user.monetized = false;
         profileMutatedDuringReconcile = true;
       }
-    } else if ((user.monetization_clicks || 0) >= 500) {
+    } else if (!explicitlyDisabled && (user.monetization_clicks || 0) >= 500) {
       if (user.monetized !== true && user.monetized !== "true") {
         user.monetized = true;
         profileMutatedDuringReconcile = true;

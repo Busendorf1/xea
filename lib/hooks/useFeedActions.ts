@@ -4,7 +4,11 @@ import { ViewerProfileState } from "./useViewerProfile";
 import { KinematicVector } from "@/lib/security/kinematicsEvaluator";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
-import { computeEffectiveMonetizationStatus } from "@/lib/utils/monetizationStatus";
+import {
+  computeEffectiveMonetizationStatus,
+  isCancelledMonetizationFlag,
+  isExplicitlyDisabledMonetized,
+} from "@/lib/utils/monetizationStatus";
 import { shareAdToDeviceOrClipboard } from "@/lib/utils/adShare";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { NGN_AD_RATES } from "@/lib/utils/currency";
@@ -78,7 +82,7 @@ export function useFeedActions({
   }, []);
 
   const persistMonotonicMonetizeCache = useCallback(
-    (clicksCount: number, isMonetized: boolean, atwTier?: string) => {
+    (clicksCount: number, isMonetized: boolean, atwTier?: string, forceDisabled?: boolean) => {
       if (typeof window === "undefined") return;
       try {
         const existing = localStorage.getItem("paayh_monetize_cache_v2");
@@ -101,7 +105,10 @@ export function useFeedActions({
           email: normalizedEmail,
           clicksCount: monotonicClicks,
           clicksRemaining: details.clicksRemaining,
-          isMonetized: hasCancelled ? false : Boolean(isMonetized || isExempt || (sameUser && parsed.isMonetized)),
+          isMonetized:
+            hasCancelled || forceDisabled
+              ? false
+              : Boolean(isMonetized || isExempt || (sameUser && parsed.isMonetized)),
           atwTier: details.tierCode,
         };
         const serialized = JSON.stringify(updatedCache);
@@ -222,31 +229,84 @@ export function useFeedActions({
             );
           }
           if (data && typeof data.clicksCount === "number") {
-            const isNowMonetized = Boolean(data.isMonetized || data.clicksCount >= 500);
+            const vpCancelled =
+              isCancelledMonetizationFlag(viewerProfile?.has_cancelled_monetization) ||
+              isCancelledMonetizationFlag(data.hasCancelled) ||
+              isCancelledMonetizationFlag(data.has_cancelled_monetization);
+            const vpDisabled =
+              Boolean(viewerProfile?.monetization_disabled) ||
+              isExplicitlyDisabledMonetized(viewerProfile?.monetized) ||
+              isExplicitlyDisabledMonetized(data.monetized);
+            const effectiveStatus = computeEffectiveMonetizationStatus({
+              email: userEmail || viewerProfile?.email,
+              monetized: vpDisabled ? "no" : data.monetized ?? viewerProfile?.monetized,
+              monetization_clicks: data.clicksCount,
+              has_cancelled_monetization: vpCancelled,
+              is_career: viewerProfile?.is_career,
+              is_affiliate: viewerProfile?.is_affiliate,
+              affiliate_role: viewerProfile?.affiliate_role,
+            });
+            const isNowMonetized =
+              vpCancelled || vpDisabled || data.isMonetized === false
+                ? false
+                : effectiveStatus.isMonetized || Boolean(data.isMonetized);
 
             if (setViewerProfile) {
-              setViewerProfile((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      monetization_clicks: Math.max(Number(prev.monetization_clicks || 0), data.clicksCount),
-                      monetized: isNowMonetized || prev.monetized,
-                    }
-                  : null
-              );
+              setViewerProfile((prev) => {
+                if (!prev) return null;
+                const prevCancelled =
+                  isCancelledMonetizationFlag(prev.has_cancelled_monetization) ||
+                  isCancelledMonetizationFlag(data.hasCancelled) ||
+                  isCancelledMonetizationFlag(data.has_cancelled_monetization);
+                const prevDisabled =
+                  Boolean(prev.monetization_disabled) ||
+                  isExplicitlyDisabledMonetized(prev.monetized) ||
+                  isExplicitlyDisabledMonetized(data.monetized);
+                const nextClicks = prevCancelled
+                  ? Math.max(0, data.clicksCount)
+                  : Math.max(Number(prev.monetization_clicks || 0), data.clicksCount);
+                const prevStatus = computeEffectiveMonetizationStatus({
+                  email: userEmail || prev.email,
+                  monetized: prevDisabled ? "no" : data.monetized ?? prev.monetized,
+                  monetization_clicks: nextClicks,
+                  has_cancelled_monetization: prevCancelled,
+                  is_career: prev.is_career,
+                  is_affiliate: prev.is_affiliate,
+                  affiliate_role: prev.affiliate_role,
+                });
+                const resolvedMonetized =
+                  prevCancelled || prevDisabled || data.isMonetized === false
+                    ? false
+                    : prevStatus.isMonetized || Boolean(data.isMonetized);
+                return {
+                  ...prev,
+                  monetization_clicks: nextClicks,
+                  monetized: resolvedMonetized,
+                  has_cancelled_monetization: prevCancelled,
+                  monetization_disabled: prevDisabled,
+                };
+              });
             }
 
-            persistMonotonicMonetizeCache(data.clicksCount, isNowMonetized, data.atwTier);
+            persistMonotonicMonetizeCache(
+              data.clicksCount,
+              isNowMonetized,
+              data.atwTier,
+              vpCancelled || vpDisabled || data.isMonetized === false
+            );
 
             if (typeof window !== "undefined") {
-              const isExempt = isExemptFromBarriersAndInactivity(userEmail);
-              const details = computeAtwTierDetails(data.clicksCount, data.atwTier, isExempt);
+              const details = computeAtwTierDetails(
+                data.clicksCount,
+                data.atwTier,
+                effectiveStatus.isExempt
+              );
               window.dispatchEvent(
                 new CustomEvent("xea:click-increment", {
                   detail: {
                     delta: 0,
                     totalClicks: data.clicksCount,
-                    isMonetized: isNowMonetized || isExempt,
+                    isMonetized: isNowMonetized,
                     atwTier: details.tierCode,
                   },
                 })
@@ -276,7 +336,7 @@ export function useFeedActions({
         setProcessingAds((prev) => prev.filter((id) => id !== ad.id));
       }
     },
-    [incrementClicks, setViewerProfile, userEmail, persistMonotonicMonetizeCache, onAdInteracted]
+    [incrementClicks, setViewerProfile, userEmail, viewerProfile, persistMonotonicMonetizeCache, onAdInteracted]
   );
 
   // Claim Earn reward
@@ -301,20 +361,20 @@ export function useFeedActions({
       const vpAny = viewerProfile as (ViewerProfileState & {
         email?: string | null;
         has_cancelled_monetization?: boolean | string | null;
+        monetization_disabled?: boolean | null;
         is_career?: boolean | null;
         is_affiliate?: boolean | null;
         affiliate_role?: string | null;
       }) | null;
       const monStatus = computeEffectiveMonetizationStatus({
         email: userEmail || vpAny?.email,
-        monetized: vpAny?.monetized,
+        monetized: vpAny?.monetization_disabled ? "no" : vpAny?.monetized,
         monetization_clicks: vpAny?.monetization_clicks,
         has_cancelled_monetization: vpAny?.has_cancelled_monetization,
         is_career: vpAny?.is_career,
         is_affiliate: vpAny?.is_affiliate,
         affiliate_role: vpAny?.affiliate_role,
       });
-      const isExempt = monStatus.isExempt;
       const isMonetized = Boolean(monStatus.isMonetized);
       const effectiveRate = isMonetized ? expectedRate : 0;
       const hadAlreadySeen = seenIdsRef.current.has(ad.id);
@@ -507,6 +567,11 @@ export function useFeedActions({
           }
           if (errData?.code === "MONETIZATION_REQUIRED") {
             rollbackOptimisticEarn(false);
+            if (setViewerProfile) {
+              setViewerProfile((prev) =>
+                prev ? { ...prev, monetized: false } : prev
+              );
+            }
             const monMsg = errData?.error || "Complete monetization to earn from ads.";
             if (typeof window !== "undefined") {
               window.dispatchEvent(
@@ -604,32 +669,75 @@ export function useFeedActions({
           const authClicks = typeof resData.clicks === "number" ? resData.clicks : undefined;
 
           if (setViewerProfile) {
-            setViewerProfile((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    balance: authBal,
-                    monetization_clicks:
-                      typeof authClicks === "number"
-                        ? Math.max(Number(prev.monetization_clicks || 0), authClicks)
-                        : prev.monetization_clicks,
-                    monetized: (typeof authClicks === "number" && authClicks >= 500) || prev.monetized,
-                  }
-                : null
-            );
+            setViewerProfile((prev) => {
+              if (!prev) return null;
+              const prevCancelled =
+                isCancelledMonetizationFlag(prev.has_cancelled_monetization) ||
+                isCancelledMonetizationFlag(resData.hasCancelled) ||
+                isCancelledMonetizationFlag(resData.has_cancelled_monetization);
+              const prevDisabled =
+                Boolean(prev.monetization_disabled) ||
+                isExplicitlyDisabledMonetized(prev.monetized) ||
+                isExplicitlyDisabledMonetized(resData.monetized);
+              const nextClicks =
+                typeof authClicks === "number"
+                  ? prevCancelled
+                    ? Math.max(0, authClicks)
+                    : Math.max(Number(prev.monetization_clicks || 0), authClicks)
+                  : prev.monetization_clicks;
+              const status = computeEffectiveMonetizationStatus({
+                email: userEmail || prev.email,
+                monetized: prevDisabled ? "no" : resData.monetized ?? prev.monetized,
+                monetization_clicks: nextClicks,
+                has_cancelled_monetization: prevCancelled,
+                is_career: prev.is_career,
+                is_affiliate: prev.is_affiliate,
+                affiliate_role: prev.affiliate_role,
+              });
+              return {
+                ...prev,
+                balance: authBal,
+                monetization_clicks: nextClicks,
+                monetized: prevCancelled || prevDisabled ? false : status.isMonetized,
+                has_cancelled_monetization: prevCancelled,
+                monetization_disabled: prevDisabled,
+              };
+            });
           }
 
           if (typeof window !== "undefined") {
             if (typeof authClicks === "number") {
-              const details = computeAtwTierDetails(authClicks, resData.atwTier, isExempt);
-              persistMonotonicMonetizeCache(authClicks, isExempt || authClicks >= 500, resData.atwTier);
+              const postEarnCancelled =
+                monStatus.hasCancelled ||
+                isCancelledMonetizationFlag(resData.hasCancelled) ||
+                isCancelledMonetizationFlag(resData.has_cancelled_monetization);
+              const postEarnDisabled =
+                monStatus.explicitlyDisabled ||
+                Boolean(vpAny?.monetization_disabled) ||
+                isExplicitlyDisabledMonetized(resData.monetized);
+              const postEarnStatus = computeEffectiveMonetizationStatus({
+                email: userEmail || vpAny?.email,
+                monetized: postEarnDisabled ? "no" : resData.monetized ?? vpAny?.monetized,
+                monetization_clicks: authClicks,
+                has_cancelled_monetization: postEarnCancelled,
+                is_career: vpAny?.is_career,
+                is_affiliate: vpAny?.is_affiliate,
+                affiliate_role: vpAny?.affiliate_role,
+              });
+              const details = computeAtwTierDetails(authClicks, resData.atwTier, postEarnStatus.isExempt);
+              persistMonotonicMonetizeCache(
+                authClicks,
+                postEarnStatus.isMonetized,
+                resData.atwTier,
+                postEarnCancelled || postEarnDisabled
+              );
 
               window.dispatchEvent(
                 new CustomEvent("xea:click-increment", {
                   detail: {
                     delta: 0,
                     totalClicks: authClicks,
-                    isMonetized: isExempt || authClicks >= 500,
+                    isMonetized: postEarnStatus.isMonetized,
                     atwTier: details.tierCode,
                   },
                 })
@@ -783,16 +891,37 @@ export function useFeedActions({
 
         if (typeof resData.clicks === "number" && typeof window !== "undefined") {
           const authClicks = resData.clicks;
-          const isExempt = isExemptFromBarriersAndInactivity(userEmail);
-          const details = computeAtwTierDetails(authClicks, resData.atwTier, isExempt);
-          persistMonotonicMonetizeCache(authClicks, isExempt || authClicks >= 500, resData.atwTier);
+          const vpCancelled =
+            isCancelledMonetizationFlag(viewerProfile?.has_cancelled_monetization) ||
+            isCancelledMonetizationFlag(resData.hasCancelled) ||
+            isCancelledMonetizationFlag(resData.has_cancelled_monetization);
+          const vpDisabled =
+            Boolean(viewerProfile?.monetization_disabled) ||
+            isExplicitlyDisabledMonetized(viewerProfile?.monetized) ||
+            isExplicitlyDisabledMonetized(resData.monetized);
+          const mutualStatus = computeEffectiveMonetizationStatus({
+            email: userEmail || viewerProfile?.email,
+            monetized: vpDisabled ? "no" : resData.monetized ?? viewerProfile?.monetized,
+            monetization_clicks: authClicks,
+            has_cancelled_monetization: vpCancelled,
+            is_career: viewerProfile?.is_career,
+            is_affiliate: viewerProfile?.is_affiliate,
+            affiliate_role: viewerProfile?.affiliate_role,
+          });
+          const details = computeAtwTierDetails(authClicks, resData.atwTier, mutualStatus.isExempt);
+          persistMonotonicMonetizeCache(
+            authClicks,
+            mutualStatus.isMonetized,
+            resData.atwTier,
+            vpCancelled || vpDisabled
+          );
 
           window.dispatchEvent(
             new CustomEvent("xea:click-increment", {
               detail: {
                 delta: 0,
                 totalClicks: authClicks,
-                isMonetized: isExempt || authClicks >= 500,
+                isMonetized: mutualStatus.isMonetized,
                 atwTier: details.tierCode,
               },
             })

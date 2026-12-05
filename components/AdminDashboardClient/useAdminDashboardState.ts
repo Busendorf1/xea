@@ -10,6 +10,7 @@ import { DEFAULT_DIRECT_HIGHLIGHT_FORM } from "./actions/useAdminHighlightCampai
 import { useAdminCampaignAndUserActions } from "./useAdminCampaignAndUserActions";
 import { useAdminDialog } from "@/components/ui/AdminDialog";
 import { useAdminDataAndSupport } from "./useAdminDataAndSupport";
+import type { AdminNotificationTarget } from "@/lib/targeting/behavioralSegmentDefs";
 
 export function useAdminDashboardState() {
   const { theme, setTheme } = useTheme();
@@ -61,7 +62,7 @@ export function useAdminDashboardState() {
   const [inspectLoading, setInspectLoading] = useState(false);
 
   // Notification States
-  const [notificationTarget, setNotificationTarget] = useState<"all" | "monetized" | "user">("all");
+  const [notificationTarget, setNotificationTarget] = useState<AdminNotificationTarget>("all");
   const [notificationTargetEmail, setNotificationTargetEmail] = useState("");
   const [notificationTitle, setNotificationTitle] = useState("");
   const [notificationMessage, setNotificationMessage] = useState("");
@@ -92,6 +93,8 @@ export function useAdminDashboardState() {
 
   const [editAdData, setEditAdData] = useState<any | null>(null);
   const [editHighlightData, setEditHighlightData] = useState<any | null>(null);
+  const [inspectingMarketAd, setInspectingMarketAd] = useState<any | null>(null);
+  const [inspectingMarketAdId, setInspectingMarketAdId] = useState<string | null>(null);
 
   // Quick Stats State (hydrated synchronously from sessionStorage for 0ms Overview load)
   const [stats, setStats] = useState(() => {
@@ -329,6 +332,42 @@ export function useAdminDashboardState() {
     handleTabChange: dataAndSupport.handleTabChange,
   });
 
+  const handleOpenMarketAdDetails = (ad: any) => {
+    if (!ad) return;
+    const isMarketSummary = typeof ad.totalBudget === "number" && typeof ad.consumedSpend === "number";
+    setInspectingMarketAd(isMarketSummary ? ad : null);
+    setInspectingMarketAdId(ad.id ? String(ad.id) : null);
+  };
+
+  const handleCloseMarketAdDetails = () => {
+    setInspectingMarketAd(null);
+    setInspectingMarketAdId(null);
+  };
+
+  const handleSelectUserByEmail = async (email: string) => {
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (!cleanEmail) return;
+    try {
+      const res = await fetch(`/api/admin/users?type=user_details&email=${encodeURIComponent(cleanEmail)}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.user?.id) {
+          setSelectedUser(data.user);
+          return;
+        }
+      }
+      const listRes = await fetch(`/api/admin/users?type=list&search=${encodeURIComponent(cleanEmail)}&limit=1`);
+      if (listRes.ok) {
+        const listData = await listRes.json();
+        if (Array.isArray(listData?.users) && listData.users[0]?.id) {
+          setSelectedUser(listData.users[0]);
+        }
+      }
+    } catch (err) {
+      console.error("Failed to open user operations modal for email:", cleanEmail, err);
+    }
+  };
+
   return {
     theme,
     setTheme,
@@ -415,6 +454,11 @@ export function useAdminDashboardState() {
     setEditAdData,
     editHighlightData,
     setEditHighlightData,
+    inspectingMarketAd,
+    inspectingMarketAdId,
+    handleOpenMarketAdDetails,
+    handleCloseMarketAdDetails,
+    handleSelectUserByEmail,
     stats,
     dlqJobs,
     dlqCount,

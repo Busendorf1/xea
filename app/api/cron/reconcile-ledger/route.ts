@@ -96,6 +96,8 @@ async function handleReconciliation(req: NextRequest) {
       console.warn("⚠️ System reconciliation log table insert warning:", logErr.message);
     }
 
+    Promise.resolve(supabaseAdmin.rpc("refresh_admin_market_rollups")).catch(() => {});
+
     return NextResponse.json({
       success: true,
       status,

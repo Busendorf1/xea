@@ -1,6 +1,8 @@
 /* components/AdminDashboardClient/page.module.css */
 
 .adminWrapper {
+  --ed-positive: #047857;
+  --ed-warn: #b45309;
   display: flex;
   flex-direction: column;
   min-height: 100vh;
@@ -10,11 +12,23 @@
   font-family: var(--font-geist-sans), "Inter", sans-serif;
 }
 
+:global([data-theme='dark']) .adminWrapper {
+  --ed-positive: #34d399;
+  --ed-warn: #fbbf24;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .adminWrapper {
+    --ed-positive: #34d399;
+    --ed-warn: #fbbf24;
+  }
+}
+
 /* Header styling */
 .header {
-  height: 64px;
-  background-color: var(--sidebar-bg);
-  border-bottom: 1px solid var(--card-border);
+  height: 60px;
+  background-color: var(--background);
+  border-bottom: 1px solid var(--divider-hairline);
   position: sticky;
   top: 0;
   z-index: 100;
@@ -35,52 +49,54 @@
 .logoGroup {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.65rem;
 }
 
 .logoIcon {
-  width: 36px;
-  height: 36px;
+  width: 30px;
+  height: 30px;
   background-color: var(--primary);
   color: var(--background);
-  border-radius: 10px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-weight: 800;
-  font-size: 1.35rem;
-  box-shadow: 0 4px 12px var(--primary-glow);
+  font-weight: 700;
+  font-size: 1rem;
+  letter-spacing: -0.02em;
 }
 
 .appName {
-  font-size: 1.25rem;
-  font-weight: 800;
-  letter-spacing: -0.5px;
+  font-size: 1.02rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--foreground);
 }
 
 .badgeAdmin {
-  background-color: var(--danger);
-  color: #ffffff;
-  font-size: 0.65rem;
-  font-weight: 700;
+  background-color: transparent;
+  color: var(--text-muted);
+  border: 1px solid var(--divider-hairline);
+  font-size: 0.68rem;
+  font-weight: 600;
   padding: 2px 8px;
   border-radius: 9999px;
-  margin-left: 0.5rem;
+  margin-left: 0.2rem;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.06em;
 }
 
 .headerRight {
   display: flex;
   align-items: center;
-  gap: 1.5rem;
+  gap: 0.85rem;
 }
 
 .userInfo {
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  font-size: 0.85rem;
+  font-size: 0.82rem;
 }
 
 .userEmail {
@@ -89,23 +105,24 @@
 }
 
 .btnExit {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
+  gap: 0.45rem;
+  height: 34px;
+  padding: 0 0.85rem;
   border-radius: 8px;
-  background-color: var(--card-bg);
-  border: 1px solid var(--card-border);
+  background-color: transparent;
+  border: 1px solid var(--divider-hairline);
   color: var(--foreground);
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .btnExit:hover {
-  background-color: var(--sidebar-bg);
-  border-color: var(--primary);
+  background-color: var(--primary-glow);
+  border-color: var(--card-border-hover);
 }
 
 /* Dashboard Layout */
@@ -114,46 +131,69 @@
   max-width: 100% !important;
   width: 100% !important;
   margin: 0;
-  padding: 1.5rem 2rem 5rem 2rem;
+  padding: 0 2.5rem 5rem 1.75rem;
   display: flex;
-  gap: 2rem;
+  gap: 0;
   box-sizing: border-box;
 }
 
 .sidebar {
-  width: 260px;
+  width: 248px;
+  position: sticky;
+  top: 60px;
+  align-self: flex-start;
+  height: calc(100vh - 60px);
+  height: calc(100dvh - 60px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.2rem;
   flex-shrink: 0;
+  padding: 1.5rem 1.25rem 2.5rem 0;
+  border-right: 1px solid var(--divider-hairline);
+}
+
+.sidebarGroupLabel {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 1.05rem 0.85rem 0.35rem;
+  user-select: none;
+}
+
+.sidebarGroupLabel:first-child {
+  padding-top: 0.2rem;
 }
 
 .tabButton {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.85rem 1.25rem;
+  gap: 0.65rem;
+  padding: 0.62rem 0.85rem;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 12px;
+  border-radius: 8px;
   color: var(--text-muted);
-  font-size: 0.9rem;
-  font-weight: 600;
+  font-size: 0.84rem;
+  font-weight: 500;
   cursor: pointer;
   text-align: left;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .tabButton:hover {
   color: var(--foreground);
-  background-color: var(--sidebar-bg);
+  background-color: var(--primary-glow);
 }
 
 .tabButtonActive {
-  background-color: var(--sidebar-bg) !important;
-  color: var(--primary) !important;
-  border-color: var(--card-border);
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+  background-color: var(--primary-glow) !important;
+  color: var(--foreground) !important;
+  font-weight: 700;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .mainPanel {
@@ -162,20 +202,22 @@
   display: flex;
   flex-direction: column;
   gap: 2rem;
+  padding: 2rem 0 4rem 2.75rem;
 }
 
 .sectionTitle {
-  font-size: 1.5rem;
-  font-weight: 800;
-  letter-spacing: -0.5px;
-  margin-bottom: 0.5rem;
+  font-size: 1.55rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  margin: 0 0 0.35rem 0;
+  color: var(--foreground);
 }
 
 .sectionSubtitle {
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   color: var(--text-muted);
-  margin-top: -0.25rem;
-  margin-bottom: 1.5rem;
+  margin: 0;
+  line-height: 1.45;
 }
 
 /* Overview Dashboard Stats Grid */
@@ -1028,21 +1070,42 @@
 @media screen and (max-width: 1024px) {
   .dashboardContent {
     flex-direction: column;
-    padding: 1.5rem;
+    padding: 0 1.25rem 3rem;
   }
   .sidebar {
+    position: static;
+    height: auto;
+    max-height: none;
     width: 100%;
     flex-direction: row;
+    align-items: center;
     overflow-x: auto;
-    padding-bottom: 0.5rem;
+    padding: 0.75rem 0;
+    border-right: none;
+    border-bottom: 1px solid var(--divider-hairline);
     scrollbar-width: none; /* Hide scrollbar for cleaner navigation */
   }
   .sidebar::-webkit-scrollbar {
     display: none;
   }
+  .sidebarGroupLabel {
+    display: none;
+  }
   .tabButton {
     white-space: nowrap;
-    padding: 0.6rem 1rem;
+    padding: 0.52rem 0.85rem;
+    flex-shrink: 0;
+  }
+  .sidebar .adminCls_39 {
+    margin-top: 0;
+    margin-left: auto;
+    padding: 0 0 0 0.75rem;
+    border-top: none;
+    border-left: 1px solid var(--divider-hairline);
+    flex-shrink: 0;
+  }
+  .mainPanel {
+    padding: 1.5rem 0 3rem;
   }
 }
 
@@ -1632,30 +1695,27 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  background: var(--card-bg);
-  border: 1px solid var(--card-border);
+  background: transparent;
+  border: 1px solid var(--divider-hairline);
   color: var(--foreground);
   cursor: pointer;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
   padding: 0;
   flex-shrink: 0;
 }
 
 .adminCls_38:hover {
-  background: var(--sidebar-bg);
+  background: var(--primary-glow);
   border-color: var(--card-border-hover);
-  color: var(--primary);
-  transform: translateY(-1px);
 }
 
 .adminCls_39 {
-  margin-top: auto;
-  padding: 1rem;
-  border-top: 1px solid var(--card-border);
+  margin-top: 1.25rem;
+  padding: 1rem 0 0;
+  border-top: 1px solid var(--divider-hairline);
 }
 
 .adminCls_40 {
@@ -4009,4 +4069,1516 @@
 
 .notifScaleArchitectureRow strong {
   color: var(--foreground);
+}
+
+/* ==========================================================================
+   Decontainerized Editorial Workspace — Overview, Market & Ad Intelligence
+   ========================================================================== */
+
+.edPage {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 1440px;
+}
+
+.edPageHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.25rem;
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid var(--divider-hairline);
+}
+
+.edPageHeaderNoBorder {
+  border-bottom: none;
+  padding-bottom: 1rem;
+}
+
+.edHeaderText {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.edHeaderTitleRow {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.edHeaderMeta {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edHeaderActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.edGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 36px;
+  padding: 0 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--divider-hairline);
+  background: transparent;
+  color: var(--foreground);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+}
+
+.edGhostBtn:hover:not(:disabled) {
+  background-color: var(--primary-glow);
+  border-color: var(--card-border-hover);
+}
+
+.edGhostBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.edPrimaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 36px;
+  padding: 0 1rem;
+  border-radius: 8px;
+  border: 1px solid var(--primary);
+  background-color: var(--primary);
+  color: var(--background);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+  white-space: nowrap;
+}
+
+.edPrimaryBtn:hover:not(:disabled) {
+  background-color: var(--primary-hover);
+}
+
+.edPrimaryBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Primary Editorial Underline Tab Navigation */
+.edTabNav {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--divider-hairline);
+  scrollbar-width: none;
+}
+
+.edTabNav::-webkit-scrollbar {
+  display: none;
+}
+
+.edTabItem {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.95rem 1.1rem;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.edTabItem:hover {
+  color: var(--foreground);
+}
+
+.edTabItemActive {
+  color: var(--foreground);
+  border-bottom-color: var(--foreground);
+}
+
+.edTabCount {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edTabItemActive .edTabCount {
+  color: var(--foreground);
+  opacity: 0.72;
+}
+
+/* Decontainerized Sections */
+.edSection {
+  padding: 2.15rem 0;
+  border-bottom: 1px solid var(--divider-hairline);
+}
+
+.edSection:last-child {
+  border-bottom: none;
+  padding-bottom: 0.5rem;
+}
+
+.edSectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.85rem;
+  margin-bottom: 1.5rem;
+}
+
+.edSectionEyebrow {
+  font-size: 0.71rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin: 0 0 0.3rem 0;
+}
+
+.edSectionTitle {
+  font-size: 1.12rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+  margin: 0;
+}
+
+.edSectionDesc {
+  font-size: 0.83rem;
+  color: var(--text-muted);
+  margin: 0.25rem 0 0;
+  line-height: 1.45;
+}
+
+.edTextLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  padding: 0;
+  color: var(--foreground);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  opacity: 0.75;
+  transition: opacity 0.15s ease;
+}
+
+.edTextLink:hover {
+  opacity: 1;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Decontainerized Hairline Metric Grids */
+.edMetricGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.75rem 1.75rem;
+}
+
+.edMetricGrid3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.edMetricGrid5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 1.5rem 1.5rem;
+}
+
+.edMetricCell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+  padding-left: 1.25rem;
+  border-left: 1px solid var(--divider-hairline);
+}
+
+.edMetricCell:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+
+.edMetricCellFlat {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--divider-hairline);
+}
+
+.edMetricLabelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.edMetricLabel {
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.edMetricValue {
+  font-size: clamp(1.28rem, 1.5vw, 1.82rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.edMetricValueMd {
+  font-size: clamp(1.18rem, 1.3vw, 1.5rem);
+}
+
+.edMetricValuePositive {
+  color: var(--ed-positive, #047857);
+}
+
+.edMetricNote {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1280px) {
+  .edMetricGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .edMetricGrid5 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .edMetricCell:nth-child(odd) {
+    padding-left: 0;
+    border-left: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .edMetricGrid5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .edMetricGrid,
+  .edMetricGrid3,
+  .edMetricGrid5 {
+    grid-template-columns: 1fr;
+    gap: 1.4rem;
+  }
+  .edMetricCell {
+    padding-left: 0;
+    border-left: none;
+    padding-top: 1.1rem;
+    border-top: 1px solid var(--divider-hairline);
+  }
+  .edMetricCell:first-child {
+    padding-top: 0;
+    border-top: none;
+  }
+}
+
+/* Two-Column Decontainerized Financial Ledger */
+.edSplitGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2.5rem 3.5rem;
+}
+
+.edLedgerCol {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.edLedgerHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
+.edLedgerTitle {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--foreground);
+  margin: 0;
+}
+
+.edLedgerSub {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.edLedgerList {
+  display: flex;
+  flex-direction: column;
+}
+
+.edLedgerRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.72rem 0;
+  border-bottom: 1px solid var(--divider-hairline);
+  font-size: 0.86rem;
+}
+
+.edLedgerRow:last-child {
+  border-bottom: none;
+}
+
+.edLedgerRowIndent {
+  padding-left: 1.1rem;
+  font-size: 0.82rem;
+}
+
+.edLedgerKey {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.edLedgerKeyStrong {
+  color: var(--foreground);
+  font-weight: 700;
+}
+
+.edLedgerVal {
+  color: var(--foreground);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.edLedgerValStrong {
+  font-weight: 700;
+  font-size: 0.94rem;
+}
+
+.edLedgerValPositive {
+  color: var(--ed-positive, #047857);
+}
+
+/* Compact 3-Column Run-Rate Strip (Today / 7d / 30d) */
+.edRunRateBlock {
+  padding: 0.78rem 0;
+  border-bottom: 1px solid var(--divider-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.edRunRateGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.edRunRateItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  padding-left: 0.75rem;
+  border-left: 1px solid var(--divider-hairline);
+}
+
+.edRunRateItem:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+
+.edRunRateLabel {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.edRunRateVal {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Payout Paid vs Yet-to-Pay Visual Ratio Bar */
+.edRatioBlock {
+  margin-bottom: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.edRatioLegend {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edRatioLegend strong {
+  color: var(--foreground);
+}
+
+.edRatioTrack {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background-color: var(--divider-hairline);
+  overflow: hidden;
+}
+
+.edRatioFill {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--foreground);
+  transition: width 0.3s ease;
+}
+
+.edInfoWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  margin-left: 5px;
+  color: var(--text-muted);
+  cursor: help;
+}
+
+.edInfoIcon {
+  opacity: 0.72;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.edInfoWrap:hover .edInfoIcon,
+.edInfoWrap:focus-visible .edInfoIcon {
+  opacity: 1;
+  color: var(--primary);
+}
+
+.edInfoTooltip {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 280px;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  background-color: var(--foreground);
+  color: var(--background);
+  font-size: 0.73rem;
+  font-weight: 500;
+  line-height: 1.42;
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.14s ease;
+  z-index: 60;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.edInfoWrap:hover .edInfoTooltip,
+.edInfoWrap:focus-visible .edInfoTooltip {
+  opacity: 1;
+  visibility: visible;
+}
+
+.edMonetizedBadge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.16rem 0.48rem;
+  border-radius: 999px;
+  background-color: rgba(4, 120, 87, 0.12);
+  color: var(--ed-positive, #047857);
+}
+
+.edUnmonetizedBadge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.16rem 0.48rem;
+  border-radius: 999px;
+  background-color: rgba(180, 83, 9, 0.12);
+  color: var(--ed-warn, #b45309);
+}
+
+@media (max-width: 900px) {
+  .edSplitGrid {
+    grid-template-columns: 1fr;
+    gap: 2.25rem;
+  }
+}
+
+/* Dedicated Explorer Toolbar (Clearly Distinct from Top-Level Tabs) */
+.edToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  margin-bottom: 1.35rem;
+}
+
+.edToolbarGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.edSegmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--divider-hairline);
+  background: transparent;
+  gap: 2px;
+}
+
+.edSegBtn {
+  height: 30px;
+  padding: 0 0.8rem;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.edSegBtn:hover {
+  color: var(--foreground);
+}
+
+.edSegBtnActive {
+  background-color: var(--foreground);
+  color: var(--background);
+}
+
+.edSegBtnActive:hover {
+  color: var(--background);
+}
+
+.edSearchWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 240px;
+  flex: 0 1 320px;
+}
+
+.edSearchWrap svg {
+  position: absolute;
+  left: 0.75rem;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.edSearchInput {
+  width: 100%;
+  height: 38px;
+  padding: 0 0.85rem 0 2.2rem;
+  border-radius: 8px;
+  border: 1px solid var(--divider-hairline);
+  background-color: transparent;
+  color: var(--foreground);
+  font-size: 0.84rem;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.edSearchInput:focus {
+  border-color: var(--foreground);
+}
+
+.edSelect {
+  height: 38px;
+  padding: 0 0.8rem;
+  border-radius: 8px;
+  border: 1px solid var(--divider-hairline);
+  background-color: var(--background);
+  color: var(--foreground);
+  font-size: 0.83rem;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+}
+
+.edSelect option {
+  background-color: var(--surface-elevated);
+  color: var(--foreground);
+}
+
+.edSelect:focus {
+  border-color: var(--foreground);
+}
+
+.edFilterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 32px;
+  padding: 0 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--divider-hairline);
+  background-color: var(--primary-glow);
+  color: var(--foreground);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.edFilterChip:hover {
+  border-color: var(--foreground);
+}
+
+/* Breathable Editorial Tables */
+.edTableWrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.edTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+  text-align: left;
+}
+
+.edTh {
+  padding: 0.8rem 1rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--divider-hairline);
+  white-space: nowrap;
+}
+
+.edTh:first-child {
+  padding-left: 0.25rem;
+}
+
+.edTh:last-child {
+  padding-right: 0.25rem;
+}
+
+.edThRight {
+  text-align: right;
+}
+
+.edTd {
+  padding: 1.05rem 1rem;
+  border-bottom: 1px solid var(--divider-hairline);
+  vertical-align: middle;
+  color: var(--foreground);
+}
+
+.edTd:first-child {
+  padding-left: 0.25rem;
+}
+
+.edTd:last-child {
+  padding-right: 0.25rem;
+}
+
+.edTdRight {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.edTrClickable {
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.edTrClickable:hover td,
+.edTrClickable:focus-visible td {
+  background-color: var(--primary-glow);
+}
+
+.edTrClickable:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: -2px;
+}
+
+.edTrSelected td {
+  background-color: var(--primary-glow);
+}
+
+.edCellPrimary {
+  font-weight: 600;
+  color: var(--foreground);
+  line-height: 1.35;
+}
+
+.edCellSub {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 0.18rem;
+  line-height: 1.35;
+}
+
+.edNumStrong {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.edNumPositive {
+  font-weight: 700;
+  color: var(--ed-positive, #047857);
+  font-variant-numeric: tabular-nums;
+}
+
+.edTfootRow td {
+  padding: 0.95rem 1rem;
+  border-top: 1px solid var(--foreground);
+  border-bottom: none;
+  font-weight: 700;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.edTfootRow td:first-child {
+  padding-left: 0.25rem;
+}
+
+.edTfootRow td:last-child {
+  padding-right: 0.25rem;
+}
+
+.edLinkBtn {
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  padding: 0;
+  color: var(--foreground);
+  font-weight: 600;
+  font-size: inherit;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: none;
+}
+
+.edLinkBtn:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Minimal Status Indicator */
+.edStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.edStatusMuted {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.edStatusDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background-color: var(--text-muted);
+}
+
+.edStatusDotLive {
+  background-color: var(--ed-positive, #047857);
+}
+
+.edStatusDotPaused {
+  background-color: var(--ed-warn, #b45309);
+}
+
+/* Inline Progress & Share Bars */
+.edInlineBarWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.55rem;
+  min-width: 112px;
+}
+
+.edInlineBarTrack {
+  width: 64px;
+  height: 5px;
+  border-radius: 999px;
+  background-color: var(--divider-hairline);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.edInlineBarFill {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--foreground);
+}
+
+.edThinProgress {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background-color: var(--divider-hairline);
+  overflow: hidden;
+}
+
+.edThinProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--foreground);
+  transition: width 0.25s ease;
+}
+
+/* Decontainerized Indented Advertiser Campaign Sub-List */
+.edExpandedCell {
+  padding: 0.25rem 0 1.25rem 2.5rem !important;
+  border-bottom: 1px solid var(--divider-hairline);
+  background-color: transparent !important;
+}
+
+.edSubListHeader {
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  padding: 0.65rem 0 0.45rem;
+}
+
+.edSubList {
+  display: flex;
+  flex-direction: column;
+  border-left: 2px solid var(--divider-hairline);
+  padding-left: 1.15rem;
+}
+
+.edSubListItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+  width: 100%;
+  padding: 0.8rem 0.6rem;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  border-bottom: 1px solid var(--divider-hairline);
+  color: var(--foreground);
+  font-size: 0.83rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.edSubListItem:last-child {
+  border-bottom: none;
+}
+
+.edSubListItem:hover {
+  background-color: var(--primary-glow);
+}
+
+.edSubListMain {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.edSubListMetrics {
+  display: grid;
+  grid-template-columns: 105px 125px 125px 130px 18px;
+  align-items: center;
+  gap: 0.9rem;
+  flex-shrink: 0;
+}
+
+.edSubListMetricCol {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@media (max-width: 960px) {
+  .edSubListItem {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.65rem;
+  }
+  .edSubListMetrics {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem 1.25rem;
+    width: 100%;
+  }
+  .edSubListMetricCol {
+    text-align: left;
+  }
+}
+
+/* Pagination */
+.edPaginationBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding-top: 1.15rem;
+  margin-top: 0.25rem;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edPaginationControls {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+/* Editorial Ad Intelligence Modal */
+.edModal {
+  background-color: var(--background);
+  border: 1px solid var(--divider-hairline);
+  border-radius: 16px;
+  width: min(1060px, 94vw);
+  max-width: 1060px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  animation: modalPopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.edModalHeader {
+  padding: 1.35rem 2rem 1rem;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  background-color: var(--background);
+}
+
+.edModalTitle {
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+  margin: 0;
+  line-height: 1.3;
+}
+
+.edModalMetaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 0.4rem;
+  font-size: 0.79rem;
+  color: var(--text-muted);
+}
+
+.edModalSubNav {
+  padding: 0 2rem;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-bottom: 1px solid var(--divider-hairline);
+  background-color: var(--background);
+}
+
+.edModalBody {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1.75rem 2rem 2.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.edModalSection {
+  padding: 1.5rem 0;
+  border-bottom: 1px solid var(--divider-hairline);
+}
+
+.edModalSection:first-child {
+  padding-top: 0;
+}
+
+.edModalSection:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.edModalSplit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 2rem;
+  align-items: start;
+}
+
+.edMediaFrame {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--divider-hairline);
+}
+
+@media (max-width: 780px) {
+  .edModalHeader,
+  .edModalSubNav,
+  .edModalBody {
+    padding-left: 1.15rem;
+    padding-right: 1.15rem;
+  }
+  .edModalSplit {
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+  }
+}
+
+.edModalFinGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.4rem 2rem;
+}
+
+@media (max-width: 700px) {
+  .edModalFinGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.edModalCopyText {
+  margin: 0.5rem 0 0;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--foreground);
+  white-space: pre-line;
+}
+
+.edChannelList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+}
+
+.edChannelTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.28rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--divider-hairline);
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.edChannelTag strong {
+  font-weight: 700;
+}
+
+.edUrlRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-top: 0.5rem;
+  font-size: 0.84rem;
+}
+
+.edUrlRow a {
+  color: var(--foreground);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  word-break: break-all;
+}
+
+.edAudienceCtaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-top: 1.35rem;
+}
+
+.emptyStateText {
+  padding: 2.5rem 1rem;
+  text-align: center;
+  font-size: 0.86rem;
+  color: var(--text-muted);
+}
+
+.errorText {
+  padding: 0.85rem 1rem;
+  border-radius: 8px;
+  background-color: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  color: var(--danger);
+  font-size: 0.84rem;
+  margin-top: 1rem;
+}
+
+/* ==========================================================================
+   STOCK-STYLE TIME-SERIES CHARTS, TRIGGER BUTTONS & ATTENTION UNIT GRID
+   ========================================================================== */
+.edGraphBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--divider-hairline);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.edGraphBtn:hover {
+  color: #10b981;
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.edGraphBtnMd {
+  width: 26px;
+  height: 26px;
+}
+
+.edStockCard {
+  margin-top: 1rem;
+  padding: 1.25rem 0 1.5rem;
+  border-top: 1px solid var(--divider-hairline);
+  border-bottom: 1px solid var(--divider-hairline);
+}
+
+.edStockHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  margin-bottom: 0.85rem;
+}
+
+.edStockPriceRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.85rem;
+  margin-bottom: 0.5rem;
+}
+
+.edStockHeadlineVal {
+  font-size: clamp(1.45rem, 2.5vw, 2rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.edStockDeltaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.25rem;
+}
+
+.edDeltaPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.edDeltaUp {
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--ed-positive, #047857);
+}
+
+.edDeltaDown {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+
+.edStockTimestamp {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edStockSvgWrap {
+  width: 100%;
+  cursor: crosshair;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.edStockSvg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.edStockXAxis {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.35rem 0.25rem 0;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edStockStatStrip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px dashed var(--divider-hairline);
+}
+
+.edGranularityBar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem;
+  border-radius: 8px;
+  border: 1px solid var(--divider-hairline);
+  background: var(--input-bg, rgba(120, 120, 128, 0.06));
+}
+
+.edGranularityBtn {
+  padding: 0.28rem 0.62rem;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.73rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+
+.edGranularityBtn:hover {
+  color: var(--foreground);
+}
+
+.edGranularityBtnActive {
+  background: var(--foreground);
+  color: var(--background, #ffffff);
+}
+
+.edMetricQuickPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.edMetricQuickPill {
+  padding: 0.32rem 0.72rem;
+  border-radius: 999px;
+  border: 1px solid var(--divider-hairline);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.edMetricQuickPill:hover {
+  color: var(--foreground);
+  border-color: var(--foreground);
+}
+
+.edMetricQuickPillActive {
+  background: var(--foreground);
+  color: var(--background, #ffffff);
+  border-color: var(--foreground);
+}
+
+.edLivePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.32rem 0.68rem;
+  border-radius: 999px;
+  border: 1px solid var(--divider-hairline);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+
+.edLivePillActive {
+  border-color: rgba(16, 185, 129, 0.45);
+  color: var(--ed-positive, #047857);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.edLiveDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.edAttentionUnitGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 0.9rem 1.25rem;
+  padding: 0.5rem 0;
+}
+
+.edChartModalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(8, 12, 20, 0.62);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.edChartModalPanel {
+  width: min(920px, 100%);
+  max-height: 92vh;
+  overflow-y: auto;
+  border-radius: 14px;
+  border: 1px solid var(--divider-hairline);
+  background: var(--card-bg, #ffffff);
+  color: var(--foreground);
+  padding: 1.35rem 1.5rem;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+}
+
+.edChartModalHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--divider-hairline);
+}
+
+.edChartModalTitle {
+  margin: 0.15rem 0 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.edChartModalSub {
+  margin: 0.25rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.edChartModalActions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.edChartControlBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 1rem 0;
 }

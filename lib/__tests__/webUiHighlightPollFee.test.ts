@@ -168,7 +168,306 @@ describe("Web UI: Unmonetized Earn Removal, Poll Styling, Highlight Labels & 15%
       );
       expect(monetizedVotedHtml).toContain("Seen");
       expect(monetizedVotedHtml).toContain("Earn+");
+      expect(monetizedVotedHtml).toContain("Attention timer:");
       expect(monetizedVotedHtml).not.toContain("Vote to earn");
+    });
+
+    it("hides Earn+, Vote to earn, and the 16s bonus timer pill for monetized=false, 'false', 'no' (even with 600 clicks), and has_cancelled_monetization=true", async () => {
+      const { default: AdInteractionHandler } = await import(
+        "../../components/ui/AdInteractionHandler"
+      );
+
+      const pollAd: any = {
+        id: "ad-gate-check-1",
+        user_email: "promoter@brand.io",
+        ad_content: "Gate check ad",
+        ad_type: "brand_awareness",
+        cost_per_impression: 50,
+        impressions: 100,
+        poll_question: "Choose?",
+        poll_options: ["A", "B"],
+        user_poll_vote: null,
+        display_mutual_button: true,
+      };
+
+      const baseProps = {
+        ad: pollAd,
+        userEmail: "viewer@paayh.com",
+        isPlatformPost: false,
+        isMutualTarget: false,
+        isAlreadyMutual: false,
+        isProcessing: false,
+        isSuspended: false,
+        successAction: null,
+        activeAction: null,
+        handleAction: vi.fn(async () => {}),
+        onMarkSeen: vi.fn(async () => true),
+        onAdEarn: vi.fn(async () => true),
+        onAdMutual: vi.fn(async () => true),
+        brandName: "BrandCo",
+        targetLink: "https://brand.io",
+        forceInView: true,
+        hasPoll: true,
+        hasVotedPoll: false,
+        externalStage: "unlocked" as const,
+      };
+
+      const unmonetizedProfiles = [
+        { monetized: false, monetization_clicks: 0, has_cancelled_monetization: false },
+        { monetized: "false", monetization_clicks: 250, has_cancelled_monetization: false },
+        { monetized: "no", monetization_clicks: 600, has_cancelled_monetization: false },
+        { monetized: true, monetization_clicks: 600, has_cancelled_monetization: true },
+      ];
+
+      for (const vp of unmonetizedProfiles) {
+        const html = renderToStaticMarkup(
+          React.createElement(AdInteractionHandler, {
+            ...baseProps,
+            viewerProfile: {
+              balance: 0,
+              mutual_count: 0,
+              mutuals: [],
+              ...vp,
+            },
+          })
+        );
+        expect(html).toContain("Seen");
+        expect(html).toContain("Mutual+");
+        expect(html).not.toContain("Earn+");
+        expect(html).not.toContain("Vote to earn");
+        expect(html).not.toContain("Attention timer:");
+        expect(html).not.toContain("Attention timer completed");
+      }
+    });
+
+    it("useViewerProfile preserves has_cancelled_monetization, monetized='no', and monetized='false' without flipping to monetized=true on incrementClicks or xea:monetization-status-changed", async () => {
+      const listeners = new Map<string, Set<(e: any) => void>>();
+      const mockWindow = {
+        addEventListener: (type: string, cb: (e: any) => void) => {
+          if (!listeners.has(type)) listeners.set(type, new Set());
+          listeners.get(type)!.add(cb);
+        },
+        removeEventListener: (type: string, cb: (e: any) => void) => {
+          listeners.get(type)?.delete(cb);
+        },
+        dispatchEvent: (evt: { type: string; detail?: any }) => {
+          const set = listeners.get(evt.type);
+          if (set) {
+            for (const cb of Array.from(set)) cb(evt);
+          }
+          return true;
+        },
+      };
+
+      const prevWindow = (globalThis as any).window;
+      const prevCustomEvent = (globalThis as any).CustomEvent;
+      (globalThis as any).window = mockWindow;
+      (globalThis as any).CustomEvent = class MockCustomEvent {
+        type: string;
+        detail: any;
+        constructor(type: string, init?: { detail?: any }) {
+          this.type = type;
+          this.detail = init?.detail;
+        }
+      };
+
+      vi.doMock("@/lib/supabaseClient", () => ({
+        default: {
+          channel: () => ({
+            on: () => ({ subscribe: () => ({}) }),
+          }),
+          removeChannel: vi.fn(),
+        },
+      }));
+
+      try {
+        const { useViewerProfile } = await import("../hooks/useViewerProfile");
+        const internals = (React as any)
+          .__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+
+        function mountViewerHook(initialProfile: any) {
+          const slots: any[] = [];
+          const pendingEffects: Array<() => void> = [];
+          let currentProps = initialProfile;
+          let latestResult: any = null;
+
+          const makeDispatcher = () => {
+            let idx = 0;
+            return {
+              useState: (init: any) => {
+                const i = idx++;
+                if (!(i in slots)) slots[i] = typeof init === "function" ? init() : init;
+                return [
+                  slots[i],
+                  (upd: any) => {
+                    slots[i] = typeof upd === "function" ? upd(slots[i]) : upd;
+                  },
+                ];
+              },
+              useRef: (init: any) => {
+                const i = idx++;
+                if (!(i in slots)) slots[i] = { current: init };
+                return slots[i];
+              },
+              useEffect: (fn: () => any, deps?: any[]) => {
+                const i = idx++;
+                const prev = slots[i];
+                const changed =
+                  !prev ||
+                  !deps ||
+                  !prev.deps ||
+                  deps.length !== prev.deps.length ||
+                  deps.some((d: any, k: number) => !Object.is(d, prev.deps[k]));
+                if (changed) {
+                  pendingEffects.push(() => {
+                    prev?.cleanup?.();
+                    const cleanup = fn();
+                    slots[i] = {
+                      deps,
+                      cleanup: typeof cleanup === "function" ? cleanup : undefined,
+                    };
+                  });
+                }
+              },
+              useCallback: (fn: any, deps?: any[]) => {
+                const i = idx++;
+                const prev = slots[i];
+                const changed =
+                  !prev ||
+                  !deps ||
+                  !prev.deps ||
+                  deps.length !== prev.deps.length ||
+                  deps.some((d: any, k: number) => !Object.is(d, prev.deps[k]));
+                if (changed) slots[i] = { val: fn, deps };
+                return slots[i].val;
+              },
+              useMemo: (fn: () => any, deps?: any[]) => {
+                const i = idx++;
+                const prev = slots[i];
+                const changed =
+                  !prev ||
+                  !deps ||
+                  !prev.deps ||
+                  deps.length !== prev.deps.length ||
+                  deps.some((d: any, k: number) => !Object.is(d, prev.deps[k]));
+                if (changed) slots[i] = { val: fn(), deps };
+                return slots[i].val;
+              },
+            };
+          };
+
+          const render = (nextInitialProfile = currentProps) => {
+            currentProps = nextInitialProfile;
+            const prevH = internals.H;
+            internals.H = makeDispatcher();
+            try {
+              // eslint-disable-next-line react-hooks/rules-of-hooks
+              latestResult = useViewerProfile("viewer@paayh.com", currentProps);
+            } finally {
+              internals.H = prevH;
+            }
+            while (pendingEffects.length > 0) {
+              pendingEffects.shift()!();
+            }
+            return latestResult;
+          };
+
+          const unmount = () => {
+            for (const slot of slots) {
+              if (slot && typeof slot.cleanup === "function") slot.cleanup();
+            }
+          };
+
+          return { render, unmount };
+        }
+
+        // Case 1: Admin-disabled monetized="no" never flips to monetized=true when clicks pass 500
+        const disabledHook = mountViewerHook({
+          email: "viewer@paayh.com",
+          balance: 100,
+          monetized: "no",
+          monetization_clicks: 499,
+          has_cancelled_monetization: false,
+        });
+        let state = disabledHook.render();
+        expect(state.viewerProfile?.monetized).toBe(false);
+        state.incrementClicks(5);
+        state = disabledHook.render();
+        expect(state.viewerProfile?.monetization_clicks).toBe(504);
+        expect(state.viewerProfile?.monetized).toBe(false);
+        mockWindow.dispatchEvent(
+          new (globalThis as any).CustomEvent("xea:monetization-status-changed", {
+            detail: { isMonetized: false, hasCancelled: false, clicksCount: 600 },
+          })
+        );
+        state = disabledHook.render();
+        expect(state.viewerProfile?.monetized).toBe(false);
+        disabledHook.unmount();
+
+        // Case 2: Unmonetized monetized="false" stays false on incrementClicks (<500) and status-changed
+        const unmonHook = mountViewerHook({
+          email: "viewer@paayh.com",
+          balance: 0,
+          monetized: "false",
+          monetization_clicks: 10,
+          has_cancelled_monetization: false,
+        });
+        state = unmonHook.render();
+        expect(state.viewerProfile?.monetized).toBe(false);
+        state.incrementClicks(1);
+        state = unmonHook.render();
+        expect(state.viewerProfile?.monetization_clicks).toBe(11);
+        expect(state.viewerProfile?.monetized).toBe(false);
+        mockWindow.dispatchEvent(
+          new (globalThis as any).CustomEvent("xea:monetization-status-changed", {
+            detail: { isMonetized: false, hasCancelled: false, clicksCount: 0 },
+          })
+        );
+        state = unmonHook.render();
+        expect(state.viewerProfile?.monetized).toBe(false);
+        expect(state.viewerProfile?.monetization_clicks).toBe(0);
+        unmonHook.unmount();
+
+        // Case 3: Cancelled monetization preserves has_cancelled_monetization=true and monetized=false
+        const cancelledHook = mountViewerHook({
+          email: "viewer@paayh.com",
+          balance: 200,
+          monetized: true,
+          monetization_clicks: 600,
+          has_cancelled_monetization: true,
+        });
+        state = cancelledHook.render();
+        expect(state.viewerProfile?.has_cancelled_monetization).toBe(true);
+        expect(state.viewerProfile?.monetized).toBe(false);
+        state.incrementClicks(1);
+        state = cancelledHook.render();
+        expect(state.viewerProfile?.monetized).toBe(false);
+
+        // Also test live transition from monetized=true -> cancelled via xea:monetization-status-changed
+        const activeHook = mountViewerHook({
+          email: "viewer@paayh.com",
+          balance: 200,
+          monetized: true,
+          monetization_clicks: 600,
+          has_cancelled_monetization: false,
+        });
+        state = activeHook.render();
+        expect(state.viewerProfile?.monetized).toBe(true);
+        mockWindow.dispatchEvent(
+          new (globalThis as any).CustomEvent("xea:monetization-status-changed", {
+            detail: { isMonetized: false, hasCancelled: true, clicksCount: 0 },
+          })
+        );
+        state = activeHook.render();
+        expect(state.viewerProfile?.has_cancelled_monetization).toBe(true);
+        expect(state.viewerProfile?.monetized).toBe(false);
+        expect(state.viewerProfile?.monetization_clicks).toBe(0);
+        cancelledHook.unmount();
+        activeHook.unmount();
+      } finally {
+        (globalThis as any).window = prevWindow;
+        (globalThis as any).CustomEvent = prevCustomEvent;
+      }
     });
 
     it("fixes dark mode poll checkmark contrast, softens pollOptionBtn border, and removes legacy Twitter blue tints", () => {

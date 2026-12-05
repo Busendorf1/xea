@@ -395,6 +395,13 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
         attentionScore: attentionScoreRef.current,
         daysInactive,
       });
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("xea:monetization-status-changed", {
+            detail: { isMonetized: false, hasCancelled: true, clicksCount: 0 },
+          })
+        );
+      }
       void fetchStatus({ force: true });
     } catch (err: any) {
       setCancelError(toClientFriendlyError(err));
@@ -433,6 +440,13 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
           attentionScore: 0.1,
           daysInactive: 0,
         });
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("xea:monetization-status-changed", {
+              detail: { isMonetized: Boolean(isExempt), hasCancelled: false, clicksCount: 0 },
+            })
+          );
+        }
         await fetchStatus({ force: true, allowReset: true });
       } else {
         showAppleAlert(toClientFriendlyApiError(res.status, data, "Something went wrong, please try again."), "error");
@@ -726,7 +740,7 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
                   </>
                 ) : clicksCount < 500 ? (
                   <>
-                    Click <strong>Seen</strong>, <strong>Earn+</strong>, or <strong>Mutual+</strong> on ads to unlock monetization and ATW1 (₦30,000 cap).
+                    Click <strong>Seen</strong> or <strong>Mutual+</strong> on ads to unlock monetization and ATW1 (₦30,000 cap).
                   </>
                 ) : isMaxTier ? (
                   <>

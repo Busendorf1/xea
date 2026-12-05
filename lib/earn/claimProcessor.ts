@@ -11,6 +11,7 @@ import { isExemptFromBarriersAndInactivity } from "../adminHelper";
 import { syncPostEarnCaches, publishEarnSideEffects } from "./redisSync";
 import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
 import { runEarnClaimFallback } from "./claimFallback";
+import { bufferAdImpressionTelemetry } from "@/lib/admin/marketTelemetryBuffer";
 
 const LEGIT_REJECTION_CODES = new Set([
   "ALREADY_EARNED",
@@ -374,6 +375,8 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   }
 
   // 3. Agent commission deduction & direct referrer credit
+  const clampedBonusSeconds = Math.min(16, Math.max(0, Math.round(bonusSeconds || 0)));
+  const focusDurationSeconds = 16 + clampedBonusSeconds;
   const txRef: string | null =
     (typeof atomicResult?.transaction_reference === "string" && atomicResult.transaction_reference.trim()
       ? atomicResult.transaction_reference.trim()
@@ -409,6 +412,15 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     }
   }
 
+  // Non-blocking impression dwell-time & earned telemetry (for Admin Audience Intelligence)
+  bufferAdImpressionTelemetry(
+    adId,
+    emailKey,
+    focusDurationSeconds,
+    Math.max(0, Number(earnedRateNumber) || 0),
+    1
+  ).catch(() => {});
+
   // Synchronize earning statement ledger row when agent commission applied or brand fell back to "Advertiser"
   if (txRef && (agentDeductedForLedger > 0 || resolvedEarningMeta?.brand_name === "Advertiser")) {
     try {
@@ -435,6 +447,8 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
       const nextMeta = {
         ...baseMeta,
         brand_name: resolvedBrand,
+        focus_duration_seconds: focusDurationSeconds,
+        bonus_seconds: clampedBonusSeconds,
         ...(agentDeductedForLedger > 0
           ? {
               agent_commission_deducted: agentDeductedForLedger,

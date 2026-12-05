@@ -18,6 +18,7 @@ import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
 import { evaluateKinematics } from "@/lib/security/kinematicsEvaluator";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
 import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgress";
+import { bufferAdCtaClick } from "@/lib/admin/marketTelemetryBuffer";
 
 // L1 In-Memory click deduplication map (15s TTL) so CTA clicks never fail when Redis is in quota cooldown
 const l1ClickLocks = new Map<string, number>();
@@ -297,6 +298,7 @@ export async function POST(request: NextRequest) {
 
     await Promise.all([
       recordCoalescedAdClick(adId, canonicalClickType as CanonicalClickType, adOwnerEmail),
+      bufferAdCtaClick(adId, emailLower, canonicalClickType).catch(() => {}),
       ...(canCreditProgress
         ? [
             (async () => {

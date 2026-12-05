@@ -6,6 +6,10 @@ import * as cacheUtils from "@/lib/utils/cache";
 import { getCachedProfile, setCachedProfile } from "@/lib/utils/cache";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { decryptProfilePII, encryptSensitiveField } from "@/lib/security/piiCrypto";
+import {
+  isCancelledMonetizationFlag,
+  isExplicitlyDisabledMonetized,
+} from "@/lib/utils/monetizationStatus";
 
 export const dynamic = "force-dynamic";
 
@@ -21,19 +25,22 @@ async function applyLiveMonetizationAndCooldown(
   emailLower: string,
   liveClicksKey: string
 ): Promise<void> {
+  const hasCancelled = isCancelledMonetizationFlag(user.has_cancelled_monetization);
+  const explicitlyDisabled = isExplicitlyDisabledMonetized(user.monetized);
+
   if (isRedisReady()) {
     try {
       const [liveVal, cooldownRaw] = await Promise.all([
         redisConnection.get(liveClicksKey),
         redisConnection.get(`user:cooldown:${emailLower}`),
       ]);
-      if (liveVal !== null && liveVal !== undefined && !user.has_cancelled_monetization) {
+      if (liveVal !== null && liveVal !== undefined && !hasCancelled) {
         const liveClicks = Number(liveVal) || 0;
         user.monetization_clicks = Math.max(Number(user.monetization_clicks) || 0, liveClicks);
-        if (user.monetization_clicks >= 500) {
+        if (!explicitlyDisabled && user.monetization_clicks >= 500) {
           user.monetized = "true";
         }
-      } else if (!user.has_cancelled_monetization && Number(user.monetization_clicks || 0) >= 500) {
+      } else if (!hasCancelled && !explicitlyDisabled && Number(user.monetization_clicks || 0) >= 500) {
         user.monetized = "true";
       }
       if (cooldownRaw) {
@@ -52,9 +59,9 @@ async function applyLiveMonetizationAndCooldown(
     user.cooldown_type = "review_hours";
   }
 
-  if (user.has_cancelled_monetization) {
+  if (hasCancelled) {
     user.monetized = false;
-  } else if (Number(user.monetization_clicks || 0) >= 500) {
+  } else if (!explicitlyDisabled && Number(user.monetization_clicks || 0) >= 500) {
     user.monetized = "true";
   }
 }

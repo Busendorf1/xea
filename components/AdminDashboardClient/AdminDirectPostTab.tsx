@@ -13,6 +13,81 @@ import {
 } from "lucide-react";
 import styles from "./page.module.css";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
+import { ADMIN_BEHAVIORAL_SEGMENTS } from "@/lib/targeting/behavioralSegmentDefs";
+
+function BehavioralTargetingSection({
+  title,
+  selectedSegments,
+  onToggleSegment,
+  onClearAll,
+  targetUserEmails,
+  onChangeTargetUserEmails,
+}: {
+  title: string;
+  selectedSegments: string[];
+  onToggleSegment: (segmentId: string) => void;
+  onClearAll: () => void;
+  targetUserEmails: string;
+  onChangeTargetUserEmails: (val: string) => void;
+}) {
+  const activeCount =
+    selectedSegments.length + (targetUserEmails.trim() ? 1 : 0);
+
+  return (
+    <div className={styles.directBrandSectionBox}>
+      <div className={styles.directSubSectionHeader}>
+        <div>
+          <strong>{title}</strong>
+          <span style={{ display: "block", fontSize: "0.75rem" }}>
+            Optional O(1) cohort filter — leave empty to broadcast to everyone matching standard category/geo rules
+          </span>
+        </div>
+        {activeCount > 0 && (
+          <button
+            type="button"
+            onClick={onClearAll}
+            className={styles.clearInlineBtn}
+          >
+            <X size={12} /> Clear ({selectedSegments.length} segments)
+          </button>
+        )}
+      </div>
+
+      <div className={styles.optionsGrid} style={{ maxHeight: 220, marginTop: 8 }}>
+        {ADMIN_BEHAVIORAL_SEGMENTS.map((seg) => {
+          const checked = selectedSegments.includes(seg.id);
+          return (
+            <label
+              key={seg.id}
+              className={styles.optionLabel}
+              title={seg.description}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={() => onToggleSegment(seg.id)}
+              />
+              <span>{seg.label}</span>
+            </label>
+          );
+        })}
+      </div>
+
+      <div className={styles.formGroup} style={{ marginTop: 10, marginBottom: 0 }}>
+        <label className={styles.formLabel}>
+          Specific Target Account Emails (Optional — comma or newline separated, max 500)
+        </label>
+        <textarea
+          rows={2}
+          placeholder="e.g. buyer1@example.com, advertiser@brand.com"
+          value={targetUserEmails}
+          onChange={(e) => onChangeTargetUserEmails(e.target.value)}
+          className={styles.textareaField}
+        />
+      </div>
+    </div>
+  );
+}
 
 export interface DirectAdFormState {
   postStyle: "plain" | "branded";
@@ -47,6 +122,8 @@ export interface DirectAdFormState {
   pollOptions: string[];
   costPerImpression: number;
   userEmail: string;
+  targetBehaviorSegments: string[];
+  targetUserEmails: string;
 }
 
 export interface DirectHighlightFormState {
@@ -59,6 +136,8 @@ export interface DirectHighlightFormState {
   country: string;
   campaignDays: number;
   userEmail: string;
+  targetBehaviorSegments: string[];
+  targetUserEmails: string;
 }
 
 interface AdminDirectPostTabProps {
@@ -829,6 +908,33 @@ export default function AdminDirectPostTab({
             </>
           )}
 
+          <BehavioralTargetingSection
+            title="Behavioral & Advertiser Targeting (Optional)"
+            selectedSegments={adForm.targetBehaviorSegments || []}
+            onToggleSegment={(segId) =>
+              setAdForm((prev) => {
+                const list = prev.targetBehaviorSegments || [];
+                return {
+                  ...prev,
+                  targetBehaviorSegments: list.includes(segId)
+                    ? list.filter((s) => s !== segId)
+                    : [...list, segId],
+                };
+              })
+            }
+            onClearAll={() =>
+              setAdForm((prev) => ({
+                ...prev,
+                targetBehaviorSegments: [],
+                targetUserEmails: "",
+              }))
+            }
+            targetUserEmails={adForm.targetUserEmails || ""}
+            onChangeTargetUserEmails={(val) =>
+              setAdForm((prev) => ({ ...prev, targetUserEmails: val }))
+            }
+          />
+
           <button type="submit" disabled={uploading} className={styles.btnSubmit}>
             {uploading
               ? "Uploading assets & publishing..."
@@ -1095,6 +1201,33 @@ export default function AdminDirectPostTab({
               className={styles.textareaField}
             />
           </div>
+
+          <BehavioralTargetingSection
+            title="Behavioral & Advertiser Targeting (Optional)"
+            selectedSegments={highlightForm.targetBehaviorSegments || []}
+            onToggleSegment={(segId) =>
+              setHighlightForm((prev) => {
+                const list = prev.targetBehaviorSegments || [];
+                return {
+                  ...prev,
+                  targetBehaviorSegments: list.includes(segId)
+                    ? list.filter((s) => s !== segId)
+                    : [...list, segId],
+                };
+              })
+            }
+            onClearAll={() =>
+              setHighlightForm((prev) => ({
+                ...prev,
+                targetBehaviorSegments: [],
+                targetUserEmails: "",
+              }))
+            }
+            targetUserEmails={highlightForm.targetUserEmails || ""}
+            onChangeTargetUserEmails={(val) =>
+              setHighlightForm((prev) => ({ ...prev, targetUserEmails: val }))
+            }
+          />
 
           <button type="submit" disabled={uploading} className={styles.btnSubmit}>
             {uploading

@@ -13,11 +13,17 @@ import {
   sanitizeAdminBrandName,
   sanitizeAdminExternalUrl,
 } from "./adminCampaignShared";
+import {
+  parseTargetEmailsInput,
+  sanitizeBehavioralSegments,
+} from "../targeting/behavioralSegments";
 
 const MIGRATION_NEW_HIGHLIGHT_COLUMNS = [
   "post_style",
   "custom_brand_name",
   "custom_logo_url",
+  "target_behavior_segments",
+  "target_user_emails",
 ] as const;
 
 function isUndefinedColumnError(err: any): boolean {
@@ -399,6 +405,18 @@ export async function handleAdminHighlightCampaignAction(
       custom_brand_name: customBrandName,
       custom_logo_url: customLogoUrl,
       user_email: String(payload.user_email || adminEmail).toLowerCase().trim(),
+      target_behavior_segments: (() => {
+        const segs = sanitizeBehavioralSegments(
+          payload.target_behavior_segments ?? payload.targetBehaviorSegments
+        );
+        return segs.length > 0 ? segs : null;
+      })(),
+      target_user_emails: (() => {
+        const emails = parseTargetEmailsInput(
+          payload.target_user_emails ?? payload.targetUserEmails
+        );
+        return emails.length > 0 ? emails : null;
+      })(),
     };
 
     const cleanHighlight = pickAllowedFields(normalizedHighlight, ALLOWED_DIRECT_HIGHLIGHT_FIELDS);

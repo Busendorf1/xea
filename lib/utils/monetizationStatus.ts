@@ -14,6 +14,14 @@ export function isMonetizedFlag(value: unknown): boolean {
   return false;
 }
 
+export function isCancelledMonetizationFlag(value: unknown): boolean {
+  return isMonetizedFlag(value);
+}
+
+export function isExplicitlyDisabledMonetized(value: unknown): boolean {
+  return typeof value === "string" && value.trim().toLowerCase() === "no";
+}
+
 export function computeEffectiveMonetizationStatus(input: {
   email?: string | null;
   monetized?: unknown;
@@ -27,11 +35,13 @@ export function computeEffectiveMonetizationStatus(input: {
 }): {
   isExempt: boolean;
   hasCancelled: boolean;
+  explicitlyDisabled: boolean;
   dbMonetized: boolean;
   effectiveClicks: number;
   isMonetized: boolean;
 } {
-  const hasCancelled = Boolean(input.has_cancelled_monetization);
+  const hasCancelled = isCancelledMonetizationFlag(input.has_cancelled_monetization);
+  const explicitlyDisabled = isExplicitlyDisabledMonetized(input.monetized);
   const isExempt =
     input.isExempt !== undefined
       ? Boolean(input.isExempt)
@@ -46,11 +56,14 @@ export function computeEffectiveMonetizationStatus(input: {
   const effectiveClicks = baseClicks + bonusClicks;
 
   const isMonetized =
-    !hasCancelled && (isExempt || dbMonetized || effectiveClicks >= 500);
+    !hasCancelled &&
+    !explicitlyDisabled &&
+    (isExempt || dbMonetized || effectiveClicks >= 500);
 
   return {
     isExempt,
     hasCancelled,
+    explicitlyDisabled,
     dbMonetized,
     effectiveClicks,
     isMonetized,

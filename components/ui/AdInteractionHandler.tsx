@@ -45,6 +45,7 @@ interface AdInteractionHandlerProps {
     monetized: boolean | string | null;
     monetization_clicks?: number | string | null;
     has_cancelled_monetization?: boolean | string | null;
+    monetization_disabled?: boolean | null;
     email?: string | null;
     is_career?: boolean | null;
     is_affiliate?: boolean | null;
@@ -190,7 +191,7 @@ export default function AdInteractionHandler({
   const isMonetizedUser = viewerProfile
     ? computeEffectiveMonetizationStatus({
         email: viewerProfile.email ?? _userEmail,
-        monetized: viewerProfile.monetized,
+        monetized: viewerProfile.monetization_disabled ? "no" : viewerProfile.monetized,
         monetization_clicks: viewerProfile.monetization_clicks,
         has_cancelled_monetization: viewerProfile.has_cancelled_monetization,
         is_career: viewerProfile.is_career,

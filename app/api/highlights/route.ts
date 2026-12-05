@@ -9,6 +9,11 @@ import { isHighlightCurrentlyActive, sortHighlightsByBidAndRecency } from "@/lib
 import { hydratePublisherProfiles, sanitizePublicFeedItems } from "../../../lib/feed/publisherProfiles";
 import { overlayPendingHighlightMetrics } from "@/lib/impressionBuffer";
 import type { AdvertiserProfile } from "@/types/ads";
+import {
+  getUserBehavioralSnapshot,
+  matchesBehavioralTargeting,
+  UserBehavioralSnapshot,
+} from "@/lib/targeting/behavioralSegments";
 
 export const dynamic = "force-dynamic";
 
@@ -91,7 +96,7 @@ async function loadActiveHighlightsPool(): Promise<any[]> {
       const { data: primaryData, error } = await supabaseReadOnly
         .from("newsactive")
         .select(
-          "id, title, content, image_url, interest, created_at, scheduled_start_at, scheduled_end_at, expires_at, user_email, country, state, province, is_bidded, bid_price, is_boosted, boosted_amount, boosted_at, campaign_days, is_paused, admin_statement, is_ai_content, impression_count, is_admin_post, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, highlight_type, daily_retarget_cap, broadening_stage"
+          "id, title, content, image_url, interest, created_at, scheduled_start_at, scheduled_end_at, expires_at, user_email, country, state, province, is_bidded, bid_price, is_boosted, boosted_amount, boosted_at, campaign_days, is_paused, admin_statement, is_ai_content, impression_count, is_admin_post, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, highlight_type, daily_retarget_cap, broadening_stage, target_behavior_segments, target_user_emails"
         )
         .or("is_paused.eq.false,is_paused.is.null")
         .gte("created_at", ninetyDaysAgo)
@@ -291,11 +296,42 @@ export async function GET(req: NextRequest) {
     if (!profileSource && !interestsParam) {
       const { data: dbUser } = await supabaseReadOnly
         .from("users")
-        .select("interest, country, state, location")
+        .select("interest, country, state, location, monetized")
         .eq("email", emailKey)
         .maybeSingle();
       if (dbUser) profileSource = dbUser;
     }
+
+    const isViewerMonetized =
+      profileSource?.monetized === "yes" ||
+      profileSource?.monetized === "true" ||
+      profileSource?.monetized === true;
+
+    let behaviorSnapPromise: Promise<UserBehavioralSnapshot | null> | null = null;
+    const filterBehavioralHighlights = async <T extends Record<string, any>>(rows: T[]): Promise<T[]> => {
+      if (!Array.isArray(rows) || rows.length === 0) return rows;
+      const needsSnap = rows.some(
+        (r) => Array.isArray(r?.target_behavior_segments) && r.target_behavior_segments.length > 0
+      );
+      const needsAny =
+        needsSnap ||
+        rows.some((r) => Array.isArray(r?.target_user_emails) && r.target_user_emails.length > 0);
+      if (!needsAny) return rows;
+
+      if (!behaviorSnapPromise) {
+        behaviorSnapPromise = getUserBehavioralSnapshot(emailKey).catch(() => null);
+      }
+      const snap = needsSnap ? await behaviorSnapPromise : null;
+      return rows.filter((r) =>
+        matchesBehavioralTargeting({
+          segments: r.target_behavior_segments,
+          targetEmails: r.target_user_emails,
+          viewerEmail: emailKey,
+          isMonetized: isViewerMonetized,
+          snapshot: snap,
+        })
+      );
+    };
 
     if (interestsParam) {
       interests = interestsParam.split(",").map((i) => i.trim()).filter(Boolean);
@@ -324,13 +360,15 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 1. Check L1/L2 Cache for exact targeting slice (filter out newly expired items immediately)
+    // 1. Check L1/L2 Cache for exact targeting slice (filter out newly expired items + per-viewer behavioral targets)
     const cachedData = await getCachedHighlights(interests, resolvedCountry || null, resolvedState || null);
     if (cachedData) {
       const cacheNowMs = Date.now();
-      const liveCached = cachedData
-        .filter((h: any) => isHighlightCurrentlyActive(h, cacheNowMs))
-        .sort(sortHighlightsByBidAndRecency);
+      const liveCached = await filterBehavioralHighlights(
+        cachedData
+          .filter((h: any) => isHighlightCurrentlyActive(h, cacheNowMs))
+          .sort(sortHighlightsByBidAndRecency)
+      );
       const personalizedCached = await overlayPendingHighlightMetrics(
         liveCached.map((h: any) => ({
           ...h,
@@ -533,15 +571,22 @@ export async function GET(req: NextRequest) {
         views: Math.max(0, Number(h.impression_count || 0)),
         user_render_count: 0,
         guaranteed_hold_mins: holdMins,
+        target_behavior_segments: Array.isArray(h.target_behavior_segments)
+          ? h.target_behavior_segments
+          : null,
+        target_user_emails: Array.isArray(h.target_user_emails) ? h.target_user_emails : null,
       };
     });
 
     // Cache the shared candidate list in L1 + L2 Redis
     await setCachedHighlights(interests, sharedHighlights, resolvedCountry || null, resolvedState || null);
 
+    // Filter per-viewer behavioral/account targeting AFTER populating the shared cache
+    const viewerMatchedHighlights = await filterBehavioralHighlights(sharedHighlights);
+
     // Overlay per-user render count & live highlight impressions for this specific viewer
     const personalizedHighlights = await overlayPendingHighlightMetrics(
-      sharedHighlights.map((h: any) => ({
+      viewerMatchedHighlights.map((h: any) => ({
         ...h,
         user_render_count: userViewsMap[h.id] || 0,
       }))

@@ -3,10 +3,14 @@
 import React from "react";
 import { ShieldCheck, Zap, UserCheck } from "lucide-react";
 import styles from "./page.module.css";
+import {
+  ADMIN_BEHAVIORAL_SEGMENTS,
+  type AdminNotificationTarget,
+} from "@/lib/targeting/behavioralSegmentDefs";
 
 interface AdminSendNotificationsTabProps {
-  notificationTarget: string;
-  setNotificationTarget: (target: "all" | "monetized" | "user") => void;
+  notificationTarget: AdminNotificationTarget;
+  setNotificationTarget: (target: AdminNotificationTarget) => void;
   notificationTargetEmail: string;
   setNotificationTargetEmail: (email: string) => void;
   notificationTitle: string;
@@ -33,23 +37,25 @@ export default function AdminSendNotificationsTab({
   notificationLoading,
   handleSendNotification,
 }: AdminSendNotificationsTabProps) {
-  const isGlobalSegment =
-    notificationTarget === "all" || notificationTarget === "monetized";
+  const isSingleUser = notificationTarget === "user";
+  const selectedSegmentMeta = ADMIN_BEHAVIORAL_SEGMENTS.find(
+    (s) => s.id === notificationTarget
+  );
 
   return (
     <>
       <h1 className={styles.sectionTitle}>Send Announcements and Payouts Notifications</h1>
       <p className={styles.sectionSubtitle}>
-        Broadcast O(1) platform announcements to 500M+ users or send targeted notifications to individual accounts.
+        Broadcast O(1) platform announcements to 500M+ users, behavioral buyer cohorts, advertisers, or specific account lists.
       </p>
 
       <div className={styles.notifScaleArchitectureCard}>
-        {isGlobalSegment ? (
+        {!isSingleUser ? (
           <div className={styles.notifScaleArchitectureRow}>
             <Zap size={16} color="var(--primary)" />
             <span>
-              <strong>500M+ O(1) Broadcast Engine Active:</strong> Writes strictly{" "}
-              <strong>1 row</strong> to <code>global_announcements</code> (zero 500M row fan-out) and rotates the L1 + Redis versioned announcement epoch in O(1) with idempotent double-submit protection.
+              <strong>500M+ O(1) Targeted Broadcast Active:</strong> Writes strictly{" "}
+              <strong>1 row</strong> to <code>global_announcements</code> (zero 500M row fan-out), evaluates per-viewer segment eligibility via O(1) L1/Redis rollup snapshots, and rotates the announcement epoch immediately.
             </span>
           </div>
         ) : (
@@ -69,14 +75,38 @@ export default function AdminSendNotificationsTab({
             <select
               value={notificationTarget}
               onChange={(e) =>
-                setNotificationTarget(e.target.value as "all" | "monetized" | "user")
+                setNotificationTarget(e.target.value as AdminNotificationTarget)
               }
               className={`${styles.selectField} ${styles.wFull}`}
             >
-              <option value="all">All Registered Users (Single-Row Global Broadcast)</option>
-              <option value="monetized">Monetized Users Only (Single-Row Segment Broadcast)</option>
-              <option value="user">Specific User by Email (Indexed Direct Message)</option>
+              <optgroup label="Global &amp; Monetization">
+                <option value="all">All Registered Users (Global Broadcast)</option>
+                <option value="monetized">Monetized Users Only</option>
+                <option value="unmonetized">Unmonetized Users Only</option>
+              </optgroup>
+              <optgroup label="User Behavior &amp; Purchase Intent">
+                <option value="buy_clickers">Users Who Clicked Buy / Product CTA</option>
+                <option value="clickers">Users Who Clicked Any Ad (1+)</option>
+                <option value="top_clickers">Most Clicks (5+ CTA Clicks)</option>
+                <option value="top_earners">Most Earnings (₦500+ Earned)</option>
+                <option value="high_attention">Most Attention Time (5+ Min Dwell)</option>
+                <option value="most_active">Most Active Users (20+ Views or Active 7d)</option>
+              </optgroup>
+              <optgroup label="Advertiser Accounts">
+                <option value="advertisers_all">All Advertiser Accounts</option>
+                <option value="advertisers_running">Advertisers Currently Running Ads</option>
+                <option value="advertisers_top">Top Spender Advertisers (₦10k+)</option>
+              </optgroup>
+              <optgroup label="Direct Account Targeting">
+                <option value="user">Single Specific User by Email</option>
+                <option value="custom_emails">Specific Account List (Comma / Line Separated)</option>
+              </optgroup>
             </select>
+            {selectedSegmentMeta && (
+              <p style={{ marginTop: 6, fontSize: "0.78rem", color: "var(--muted-text)" }}>
+                Segment rule: {selectedSegmentMeta.description}
+              </p>
+            )}
           </div>
 
           {notificationTarget === "user" && (
@@ -89,6 +119,22 @@ export default function AdminSendNotificationsTab({
                 value={notificationTargetEmail}
                 onChange={(e) => setNotificationTargetEmail(e.target.value)}
                 className={`${styles.inputField} ${styles.wFull}`}
+              />
+            </div>
+          )}
+
+          {notificationTarget === "custom_emails" && (
+            <div className={styles.formGroup}>
+              <label className={styles.formLabel}>
+                Specific Target Account Emails (comma or newline separated, max 500)
+              </label>
+              <textarea
+                required
+                rows={3}
+                placeholder={"buyer1@example.com, advertiser@brand.com\nvip@company.org"}
+                value={notificationTargetEmail}
+                onChange={(e) => setNotificationTargetEmail(e.target.value)}
+                className={`${styles.textareaField} ${styles.wFull}`}
               />
             </div>
           )}
@@ -147,7 +193,7 @@ export default function AdminSendNotificationsTab({
           >
             {notificationLoading
               ? "Dispatching notification..."
-              : isGlobalSegment
+              : !isSingleUser
                 ? "Broadcast Single-Row Announcement"
                 : "Send Direct User Notification"}
           </button>

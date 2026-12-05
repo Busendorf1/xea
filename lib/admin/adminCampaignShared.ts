@@ -91,6 +91,8 @@ export const ALLOWED_AD_EDIT_FIELDS = [
   "custom_sponsor_name",
   "custom_sponsor_handle",
   "custom_sponsor_logo",
+  "target_behavior_segments",
+  "target_user_emails",
   "admin_statement",
   "is_paused",
 ] as const;
@@ -110,6 +112,8 @@ export const ALLOWED_HIGHLIGHT_EDIT_FIELDS = [
   "scheduled_start_at",
   "scheduled_end_at",
   "expires_at",
+  "target_behavior_segments",
+  "target_user_emails",
   "admin_statement",
   "is_paused",
 ] as const;
@@ -162,6 +166,8 @@ export const ALLOWED_DIRECT_AD_FIELDS = [
   "custom_sponsor_name",
   "custom_sponsor_handle",
   "custom_sponsor_logo",
+  "target_behavior_segments",
+  "target_user_emails",
 ] as const;
 
 export const ALLOWED_DIRECT_HIGHLIGHT_FIELDS = [
@@ -181,6 +187,8 @@ export const ALLOWED_DIRECT_HIGHLIGHT_FIELDS = [
   "scheduled_start_at",
   "scheduled_end_at",
   "expires_at",
+  "target_behavior_segments",
+  "target_user_emails",
 ] as const;
 
 const DANGEROUS_SCHEME_RE = /^\s*(javascript|data|file|vbscript):/i;

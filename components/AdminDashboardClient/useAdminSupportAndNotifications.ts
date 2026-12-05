@@ -7,6 +7,10 @@ import {
   adminTicketReplySchema,
 } from "@/lib/validationSchemas";
 import { useAdminDialog } from "@/components/ui/AdminDialog";
+import {
+  ADMIN_BEHAVIORAL_SEGMENTS,
+  type AdminNotificationTarget,
+} from "@/lib/targeting/behavioralSegmentDefs";
 
 interface UseAdminSupportAndNotificationsParams {
   setLoading: (l: boolean) => void;
@@ -19,7 +23,7 @@ interface UseAdminSupportAndNotificationsParams {
   setReplyText: (s: string) => void;
   setReplyingTicket: (t: any) => void;
   setReplyLoading: (l: boolean) => void;
-  notificationTarget: "all" | "monetized" | "user";
+  notificationTarget: AdminNotificationTarget;
   notificationTargetEmail: string;
   setNotificationTargetEmail: (s: string) => void;
   notificationTitle: string;
@@ -197,6 +201,8 @@ export function useAdminSupportAndNotifications({
       message: notificationMessage.trim(),
       target: notificationTarget,
       targetEmail: notificationTarget === "user" ? notificationTargetEmail.trim() : "",
+      targetEmails:
+        notificationTarget === "custom_emails" ? notificationTargetEmail.trim() : "",
     });
 
     if (!validation.success) {
@@ -206,14 +212,19 @@ export function useAdminSupportAndNotifications({
       return;
     }
 
-    if (notificationTarget === "all" || notificationTarget === "monetized") {
+    if (notificationTarget !== "user") {
+      const matchedSegment = ADMIN_BEHAVIORAL_SEGMENTS.find(
+        (s) => s.id === notificationTarget
+      );
       const audienceLabel =
         notificationTarget === "all"
           ? "ALL registered users"
-          : "ALL monetized users";
+          : notificationTarget === "custom_emails"
+            ? "the listed specific accounts"
+            : `${matchedSegment?.label || notificationTarget} segment`;
       const confirmed = await confirmDialog(
-        `Broadcast "${notificationTitle.trim()}" to ${audienceLabel}? This publishes 1 announcement row and invalidates global notification caches immediately.`,
-        "Confirm Global Broadcast",
+        `Broadcast "${notificationTitle.trim()}" to ${audienceLabel}? This publishes 1 targeted announcement row in O(1) and refreshes notification caches immediately.`,
+        "Confirm Broadcast",
         false
       );
       if (!confirmed) return;
@@ -238,6 +249,10 @@ export function useAdminSupportAndNotifications({
             notificationTarget === "user"
               ? notificationTargetEmail.trim()
               : undefined,
+          targetEmails:
+            notificationTarget === "custom_emails"
+              ? notificationTargetEmail.trim()
+              : undefined,
         }),
       });
 
@@ -248,7 +263,9 @@ export function useAdminSupportAndNotifications({
             ? "Duplicate submission suppressed — notification already delivered."
             : notificationTarget === "user"
               ? `Direct notification delivered to ${notificationTargetEmail.trim()}!`
-              : "Broadcast published (1 row in global_announcements • L1+Redis invalidated)!"
+              : notificationTarget === "custom_emails"
+                ? `Targeted announcement published to ${data.recipientCount ?? "selected"} account(s) (O(1) broadcast)!`
+                : `Broadcast published for segment "${notificationTarget}" (1 row in global_announcements • L1+Redis invalidated)!`
         );
         setNotificationTitle("");
         setNotificationMessage("");

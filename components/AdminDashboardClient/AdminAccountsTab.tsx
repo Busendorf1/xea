@@ -5,6 +5,8 @@ import { User, Shield, FileText } from "lucide-react";
 import styles from "./page.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
+import type { ChartLaunchRequest } from "@/lib/admin/adminTimeseriesDefs";
+import { GraphTriggerButton } from "./AdminMetricChartModal";
 
 const formatCurrency = (amount: number | string, country?: string | null) =>
   globalFormatCurrency(amount, country);
@@ -36,6 +38,7 @@ export interface AdminAccountsTabProps {
   setBanModalUser: (u: any) => void;
   setBanModalStatus: (s: "active" | "temp_banned" | "perm_banned" | "deactivated") => void;
   setBanModalReason: (r: string) => void;
+  onOpenChart?: (req: ChartLaunchRequest) => void;
 }
 
 export const AdminAccountsTab = React.memo(function AdminAccountsTab({
@@ -56,6 +59,7 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
   activeActionId,
   usersFilter = "",
   setUsersFilter,
+  onOpenChart,
 }: AdminAccountsTabProps) {
   return (
     <>
@@ -338,6 +342,20 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
                       </td>
                       <td className={styles.td}>
                         <div className={styles.actionsCell} onClick={(e) => e.stopPropagation()}>
+                          {onOpenChart && (
+                            <GraphTriggerButton
+                              size="md"
+                              title={`View earnings & activity graph for ${user.email}`}
+                              onClick={() =>
+                                onOpenChart({
+                                  metric: "user_earnings_single",
+                                  title: `${user.username ? `@${user.username}` : user.email} — Earnings & Views`,
+                                  subtitle: user.email,
+                                  entityId: user.email,
+                                })
+                              }
+                            />
+                          )}
                           <button
                             disabled={userActionSubmitting}
                             onClick={(e) => {

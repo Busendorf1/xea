@@ -25,9 +25,12 @@ import {
   Network,
 } from "lucide-react";
 import styles from "./page.module.css";
+import type { Theme } from "../ThemeProvider";
+import type { AdminStats } from "./AdminOverviewTab";
 
 export type AdminTab =
   | "overview"
+  | "market-intelligence"
   | "accounts"
   | "agents-network"
   | "ad-approvals"
@@ -51,17 +54,17 @@ export const AdminHeader = React.memo(function AdminHeader({
   mounted,
 }: {
   email?: string | null;
-  theme: string;
-  setTheme: (t: any) => void;
+  theme: Theme | string;
+  setTheme: (t: Theme) => void;
   mounted: boolean;
 }) {
   return (
     <header className={styles.header}>
       <div className={styles.headerContent}>
         <div className={styles.logoGroup}>
-          <div className={styles.logoIcon}>X</div>
-          <span className={styles.appName}>Paayh Admin Portal</span>
-          <span className={styles.badgeAdmin}>Database Controller</span>
+          <div className={styles.logoIcon}>P</div>
+          <span className={styles.appName}>Paayh Admin</span>
+          <span className={styles.badgeAdmin}>Console</span>
         </div>
 
         <div className={styles.headerRight}>
@@ -70,6 +73,7 @@ export const AdminHeader = React.memo(function AdminHeader({
           </div>
 
           <button
+            type="button"
             onClick={() => setTheme(theme === "white" ? "dark" : "white")}
             title={mounted && theme === "white" ? "Switch to Dark Mode" : "Switch to Light Mode"}
             aria-label="Toggle Theme"
@@ -79,8 +83,8 @@ export const AdminHeader = React.memo(function AdminHeader({
           </button>
 
           <Link href="/">
-            <button className={styles.btnExit}>
-              <LogOut size={16} />
+            <button type="button" className={styles.btnExit}>
+              <LogOut size={15} />
               <span>Exit Admin</span>
             </button>
           </Link>
@@ -102,7 +106,7 @@ export const AdminSidebar = React.memo(function AdminSidebar({
 }: {
   activeTab: AdminTab;
   handleTabChange: (tab: AdminTab) => void;
-  stats: any;
+  stats: AdminStats;
   helpTicketsCount: number;
   reportedAdsCount: number;
   handleRefresh: () => void;
@@ -111,88 +115,98 @@ export const AdminSidebar = React.memo(function AdminSidebar({
 }) {
   return (
     <aside className={styles.sidebar}>
+      <div className={styles.sidebarGroupLabel}>Intelligence</div>
       <button onClick={() => handleTabChange("overview")} className={`${styles.tabButton} ${activeTab === "overview" ? styles.tabButtonActive : ""}`}>
-        <LayoutGrid size={18} />
-        <span>Overview and Stats</span>
+        <LayoutGrid size={16} />
+        <span>Overview &amp; Stats</span>
       </button>
 
-      <button onClick={() => handleTabChange("accounts")} className={`${styles.tabButton} ${activeTab === "accounts" ? styles.tabButtonActive : ""}`}>
-        <Users size={18} />
-        <span suppressHydrationWarning>User Accounts & Bans ({stats.totalUsers})</span>
+      <button onClick={() => handleTabChange("market-intelligence")} className={`${styles.tabButton} ${activeTab === "market-intelligence" ? styles.tabButtonActive : ""}`}>
+        <BarChart3 size={16} />
+        <span>Market &amp; Revenue</span>
       </button>
 
-      <button onClick={() => handleTabChange("agents-network")} className={`${styles.tabButton} ${activeTab === "agents-network" ? styles.tabButtonActive : ""}`}>
-        <Network size={18} />
-        <span>Agents &amp; Affiliates</span>
+      <button onClick={() => handleTabChange("campaign-insights")} className={`${styles.tabButton} ${activeTab === "campaign-insights" ? styles.tabButtonActive : ""}`}>
+        <TrendingUp size={16} />
+        <span>Ad Outcome Learning</span>
       </button>
 
+      <div className={styles.sidebarGroupLabel}>Campaigns</div>
       <button onClick={() => handleTabChange("ad-approvals")} className={`${styles.tabButton} ${activeTab === "ad-approvals" ? styles.tabButtonActive : ""}`}>
-        <FileCheck2 size={18} />
+        <FileCheck2 size={16} />
         <span suppressHydrationWarning>Ad Approvals ({stats.pendingAdsCount})</span>
       </button>
 
       <button onClick={() => handleTabChange("highlight-approvals")} className={`${styles.tabButton} ${activeTab === "highlight-approvals" ? styles.tabButtonActive : ""}`}>
-        <Sparkles size={18} />
+        <Sparkles size={16} />
         <span suppressHydrationWarning>Highlight Approvals ({stats.pendingHighlightsCount})</span>
       </button>
 
       <button onClick={() => handleTabChange("active-ads")} className={`${styles.tabButton} ${activeTab === "active-ads" ? styles.tabButtonActive : ""}`}>
-        <TrendingUp size={18} />
+        <TrendingUp size={16} />
         <span suppressHydrationWarning>Active Ads ({stats.activeAdsCount})</span>
       </button>
 
       <button onClick={() => handleTabChange("active-highlights")} className={`${styles.tabButton} ${activeTab === "active-highlights" ? styles.tabButtonActive : ""}`}>
-        <Compass size={18} />
+        <Compass size={16} />
         <span suppressHydrationWarning>Active Highlights ({stats.activeHighlightsCount})</span>
       </button>
 
       <button onClick={() => handleTabChange("direct-post")} className={`${styles.tabButton} ${activeTab === "direct-post" ? styles.tabButtonActive : ""}`}>
-        <PlusCircle size={18} />
-        <span>Direct Posting Panel</span>
+        <PlusCircle size={16} />
+        <span>Direct Posting</span>
       </button>
 
-      <button onClick={() => handleTabChange("help-center")} className={`${styles.tabButton} ${activeTab === "help-center" ? styles.tabButtonActive : ""}`}>
-        <MessageCircle size={18} />
-        <span suppressHydrationWarning>Help Center ({helpTicketsCount})</span>
+      <div className={styles.sidebarGroupLabel}>Users &amp; Network</div>
+      <button onClick={() => handleTabChange("accounts")} className={`${styles.tabButton} ${activeTab === "accounts" ? styles.tabButtonActive : ""}`}>
+        <Users size={16} />
+        <span suppressHydrationWarning>User Accounts ({stats.totalUsers})</span>
       </button>
 
-      <button onClick={() => handleTabChange("send-notifications")} className={`${styles.tabButton} ${activeTab === "send-notifications" ? styles.tabButtonActive : ""}`}>
-        <Radio size={18} />
-        <span>Send Announcements</span>
+      <button onClick={() => handleTabChange("agents-network")} className={`${styles.tabButton} ${activeTab === "agents-network" ? styles.tabButtonActive : ""}`}>
+        <Network size={16} />
+        <span>Agents &amp; Affiliates</span>
       </button>
 
-      <button onClick={() => handleTabChange("reported-ads")} className={`${styles.tabButton} ${activeTab === "reported-ads" ? styles.tabButtonActive : ""}`}>
-        <ShieldAlert size={18} />
-        <span suppressHydrationWarning>Ad Guard / Reports ({reportedAdsCount})</span>
-      </button>
-
-      <button onClick={() => handleTabChange("queues")} className={`${styles.tabButton} ${activeTab === "queues" ? styles.tabButtonActive : ""}`}>
-        <AlertCircle size={18} />
-        <span>Failed Queues / DLQ</span>
-      </button>
-
+      <div className={styles.sidebarGroupLabel}>Finance &amp; Ledger</div>
       <button onClick={() => handleTabChange("payout-management")} className={`${styles.tabButton} ${activeTab === "payout-management" ? styles.tabButtonActive : ""}`}>
-        <Wallet size={18} />
-        <span>Payouts & Queue Manager</span>
+        <Wallet size={16} />
+        <span>Payouts Queue</span>
       </button>
 
       <button onClick={() => handleTabChange("master-statement")} className={`${styles.tabButton} ${activeTab === "master-statement" ? styles.tabButtonActive : ""}`}>
-        <BarChart3 size={18} />
+        <BarChart3 size={16} />
         <span>Master Statement</span>
       </button>
 
       <button onClick={() => handleTabChange("reconciliation")} className={`${styles.tabButton} ${activeTab === "reconciliation" ? styles.tabButtonActive : ""}`}>
-        <FolderLock size={18} />
-        <span>Financial Reconciliation</span>
+        <FolderLock size={16} />
+        <span>Reconciliation</span>
       </button>
 
-      <button onClick={() => handleTabChange("campaign-insights")} className={`${styles.tabButton} ${activeTab === "campaign-insights" ? styles.tabButtonActive : ""}`}>
-        <BarChart3 size={18} />
-        <span>Ad Outcome Learning</span>
+      <div className={styles.sidebarGroupLabel}>Operations</div>
+      <button onClick={() => handleTabChange("help-center")} className={`${styles.tabButton} ${activeTab === "help-center" ? styles.tabButtonActive : ""}`}>
+        <MessageCircle size={16} />
+        <span suppressHydrationWarning>Help Center ({helpTicketsCount})</span>
+      </button>
+
+      <button onClick={() => handleTabChange("send-notifications")} className={`${styles.tabButton} ${activeTab === "send-notifications" ? styles.tabButtonActive : ""}`}>
+        <Radio size={16} />
+        <span>Announcements</span>
+      </button>
+
+      <button onClick={() => handleTabChange("reported-ads")} className={`${styles.tabButton} ${activeTab === "reported-ads" ? styles.tabButtonActive : ""}`}>
+        <ShieldAlert size={16} />
+        <span suppressHydrationWarning>Ad Guard ({reportedAdsCount})</span>
+      </button>
+
+      <button onClick={() => handleTabChange("queues")} className={`${styles.tabButton} ${activeTab === "queues" ? styles.tabButtonActive : ""}`}>
+        <AlertCircle size={16} />
+        <span>Failed Queues / DLQ</span>
       </button>
 
       <div className={styles.adminCls_39}>
-        <button onClick={handleRefresh} disabled={refreshing || loading} className={`${styles.btnAction} ${styles.adminCls_40}`}>
+        <button onClick={handleRefresh} disabled={refreshing || loading} className={`${styles.edGhostBtn} ${styles.adminCls_40}`}>
           <RefreshCw size={14} className={refreshing ? "spin" : ""} />
           <span>{refreshing ? "Syncing..." : "Sync Database"}</span>
         </button>
@@ -215,13 +229,13 @@ export const AdminCampaignQueueOrActiveSection = React.memo(function AdminCampai
 }: {
   mode: "ad-approvals" | "highlight-approvals" | "active-ads" | "active-highlights";
   loading: boolean;
-  items: any[];
+  items: unknown[];
   count: number;
   page: number;
   setPage: (p: number) => void;
   searchQuery?: string;
   setSearchQuery?: (q: string) => void;
-  renderCard: (item: any, isQueue: boolean) => React.ReactNode;
+  renderCard: (item: unknown, isQueue: boolean) => React.ReactNode;
   renderPagination: (page: number, setPage: (p: number) => void, count: number) => React.ReactNode;
 }) {
   const isQueue = mode === "ad-approvals" || mode === "highlight-approvals";

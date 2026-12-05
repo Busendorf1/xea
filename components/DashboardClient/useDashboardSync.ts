@@ -2,8 +2,13 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import supabase from "@/lib/utils/db";
-import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
+import {
+  computeEffectiveMonetizationStatus,
+  isCancelledMonetizationFlag,
+  isExplicitlyDisabledMonetized,
+  isMonetizedFlag,
+} from "@/lib/utils/monetizationStatus";
 import type { UserProfile } from "./types";
 
 const DASHBOARD_LIVE_POLL_MS = 25_000;
@@ -52,19 +57,57 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
       const pRes = await fetch("/api/profile");
       if (pRes.ok) {
         const data = await pRes.json();
-        const liveClicks = data.monetization_clicks ?? 0;
-        const isMonetized = data.monetized;
+        const liveClicks = Number(data.monetization_clicks ?? 0);
         if (data && !data.error && data.email) {
-          setUser((prev) => ({
-            ...data,
-            monetization_clicks: Math.max(prev.monetization_clicks || 0, liveClicks),
-            mutual_count: Math.max(prev.mutual_count || 0, Number(data.mutual_count) || 0),
-            monetized: isMonetized ?? prev.monetized,
-            balance:
-              typeof data.balance !== "undefined" && Number.isFinite(Number(data.balance))
-                ? Number(data.balance)
-                : prev.balance || 0,
-          }));
+          setUser((prev) => {
+            const prevClicks = Number(prev.monetization_clicks || 0);
+            const nextCancelled = isCancelledMonetizationFlag(data.has_cancelled_monetization);
+            const nextDisabled = isExplicitlyDisabledMonetized(data.monetized);
+            const prevCancelled = isCancelledMonetizationFlag(prev.has_cancelled_monetization);
+            const prevStatus = computeEffectiveMonetizationStatus({
+              email: prev.email,
+              monetized: prev.monetized,
+              monetization_clicks: prevClicks,
+              has_cancelled_monetization: prev.has_cancelled_monetization,
+              is_career: prev.is_career,
+              is_affiliate: prev.is_affiliate,
+              affiliate_role: prev.affiliate_role,
+            });
+            const isAuthoritativeReset =
+              nextCancelled ||
+              nextDisabled ||
+              (prevStatus.isMonetized &&
+                data.monetized !== undefined &&
+                !isMonetizedFlag(data.monetized) &&
+                liveClicks < prevClicks) ||
+              (prevCancelled && !nextCancelled && liveClicks < prevClicks) ||
+              (liveClicks === 0 && prevClicks > 0);
+            const resolvedClicks = isAuthoritativeReset
+              ? Math.max(0, liveClicks)
+              : Math.max(prevClicks, liveClicks);
+            const nextStatus = computeEffectiveMonetizationStatus({
+              email: data.email || prev.email,
+              monetized: data.monetized ?? prev.monetized,
+              monetization_clicks: resolvedClicks,
+              has_cancelled_monetization: nextCancelled,
+              is_career: data.is_career ?? prev.is_career,
+              is_affiliate: data.is_affiliate ?? prev.is_affiliate,
+              affiliate_role:
+                data.affiliate_role !== undefined ? data.affiliate_role : prev.affiliate_role,
+            });
+            return {
+              ...prev,
+              ...data,
+              has_cancelled_monetization: nextCancelled,
+              monetization_clicks: resolvedClicks,
+              mutual_count: Math.max(prev.mutual_count || 0, Number(data.mutual_count) || 0),
+              monetized: nextDisabled ? "no" : nextStatus.isMonetized,
+              balance:
+                typeof data.balance !== "undefined" && Number.isFinite(Number(data.balance))
+                  ? Number(data.balance)
+                  : prev.balance || 0,
+            };
+          });
         }
       }
     } catch {
@@ -112,18 +155,30 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
     (earnedAmount?: number, newBalance?: number, newClicks?: number) => {
       if (typeof newBalance === "number" && !isNaN(newBalance)) {
         setUser((prev) => {
+          const isCancelled = isCancelledMonetizationFlag(prev.has_cancelled_monetization);
+          const isDisabled = isExplicitlyDisabledMonetized(prev.monetized);
           const updatedClicks =
             typeof newClicks === "number"
-              ? Math.max(prev.monetization_clicks || 0, newClicks)
+              ? isCancelled || isDisabled
+                ? Math.max(0, newClicks)
+                : Math.max(prev.monetization_clicks || 0, newClicks)
               : prev.monetization_clicks || 0;
-          const isExempt = isExemptFromBarriersAndInactivity(prev.email, prev);
-          const tierDetails = computeAtwTierDetails(updatedClicks, prev.atw_tier, isExempt);
+          const status = computeEffectiveMonetizationStatus({
+            email: prev.email,
+            monetized: prev.monetized,
+            monetization_clicks: updatedClicks,
+            has_cancelled_monetization: prev.has_cancelled_monetization,
+            is_career: prev.is_career,
+            is_affiliate: prev.is_affiliate,
+            affiliate_role: prev.affiliate_role,
+          });
+          const tierDetails = computeAtwTierDetails(updatedClicks, prev.atw_tier, status.isExempt);
           return {
             ...prev,
             balance: newBalance,
             monetization_clicks: updatedClicks,
             atw_tier: tierDetails.tierCode,
-            monetized: isExempt || (typeof newClicks === "number" && newClicks >= 500) || prev.monetized,
+            monetized: isDisabled ? "no" : status.isMonetized,
           };
         });
         return;
@@ -198,16 +253,18 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
     if (typeof window !== "undefined" && user?.email) {
       try {
         const clicks = Number(user.monetization_clicks ?? 0);
-        const isExempt = isExemptFromBarriersAndInactivity(user.email, user);
-        const tierDetails = computeAtwTierDetails(clicks, user.atw_tier, isExempt);
-        const rawMon = user.monetized as unknown;
-        const dbMonetized =
-          rawMon === true ||
-          rawMon === 1 ||
-          (typeof rawMon === "string" &&
-            ["true", "yes", "1", "t"].includes(rawMon.trim().toLowerCase()));
-        const hasCancelled = Boolean(user.has_cancelled_monetization);
-        const isMon = Boolean(!hasCancelled && (isExempt || dbMonetized || clicks >= 500));
+        const status = computeEffectiveMonetizationStatus({
+          email: user.email,
+          monetized: user.monetized,
+          monetization_clicks: clicks,
+          has_cancelled_monetization: user.has_cancelled_monetization,
+          is_career: user.is_career,
+          is_affiliate: user.is_affiliate,
+          affiliate_role: user.affiliate_role,
+        });
+        const tierDetails = computeAtwTierDetails(clicks, user.atw_tier, status.isExempt);
+        const hasCancelled = status.hasCancelled;
+        const isMon = status.isMonetized;
         const cachePayload = JSON.stringify({
           email: user.email.toLowerCase(),
           isMonetized: isMon,
@@ -221,7 +278,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
         sessionStorage.setItem("paayh_monetize_cache_v2", cachePayload);
       } catch {}
     }
-  }, [user.monetized, user.has_cancelled_monetization, user.monetization_clicks, user.atw_tier, user.email]);
+  }, [user.monetized, user.has_cancelled_monetization, user.monetization_clicks, user.atw_tier, user.email, user.is_career, user.is_affiliate, user.affiliate_role]);
 
   // Lightweight per-user broadcast channel only (ZERO Postgres WAL postgres_changes)
   useEffect(() => {
@@ -275,10 +332,20 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
       setUser((prev) => {
         const current = prev.monetization_clicks || 0;
         const nextClicks =
-          typeof totalClicks === "number" ? Math.max(current, totalClicks) : current + delta;
-        const isExempt = isExemptFromBarriersAndInactivity(prev.email, prev);
-        const tierDetails = computeAtwTierDetails(nextClicks, prev.atw_tier, isExempt);
-        const nextMonetized = isExempt || nextClicks >= 500 ? true : prev.monetized;
+          typeof totalClicks === "number" ? Math.max(current, totalClicks) : Math.max(0, current + delta);
+        const status = computeEffectiveMonetizationStatus({
+          email: prev.email,
+          monetized: prev.monetized,
+          monetization_clicks: nextClicks,
+          has_cancelled_monetization: prev.has_cancelled_monetization,
+          is_career: prev.is_career,
+          is_affiliate: prev.is_affiliate,
+          affiliate_role: prev.affiliate_role,
+        });
+        const tierDetails = computeAtwTierDetails(nextClicks, prev.atw_tier, status.isExempt);
+        const nextMonetized = isExplicitlyDisabledMonetized(prev.monetized)
+          ? "no"
+          : status.isMonetized;
         return {
           ...prev,
           monetization_clicks: nextClicks,
@@ -300,14 +367,25 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
         } else if (typeof earnedAmount === "number" && !isNaN(earnedAmount)) {
           updatedBal = Math.max(0, Math.round(((prev.balance || 0) + earnedAmount) * 100) / 100);
         }
+        const isCancelled = isCancelledMonetizationFlag(prev.has_cancelled_monetization);
+        const isDisabled = isExplicitlyDisabledMonetized(prev.monetized);
         const updatedClicks =
           typeof clicks === "number"
-            ? Math.max(prev.monetization_clicks || 0, clicks)
+            ? isCancelled || isDisabled
+              ? Math.max(0, clicks)
+              : Math.max(prev.monetization_clicks || 0, clicks)
             : prev.monetization_clicks || 0;
-        const isExempt = isExemptFromBarriersAndInactivity(prev.email, prev);
-        const tierDetails = computeAtwTierDetails(updatedClicks, prev.atw_tier, isExempt);
-        const updatedMonetized =
-          isExempt || (typeof clicks === "number" && clicks >= 500) || prev.monetized;
+        const status = computeEffectiveMonetizationStatus({
+          email: prev.email,
+          monetized: prev.monetized,
+          monetization_clicks: updatedClicks,
+          has_cancelled_monetization: prev.has_cancelled_monetization,
+          is_career: prev.is_career,
+          is_affiliate: prev.is_affiliate,
+          affiliate_role: prev.affiliate_role,
+        });
+        const tierDetails = computeAtwTierDetails(updatedClicks, prev.atw_tier, status.isExempt);
+        const updatedMonetized = isDisabled ? "no" : status.isMonetized;
         return {
           ...prev,
           balance: updatedBal,
@@ -317,6 +395,51 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
         };
       });
       triggerEarnFeedback();
+    };
+
+    const handleMonetizationStatusChanged = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail || {};
+      setUser((prev) => {
+        const nextHasCancelled =
+          detail.hasCancelled !== undefined
+            ? isCancelledMonetizationFlag(detail.hasCancelled)
+            : isCancelledMonetizationFlag(prev.has_cancelled_monetization);
+        const rawMon =
+          detail.monetized !== undefined
+            ? detail.monetized
+            : typeof detail.isMonetized === "boolean"
+            ? detail.isMonetized
+            : prev.monetized;
+        const isDisabled = isExplicitlyDisabledMonetized(rawMon);
+        const nextClicks =
+          typeof detail.clicksCount === "number" && Number.isFinite(detail.clicksCount)
+            ? Math.max(0, detail.clicksCount)
+            : prev.monetization_clicks || 0;
+        const status = computeEffectiveMonetizationStatus({
+          email: prev.email,
+          monetized: rawMon,
+          monetization_clicks: nextClicks,
+          has_cancelled_monetization: nextHasCancelled,
+          is_career: prev.is_career,
+          is_affiliate: prev.is_affiliate,
+          affiliate_role: prev.affiliate_role,
+        });
+        const tierDetails = computeAtwTierDetails(nextClicks, prev.atw_tier, status.isExempt);
+        const nextMonetized = nextHasCancelled
+          ? false
+          : isDisabled
+          ? "no"
+          : typeof detail.isMonetized === "boolean"
+          ? detail.isMonetized || status.isExempt
+          : status.isMonetized;
+        return {
+          ...prev,
+          has_cancelled_monetization: nextHasCancelled,
+          monetization_clicks: nextClicks,
+          atw_tier: tierDetails.tierCode,
+          monetized: nextMonetized,
+        };
+      });
     };
 
     const handleNotificationsRefresh = () => {
@@ -340,6 +463,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
     window.addEventListener("xea:click-increment", handleClickIncrement);
     window.addEventListener("xea:live-balance-sync", handleLiveBalanceSync);
     window.addEventListener("xea:live-balance-earned", handleLiveBalanceSync);
+    window.addEventListener("xea:monetization-status-changed", handleMonetizationStatusChanged);
     window.addEventListener("xea:notifications-refresh", handleNotificationsRefresh);
     window.addEventListener("xea:notifications-updated", handleNotificationsRefresh);
     window.addEventListener("xea:wallet-updated", handleWalletUpdated);
@@ -352,6 +476,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
       window.removeEventListener("xea:click-increment", handleClickIncrement);
       window.removeEventListener("xea:live-balance-sync", handleLiveBalanceSync);
       window.removeEventListener("xea:live-balance-earned", handleLiveBalanceSync);
+      window.removeEventListener("xea:monetization-status-changed", handleMonetizationStatusChanged);
       window.removeEventListener("xea:notifications-refresh", handleNotificationsRefresh);
       window.removeEventListener("xea:notifications-updated", handleNotificationsRefresh);
       window.removeEventListener("xea:wallet-updated", handleWalletUpdated);

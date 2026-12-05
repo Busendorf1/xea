@@ -12,6 +12,8 @@ import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
 import { dispatchImpressionWebhook } from "@/lib/webhookDispatcher";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgress";
+import { bufferAdImpressionTelemetry } from "@/lib/admin/marketTelemetryBuffer";
+import { recordLiveTimeseriesTick } from "@/lib/admin/timeseriesBuffer";
 
 export const dynamic = "force-dynamic";
 
@@ -389,6 +391,16 @@ export async function POST(request: NextRequest) {
         nowIso,
       }),
     ]);
+
+    const isViewerMonetized = Boolean(progressResult.isMonetized || progressResult.isExempt);
+    if (!isPlatformPost && (!adOwnerEmail || adOwnerEmail.toLowerCase().trim() !== emailKey)) {
+      const platformRetainedDelta = !isViewerMonetized && adCpi > 0 ? adCpi : 0;
+      bufferAdImpressionTelemetry(adId, emailKey, 16, 0, 1, platformRetainedDelta).catch(() => {});
+      recordLiveTimeseriesTick("views", 1).catch(() => {});
+      if (platformRetainedDelta > 0) {
+        recordLiveTimeseriesTick("unmonetized_revenue", platformRetainedDelta).catch(() => {});
+      }
+    }
 
     const tierDetails = computeAtwTierDetails(
       progressResult.clicksCount,

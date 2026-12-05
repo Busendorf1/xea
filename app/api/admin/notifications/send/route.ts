@@ -13,6 +13,7 @@ import {
 } from "@/lib/notifications/notificationCache";
 import { dispatchNotificationWebhook } from "@/lib/webhookDispatcher";
 import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
+import { parseTargetEmailsInput } from "@/lib/targeting/behavioralSegments";
 
 export const dynamic = "force-dynamic";
 
@@ -117,11 +118,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { target, targetEmail } = validation.data;
+    const { target, targetEmail, targetEmails } = validation.data;
     const cleanTitle = validation.data.title.trim();
     const cleanMessage = validation.data.message.trim();
     const adminEmailLower = admin.email.toLowerCase().trim();
     const normalizedTargetEmail = target === "user" && targetEmail ? targetEmail.toLowerCase().trim() : "";
+    const customEmailsList =
+      target === "custom_emails"
+        ? parseTargetEmailsInput(targetEmails ?? targetEmail ?? "")
+        : [];
+
+    if (target === "custom_emails" && customEmailsList.length === 0) {
+      return NextResponse.json(
+        { error: "Provide at least one valid recipient email for specific account targeting." },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
 
     // 2. Idempotency & Rapid Double-Submit Protection (guards against accidental duplicate 500M broadcasts)
     const rawIdempotencyKey = String(
@@ -185,7 +197,9 @@ export async function POST(req: NextRequest) {
       try {
         const contentHash = crypto
           .createHash("sha256")
-          .update(`${adminEmailLower}|${target}|${normalizedTargetEmail}|${cleanTitle}|${cleanMessage}`)
+          .update(
+            `${adminEmailLower}|${target}|${normalizedTargetEmail}|${customEmailsList.join(",")}|${cleanTitle}|${cleanMessage}`
+          )
           .digest("hex")
           .slice(0, 32);
         const contentLockKey = `lock:admin:notif:dedup:${contentHash}`;
@@ -314,11 +328,67 @@ export async function POST(req: NextRequest) {
       });
     } else {
       // 4. O(1) Single-Row Broadcast Announcement — NEVER fan-outs across 500M `notifications` rows
-      const { error: insertErr } = await supabaseAdmin.from("global_announcements").insert({
+      const announcementRow: Record<string, any> = {
         title: cleanTitle,
         message: cleanMessage,
-        target, // 'all' or 'monetized'
-      });
+        target, // 'all', 'monetized', behavioral segment ID, or 'custom_emails'
+      };
+      if (target === "custom_emails") {
+        announcementRow.target_user_emails = customEmailsList;
+      }
+
+      let { error: insertErr } = await supabaseAdmin
+        .from("global_announcements")
+        .insert(announcementRow);
+
+      // Graceful fallback for unmigrated DBs before `target_user_emails` column exists
+      if (
+        insertErr &&
+        target === "custom_emails" &&
+        (insertErr.code === "42703" ||
+          String(insertErr.message || insertErr.details || "").includes("target_user_emails") ||
+          String(insertErr.message || "").includes("schema cache"))
+      ) {
+        const directRows = customEmailsList.map((userEmail) => ({
+          user_email: userEmail,
+          title: cleanTitle,
+          message: cleanMessage,
+        }));
+        const fallbackRes = await supabaseAdmin.from("notifications").insert(directRows);
+        if (!fallbackRes.error) {
+          await Promise.all(
+            customEmailsList.slice(0, 50).map((e) => invalidateUserNotificationCaches(e))
+          ).catch(() => {});
+          await recordAdminAuditTrail({
+            adminEmail: admin.email,
+            action: "send_custom_emails_fallback_notification",
+            targetId: "custom_emails",
+            targetType: "notification",
+            reason: cleanTitle,
+            newState: {
+              target,
+              title: cleanTitle,
+              deliveryMode: "direct_targeted_fallback",
+              rowsWritten: directRows.length,
+              recipientCount: customEmailsList.length,
+            },
+            req,
+          });
+          return NextResponse.json(
+            {
+              success: true,
+              deduplicated: false,
+              deliveryMode: "direct_targeted_fallback",
+              rowsWritten: directRows.length,
+              recipientCount: customEmailsList.length,
+              target,
+              message: `Announcement sent to ${customEmailsList.length} targeted account(s).`,
+            },
+            { headers: NO_STORE_HEADERS }
+          );
+        }
+        insertErr = fallbackRes.error;
+      }
 
       if (insertErr) {
         console.error("❌ Error inserting global announcement:", insertErr);
@@ -339,7 +409,13 @@ export async function POST(req: NextRequest) {
         targetId: target,
         targetType: "global_announcement",
         reason: cleanTitle,
-        newState: { target, title: cleanTitle, deliveryMode, rowsWritten: 1 },
+        newState: {
+          target,
+          title: cleanTitle,
+          deliveryMode,
+          rowsWritten: 1,
+          ...(target === "custom_emails" ? { recipientCount: customEmailsList.length } : {}),
+        },
         req,
       });
     }
@@ -350,6 +426,7 @@ export async function POST(req: NextRequest) {
         deduplicated: false,
         deliveryMode,
         rowsWritten: 1,
+        ...(target === "custom_emails" ? { recipientCount: customEmailsList.length } : {}),
         target,
         message: "Announcement processed successfully.",
       },

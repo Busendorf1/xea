@@ -17,6 +17,10 @@ import {
   sanitizeAdminExternalUrl,
   validateAndNormalizeAdminPoll,
 } from "./adminCampaignShared";
+import {
+  parseTargetEmailsInput,
+  sanitizeBehavioralSegments,
+} from "../targeting/behavioralSegments";
 
 const MIGRATION_NEW_AD_COLUMNS = [
   "post_style",
@@ -27,6 +31,8 @@ const MIGRATION_NEW_AD_COLUMNS = [
   "poll_vote_counts",
   "poll_total_votes",
   "clicks_poll",
+  "target_behavior_segments",
+  "target_user_emails",
 ] as const;
 
 function isUndefinedColumnError(err: any): boolean {
@@ -512,6 +518,10 @@ export async function handleAdminAdCampaignAction(
     const safeDailyCap = Math.ceil(safeImpressions / Math.max(1, safeCampaignDays));
 
     const mediaVal = payload.ad_media ?? payload.media_url ?? payload.ad_media_url ?? null;
+    const rawTargetSegs = payload.target_behavior_segments ?? payload.targetBehaviorSegments;
+    const rawTargetEmails = payload.target_user_emails ?? payload.targetUserEmails;
+    const cleanTargetSegs = sanitizeBehavioralSegments(rawTargetSegs);
+    const cleanTargetEmails = parseTargetEmailsInput(rawTargetEmails);
 
     const normalizedInput: Record<string, any> = {
       ...payload,
@@ -526,6 +536,8 @@ export async function handleAdminAdCampaignAction(
       daily_impression_count: 0,
       user_frequency_cap: safeFreqCap,
       post_style: postStyle,
+      target_behavior_segments: cleanTargetSegs.length > 0 ? cleanTargetSegs : null,
+      target_user_emails: cleanTargetEmails.length > 0 ? cleanTargetEmails : null,
     };
 
     if (postStyle === "plain") {

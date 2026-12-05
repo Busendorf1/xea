@@ -15,6 +15,7 @@ import {
 import { AdminPagination } from "./AdminPagination";
 import { useAdminDashboardState } from "./useAdminDashboardState";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
+import type { ChartLaunchRequest } from "@/lib/admin/adminTimeseriesDefs";
 
 const AdminPayoutsTab = dynamic(() => import("./AdminPayoutsTab"), { ssr: false });
 const AdminMasterStatementTab = dynamic(() => import("./AdminMasterStatementTab"), { ssr: false });
@@ -24,6 +25,9 @@ const AdminDirectPostTab = dynamic(() => import("./AdminDirectPostTab"), { ssr: 
 const AdminSendNotificationsTab = dynamic(() => import("./AdminSendNotificationsTab"), { ssr: false });
 const AdminQueuesTab = dynamic(() => import("./AdminQueuesTab"), { ssr: false });
 const AdminCampaignInsightsTab = dynamic(() => import("./AdminCampaignInsightsTab"), { ssr: false });
+const AdminMarketIntelligenceTab = dynamic(() => import("./AdminMarketIntelligenceTab"), { ssr: false });
+const AdminAdIntelligenceModal = dynamic(() => import("./AdminAdIntelligenceModal"), { ssr: false });
+const AdminMetricChartModal = dynamic(() => import("./AdminMetricChartModal"), { ssr: false });
 
 interface AdminDashboardClientProps {
   session: {
@@ -41,6 +45,7 @@ const formatCurrency = (amount: number | string, country?: string | null) =>
 
 export default function AdminDashboardClient({ session }: AdminDashboardClientProps) {
   const s = useAdminDashboardState();
+  const [activeChart, setActiveChart] = React.useState<ChartLaunchRequest | null>(null);
 
   const renderPagination = (
     currentPage: number,
@@ -70,6 +75,7 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
       handleTogglePauseAd={s.handleTogglePauseAd}
       handleDeactivateAd={s.handleDeactivateAd}
       setEditAdData={s.setEditAdData}
+      onInspectAdDetails={s.handleOpenMarketAdDetails}
     />
   );
 
@@ -117,6 +123,19 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
               showAdminBalance={s.showAdminBalance}
               toggleAdminBalance={s.toggleAdminBalance}
               formatCurrency={formatCurrency}
+              onOpenMarketIntelligence={() => s.handleTabChange("market-intelligence")}
+              onOpenChart={setActiveChart}
+            />
+          )}
+
+          {s.activeTab === "market-intelligence" && (
+            <AdminMarketIntelligenceTab
+              showAdminBalance={s.showAdminBalance}
+              toggleAdminBalance={s.toggleAdminBalance}
+              formatCurrency={formatCurrency}
+              onInspectAd={s.handleOpenMarketAdDetails}
+              onSelectUser={s.handleSelectUserByEmail}
+              onOpenChart={setActiveChart}
             />
           )}
 
@@ -142,6 +161,7 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
               setBanModalUser={s.setBanModalUser}
               setBanModalStatus={s.setBanModalStatus}
               setBanModalReason={s.setBanModalReason}
+              onOpenChart={setActiveChart}
             />
           )}
 
@@ -334,6 +354,27 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
           )}
         </main>
       </div>
+
+      {activeChart && (
+        <AdminMetricChartModal
+          request={activeChart}
+          onClose={() => setActiveChart(null)}
+          formatCurrency={formatCurrency}
+          showAdminBalance={s.showAdminBalance}
+        />
+      )}
+
+      {(s.inspectingMarketAd || s.inspectingMarketAdId) && (
+        <AdminAdIntelligenceModal
+          adSummary={s.inspectingMarketAd}
+          adId={s.inspectingMarketAdId}
+          onClose={s.handleCloseMarketAdDetails}
+          showAdminBalance={s.showAdminBalance}
+          formatCurrency={formatCurrency}
+          onSelectUser={s.handleSelectUserByEmail}
+          suppressEscape={Boolean(s.selectedUser)}
+        />
+      )}
 
       <AdminDashboardModals
         selectedUser={s.selectedUser}

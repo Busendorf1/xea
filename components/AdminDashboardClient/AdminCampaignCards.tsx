@@ -15,6 +15,7 @@ import {
   Pause,
   Edit3,
   Sparkles,
+  Eye,
 } from "lucide-react";
 import styles from "./page.module.css";
 import { AdminAdMediaBox } from "./AdminDashboardModals";
@@ -147,6 +148,7 @@ export interface AdminAdCardProps {
   handleTogglePauseAd: (ad: any) => void;
   handleDeactivateAd: (ad: any) => void;
   setEditAdData: (ad: any) => void;
+  onInspectAdDetails?: (ad: any) => void;
 }
 
 export const AdminAdCard = React.memo(function AdminAdCard({
@@ -159,6 +161,7 @@ export const AdminAdCard = React.memo(function AdminAdCard({
   handleTogglePauseAd,
   handleDeactivateAd,
   setEditAdData,
+  onInspectAdDetails,
 }: AdminAdCardProps) {
   const seenCount = getAdSeenCount(ad);
   const targetImpressions = getAdTargetImpressions(ad);
@@ -425,6 +428,13 @@ export const AdminAdCard = React.memo(function AdminAdCard({
                 <AlertCircle size={14} />
                 <span>{campaignActionLoading === `deactivate-ad-${ad.id}` ? "Deactivating..." : "Deactivate Ad"}</span>
               </button>
+
+              {onInspectAdDetails && (
+                <button onClick={() => onInspectAdDetails(ad)} disabled={!!campaignActionLoading} className={`${styles.btnAction} ${styles.adminCls_25}`} title="View full campaign analytics & audience">
+                  <Eye size={14} />
+                  <span>Details & Audience</span>
+                </button>
+              )}
 
               <button onClick={() => setEditAdData(ad)} disabled={!!campaignActionLoading} className={`${styles.btnAction} ${styles.adminCls_25}`} title="Edit campaign settings">
                 <Edit3 size={14} />

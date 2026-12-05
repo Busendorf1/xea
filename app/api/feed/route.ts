@@ -15,6 +15,11 @@ import {
   ViewerTargetingProfile,
 } from "@/lib/targetingEngine";
 import {
+  getUserBehavioralSnapshot,
+  matchesBehavioralTargeting,
+  UserBehavioralSnapshot,
+} from "@/lib/targeting/behavioralSegments";
+import {
   AD_DETAIL_TTL_SECONDS,
   AD_SELECT_FIELDS,
   AD_SELECT_FIELDS_FALLBACK,
@@ -300,7 +305,7 @@ export async function GET(req: NextRequest) {
       const { data: dbUser } = await supabaseReadOnly
         .from("users")
         .select(
-          "email, dob, country, state, location, gender, employment, employment_status, interest, lifestyle, behavior, personality, industry, is_career, is_affiliate"
+          "email, dob, country, state, location, gender, employment, employment_status, interest, lifestyle, behavior, personality, industry, is_career, is_affiliate, monetized"
         )
         .eq("email", emailKey)
         .maybeSingle();
@@ -308,6 +313,41 @@ export async function GET(req: NextRequest) {
     } else {
       viewerProfile = { ...viewerProfile, email: emailKey };
     }
+
+    const isViewerMonetized =
+      (viewerProfile as any)?.monetized === "yes" ||
+      (viewerProfile as any)?.monetized === "true" ||
+      (viewerProfile as any)?.monetized === true;
+
+    let viewerBehaviorSnapPromise: Promise<UserBehavioralSnapshot | null> | null = null;
+    const getBehaviorSnapOnce = () => {
+      if (!viewerBehaviorSnapPromise) {
+        viewerBehaviorSnapPromise = getUserBehavioralSnapshot(emailKey).catch(() => null);
+      }
+      return viewerBehaviorSnapPromise;
+    };
+
+    const filterBehavioralAds = async <T extends Record<string, any>>(ads: T[]): Promise<T[]> => {
+      if (!Array.isArray(ads) || ads.length === 0) return ads;
+      const needsSnap = ads.some(
+        (a) => Array.isArray(a?.target_behavior_segments) && a.target_behavior_segments.length > 0
+      );
+      const needsAny =
+        needsSnap ||
+        ads.some((a) => Array.isArray(a?.target_user_emails) && a.target_user_emails.length > 0);
+      if (!needsAny) return ads;
+
+      const snap = needsSnap ? await getBehaviorSnapOnce() : null;
+      return ads.filter((a) =>
+        matchesBehavioralTargeting({
+          segments: a.target_behavior_segments,
+          targetEmails: a.target_user_emails,
+          viewerEmail: emailKey,
+          isMonetized: isViewerMonetized,
+          snapshot: snap,
+        })
+      );
+    };
 
     const isViewerExempt = isExemptFromBarriersAndInactivity(emailKey, viewerProfile as any);
     const locationEnabled = hasViewerLocationEnabled(viewerProfile, locationSkipped, isViewerExempt);
@@ -600,10 +640,12 @@ export async function GET(req: NextRequest) {
             }
           }
 
-          const [pendingImpDeltas] = await Promise.all([
+          const [pendingImpDeltas, behaviorMatchedCachedAds] = await Promise.all([
             getPendingImpressionDeltas(slicedIds, { includeL1: true }).catch(() => ({} as Record<string, number>)),
+            filterBehavioralAds(Object.values(fetchedDetailsMap)),
             verifyCandidateImpressionsFromDb(slicedIds),
           ]);
+          const behaviorAllowedIds = new Set(behaviorMatchedCachedAds.map((a) => String(a.id)));
 
           const strictCacheAds: Ad[] = [];
           const relaxedGeoDemoCacheAds: Ad[] = [];
@@ -611,6 +653,7 @@ export async function GET(req: NextRequest) {
           for (const id of slicedIds) {
             const ad = fetchedDetailsMap[id];
             if (!ad) continue;
+            if (!behaviorAllowedIds.has(String(id))) continue;
             if ((ad as any).is_paused === true || ad.completed_at) continue;
             const impressionsTarget = Number(ad.impressions || 0);
             const impressionCount =
@@ -739,6 +782,8 @@ export async function GET(req: NextRequest) {
           });
         }
       }
+
+      rawAds = await filterBehavioralAds(rawAds);
 
       const built = buildOrderedCandidateFeed({
         rawAds,

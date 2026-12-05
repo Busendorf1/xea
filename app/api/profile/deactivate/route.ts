@@ -9,6 +9,7 @@ import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { purgeDeletedUserFromAgentCaches } from "@/lib/agent/agentCache";
 import { deleteAuth0IdentitiesByEmail } from "@/lib/security/auth0Management";
 import { getMinWithdrawalAmount } from "@/lib/utils/currency";
+import { recordLiveTimeseriesTick } from "@/lib/admin/timeseriesBuffer";
 
 export async function POST(req: NextRequest) {
   try {
@@ -381,6 +382,17 @@ export async function POST(req: NextRequest) {
           });
         } catch {}
       })(),
+      (async () => {
+        try {
+          const { createHash } = await import("crypto");
+          const pseudo = createHash("sha256").update(emailLower).digest("hex").slice(0, 24);
+          await supabaseAdmin.from("account_deactivation_events").insert({
+            user_pseudonym: `deact_${pseudo}`,
+            forfeited_amount: currentBalance > 0 ? currentBalance : 0,
+          });
+        } catch {}
+      })(),
+      recordLiveTimeseriesTick("deactivations", 1).catch(() => {}),
       redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 2592000),
       typeof (redisConnection as any).sadd === "function"
         ? (redisConnection as any).sadd("deactivated:users", emailLower).catch(() => {})

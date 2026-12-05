@@ -16,6 +16,48 @@ import {
   getL1GlobalAnnouncements,
   setL1GlobalAnnouncements,
 } from "@/lib/notifications/notificationCache";
+import {
+  getUserBehavioralSnapshot,
+  matchesBehavioralTargeting,
+} from "@/lib/targeting/behavioralSegments";
+
+async function filterAnnouncementsForViewer(
+  rawAnns: any[],
+  params: { emailLower: string; isMonetized: boolean; userSignupTime: number }
+): Promise<any[]> {
+  if (!Array.isArray(rawAnns) || rawAnns.length === 0) return [];
+  const needsBehaviorLookup = rawAnns.some((ga) => {
+    const gaTime = ga.created_at ? new Date(ga.created_at).getTime() : 0;
+    if (params.userSignupTime > 0 && gaTime < params.userSignupTime - 60_000) return false;
+    const t = String(ga.target || "all").toLowerCase().trim();
+    return t !== "all" && t !== "monetized" && t !== "unmonetized" && t !== "custom_emails";
+  });
+
+  const snap = needsBehaviorLookup
+    ? await getUserBehavioralSnapshot(params.emailLower).catch(() => null)
+    : null;
+
+  return rawAnns.filter((ga) => {
+    const gaTime = ga.created_at ? new Date(ga.created_at).getTime() : 0;
+    if (params.userSignupTime > 0 && gaTime < params.userSignupTime - 60_000) return false;
+    const normTarget = String(ga.target || "all").toLowerCase().trim();
+    if (normTarget === "all") return true;
+    if (normTarget === "custom_emails") {
+      return matchesBehavioralTargeting({
+        targetEmails: Array.isArray(ga.target_user_emails) ? ga.target_user_emails : [],
+        viewerEmail: params.emailLower,
+        isMonetized: params.isMonetized,
+      });
+    }
+    return matchesBehavioralTargeting({
+      segments: [normTarget],
+      targetEmails: Array.isArray(ga.target_user_emails) ? ga.target_user_emails : null,
+      viewerEmail: params.emailLower,
+      isMonetized: params.isMonetized,
+      snapshot: snap,
+    });
+  });
+}
 
 export const dynamic = "force-dynamic";
 
@@ -218,15 +260,10 @@ export async function GET(req: NextRequest) {
     const userSignupTime = user.created_at ? new Date(user.created_at).getTime() : 0;
     const isMonetized = user.monetized === "yes" || user.monetized === "true" || user.monetized === true;
 
-    const globalAnnouncements = (rawGlobalAnnouncements || []).filter((ga) => {
-      const gaTime = ga.created_at ? new Date(ga.created_at).getTime() : 0;
-      if (userSignupTime > 0 && gaTime < userSignupTime - 60_000) return false;
-      const normTarget = String(ga.target || "all").toLowerCase().trim();
-      if (isMonetized) {
-        return normTarget === "all" || normTarget === "monetized";
-      }
-      return normTarget === "all";
-    });
+    const globalAnnouncements = await filterAnnouncementsForViewer(
+      rawGlobalAnnouncements || [],
+      { emailLower, isMonetized, userSignupTime }
+    );
 
     const readAnnIds = new Set((readLogsRes.data || []).map((log) => log.announcement_id));
 
@@ -327,23 +364,37 @@ export async function POST(req: NextRequest) {
         const userSignupDate = user.created_at
           ? new Date(new Date(user.created_at).getTime() - 60_000).toISOString()
           : new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
+        const userSignupTime = user.created_at ? new Date(user.created_at).getTime() : 0;
         const isMonetized = user.monetized === "yes" || user.monetized === "true" || user.monetized === true;
 
-        let annQuery = supabaseAdmin
+        const { data: initialAnns, error: activeAnnErr } = await supabaseAdmin
           .from("global_announcements")
-          .select("id")
-          .gte("created_at", userSignupDate);
+          .select("id, target, target_user_emails, created_at")
+          .gte("created_at", userSignupDate)
+          .limit(100);
 
-        if (isMonetized) {
-          annQuery = annQuery.in("target", ["all", "monetized"]);
-        } else {
-          annQuery = annQuery.eq("target", "all");
+        let activeAnns = initialAnns;
+        if (
+          activeAnnErr &&
+          (activeAnnErr.code === "42703" ||
+            String(activeAnnErr.message || "").includes("target_user_emails"))
+        ) {
+          const fallback = await supabaseAdmin
+            .from("global_announcements")
+            .select("id, target, created_at")
+            .gte("created_at", userSignupDate)
+            .limit(100);
+          activeAnns = fallback.data as any;
         }
 
-        const { data: activeAnns } = await annQuery.limit(100);
+        const matchedAnns = await filterAnnouncementsForViewer(activeAnns || [], {
+          emailLower,
+          isMonetized,
+          userSignupTime,
+        });
 
-        if (activeAnns && activeAnns.length > 0) {
-          const upsertPayload = activeAnns.map((a) => ({
+        if (matchedAnns.length > 0) {
+          const upsertPayload = matchedAnns.map((a) => ({
             user_email: emailLower,
             announcement_id: a.id,
           }));

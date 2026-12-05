@@ -16,6 +16,8 @@ export const DEFAULT_DIRECT_HIGHLIGHT_FORM: DirectHighlightFormState = {
   country: "",
   campaignDays: 3,
   userEmail: "admin@paayh.com",
+  targetBehaviorSegments: [],
+  targetUserEmails: "",
 };
 
 export interface AdminHighlightCampaignParams {
@@ -307,6 +309,10 @@ export function useAdminHighlightCampaignActions(params: AdminHighlightCampaignP
         country: highlightForm.country.trim() || null,
         campaign_days: Math.max(1, highlightForm.campaignDays || 3),
         user_email: highlightForm.userEmail.toLowerCase().trim(),
+        target_behavior_segments: Array.isArray(highlightForm.targetBehaviorSegments)
+          ? highlightForm.targetBehaviorSegments
+          : [],
+        target_user_emails: highlightForm.targetUserEmails || "",
       };
 
       const response = await fetch("/api/admin/campaigns", {

@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { flushImpressionBuffersToDB } from "@/lib/impressionBuffer";
 import { flushAtwScoreBufferToDB } from "@/lib/atwBuffer";
+import { flushMarketTelemetryBuffersToDB } from "@/lib/admin/marketTelemetryBuffer";
 import { isAdminEmail } from "@/lib/adminHelper";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import redisConnection, * as redisModule from "@/lib/redis";
@@ -59,9 +60,13 @@ export async function GET(request: NextRequest) {
       lockAcquired = true;
     }
 
-    const [result, atwResult] = await Promise.all([
+    const [result, atwResult, marketTelemetry] = await Promise.all([
       flushImpressionBuffersToDB(),
       flushAtwScoreBufferToDB().catch(() => ({ flushedUsers: 0, totalScoreFlushed: 0 })),
+      flushMarketTelemetryBuffersToDB().catch(() => ({
+        flushedCtaClicks: 0,
+        flushedImpressions: 0,
+      })),
       supabaseAdmin
         .rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 })
         .then(() => {}, () => {}),
@@ -70,12 +75,25 @@ export async function GET(request: NextRequest) {
         .then(() => {}, () => {}),
     ]);
 
+    if (isRedisAvailable() && typeof (redisConnection as any)?.set === "function") {
+      redisConnection
+        .set("lock:refresh:market_rollups", "1", "EX", 60, "NX")
+        .then((acquiredLock: string | null) => {
+          if (acquiredLock) {
+            Promise.resolve(supabaseAdmin.rpc("refresh_admin_market_rollups")).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
+
     return NextResponse.json({
       success: true,
       timestamp: new Date().toISOString(),
       flushedImpressions: result.flushedImpressions,
       flushedClicks: result.flushedClicks,
       flushedAtwUsers: atwResult.flushedUsers,
+      flushedMarketCtaClicks: marketTelemetry.flushedCtaClicks,
+      flushedMarketImpressions: marketTelemetry.flushedImpressions,
     });
   } catch (error: any) {
     console.error("❌ Cron flush impressions error:", error);

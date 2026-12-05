@@ -4,6 +4,7 @@ import React, { useEffect, useRef } from "react";
 import type { AdminTab } from "./AdminLayoutAndCampaignTabs";
 import { useAdminReportedAndDlqActions } from "./useAdminReportedAndDlqActions";
 import { useAdminSupportAndNotifications } from "./useAdminSupportAndNotifications";
+import type { AdminNotificationTarget } from "@/lib/targeting/behavioralSegmentDefs";
 
 export function useAdminDataAndSupport(params: {
   activeTab: AdminTab;
@@ -67,7 +68,7 @@ export function useAdminDataAndSupport(params: {
   setReplyText: (s: string) => void;
   setReplyingTicket: (t: any) => void;
   setReplyLoading: (l: boolean) => void;
-  notificationTarget: "all" | "monetized" | "user";
+  notificationTarget: AdminNotificationTarget;
   notificationTargetEmail: string;
   setNotificationTargetEmail: (s: string) => void;
   notificationTitle: string;

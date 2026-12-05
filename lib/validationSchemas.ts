@@ -8,6 +8,10 @@
 
 import { z } from "zod";
 import {
+  ADMIN_NOTIFICATION_TARGETS,
+  parseTargetEmailsInput,
+} from "./targeting/behavioralSegmentDefs";
+import {
   ALL_BEHAVIORS,
   ALL_INDUSTRIES,
   ALL_INTERESTS,
@@ -457,23 +461,50 @@ export const deactivationSchema = z.object({
 
 // ─── Admin Dashboard Actions ──────────────────────────────────────────────────
 
-export const adminNotificationSchema = z.object({
-  title: safeStr("Notification title", 120).min(3, "Title must be at least 3 characters"),
-  message: safeStr("Notification message", 2000).min(5, "Message must be at least 5 characters"),
-  target: z.enum(["all", "monetized", "user"]),
-  targetEmail: z.string().email("Enter a valid target user email").optional().or(z.literal("")),
-}).refine(
-  (data) => {
-    if (data.target === "user") {
-      return !!data.targetEmail && data.targetEmail.includes("@");
+export const adminNotificationSchema = z
+  .object({
+    title: safeStr("Notification title", 120).min(3, "Title must be at least 3 characters"),
+    message: safeStr("Notification message", 2000).min(
+      5,
+      "Message must be at least 5 characters"
+    ),
+    target: z.enum(ADMIN_NOTIFICATION_TARGETS),
+    targetEmail: z
+      .string()
+      .max(16000, "Target email input too long")
+      .optional()
+      .or(z.literal("")),
+    targetEmails: z
+      .union([
+        z.array(z.string().email("Enter valid target emails")).max(500),
+        z.string().max(16000),
+      ])
+      .optional(),
+  })
+  .refine(
+    (data) => {
+      if (data.target === "user") {
+        const clean = String(data.targetEmail || "").trim();
+        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
+      }
+      if (data.target === "custom_emails") {
+        const rawSource =
+          data.targetEmails !== undefined &&
+          (Array.isArray(data.targetEmails)
+            ? data.targetEmails.length > 0
+            : String(data.targetEmails).trim().length > 0)
+            ? data.targetEmails
+            : data.targetEmail;
+        const list = parseTargetEmailsInput(rawSource);
+        return list.length > 0;
+      }
+      return true;
+    },
+    {
+      message: "Enter at least one valid target email address for direct/custom delivery",
+      path: ["targetEmail"],
     }
-    return true;
-  },
-  {
-    message: "Target user email is required when sending to a single user",
-    path: ["targetEmail"],
-  }
-);
+  );
 
 export const adminDirectAdSchema = z.object({
   headline: safeStr("Ad headline", 150).min(3, "Headline must be at least 3 characters"),
