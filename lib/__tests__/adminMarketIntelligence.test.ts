@@ -75,8 +75,23 @@ function createQueryBuilder(result: { data?: any; error?: any; count?: number | 
       return builder;
     }),
     ilike: vi.fn((col: string, pattern: string) => {
-      const needle = pattern.replace(/%/g, "").toLowerCase();
-      filters.push((row) => String(row?.[col] || "").toLowerCase().includes(needle));
+      // Simulate real Postgres ILIKE semantics including backslash escapes (\_, \%, \\)
+      let rx = "^";
+      for (let i = 0; i < pattern.length; i++) {
+        const ch = pattern[i];
+        if (ch === "\\" && i + 1 < pattern.length) {
+          rx += pattern[++i].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        } else if (ch === "%") {
+          rx += ".*";
+        } else if (ch === "_") {
+          rx += ".";
+        } else {
+          rx += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        }
+      }
+      rx += "$";
+      const re = new RegExp(rx, "i");
+      filters.push((row) => re.test(String(row?.[col] || "")));
       return builder;
     }),
     or: vi.fn(() => builder),
@@ -1490,6 +1505,396 @@ describe("Admin Market & Financial Intelligence Suite", () => {
         expect(src).not.toContain("timeseriesBuffer");
         expect(src).not.toMatch(/targeting\/behavioralSegments(?=["'])/);
       }
+    });
+
+    it("accurately resolves advertiser_spend, advertiser_ads_count, advertiser_highlights_count & advertiser_views with mixed-case emails, highlights, completed_at fallback, and allTimeTotal", async () => {
+      const nowIso = new Date().toISOString();
+      const threeDaysAgoIso = new Date(Date.now() - 3 * 86_400_000).toISOString();
+      const ninetyDaysAgoIso = new Date(Date.now() - 90 * 86_400_000).toISOString();
+
+      const tables: Record<string, any[]> = {
+        admin_timeseries_buckets: [],
+        addsactive: [
+          {
+            id: "adv-ad-1",
+            user_email: "Brand@Example.COM",
+            ad_type: "business",
+            is_admin_post: false,
+            cost_per_impression: 50,
+            total_cost: 10000,
+            boosted_amount: 2000,
+            impressions: 200,
+            impression_count: 80,
+            created_at: threeDaysAgoIso,
+          },
+          {
+            // Different email that happens to contain substring — must NOT match
+            id: "other-ad-1",
+            user_email: "other_brand@example.com",
+            ad_type: "business",
+            is_admin_post: false,
+            cost_per_impression: 50,
+            total_cost: 99000,
+            impressions: 1000,
+            created_at: threeDaysAgoIso,
+          },
+          {
+            // Free admin post by same email — must be excluded
+            id: "adv-admin-free",
+            user_email: "brand@example.com",
+            ad_type: "business",
+            is_admin_post: true,
+            total_cost: 50000,
+            created_at: threeDaysAgoIso,
+          },
+        ],
+        completed_ads: [
+          {
+            // Duplicate of active ad — must be deduped
+            id: "adv-ad-1",
+            user_email: "brand@example.com",
+            ad_type: "business",
+            is_admin_post: false,
+            total_cost: 10000,
+            boosted_amount: 2000,
+            created_at: threeDaysAgoIso,
+          },
+          {
+            // Older completed ad outside 30d window with null created_at (fallback to completed_at)
+            id: "adv-ad-old",
+            user_email: "BRAND@example.com",
+            ad_type: "product_sales",
+            is_admin_post: false,
+            total_cost: 15000,
+            impressions: 300,
+            impression_count: 300,
+            created_at: null,
+            completed_at: ninetyDaysAgoIso,
+          },
+        ],
+        addscompleted: [
+          {
+            id: "adv-ad-legacy",
+            user_email: "brand@example.com",
+            ad_type: "business",
+            is_admin_post: false,
+            total_cost: 5000,
+            created_at: threeDaysAgoIso,
+          },
+        ],
+        adds: [],
+        newsactive: [
+          {
+            id: "adv-hl-1",
+            user_email: "Brand@Example.com",
+            is_admin_post: false,
+            total_cost: 3000,
+            boosted_amount: 500,
+            campaign_days: 3,
+            created_at: nowIso,
+          },
+        ],
+        news: [
+          {
+            id: "adv-hl-2",
+            user_email: "brand@example.com",
+            is_admin_post: false,
+            total_cost: 2000,
+            campaign_days: 2,
+            created_at: nowIso,
+          },
+        ],
+        ad_impressions: [
+          {
+            ad_id: "adv-ad-1",
+            user_email: "viewer1@paayh.com",
+            view_count: 14,
+            last_viewed_at: nowIso,
+          },
+          {
+            ad_id: "adv-ad-old",
+            user_email: "viewer2@paayh.com",
+            view_count: 40,
+            last_viewed_at: ninetyDaysAgoIso,
+          },
+        ],
+      };
+
+      const mockDb = {
+        from: vi.fn((table: string) => createQueryBuilder({ data: tables[table] || [], error: null })),
+      };
+      vi.doMock("@/lib/authHelper", () => ({
+        verifyAdminUser: vi.fn(async () => ({ email: "admin@paayh.com" })),
+      }));
+      vi.doMock("@/lib/utils/dbAdmin", () => ({
+        default: mockDb,
+        supabaseReadOnly: mockDb,
+      }));
+      vi.doMock("@/lib/redis", () => ({
+        isRedisReady: vi.fn(() => false),
+        default: { get: vi.fn(), set: vi.fn(async () => "OK"), hgetall: vi.fn(async () => ({})) },
+      }));
+
+      const { GET } = await import("../../app/api/admin/timeseries/route");
+
+      // 1. advertiser_spend in 30d window:
+      //    active adv-ad-1 (12000) + legacy adv-ad-legacy (5000) + newsactive adv-hl-1 (3500) + news adv-hl-2 (2000) = 22500
+      //    allTimeTotal adds older completed adv-ad-old (15000) => 37500
+      const spendRes = await GET(
+        new NextRequest(
+          "http://localhost/api/admin/timeseries?metric=advertiser_spend&entityId=brand@example.com&granularity=days&fresh=true"
+        )
+      );
+      expect(spendRes.status).toBe(200);
+      const spendJson = await spendRes.json();
+      expect(spendJson.total).toBe(22500);
+      expect(spendJson.allTimeTotal).toBe(37500);
+      expect(spendJson.lastActivityAt).toBeTruthy();
+
+      // 2. advertiser_ads_count in 30d window = 2 (adv-ad-1 + adv-ad-legacy), allTimeTotal = 3 (including adv-ad-old)
+      const adsRes = await GET(
+        new NextRequest(
+          "http://localhost/api/admin/timeseries?metric=advertiser_ads_count&entityId=brand@example.com&granularity=days&fresh=true"
+        )
+      );
+      const adsJson = await adsRes.json();
+      expect(adsJson.total).toBe(2);
+      expect(adsJson.allTimeTotal).toBe(3);
+
+      // 3. advertiser_highlights_count in 30d window = 2 (newsactive + news)
+      const hlRes = await GET(
+        new NextRequest(
+          "http://localhost/api/admin/timeseries?metric=advertiser_highlights_count&entityId=brand@example.com&granularity=days&fresh=true"
+        )
+      );
+      const hlJson = await hlRes.json();
+      expect(hlJson.total).toBe(2);
+      expect(hlJson.allTimeTotal).toBe(2);
+
+      // 4. advertiser_views in 30d window = 14, allTimeTotal = 54 (14 + 40)
+      const viewsRes = await GET(
+        new NextRequest(
+          "http://localhost/api/admin/timeseries?metric=advertiser_views&entityId=brand@example.com&granularity=days&fresh=true"
+        )
+      );
+      const viewsJson = await viewsRes.json();
+      expect(viewsJson.total).toBe(14);
+      expect(viewsJson.allTimeTotal).toBe(54);
+
+      // 5. category_spend for "highlights" must ONLY sum highlights (3500), NOT leak regular ads
+      const catHlRes = await GET(
+        new NextRequest(
+          "http://localhost/api/admin/timeseries?metric=category_spend&entityId=highlights&granularity=days&fresh=true"
+        )
+      );
+      const catHlJson = await catHlRes.json();
+      expect(catHlJson.total).toBe(3500);
+    });
+
+    it("enforces focused entity pages (no global market metrics sidebar), metrics terminology instead of coin, and race-safe chart fetching", async () => {
+      const { isScopedEntityMetric, isRateOrLevelMetric } = await import("../admin/adminTimeseriesDefs");
+      expect(isScopedEntityMetric("advertiser_spend")).toBe(true);
+      expect(isScopedEntityMetric("advertiser_views")).toBe(true);
+      expect(isScopedEntityMetric("user_earnings_single")).toBe(true);
+      expect(isScopedEntityMetric("campaign_views")).toBe(true);
+      expect(isScopedEntityMetric("category_spend")).toBe(true);
+      expect(isScopedEntityMetric("gdp")).toBe(false);
+      expect(isRateOrLevelMetric("attention_worth_16s")).toBe(true);
+      expect(isRateOrLevelMetric("user_growth")).toBe(true);
+      expect(isRateOrLevelMetric("advertiser_spend")).toBe(false);
+
+      const modalSrc = fs.readFileSync(
+        path.join(process.cwd(), "components/AdminDashboardClient/AdminMetricChartModal.tsx"),
+        "utf8"
+      );
+      expect(modalSrc).not.toContain("All Market Coins");
+      expect(modalSrc).not.toContain("Platform Exchange");
+      expect(modalSrc).not.toContain("/NGN");
+      expect(modalSrc).not.toContain("edCoinEmblem");
+      expect(modalSrc).toContain("Platform Metrics");
+      expect(modalSrc).toContain("{!isFocusedView && (");
+      expect(modalSrc).toContain("edTradingBodyFocused");
+      expect(modalSrc).toContain("new AbortController()");
+      expect(modalSrc).toContain("advertiser_views");
+
+      const chartSrc = fs.readFileSync(
+        path.join(process.cwd(), "components/AdminDashboardClient/AdminStockChart.tsx"),
+        "utf8"
+      );
+      expect(chartSrc).not.toContain("market candles");
+      expect(chartSrc).not.toContain("Spot Rate");
+      expect(chartSrc).toContain("Period Total");
+      expect(chartSrc).toContain("All-Time Total");
+      expect(chartSrc).toContain("isInitialSkeleton");
+      expect(chartSrc).toContain("formatSignedMetricDelta");
+      expect(modalSrc).toContain("chooseBestGranularityForLastActivity");
+
+      const cssSrc = fs.readFileSync(
+        path.join(process.cwd(), "components/AdminDashboardClient/page.module.css"),
+        "utf8"
+      );
+      expect(cssSrc).toContain("--ed-topbar-bg");
+      expect(cssSrc).toContain("--ed-tooltip-bg");
+      expect(cssSrc).not.toContain('[data-theme="dark"] .edTradingTopBar');
+    });
+
+    it("handles UTC parsing of timezone-less timestamps, escaped underscore emails, missing completed_at on pending adds, per-ad view fallback, missing entityId guard, and omits fake allTimeTotal on windowed categories", async () => {
+      const { parseTimestampUtcMs, buildEmptyTimeBuckets, findBucketIndexForTimestamp } =
+        await import("../admin/adminTimeseriesDefs");
+
+      // 1. Timezone-less Postgres timestamp without time zone must parse as UTC
+      const fixedNow = Date.UTC(2026, 11, 6, 12, 30, 0);
+      expect(parseTimestampUtcMs("2026-12-06T12:29:30")).toBe(Date.UTC(2026, 11, 6, 12, 29, 30));
+      expect(parseTimestampUtcMs("2026-12-06 12:29:30")).toBe(Date.UTC(2026, 11, 6, 12, 29, 30));
+      const secSpec = buildEmptyTimeBuckets("seconds", fixedNow);
+      expect(findBucketIndexForTimestamp(secSpec, "2026-12-06T12:29:30")).toBeGreaterThanOrEqual(0);
+
+      const nowIso = new Date().toISOString();
+      const twoDaysAgoIso = new Date(Date.now() - 2 * 86_400_000).toISOString();
+      const twoDaysAgoNaive = twoDaysAgoIso.replace(/Z$/, "");
+
+      const tables: Record<string, any[]> = {
+        admin_timeseries_buckets: [],
+        addsactive: [
+          {
+            id: "u-ad-1",
+            user_email: "Sales_Team@Brand.com",
+            ad_type: "business",
+            is_admin_post: false,
+            total_cost: 8000,
+            impressions: 100,
+            seen: 40,
+            created_at: twoDaysAgoNaive,
+          },
+          {
+            // Underscore wildcard trap — must NOT match sales_team@brand.com
+            id: "u-ad-wildcard-trap",
+            user_email: "salesXteam@brand.com",
+            ad_type: "business",
+            is_admin_post: false,
+            total_cost: 77000,
+            impressions: 1000,
+            seen: 500,
+            created_at: twoDaysAgoIso,
+          },
+        ],
+        completed_ads: [
+          {
+            // Older ad with NO ad_impressions rows, only aggregate `seen: 250`
+            id: "u-ad-2",
+            user_email: "sales_team@brand.com",
+            ad_type: "business",
+            is_admin_post: false,
+            total_cost: 4000,
+            impressions: 250,
+            seen: 250,
+            created_at: twoDaysAgoIso,
+            completed_at: nowIso,
+          },
+        ],
+        addscompleted: [],
+        adds: [
+          {
+            id: "u-ad-pending",
+            user_email: "sales_team@brand.com",
+            ad_type: "business",
+            is_admin_post: false,
+            total_cost: 3000,
+            impressions: 100,
+            created_at: nowIso,
+          },
+        ],
+        newsactive: [],
+        news: [],
+        ad_impressions: [
+          {
+            // Granular impressions exist ONLY for u-ad-1 (not u-ad-2)
+            ad_id: "u-ad-1",
+            user_email: "viewer@paayh.com",
+            view_count: 15,
+            last_viewed_at: nowIso,
+          },
+        ],
+      };
+
+      const mockDb = {
+        from: vi.fn((table: string) => {
+          const qb = createQueryBuilder({ data: tables[table] || [], error: null });
+          // Simulate real Postgres: `adds` table does NOT have `completed_at` column
+          const origSelect = qb.select;
+          qb.select = vi.fn((cols?: string, opts?: any) => {
+            if (table === "adds" && cols && cols.includes("completed_at")) {
+              return {
+                ...qb,
+                gte: () => qb,
+                ilike: () => qb,
+                eq: () => qb,
+                order: () => qb,
+                limit: () => qb,
+                then: (onFulfilled: any, onRejected: any) =>
+                  Promise.resolve({
+                    data: null,
+                    error: { code: "42703", message: 'column adds.completed_at does not exist' },
+                  }).then(onFulfilled, onRejected),
+              };
+            }
+            return origSelect(cols, opts);
+          });
+          return qb;
+        }),
+      };
+
+      vi.doMock("@/lib/authHelper", () => ({
+        verifyAdminUser: vi.fn(async () => ({ email: "admin@paayh.com" })),
+      }));
+      vi.doMock("@/lib/utils/dbAdmin", () => ({
+        default: mockDb,
+        supabaseReadOnly: mockDb,
+      }));
+      vi.doMock("@/lib/redis", () => ({
+        isRedisReady: vi.fn(() => false),
+        default: { get: vi.fn(), set: vi.fn(async () => "OK"), hgetall: vi.fn(async () => ({})) },
+      }));
+
+      const { GET } = await import("../../app/api/admin/timeseries/route");
+
+      // 2. Underscore email exact match + pending `adds` without completed_at + naive UTC timestamp
+      //    8000 (active) + 4000 (completed) + 3000 (pending adds) = 15000 (NOT 77000 from salesXteam)
+      const spendRes = await GET(
+        new NextRequest(
+          "http://localhost/api/admin/timeseries?metric=advertiser_spend&entityId=sales_team@brand.com&granularity=days&fresh=true"
+        )
+      );
+      expect(spendRes.status).toBe(200);
+      const spendJson = await spendRes.json();
+      expect(spendJson.total).toBe(15000);
+      expect(spendJson.allTimeTotal).toBe(15000);
+
+      // 3. Per-ad fallback on advertiser_views: 15 (ad_impressions for u-ad-1) + 250 (seen fallback for u-ad-2) = 265
+      const viewsRes = await GET(
+        new NextRequest(
+          "http://localhost/api/admin/timeseries?metric=advertiser_views&entityId=sales_team@brand.com&granularity=days&fresh=true"
+        )
+      );
+      const viewsJson = await viewsRes.json();
+      expect(viewsJson.total).toBe(265);
+      expect(viewsJson.allTimeTotal).toBe(265);
+
+      // 4. Scoped entity metric without entityId must NOT leak global spend
+      const missingEntityRes = await GET(
+        new NextRequest("http://localhost/api/admin/timeseries?metric=advertiser_spend&granularity=days&fresh=true")
+      );
+      const missingEntityJson = await missingEntityRes.json();
+      expect(missingEntityJson.total).toBe(0);
+
+      // 5. Window-bounded category_spend must NOT fabricate allTimeTotal
+      const catRes = await GET(
+        new NextRequest(
+          "http://localhost/api/admin/timeseries?metric=category_spend&entityId=business&granularity=days&fresh=true"
+        )
+      );
+      const catJson = await catRes.json();
+      expect(catJson.allTimeTotal).toBeUndefined();
     });
   });
 });

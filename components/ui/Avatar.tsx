@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import styles from "./Avatar.module.css";
 import { isDefaultProviderAvatar } from "@/lib/utils/avatar";
 
@@ -18,6 +18,37 @@ export interface AvatarProps {
   onClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }
 
+const SIZE_CLASS_MAP: Record<number, string> = {
+  16: styles.size16,
+  20: styles.size20,
+  22: styles.size22,
+  24: styles.size24,
+  26: styles.size26,
+  28: styles.size28,
+  30: styles.size30,
+  32: styles.size32,
+  34: styles.size34,
+  36: styles.size36,
+  38: styles.size38,
+  40: styles.size40,
+  42: styles.size42,
+  44: styles.size44,
+  46: styles.size46,
+  48: styles.size48,
+  50: styles.size50,
+  52: styles.size52,
+  56: styles.size56,
+  60: styles.size60,
+  64: styles.size64,
+  72: styles.size72,
+  80: styles.size80,
+  88: styles.size88,
+  96: styles.size96,
+  112: styles.size112,
+  120: styles.size120,
+  128: styles.size128,
+};
+
 export default function Avatar({
   src,
   name,
@@ -25,16 +56,30 @@ export default function Avatar({
   gender,
   alt,
   className = "",
-  style = {},
+  style,
   bordered = false,
   shape = "circle",
   onClick,
 }: AvatarProps) {
   const [imageFailed, setImageFailed] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setImageFailed(false);
   }, [src]);
+
+  const sizeClass = SIZE_CLASS_MAP[size] || "";
+
+  // Sync non-preset dynamic numeric sizes via CSS custom property on the DOM node
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (!sizeClass) {
+      el.style.setProperty("--avatar-size", `${size}px`);
+    } else {
+      el.style.removeProperty("--avatar-size");
+    }
+  }, [size, sizeClass]);
 
   // Normalize image source URL
   const normalizedSrc = useMemo(() => {
@@ -58,38 +103,37 @@ export default function Avatar({
     return !isDefaultProviderAvatar(normalizedSrc);
   }, [imageFailed, normalizedSrc]);
 
-  const containerStyle: React.CSSProperties = {
-    width: `${size}px`,
-    height: `${size}px`,
-    minWidth: `${size}px`,
-    minHeight: `${size}px`,
-    maxWidth: `${size}px`,
-    maxHeight: `${size}px`,
-    ...style,
-  };
-
   const shapeClass = shape === "rounded-rect" || shape === "square" ? styles.roundedRect : "";
-  const containerClasses = `${styles.avatar} ${shapeClass} ${bordered ? styles.avatarBordered : ""} ${className}`.trim();
+  const containerClasses = [
+    styles.avatar,
+    sizeClass,
+    shapeClass,
+    bordered ? styles.avatarBordered : "",
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const handleKeyDown = onClick
+    ? (e: React.KeyboardEvent<HTMLDivElement>) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick(e as unknown as React.MouseEvent<HTMLDivElement>);
+        }
+      }
+    : undefined;
 
   // 1. Genuine manual image uploaded by user/advertiser
   if (hasValidImage) {
     return (
       <div
+        ref={containerRef}
         className={containerClasses}
-        style={containerStyle}
+        style={style}
         onClick={onClick}
         role={onClick ? "button" : undefined}
         tabIndex={onClick ? 0 : undefined}
-        onKeyDown={
-          onClick
-            ? (e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onClick(e as unknown as React.MouseEvent<HTMLDivElement>);
-                }
-              }
-            : undefined
-        }
+        onKeyDown={handleKeyDown}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
@@ -110,29 +154,22 @@ export default function Avatar({
   const isMale = normalizedGender === "male" || normalizedGender === "m";
   const isFemale = normalizedGender === "female" || normalizedGender === "f";
 
-  const silhouetteBg = isMale ? "#172554" : isFemale ? "#4c0519" : "#1e293b";
+  const silhouetteClass = isMale
+    ? styles.silhouetteMale
+    : isFemale
+    ? styles.silhouetteFemale
+    : styles.silhouetteNeutral;
   const silhouetteInk = isMale ? "#60a5fa" : isFemale ? "#fb7185" : "#94a3b8";
 
   return (
     <div
-      className={containerClasses}
-      style={{
-        ...containerStyle,
-        backgroundColor: silhouetteBg,
-      }}
+      ref={containerRef}
+      className={`${containerClasses} ${silhouetteClass}`.trim()}
+      style={style}
       onClick={onClick}
       role={onClick ? "button" : undefined}
       tabIndex={onClick ? 0 : undefined}
-      onKeyDown={
-        onClick
-          ? (e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                onClick(e as unknown as React.MouseEvent<HTMLDivElement>);
-              }
-            }
-          : undefined
-      }
+      onKeyDown={handleKeyDown}
       aria-label={alt || name || "Default avatar"}
       title={name || "Default avatar"}
     >

@@ -1,43 +1,37 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { LineChart, Download, RefreshCw, X } from "lucide-react";
-import styles from "./page.module.css";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { RefreshCw } from "lucide-react";
+import styles from "./adminStyles";
+import localStyles from "./AdminMetricChartModal.module.css";
 import AdminStockChart from "./AdminStockChart";
 import {
   GRANULARITY_OPTIONS,
+  PLATFORM_METRICS_CATALOG,
+  getMetricDisplayTitle,
+  getMetricMeta,
+  isRateOrLevelMetric,
+  isScopedEntityMetric,
   type ChartLaunchRequest,
+  type PlatformMetricCatalogItem,
   type TimeseriesGranularity,
   type TimeseriesMetricKey,
   type TimeseriesResponse,
 } from "@/lib/admin/adminTimeseriesDefs";
+import { MagneticButton, GraphTriggerButton } from "./modals/MetricChartButtons";
+import {
+  chooseBestGranularityForLastActivity,
+  extractEntityBaseName,
+  getAccentTokenClass,
+  getContextualSeriesOptions,
+  getFocusedScopeLabel,
+  renderMetricIcon,
+} from "./modals/metricChartHelpers";
+import { MetricChartTopBar } from "./modals/MetricChartTopBar";
+import { MetricChartSidebar } from "./modals/MetricChartSidebar";
 
-export function GraphTriggerButton({
-  title,
-  ariaLabel,
-  onClick,
-  size = "sm",
-}: {
-  title: string;
-  ariaLabel?: string;
-  onClick: () => void;
-  size?: "sm" | "md";
-}) {
-  return (
-    <button
-      type="button"
-      className={`${styles.edGraphBtn} ${size === "md" ? styles.edGraphBtnMd : ""}`}
-      title={title}
-      aria-label={ariaLabel || title}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-    >
-      <LineChart size={size === "md" ? 14 : 12} />
-    </button>
-  );
-}
+export { MagneticButton, GraphTriggerButton };
 
 interface AdminMetricChartModalProps {
   request: ChartLaunchRequest | null;
@@ -46,101 +40,89 @@ interface AdminMetricChartModalProps {
   showAdminBalance: boolean;
 }
 
-function getContextualSeriesOptions(
-  metric: TimeseriesMetricKey
-): Array<{ metric: TimeseriesMetricKey; label: string }> {
-  if (
-    metric === "advertiser_spend" ||
-    metric === "advertiser_ads_count" ||
-    metric === "advertiser_highlights_count"
-  ) {
-    return [
-      { metric: "advertiser_spend", label: "Spending" },
-      { metric: "advertiser_ads_count", label: "Ads Launched" },
-      { metric: "advertiser_highlights_count", label: "Highlights Published" },
-    ];
-  }
-  if (
-    metric === "user_earnings_single" ||
-    metric === "user_views_single" ||
-    metric === "user_platform_retained"
-  ) {
-    return [
-      { metric: "user_earnings_single", label: "Earnings" },
-      { metric: "user_views_single", label: "Ad Views" },
-      { metric: "user_platform_retained", label: "Platform Earned" },
-    ];
-  }
-  if (metric === "campaign_views" || metric === "campaign_spend") {
-    return [
-      { metric: "campaign_views", label: "Views Delivered" },
-      { metric: "campaign_spend", label: "Budget Booked" },
-    ];
-  }
-  if (metric === "category_spend" || metric === "category_attention_worth") {
-    return [
-      { metric: "category_spend", label: "Category Spend" },
-      { metric: "category_attention_worth", label: "Attention Worth" },
-    ];
-  }
-  if (metric.startsWith("attention_worth")) {
-    return [
-      { metric: "attention_worth", label: "Total Worth" },
-      { metric: "attention_worth_1", label: "1 Attention" },
-      { metric: "attention_worth_16s", label: "16s" },
-      { metric: "attention_worth_60s", label: "60s" },
-      { metric: "attention_worth_1h", label: "1 Hr" },
-      { metric: "attention_worth_1d", label: "1 Day" },
-      { metric: "attention_worth_1w", label: "1 Wk" },
-      { metric: "attention_worth_1m", label: "1 Mo" },
-    ];
-  }
-  if (
-    metric === "bidding_pool" ||
-    metric === "boosted_pool" ||
-    metric === "bid_and_boost_pool"
-  ) {
-    return [
-      { metric: "bidding_pool", label: "Bidding Pool" },
-      { metric: "boosted_pool", label: "Boosted Pool" },
-      { metric: "bid_and_boost_pool", label: "Combined Bid + Boost" },
-    ];
-  }
-  return [];
-}
-
 export default function AdminMetricChartModal({
   request,
   onClose,
   formatCurrency,
   showAdminBalance,
 }: AdminMetricChartModalProps) {
-  const [granularity, setGranularity] = useState<TimeseriesGranularity>("days");
-  const [activeMetric, setActiveMetric] = useState<TimeseriesMetricKey>("gdp");
+  const viewUid = useId().replace(/:/g, "");
+  const screenRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const fetchSeqRef = useRef(0);
+
+  const [granularity, setGranularity] = useState<TimeseriesGranularity>(
+    () => request?.defaultGranularity || "days"
+  );
+  const [activeMetric, setActiveMetric] = useState<TimeseriesMetricKey>(
+    () => request?.metric || "gdp"
+  );
+  const [activeEntityId, setActiveEntityId] = useState<string | null>(
+    () => request?.entityId ?? null
+  );
+  const [entityBaseName, setEntityBaseName] = useState<string | null>(() =>
+    request?.entityId ? extractEntityBaseName(request.title) : null
+  );
+  const [customHeader, setCustomHeader] = useState<{ title: string; subtitle?: string } | null>(
+    () => (request ? { title: request.title, subtitle: request.subtitle } : null)
+  );
   const [liveEnabled, setLiveEnabled] = useState(true);
+  const [metricsQuery, setMetricsQuery] = useState("");
   const [data, setData] = useState<TimeseriesResponse | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => Boolean(request));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [prevRequest, setPrevRequest] = useState<ChartLaunchRequest | null>(request);
+  const userPickedGranularityRef = useRef(false);
+  const autoExpandedMetricsRef = useRef<Set<string>>(new Set());
+
+  if (request !== prevRequest) {
+    setPrevRequest(request);
+    if (request) {
+      setActiveMetric(request.metric);
+      setActiveEntityId(request.entityId ?? null);
+      setEntityBaseName(request.entityId ? extractEntityBaseName(request.title) : null);
+      setCustomHeader({ title: request.title, subtitle: request.subtitle });
+      setGranularity(request.defaultGranularity || "days");
+      setMetricsQuery("");
+      setData(null);
+      setLoading(true);
+      setErrorMsg(null);
+    }
+  }
 
   useEffect(() => {
-    if (!request) return;
-    setActiveMetric(request.metric);
-    setGranularity(request.defaultGranularity || "days");
-    setData(null);
+    userPickedGranularityRef.current = Boolean(request?.defaultGranularity);
+    autoExpandedMetricsRef.current.clear();
   }, [request]);
 
+  const handleSelectGranularity = useCallback((next: TimeseriesGranularity) => {
+    userPickedGranularityRef.current = true;
+    setGranularity(next);
+  }, []);
+
+  // Lock background page scroll while the full-screen metrics view is open
   useEffect(() => {
     if (!request) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
   }, [request, onClose]);
 
   const fetchSeries = useCallback(
     async (silent = false, fresh = false) => {
       if (!request) return;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const seq = ++fetchSeqRef.current;
+
       try {
         if (!silent) setLoading(true);
         setErrorMsg(null);
@@ -148,30 +130,61 @@ export default function AdminMetricChartModal({
           metric: activeMetric,
           granularity,
         });
-        if (request.entityId) params.set("entityId", request.entityId);
+        if (activeEntityId) params.set("entityId", activeEntityId);
         if (fresh) params.set("fresh", "true");
 
         const res = await fetch(`/api/admin/timeseries?${params.toString()}`, {
           cache: "no-store",
+          signal: controller.signal,
         });
         const json = await res.json().catch(() => ({}));
+        if (controller.signal.aborted || seq !== fetchSeqRef.current) return;
         if (!res.ok || !json?.success) {
           throw new Error(json?.error || "Failed to load metric chart");
         }
-        setData(json as TimeseriesResponse);
+        const payload = json as TimeseriesResponse;
+        setData(payload);
+
+        // If a focused entity opens on default "days" with zero recent activity but real
+        // all-time history, auto-fit once to the tightest timeframe that reveals the data.
+        const autoFitKey = `${activeMetric}:${activeEntityId || ""}`;
+        if (
+          !silent &&
+          !userPickedGranularityRef.current &&
+          granularity === "days" &&
+          activeEntityId &&
+          !isRateOrLevelMetric(activeMetric) &&
+          payload.total === 0 &&
+          (payload.allTimeTotal ?? 0) > 0 &&
+          !autoExpandedMetricsRef.current.has(autoFitKey)
+        ) {
+          autoExpandedMetricsRef.current.add(autoFitKey);
+          const nextGran = chooseBestGranularityForLastActivity(payload.lastActivityAt);
+          if (nextGran !== granularity) {
+            setGranularity(nextGran);
+          }
+        }
       } catch (err: unknown) {
+        if ((err as { name?: string })?.name === "AbortError" || seq !== fetchSeqRef.current) {
+          return;
+        }
         setErrorMsg(err instanceof Error ? err.message : "Failed to load chart data");
       } finally {
-        if (!silent) setLoading(false);
+        if (!silent && seq === fetchSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
-    [request, activeMetric, granularity]
+    [request, activeMetric, activeEntityId, granularity]
   );
 
   useEffect(() => {
     if (!request) return;
     void fetchSeries(false, false);
-  }, [request, activeMetric, granularity, fetchSeries]);
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [request, fetchSeries]);
 
   useEffect(() => {
     if (!request || !liveEnabled) return;
@@ -183,15 +196,55 @@ export default function AdminMetricChartModal({
     return () => clearInterval(id);
   }, [request, liveEnabled, granularity, fetchSeries]);
 
-  const seriesTabs = useMemo(
-    () => (request ? getContextualSeriesOptions(request.metric) : []),
-    [request]
-  );
-
-  if (!request) return null;
-
+  // Contextual sub-series switcher (advertiser_spend, advertiser_views, user_earnings_single, etc.)
+  const seriesTabs = useMemo(() => getContextualSeriesOptions(activeMetric), [activeMetric]);
+  const metricMeta = useMemo(() => getMetricMeta(activeMetric), [activeMetric]);
+  const accentClass = getAccentTokenClass(metricMeta.accent);
   const currentWindowLabel =
     GRANULARITY_OPTIONS.find((g) => g.id === granularity)?.windowLabel || "";
+
+  const isFocusedView = useMemo(
+    () => Boolean(request?.focused || activeEntityId || isScopedEntityMetric(activeMetric)),
+    [request?.focused, activeEntityId, activeMetric]
+  );
+
+  const scopeLabel = useMemo(() => getFocusedScopeLabel(activeMetric), [activeMetric]);
+
+  const filteredMetrics = useMemo(() => {
+    const q = metricsQuery.trim().toLowerCase();
+    if (!q) return PLATFORM_METRICS_CATALOG;
+    return PLATFORM_METRICS_CATALOG.filter(
+      (m) =>
+        m.label.toLowerCase().includes(q) ||
+        m.code.toLowerCase().includes(q) ||
+        m.category.toLowerCase().includes(q) ||
+        m.subtitle.toLowerCase().includes(q)
+    );
+  }, [metricsQuery]);
+
+  const displayTitle = useMemo(() => {
+    if (customHeader?.title) return customHeader.title;
+    if (entityBaseName) {
+      const tabMatch = seriesTabs.find((t) => t.metric === activeMetric);
+      if (tabMatch) return `${entityBaseName} — ${tabMatch.label}`;
+    }
+    return getMetricDisplayTitle(activeMetric, activeEntityId);
+  }, [customHeader?.title, entityBaseName, seriesTabs, activeMetric, activeEntityId]);
+
+  const displaySubtitle = customHeader?.subtitle ?? activeEntityId ?? null;
+
+  const handleSelectPlatformMetric = (item: PlatformMetricCatalogItem) => {
+    setActiveMetric(item.metric);
+    setActiveEntityId(item.defaultEntityId ?? null);
+    setEntityBaseName(item.defaultEntityId ? "Business" : null);
+    setCustomHeader({
+      title: item.defaultEntityId ? `Business — ${item.label}` : item.label,
+      subtitle: item.subtitle,
+    });
+    if (screenRef.current) {
+      screenRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
 
   const handleDownloadCsv = () => {
     if (!data?.points?.length) return;
@@ -211,128 +264,179 @@ export default function AdminMetricChartModal({
   };
 
   return (
-    <div
-      className={styles.edChartModalBackdrop}
-      role="dialog"
-      aria-modal="true"
-      aria-label={request.title}
-      onClick={onClose}
-    >
-      <div
-        className={styles.edChartModalPanel}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Modal Header */}
-        <div className={styles.edChartModalHeader}>
-          <div>
-            <p className={styles.edSectionEyebrow}>
-              Time-Series Stock Intelligence · {currentWindowLabel}
-            </p>
-            <h2 className={styles.edChartModalTitle}>{request.title}</h2>
-            {(request.subtitle || request.entityId) && (
-              <p className={styles.edChartModalSub}>
-                {request.subtitle || request.entityId}
-              </p>
-            )}
-          </div>
-
-          <div className={styles.edChartModalActions}>
-            {(granularity === "seconds" || granularity === "minutes") && (
-              <button
-                type="button"
-                onClick={() => setLiveEnabled((v) => !v)}
-                className={`${styles.edLivePill} ${
-                  liveEnabled ? styles.edLivePillActive : ""
-                }`}
-                title="Toggle automatic live streaming refresh"
-              >
-                <span className={styles.edLiveDot} />
-                <span>{liveEnabled ? "LIVE" : "PAUSED"}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleDownloadCsv}
-              disabled={!data?.points?.length}
-              className={styles.edGhostBtn}
-              title="Export chart series CSV"
-            >
-              <Download size={14} />
-              <span>CSV</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void fetchSeries(false, true)}
-              disabled={loading}
-              className={styles.edGhostBtn}
-              title="Refresh chart now"
-            >
-              <RefreshCw size={14} className={loading ? "spin" : ""} />
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className={styles.edGhostBtn}
-              aria-label="Close chart modal"
-            >
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-
-        {/* Context Switcher + Granularity Selector */}
-        <div className={styles.edChartControlBar}>
-          <div className={styles.edGranularityBar} role="tablist" aria-label="Timeframe">
-            {GRANULARITY_OPTIONS.map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                role="tab"
-                aria-selected={granularity === g.id}
-                onClick={() => setGranularity(g.id)}
-                className={`${styles.edGranularityBtn} ${
-                  granularity === g.id ? styles.edGranularityBtnActive : ""
-                }`}
-                title={g.windowLabel}
-              >
-                {g.shortLabel}
-              </button>
-            ))}
-          </div>
-
-          {seriesTabs.length > 0 && (
-            <div className={styles.edMetricQuickPills}>
-              {seriesTabs.map((t) => (
-                <button
-                  key={t.metric}
-                  type="button"
-                  onClick={() => setActiveMetric(t.metric)}
-                  className={`${styles.edMetricQuickPill} ${
-                    activeMetric === t.metric ? styles.edMetricQuickPillActive : ""
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {errorMsg ? (
-          <div className={styles.errorText}>{errorMsg}</div>
-        ) : (
-          <AdminStockChart
-            data={data}
+    <AnimatePresence>
+      {request && (
+        <motion.div
+          ref={screenRef}
+          className={`${styles.edTradingScreen} ${localStyles.modalScreenRoot}`}
+          role="dialog"
+          aria-modal="true"
+          aria-label={displayTitle}
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 8 }}
+          transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+        >
+          <MetricChartTopBar
+            isFocusedView={isFocusedView}
+            scopeLabel={scopeLabel}
+            categoryLabel={metricMeta.category}
+            accentHex={metricMeta.accent}
+            granularity={granularity}
+            liveEnabled={liveEnabled}
+            hasPoints={Boolean(data?.points?.length)}
             loading={loading}
-            height={280}
-            formatCurrency={formatCurrency}
-            showAdminBalance={showAdminBalance}
+            onClose={onClose}
+            onToggleLive={() => setLiveEnabled((v) => !v)}
+            onDownloadCsv={handleDownloadCsv}
+            onRefresh={() => void fetchSeries(false, true)}
           />
-        )}
-      </div>
-    </div>
+
+          <div
+            className={`${styles.edTradingBody} ${
+              isFocusedView ? styles.edTradingBodyFocused : ""
+            }`}
+          >
+            <main className={styles.edTradingMain}>
+              <div className={styles.edModalIdentity}>
+                <div
+                  className={`${styles.edMetricBadge} ${accentClass} ${localStyles.metricBadgeAccent}`}
+                >
+                  {renderMetricIcon(activeMetric, 22)}
+                </div>
+                <div className={localStyles.identityTextCol}>
+                  <div className={styles.edModalEyebrowRow}>
+                    <span className={styles.edSectionEyebrow}>{metricMeta.category}</span>
+                    <span className={styles.edModalWindowBadge}>· {currentWindowLabel}</span>
+                  </div>
+                  <h1 className={styles.edTradingHeroTitle}>{displayTitle}</h1>
+                  {displaySubtitle && (
+                    <p className={styles.edChartModalSub}>{displaySubtitle}</p>
+                  )}
+                </div>
+              </div>
+
+              {/* Contextual Sub-Series Segmented Switcher */}
+              {seriesTabs.length > 0 && (
+                <div className={styles.edModalContextTabsWrap}>
+                  <div
+                    className={styles.edModalContextTabs}
+                    role="tablist"
+                    aria-label="Metric dimension"
+                  >
+                    {seriesTabs.map((t) => {
+                      const active = activeMetric === t.metric;
+                      return (
+                        <MagneticButton
+                          key={t.metric}
+                          role="tab"
+                          ariaSelected={active}
+                          strength={0.14}
+                          onClick={() => {
+                            setActiveMetric(t.metric);
+                            setCustomHeader(
+                              entityBaseName
+                                ? {
+                                    title: `${entityBaseName} — ${t.label}`,
+                                    subtitle: activeEntityId || undefined,
+                                  }
+                                : null
+                            );
+                          }}
+                          className={`${styles.edModalContextTab} ${
+                            active ? styles.edModalContextTabActive : ""
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId={`ctx-tab-pill-${viewUid}`}
+                              className={styles.edModalContextTabBg}
+                              transition={{ type: "spring", stiffness: 430, damping: 32 }}
+                            />
+                          )}
+                          <span className={styles.edModalContextTabLabel}>{t.label}</span>
+                        </MagneticButton>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Primary Graph & Key Statistics */}
+              <div className={styles.edModalChartStage}>
+                {errorMsg ? (
+                  <div className={styles.edChartErrorBox} role="alert">
+                    <span>{errorMsg}</span>
+                    <button
+                      type="button"
+                      onClick={() => void fetchSeries(false, true)}
+                      className={styles.edAppleActionBtn}
+                    >
+                      <RefreshCw size={13} />
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                ) : (
+                  <AdminStockChart
+                    data={data}
+                    metric={activeMetric}
+                    loading={loading}
+                    height={isFocusedView ? 264 : 236}
+                    formatCurrency={formatCurrency}
+                    showAdminBalance={showAdminBalance}
+                    granularity={granularity}
+                    onSelectGranularity={handleSelectGranularity}
+                  />
+                )}
+              </div>
+
+              {/* Bottom Timeframe Selector Bar */}
+              <div className={styles.edModalTimeframeDock}>
+                <div className={styles.edGranularityBar} role="tablist" aria-label="Timeframe">
+                  {GRANULARITY_OPTIONS.map((g) => {
+                    const active = granularity === g.id;
+                    return (
+                      <MagneticButton
+                        key={g.id}
+                        role="tab"
+                        ariaSelected={active}
+                        onClick={() => handleSelectGranularity(g.id)}
+                        className={`${styles.edGranularityBtn} ${
+                          active ? styles.edGranularityBtnActive : ""
+                        }`}
+                        title={g.windowLabel}
+                        strength={0.18}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId={`gran-pill-${viewUid}`}
+                            className={styles.edGranularityActiveBg}
+                            transition={{ type: "spring", stiffness: 430, damping: 32 }}
+                          />
+                        )}
+                        <span className={styles.edGranularityLabel}>{g.shortLabel}</span>
+                      </MagneticButton>
+                    );
+                  })}
+                </div>
+                <span className={styles.edDockHint}>{currentWindowLabel}</span>
+              </div>
+            </main>
+
+            {!isFocusedView && (
+              <MetricChartSidebar
+                heading="Platform Metrics"
+                metricsQuery={metricsQuery}
+                onChangeMetricsQuery={setMetricsQuery}
+                filteredMetrics={filteredMetrics}
+                activeMetric={activeMetric}
+                activeEntityId={activeEntityId}
+                onSelectMetric={handleSelectPlatformMetric}
+              />
+            )}
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

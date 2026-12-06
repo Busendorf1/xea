@@ -1,0 +1,211 @@
+"use client";
+
+import React from "react";
+import Link from "next/link";
+import { motion } from "framer-motion";
+import { RotateCcw, X } from "lucide-react";
+import modalStyles from "./conciergeModal.module.css";
+import dockStyles from "./conciergeDock.module.css";
+import type { FlowChoice } from "./flowData";
+import type { DialogueMessage, PendingAuth } from "./conciergeTypes";
+import TermsAgreementBox from "./TermsAgreementBox";
+
+const styles = { ...modalStyles, ...dockStyles };
+
+interface ConciergeModalProps {
+  isClosing: boolean;
+  stepCount: number;
+  visitedCount: number;
+  history: DialogueMessage[];
+  isAiThinking: boolean;
+  pendingAuth: PendingAuth | null;
+  termsAgreed: boolean;
+  isRedirecting: boolean;
+  currentChoices: FlowChoice[];
+  selectedChoiceId: string | null;
+  chatScrollRef: React.RefObject<HTMLDivElement | null>;
+  onClose: () => void;
+  onReset: () => void;
+  onSelectChoice: (choiceId: string) => void;
+  onSendChoice: (choice: FlowChoice) => void;
+  onTermsAgreedChange: (agreed: boolean) => void;
+  onTermsBack: () => void;
+  onTermsSubmit: () => void;
+}
+
+export default function ConciergeModal({
+  isClosing,
+  stepCount,
+  visitedCount,
+  history,
+  isAiThinking,
+  pendingAuth,
+  termsAgreed,
+  isRedirecting,
+  currentChoices,
+  selectedChoiceId,
+  chatScrollRef,
+  onClose,
+  onReset,
+  onSelectChoice,
+  onSendChoice,
+  onTermsAgreedChange,
+  onTermsBack,
+  onTermsSubmit,
+}: ConciergeModalProps) {
+  return (
+    <div
+      className={`${styles.modalBackdrop} ${isClosing ? styles.closing : ""}`}
+      onClick={onClose}
+    >
+      <div
+        className={`${styles.modalDialog} ${isClosing ? styles.closing : ""}`}
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Paayh Dialogue Concierge"
+      >
+        {/* Modal Header */}
+        <header className={styles.modalHeader}>
+          <div className={styles.modalHeaderLeft}>
+            <div className={styles.headerTitles}>
+              <h2 className={styles.modalTitle}>Paayh Concierge</h2>
+              <span className={styles.stepBadge}>
+                Step {stepCount} · {visitedCount} explored
+              </span>
+            </div>
+          </div>
+          <div className={styles.modalHeaderActions}>
+            <button
+              type="button"
+              onClick={onReset}
+              className={styles.iconBtn}
+              title="Restart conversation"
+              aria-label="Restart conversation"
+            >
+              <RotateCcw size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className={styles.iconBtn}
+              title="Close modal"
+              aria-label="Close modal"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </header>
+
+        {/* Chat Body */}
+        <div ref={chatScrollRef} className={styles.chatScroll}>
+          {history.map((msg) => (
+            <React.Fragment key={msg.id}>
+              {msg.sender === "user" ? (
+                <motion.div
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                  className={styles.userMessageWrap}
+                >
+                  <div className={styles.userBubble}>{msg.text}</div>
+                </motion.div>
+              ) : (
+                <motion.div
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                  className={styles.aiMessageWrap}
+                >
+                  <span className={styles.aiSender}>Paayh Guide</span>
+                  <div className={styles.aiBubble}>
+                    <p>{msg.text}</p>
+                    {msg.referralLink && (
+                      <Link href={msg.referralLink.url} className={styles.referralCard}>
+                        <span>{msg.referralLink.label}</span>
+                      </Link>
+                    )}
+                  </div>
+                </motion.div>
+              )}
+            </React.Fragment>
+          ))}
+
+          {isAiThinking && (
+            <div className={styles.thinkingIndicator}>
+              <div className={styles.dots}>
+                <span className={styles.dot} />
+                <span className={styles.dot} />
+                <span className={styles.dot} />
+              </div>
+              <span>Checking Paayh handbook...</span>
+            </div>
+          )}
+        </div>
+
+        {/* Modal Choice Dock (50% Split) */}
+        <footer className={styles.modalDock}>
+          {pendingAuth ? (
+            <TermsAgreementBox
+              pendingAuth={pendingAuth}
+              termsAgreed={termsAgreed}
+              isRedirecting={isRedirecting}
+              onTermsAgreedChange={onTermsAgreedChange}
+              onBack={onTermsBack}
+              onSubmit={onTermsSubmit}
+            />
+          ) : (
+            <>
+              <p className={styles.choicePrompt}>Select your option:</p>
+
+              <div className={styles.choiceList}>
+                {currentChoices.map((choice) => {
+                  const isSelected = selectedChoiceId === choice.id;
+                  return (
+                    <motion.button
+                      key={choice.id}
+                      type="button"
+                      whileTap={{ scale: 0.98 }}
+                      disabled={isAiThinking}
+                      onClick={() => onSelectChoice(choice.id)}
+                      onDoubleClick={() => onSendChoice(choice)}
+                      className={`${styles.choiceBtn} ${isSelected ? styles.selected : ""}`}
+                    >
+                      <span>{choice.text}</span>
+                      <span className={styles.choiceIndicator}>
+                        {isSelected && <span className={styles.choiceIndicatorDot} />}
+                      </span>
+                    </motion.button>
+                  );
+                })}
+              </div>
+
+              <div className={styles.replyActionRow}>
+                <button
+                  type="button"
+                  onClick={onReset}
+                  className={styles.resetTextBtn}
+                >
+                  Start over
+                </button>
+
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.96 }}
+                  disabled={!selectedChoiceId || isAiThinking}
+                  onClick={() => {
+                    const choice = currentChoices.find((c) => c.id === selectedChoiceId);
+                    if (choice) onSendChoice(choice);
+                  }}
+                  className={styles.sendReplyBtn}
+                >
+                  Send
+                </motion.button>
+              </div>
+            </>
+          )}
+        </footer>
+      </div>
+    </div>
+  );
+}

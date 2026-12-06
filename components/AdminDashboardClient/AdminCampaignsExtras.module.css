@@ -1,0 +1,209 @@
+/* Admin Campaigns, Highlights, Polls & Layout Extras — Geist Typography & Dark Mode Tokens */
+
+.adCardLayout {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  padding: 1.25rem;
+  border-radius: 14px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  margin-bottom: 1.25rem;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.adCardPaused {
+  opacity: 0.82;
+}
+
+.highlightCardPaused {
+  opacity: 0.75;
+}
+
+.highlightStatusOffset {
+  top: 0.85rem;
+  right: 0.85rem;
+}
+
+.statusPositive {
+  color: #059669;
+}
+
+.statusNegative {
+  color: var(--danger);
+}
+
+.statusMuted {
+  color: var(--text-muted);
+}
+
+.helperCaption {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.progressBarSvg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.progressBarFill {
+  fill: #1d9bf0;
+  transition: width 0.3s ease;
+}
+
+.adApproveBtn {
+  padding: 0.45rem 1.25rem;
+  font-size: var(--font-size-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.adQueueActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0.45rem 1rem;
+  font-size: var(--font-size-sm);
+}
+
+.adActiveActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0.45rem 0.85rem;
+  font-size: var(--font-size-sm);
+}
+
+.adDeactivateBtn {
+  background-color: rgba(220, 38, 38, 0.1);
+  color: var(--danger);
+  border-color: rgba(220, 38, 38, 0.3);
+}
+
+.btnBusyOpacity {
+  opacity: 0.7;
+}
+
+.highlightFlexOne {
+  flex: 1;
+}
+
+.highlightApproveBtn {
+  flex: 1;
+  padding: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.highlightQueueActionBtn {
+  padding: 0.5rem 0.9rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.highlightPauseBtn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+}
+
+.highlightDeleteIconBtn {
+  padding: 0.5rem;
+}
+
+.attentionPolicyBanner {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.attentionPolicyTitle {
+  color: var(--foreground);
+}
+
+.pollFillSvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  display: block;
+}
+
+.pollFillRect {
+  fill: rgba(29, 155, 240, 0.14);
+  transition: width 0.3s ease;
+}
+
+.pollFillRectLeading {
+  fill: rgba(29, 155, 240, 0.24);
+}
+
+:global([data-theme="dark"]) .statusPositive {
+  color: #34d399;
+}
+
+:global([data-theme="dark"]) .statusNegative {
+  color: #f87171;
+}
+
+:global([data-theme="dark"]) .adDeactivateBtn {
+  background-color: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+:global([data-theme="dark"]) .attentionPolicyBanner {
+  background-color: var(--surface-elevated);
+}
+
+:global([data-theme="dark"]) .pollFillRect {
+  fill: rgba(56, 189, 248, 0.18);
+}
+
+:global([data-theme="dark"]) .pollFillRectLeading {
+  fill: rgba(56, 189, 248, 0.3);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .statusPositive {
+    color: #34d399;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .statusNegative {
+    color: #f87171;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .adDeactivateBtn {
+    background-color: rgba(239, 68, 68, 0.14);
+    color: #f87171;
+    border-color: rgba(239, 68, 68, 0.35);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .attentionPolicyBanner {
+    background-color: var(--surface-elevated);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .pollFillRect {
+    fill: rgba(56, 189, 248, 0.18);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .pollFillRectLeading {
+    fill: rgba(56, 189, 248, 0.3);
+  }
+}

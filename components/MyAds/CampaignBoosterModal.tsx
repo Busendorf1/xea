@@ -2,14 +2,10 @@
 
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { TrendingUp, X, Users, User, UserCheck, Wallet, CreditCard, AlertCircle, Info, CheckCircle2 } from "lucide-react";
-import { boostSchema } from "@/lib/validationSchemas";
+import { TrendingUp, X, AlertCircle, Info, CheckCircle2 } from "lucide-react";
 import { formatCurrency, getCurrencyConfig } from "@/lib/utils/currency";
 import { computeAdBoostQuote } from "@/lib/ads/boostQuote";
-import LocationSelector from "../LocationSelector";
 import CustomSelect from "@/components/ui/CustomSelect";
-import PaymentConfirmationModal from "@/components/ui/PaymentConfirmationModal";
-import { isWalletPinErrorResponse, formatWalletPinErrorMessage } from "@/components/ui/WalletPinField";
 import { useAdCapacityCheck } from "@/lib/hooks/useAdCapacityCheck";
 import {
   FREQUENCY_CAP_PRESETS,
@@ -23,7 +19,17 @@ import {
   sliderPosToFreqCap,
 } from "@/lib/ads/frequencyCap";
 import { Ad } from "./types";
-import styles from "./page.module.css";
+import {
+  isConcreteBoostVal,
+  validateBoosterInitiation,
+  submitCampaignBoostRequest,
+  CampaignBoosterTargetingFields,
+  BoosterPaymentMethodRow,
+  BoosterCostSummaryCard,
+  BoosterPaymentConfirmDialog,
+  BoosterDurationAndBidFields,
+} from "./CampaignBoosterTargetingFields";
+import styles from "./CampaignBoosterModal.module.css";
 
 interface CampaignBoosterModalProps {
   boosterAd: Ad | null;
@@ -94,32 +100,6 @@ export default function CampaignBoosterModal({
     }
   }, [boosterAd, userCountry]);
 
-  const isConcreteBoostVal = (val: unknown): boolean => {
-    if (Array.isArray(val)) return val.some((entry) => isConcreteBoostVal(entry));
-    const raw = String(val ?? "").trim().toLowerCase();
-    if (!raw) return false;
-    const wildcards = new Set([
-      "",
-      "all",
-      "both",
-      "everyone",
-      "all countries",
-      "all gender",
-      "all genders",
-      "all states",
-      "all locations",
-      "any",
-      "worldwide",
-      "global",
-      "none",
-      "placeholder",
-    ]);
-    return raw
-      .split(/[;,]/)
-      .map((p) => p.trim())
-      .some((tok) => tok.length > 0 && !wildcards.has(tok));
-  };
-
   const remainingBoostBase = boosterAd
     ? Math.max(0, Number(boosterAd.impressions || 0) - Number(boosterAd.impression_count || 0))
     : 0;
@@ -127,9 +107,7 @@ export default function CampaignBoosterModal({
     ? Math.max(1, Math.min(90, Math.floor(Number(boosterAd.campaign_days || 1))))
     : 1;
   const maxAdditionalBoostDays = Math.max(0, 90 - currentCampaignDays);
-  const origFreqCap = boosterAd
-    ? clampFrequencyCap(boosterAd.user_frequency_cap || 1, 1)
-    : 1;
+  const origFreqCap = boosterAd ? clampFrequencyCap(boosterAd.user_frequency_cap || 1, 1) : 1;
   const normalizedBoostFreqCap = clampFrequencyCap(boosterFrequencyCap, origFreqCap);
   const effectiveBoostDays = Math.min(90, currentCampaignDays + Math.max(0, addDays));
   const boostDailySummary = computeAudienceDailyViewSummary(
@@ -215,79 +193,21 @@ export default function CampaignBoosterModal({
   const effectiveAddDays = Math.min(addDays, maxAdditionalBoostDays);
   const requiresWalletPin = !isFreeAdminBoost && (totalCostNgn === 0 || boosterPaymentMethod === "wallet");
 
-  const getBoostUnavailableReason = (ad: Ad, reports: number): string | null => {
-    if (
-      ad.payment_status === "unpaid" ||
-      ad.status === "pending_review" ||
-      ad.status === "approved_pending_publish"
-    ) {
-      return "Boosting is only available after your campaign has been approved, paid for, and published live to the feed.";
-    }
-    if (reports > 0) {
-      return "This campaign has been reported by viewers and is currently under content safety review. Please wait for the moderation review to complete.";
-    }
-    const isPausedByAdmin = Boolean(
-      ad.admin_statement &&
-      typeof ad.admin_statement === "string" &&
-      ad.admin_statement.trim() !== "" &&
-      !ad.admin_statement.startsWith("APPROVED:") &&
-      !ad.admin_statement.toLowerCase().startsWith("status:") &&
-      !ad.admin_statement.startsWith("REJECTED:")
-    );
-    if (isPausedByAdmin) {
-      return `This campaign was paused by an administrator. Reason: "${ad.admin_statement}". Please resolve the notice or wait for admin review.`;
-    }
-    if (ad.is_paused) {
-      return "This campaign is currently paused. Please resume the campaign first to boost it.";
-    }
-    return null;
-  };
-
   const handleInitiateBoost = () => {
     if (boosting) return;
-    const reason = getBoostUnavailableReason(boosterAd, reportsCount);
-    if (reason) {
-      onShowNotice("Boosting Unavailable", reason, boosterAd.id);
-      onClose();
-      return;
-    }
-
-    if (boosterAd.status === "completed" && totalCostNgn <= 0) {
-      onShowNotice(
-        "Add Extra Attentions",
-        "Completed campaigns require adding extra attentions to reactivate delivery.",
-        boosterAd.id
-      );
-      return;
-    }
-
-    const validation = boostSchema.safeParse({
-      adId: boosterAd.id,
-      bidAmount: boostQuote.effectiveCostLocal,
-      paymentMethod: boosterPaymentMethod,
+    const ok = validateBoosterInitiation({
+      boosterAd,
+      reportsCount,
+      totalCostNgn,
+      effectiveCostLocal: boostQuote.effectiveCostLocal,
+      boosterPaymentMethod,
+      userBalance,
+      formatMoney,
+      onClose,
+      onShowNotice,
     });
+    if (!ok) return;
 
-    if (!validation.success) {
-      onShowNotice("Validation Notice", validation.error.issues[0]?.message || "Invalid boost parameters.");
-      return;
-    }
-
-    if (
-      totalCostNgn > 0 &&
-      boosterPaymentMethod === "wallet" &&
-      typeof userBalance === "number" &&
-      totalCostNgn > userBalance
-    ) {
-      onClose();
-      onShowNotice(
-        "Insufficient Wallet Balance",
-        `Your wallet balance (${formatMoney(userBalance)}) is insufficient to cover this campaign boost (${formatMoney(totalCostNgn)}). Please choose Card / Bank Transfer or fund your wallet.`,
-        boosterAd.id
-      );
-      return;
-    }
-
-    // Always confirm (Wallet PIN is required by /api/campaigns/boost for both wallet charges and ₦0 live updates)
     setWalletPin("");
     setPinError(null);
     setShowBoosterPaymentConfirmModal(true);
@@ -295,94 +215,35 @@ export default function CampaignBoosterModal({
 
   const handleExecuteBoost = async () => {
     if (boosting) return;
-    const reason = getBoostUnavailableReason(boosterAd, reportsCount);
-    if (reason) {
-      onShowNotice("Boosting Unavailable", reason, boosterAd.id);
-      onClose();
-      return;
-    }
-
-    const validation = boostSchema.safeParse({
-      adId: boosterAd.id,
-      bidAmount: boostQuote.effectiveCostLocal,
-      paymentMethod: boosterPaymentMethod,
-    });
-
-    if (!validation.success) {
-      onShowNotice("Validation Notice", validation.error.issues[0]?.message || "Invalid boost parameters.");
-      return;
-    }
-
-    if (requiresWalletPin && !/^\d{4}$/.test(walletPin)) {
-      setPinError(
-        totalCostNgn > 0
-          ? "Please enter your 4-digit Wallet PIN to authorize wallet payment."
-          : "Please enter your 4-digit Wallet PIN to authorize this campaign update."
-      );
-      return;
-    }
-
-    if (
-      totalCostNgn > 0 &&
-      boosterPaymentMethod === "wallet" &&
-      typeof userBalance === "number" &&
-      totalCostNgn > userBalance
-    ) {
-      setShowBoosterPaymentConfirmModal(false);
-      onClose();
-      onShowNotice(
-        "Insufficient Wallet Balance",
-        `Your wallet balance (${formatMoney(userBalance)}) is insufficient to cover this campaign boost (${formatMoney(totalCostNgn)}). Please choose Card / Bank Transfer or fund your wallet.`,
-        boosterAd.id
-      );
-      return;
-    }
-
     setPinError(null);
     setBoosting(true);
     try {
-      const res = await fetch("/api/campaigns/boost", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          adId: boosterAd.id,
-          additionalImpressions: boostQuote.addImpressions,
-          additionalDays: effectiveAddDays,
-          newCostPerImpression: boostQuote.effectiveCostNgn,
-          newBidPrice: boostQuote.effectiveCostNgn,
-          userFrequencyCap: normalizedBoostFreqCap,
-          gender: boosterGender,
-          country: boosterCountry,
-          state: boosterState,
-          province: boosterProvince || (boosterMultiLocations.length > 0 ? boosterMultiLocations.join("; ") : ""),
-          paymentMethod: boosterPaymentMethod,
-          ...(requiresWalletPin ? { pin: walletPin } : {}),
-          callbackUrl: typeof window !== "undefined" ? `${window.location.origin}/logged-in` : undefined,
-        }),
+      await submitCampaignBoostRequest({
+        boosterAd,
+        reportsCount,
+        effectiveCostLocal: boostQuote.effectiveCostLocal,
+        effectiveCostNgn: boostQuote.effectiveCostNgn,
+        addImpressions: boostQuote.addImpressions,
+        effectiveAddDays,
+        normalizedBoostFreqCap,
+        boosterGender,
+        boosterCountry,
+        boosterState,
+        boosterProvince,
+        boosterMultiLocations,
+        boosterPaymentMethod,
+        requiresWalletPin,
+        walletPin,
+        totalCostNgn,
+        userBalance,
+        formatMoney,
+        onPinError: setPinError,
+        onClearPin: () => setWalletPin(""),
+        onCloseConfirm: () => setShowBoosterPaymentConfirmModal(false),
+        onCloseModal: onClose,
+        onSuccess,
+        onShowNotice,
       });
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (requiresWalletPin && isWalletPinErrorResponse(res.status, data)) {
-          setWalletPin("");
-          setPinError(formatWalletPinErrorMessage(data, `Wallet PIN verification failed (${res.status}).`));
-          return;
-        }
-        throw new Error(data.error || `Failed to boost campaign (${res.status})`);
-      }
-
-      if (boosterPaymentMethod === "card" && data.paymentUrl) {
-        try {
-          sessionStorage.setItem("paayh_boost_ref", data.reference);
-          sessionStorage.setItem("paayh_boost_type", "ad");
-        } catch {}
-        window.location.href = data.paymentUrl;
-        return;
-      }
-
-      setShowBoosterPaymentConfirmModal(false);
-      onClose();
-      onSuccess(data.message || "Your campaign has been boosted successfully!");
     } catch (e: any) {
       setShowBoosterPaymentConfirmModal(false);
       onClose();
@@ -433,7 +294,6 @@ export default function CampaignBoosterModal({
               </button>
             </div>
 
-            {/* Responsive Form Grid */}
             <div className={styles.boosterGrid}>
               <div className={styles.boosterGroup}>
                 <label className={styles.boosterLabel}>Add Extra Attention Target</label>
@@ -461,8 +321,7 @@ export default function CampaignBoosterModal({
                   step={1}
                   aria-label="Custom extra attentions"
                   placeholder="Or enter exact extra attentions (e.g. 501)"
-                  className={styles.boosterInput}
-                  style={{ marginTop: 8 }}
+                  className={`${styles.boosterInput} ${styles.boosterInputMt}`}
                   value={addImpressions}
                   onChange={(e) => {
                     const parsed = Math.max(0, Math.floor(Number(e.target.value) || 0));
@@ -471,44 +330,18 @@ export default function CampaignBoosterModal({
                 />
               </div>
 
-              <div className={styles.boosterGroup}>
-                <div className={styles.boosterLabelRow}>
-                  <label className={styles.boosterLabel}>Extend Duration</label>
-                  <span className={styles.boosterDaysValue}>+{Math.min(addDays, maxAdditionalBoostDays)} Days</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.min(30, maxAdditionalBoostDays)}
-                  step={1}
-                  disabled={maxAdditionalBoostDays <= 0}
-                  value={Math.min(addDays, maxAdditionalBoostDays)}
-                  onChange={(e) => setAddDays(Math.min(maxAdditionalBoostDays, Math.max(0, Number(e.target.value))))}
-                  className={styles.boosterSliderBlue}
-                />
-                <span className={styles.boosterSliderHint}>
-                  {maxAdditionalBoostDays > 0
-                    ? `Extend up to +${Math.min(30, maxAdditionalBoostDays)} days (90 days total max). No extra fee for day extensions.`
-                    : "Maximum 90-day campaign duration reached."}
-                </span>
-              </div>
-
-              <div className={styles.boosterGroup}>
-                <label className={styles.boosterLabel}>
-                  Priority Bid per Attention ({currencySymbol})
-                </label>
-                <input
-                  type="number"
-                  min={boostQuote.currentCostLocal}
-                  step={boostQuote.isUsd ? 0.01 : 5}
-                  className={styles.boosterInput}
-                  value={newBidPrice}
-                  onChange={(e) => setNewBidPrice(Number(e.target.value))}
-                />
-                <span className={styles.boosterSliderHint}>
-                  Current bid: {formatMoney(boostQuote.currentCostNgn)}/attention. Higher bids boost feed placement priority.
-                </span>
-              </div>
+              <BoosterDurationAndBidFields
+                addDays={addDays}
+                maxAdditionalBoostDays={maxAdditionalBoostDays}
+                onChangeAddDays={setAddDays}
+                currencySymbol={currencySymbol}
+                currentCostLocal={boostQuote.currentCostLocal}
+                currentCostNgn={boostQuote.currentCostNgn}
+                isUsd={boostQuote.isUsd}
+                newBidPrice={newBidPrice}
+                onChangeBidPrice={setNewBidPrice}
+                formatMoney={formatMoney}
+              />
 
               <div className={styles.boosterGroup}>
                 <div className={styles.boosterLabelRow}>
@@ -596,200 +429,105 @@ export default function CampaignBoosterModal({
                 </span>
               </div>
 
-              <div className={`${styles.boosterGroup} ${styles.boosterFullWidth}`}>
-                <label className={styles.boosterLabel}>Target Gender</label>
-                <div className={styles.boosterGenderGroup}>
-                  {[
-                    { value: "All", label: "All Genders", icon: <Users size={14} /> },
-                    { value: "Male", label: "Male Only", icon: <User size={14} /> },
-                    { value: "Female", label: "Female Only", icon: <UserCheck size={14} /> },
-                  ].map((g) => {
-                    const isSelected = boosterGender === g.value;
-                    return (
-                      <button
-                        key={g.value}
-                        type="button"
-                        onClick={() => setBoosterGender(g.value)}
-                        className={`${styles.boosterGenderBtn} ${isSelected ? styles.boosterGenderBtnActive : ""}`}
-                      >
-                        {g.icon}
-                        <span>{g.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className={`${styles.boosterGroup} ${styles.boosterFullWidth}`}>
-                <label className={styles.boosterLabel}>Multi-Location Targeting</label>
-                <LocationSelector
-                  country={boosterCountry}
-                  state={boosterState}
-                  location={boosterProvince}
-                  multiLocation={true}
-                  multiLocations={boosterMultiLocations}
-                  inputClass={styles.boosterInput}
-                  labelClass={styles.boosterLabel}
-                  cityLabel="Province"
-                  onChange={({ country, state, location, multiLocations }) => {
-                    setBoosterCountry(country);
-                    setBoosterState(state);
-                    setBoosterProvince(location);
-                    if (multiLocations) setBoosterMultiLocations(multiLocations);
-                  }}
-                />
-              </div>
+              <CampaignBoosterTargetingFields
+                boosterGender={boosterGender}
+                onChangeGender={setBoosterGender}
+                boosterCountry={boosterCountry}
+                boosterState={boosterState}
+                boosterProvince={boosterProvince}
+                boosterMultiLocations={boosterMultiLocations}
+                onChangeLocation={({ country, state, location, multiLocations }) => {
+                  setBoosterCountry(country);
+                  setBoosterState(state);
+                  setBoosterProvince(location);
+                  if (multiLocations) setBoosterMultiLocations(multiLocations);
+                }}
+              />
             </div>
 
-            {totalCostNgn > 0 && (
-              <div className={`${styles.boosterGroup} ${styles.boosterGroupMt}`}>
-                <label className={styles.boosterLabel}>Payment Method</label>
-                <div className={styles.paymentSelectRow}>
-                  <button
-                    type="button"
-                    className={`${styles.paymentSelectBtn} ${styles.paymentSelectBtnFlex} ${boosterPaymentMethod === "wallet" ? styles.paymentSelectBtnActive : ""}`}
-                    onClick={() => setBoosterPaymentMethod("wallet")}
-                    disabled={boosting}
-                  >
-                    <Wallet size={12} /> Wallet Balance
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.paymentSelectBtn} ${styles.paymentSelectBtnFlex} ${boosterPaymentMethod === "card" ? styles.paymentSelectBtnActive : ""}`}
-                    onClick={() => setBoosterPaymentMethod("card")}
-                    disabled={boosting}
-                  >
-                    <CreditCard size={12} /> Card / Bank Transfer
-                  </button>
-                </div>
-              </div>
-            )}
+            <BoosterPaymentMethodRow
+              totalCostNgn={totalCostNgn}
+              boosterPaymentMethod={boosterPaymentMethod}
+              onSelectMethod={setBoosterPaymentMethod}
+              boosting={boosting}
+            />
 
-            <div className={styles.boosterCostCard}>
-              <div className={styles.boosterCostRow}>
-                <span>
-                  Extra Attentions (+{boostQuote.addImpressions.toLocaleString()} × {formatMoney(boostQuote.effectiveCostNgn)})
-                </span>
-                <span>{formatMoney(boostQuote.extraImpressionsCostNgn)}</span>
-              </div>
-              {boostQuote.isBidUpgraded && (
-                <div className={styles.boosterCostRow}>
-                  <span>
-                    Bid Upgrade (+{formatMoney(boostQuote.effectiveCostNgn - boostQuote.currentCostNgn)} × {boostQuote.remainingImpressions.toLocaleString()} remaining)
-                  </span>
-                  <span>{formatMoney(boostQuote.bidUpgradeCostNgn)}</span>
-                </div>
-              )}
-              <div className={styles.boosterCostTotal}>
-                <span>Total Boost Cost</span>
-                <span>{formatMoney(totalCostNgn)}</span>
-              </div>
-            </div>
+            <BoosterCostSummaryCard
+              addImpressions={boostQuote.addImpressions}
+              effectiveCostNgn={boostQuote.effectiveCostNgn}
+              extraImpressionsCostNgn={boostQuote.extraImpressionsCostNgn}
+              isBidUpgraded={boostQuote.isBidUpgraded}
+              currentCostNgn={boostQuote.currentCostNgn}
+              remainingImpressions={boostQuote.remainingImpressions}
+              bidUpgradeCostNgn={boostQuote.bidUpgradeCostNgn}
+              totalCostNgn={totalCostNgn}
+              formatMoney={formatMoney}
+            />
 
             {shouldCheckBoostCapacity && checkingBoostCapacity && (
-              <div style={{ marginTop: 12, fontSize: "0.78rem", color: "var(--text-muted)" }}>
+              <div className={styles.capacityCheckingText}>
                 Checking delivery capacity...
               </div>
             )}
 
-            {shouldCheckBoostCapacity && !checkingBoostCapacity && boostCapacity && (boostCapacity.telemetryAvailable || boostCapacity.status === "unavailable") && (() => {
-              const isUnavailable = !boostCapacity.telemetryAvailable || boostCapacity.status === "unavailable";
-              return (
-              <div
-                style={{
-                  marginTop: 12,
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  border: `1px solid ${
-                    isUnavailable
-                      ? "var(--card-border)"
-                      : boostCapacity.status === "capped"
-                      ? "rgba(239, 68, 68, 0.35)"
-                      : boostCapacity.status === "optimal"
-                      ? "rgba(16, 185, 129, 0.3)"
-                      : "rgba(245, 158, 11, 0.35)"
-                  }`,
-                  background:
-                    isUnavailable
-                      ? "var(--sidebar-bg)"
-                      : boostCapacity.status === "capped"
-                      ? "rgba(239, 68, 68, 0.08)"
-                      : boostCapacity.status === "optimal"
-                      ? "rgba(16, 185, 129, 0.08)"
-                      : "rgba(245, 158, 11, 0.08)",
-                  fontSize: "0.78rem",
-                  color: isUnavailable ? "var(--text-muted)" : "var(--foreground)",
-                  display: "inline-flex",
-                  width: "fit-content",
-                  maxWidth: "100%",
-                  alignSelf: "flex-start",
-                  alignItems: "center",
-                  gap: 8,
-                  flexWrap: "wrap",
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "flex-start", gap: 6, minWidth: 0 }}>
-                  {isUnavailable ? (
-                    <Info size={14} color="var(--text-muted)" style={{ flexShrink: 0, marginTop: 2 }} />
-                  ) : boostCapacity.status === "capped" ? (
-                    <AlertCircle size={14} color="#ef4444" style={{ flexShrink: 0, marginTop: 2 }} />
-                  ) : boostCapacity.status === "optimal" ? (
-                    <CheckCircle2 size={14} color="#10b981" style={{ flexShrink: 0, marginTop: 2 }} />
-                  ) : (
-                    <Info size={14} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
-                  )}
-                  <span>{boostCapacity.message}</span>
-                </div>
-                {isUnavailable && (
-                  <button
-                    type="button"
-                    onClick={retryBoostCapacityCheck}
-                    style={{
-                      fontSize: "0.72rem",
-                      padding: "3px 8px",
-                      borderRadius: 6,
-                      border: "1px solid var(--card-border)",
-                      background: "transparent",
-                      color: "inherit",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    Retry
-                  </button>
-                )}
-                {boostCapacity.status === "capped" &&
-                  boostCapacity.maxOrderableImpressions - remainingBoostBase > 0 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAddImpressions(
-                          Math.max(0, boostCapacity.maxOrderableImpressions - remainingBoostBase)
-                        )
-                      }
-                      style={{
-                        fontSize: "0.72rem",
-                        padding: "3px 8px",
-                        borderRadius: 6,
-                        border: "1px solid var(--card-border)",
-                        background: "transparent",
-                        color: "inherit",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      Use +
-                      {Math.max(
-                        0,
-                        boostCapacity.maxOrderableImpressions - remainingBoostBase
-                      ).toLocaleString()}
-                    </button>
-                  )}
-              </div>
-              );
-            })()}
+            {shouldCheckBoostCapacity &&
+              !checkingBoostCapacity &&
+              boostCapacity &&
+              (boostCapacity.telemetryAvailable || boostCapacity.status === "unavailable") &&
+              (() => {
+                const isUnavailable = !boostCapacity.telemetryAvailable || boostCapacity.status === "unavailable";
+                const statusClass = isUnavailable
+                  ? styles.capacityStatusUnavailable
+                  : boostCapacity.status === "capped"
+                  ? styles.capacityStatusCapped
+                  : boostCapacity.status === "optimal"
+                  ? styles.capacityStatusOptimal
+                  : styles.capacityStatusTight;
+
+                return (
+                  <div className={`${styles.capacityStatusBox} ${statusClass}`}>
+                    <div className={styles.capacityStatusInner}>
+                      {isUnavailable ? (
+                        <Info size={14} color="var(--text-muted)" className={styles.capacityStatusIcon} />
+                      ) : boostCapacity.status === "capped" ? (
+                        <AlertCircle size={14} color="#ef4444" className={styles.capacityStatusIcon} />
+                      ) : boostCapacity.status === "optimal" ? (
+                        <CheckCircle2 size={14} color="#10b981" className={styles.capacityStatusIcon} />
+                      ) : (
+                        <Info size={14} color="#f59e0b" className={styles.capacityStatusIcon} />
+                      )}
+                      <span>{boostCapacity.message}</span>
+                    </div>
+                    {isUnavailable && (
+                      <button
+                        type="button"
+                        onClick={retryBoostCapacityCheck}
+                        className={styles.capacityActionBtn}
+                      >
+                        Retry
+                      </button>
+                    )}
+                    {boostCapacity.status === "capped" &&
+                      boostCapacity.maxOrderableImpressions - remainingBoostBase > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAddImpressions(
+                              Math.max(0, boostCapacity.maxOrderableImpressions - remainingBoostBase)
+                            )
+                          }
+                          className={styles.capacityActionBtn}
+                        >
+                          Use +
+                          {Math.max(
+                            0,
+                            boostCapacity.maxOrderableImpressions - remainingBoostBase
+                          ).toLocaleString()}
+                        </button>
+                      )}
+                  </div>
+                );
+              })()}
 
             <button
               type="button"
@@ -811,8 +549,9 @@ export default function CampaignBoosterModal({
         </motion.div>
       </AnimatePresence>
 
-      <PaymentConfirmationModal
+      <BoosterPaymentConfirmDialog
         isOpen={showBoosterPaymentConfirmModal}
+        boosting={boosting}
         onClose={() => {
           if (!boosting) {
             setShowBoosterPaymentConfirmModal(false);
@@ -821,44 +560,24 @@ export default function CampaignBoosterModal({
           }
         }}
         onConfirm={handleExecuteBoost}
-        serviceTitle={totalCostNgn > 0 ? "Campaign Attention Booster" : "Confirm Campaign Update"}
-        amountFormatted={formatMoney(totalCostNgn)}
-        paymentMethodText={
-          isFreeAdminBoost
-            ? "Admin Free Boost (No Charge)"
-            : totalCostNgn === 0
-            ? "Wallet PIN Verification (No Charge)"
-            : boosterPaymentMethod === "wallet"
-            ? "Wallet Balance"
-            : "Card / Bank Transfer"
-        }
-        requireWalletPin={requiresWalletPin}
+        totalCostNgn={totalCostNgn}
+        isFreeAdminBoost={isFreeAdminBoost}
+        boosterPaymentMethod={boosterPaymentMethod}
+        requiresWalletPin={requiresWalletPin}
         walletPin={walletPin}
         onWalletPinChange={(val) => {
           setWalletPin(val);
           if (pinError) setPinError(null);
         }}
         pinError={pinError}
-        summaryItems={[
-          {
-            label: "Target Attention Added",
-            value: `+${boostQuote.addImpressions.toLocaleString()} attentions (${formatMoney(boostQuote.extraImpressionsCostNgn)})`,
-          },
-          ...(boostQuote.isBidUpgraded
-            ? [
-                {
-                  label: "Priority Bid Upgrade",
-                  value: `${boostQuote.remainingImpressions.toLocaleString()} remaining (${formatMoney(boostQuote.bidUpgradeCostNgn)})`,
-                },
-              ]
-            : []),
-          { label: "Schedule Extension", value: `+${effectiveAddDays} ${effectiveAddDays === 1 ? "day" : "days"}` },
-          {
-            label: "Priority Bid Rate",
-            value: `${formatMoney(boostQuote.effectiveCostNgn)} / attention`,
-          },
-        ]}
-        isSubmitting={boosting}
+        effectiveAddDays={effectiveAddDays}
+        addImpressions={boostQuote.addImpressions}
+        extraImpressionsCostNgn={boostQuote.extraImpressionsCostNgn}
+        isBidUpgraded={boostQuote.isBidUpgraded}
+        remainingImpressions={boostQuote.remainingImpressions}
+        bidUpgradeCostNgn={boostQuote.bidUpgradeCostNgn}
+        effectiveCostNgn={boostQuote.effectiveCostNgn}
+        formatMoney={formatMoney}
       />
     </>
   );

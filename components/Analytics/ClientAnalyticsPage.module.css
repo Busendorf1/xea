@@ -1,0 +1,294 @@
+/* components/Analytics/ClientAnalyticsPage.module.css */
+
+.analyticsShell {
+  --ca-positive: #047857;
+  --ca-positive-deep: #065f46;
+  --ca-positive-bg: rgba(4, 120, 87, 0.11);
+  --ca-negative: var(--danger, #dc2626);
+  --ca-negative-bg: rgba(220, 38, 38, 0.09);
+  --ca-negative-border: rgba(220, 38, 38, 0.28);
+  --ca-neutral-bg: rgba(110, 110, 115, 0.12);
+  --ca-card-tint: var(--surface-elevated);
+  --ca-card-tint-hover: var(--card-bg);
+  --ca-pill-bg: var(--sidebar-bg, #f4f4f2);
+  --ca-track-bg: var(--divider-hairline);
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: clamp(1.25rem, 3vw, 2.25rem) clamp(1rem, 3vw, 2rem) 4rem;
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  box-sizing: border-box;
+}
+
+:global([data-theme='dark']) .analyticsShell {
+  --ca-positive: #34d399;
+  --ca-positive-deep: #10b981;
+  --ca-positive-bg: rgba(52, 211, 153, 0.14);
+  --ca-negative: #f87171;
+  --ca-negative-bg: rgba(248, 113, 113, 0.14);
+  --ca-negative-border: rgba(248, 113, 113, 0.34);
+  --ca-neutral-bg: rgba(152, 152, 157, 0.16);
+  --ca-card-tint: var(--surface-elevated);
+  --ca-card-tint-hover: #141418;
+  --ca-pill-bg: var(--surface-elevated);
+  --ca-track-bg: #26262b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .analyticsShell {
+    --ca-positive: #34d399;
+    --ca-positive-deep: #10b981;
+    --ca-positive-bg: rgba(52, 211, 153, 0.14);
+    --ca-negative: #f87171;
+    --ca-negative-bg: rgba(248, 113, 113, 0.14);
+    --ca-negative-border: rgba(248, 113, 113, 0.34);
+    --ca-neutral-bg: rgba(152, 152, 157, 0.16);
+    --ca-card-tint: var(--surface-elevated);
+    --ca-card-tint-hover: #141418;
+    --ca-pill-bg: var(--surface-elevated);
+    --ca-track-bg: #26262b;
+  }
+}
+
+/* Header */
+.pageHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.25rem;
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid var(--divider-hairline);
+}
+
+.headerTitleBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.eyebrowRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.eyebrowPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.65rem;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--card-border);
+  background: var(--ca-card-tint);
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.livePulseDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--ca-positive);
+  animation: caLivePulse 1.9s ease-in-out infinite;
+}
+
+@keyframes caLivePulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.8);
+  }
+}
+
+.pageTitle {
+  margin: 0;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(var(--font-size-xl), 3vw, var(--font-size-3xl));
+  font-weight: var(--font-weight-bold);
+  letter-spacing: -0.038em;
+  line-height: var(--line-height-tight);
+  color: var(--foreground);
+}
+
+.pageSubtitle {
+  margin: 0;
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-normal);
+  color: var(--text-muted);
+  max-width: 620px;
+}
+
+.headerActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.currencyBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 36px;
+  padding: 0 0.85rem;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--card-border);
+  background: var(--ca-card-tint);
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--foreground);
+}
+
+.refreshBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 36px;
+  padding: 0 0.95rem;
+  border-radius: var(--radius-btn, 9999px);
+  border: 1px solid var(--card-border);
+  background: var(--surface-elevated);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease;
+}
+
+.refreshBtn:hover:not(:disabled) {
+  border-color: var(--foreground);
+  transform: translateY(-1px);
+}
+
+.refreshBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.spinIcon {
+  animation: caSpin 0.9s linear infinite;
+}
+
+@keyframes caSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Main Tab Bar (Attention Market | My Analytics) */
+.tabBarWrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1.5rem;
+  margin-bottom: 1.75rem;
+}
+
+.segmentedTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--card-border);
+  background: var(--ca-pill-bg);
+}
+
+.segmentedTabBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 8px 18px;
+  border: none;
+  border-radius: var(--radius-pill, 9999px);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, sans-serif;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.segmentedTabBtn:hover {
+  color: var(--foreground);
+}
+
+.segmentedTabBtnActive {
+  color: var(--background);
+}
+
+.segmentedTabBtnActive:hover {
+  color: var(--background);
+}
+
+.segmentedTabBg {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--foreground);
+  z-index: 0;
+}
+
+.segmentedTabLabel {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.syncCaption {
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Error Notice */
+.errorBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding: 1rem 1.2rem;
+  margin-bottom: 1.5rem;
+  border-radius: 16px;
+  border: 1px solid var(--ca-negative-border);
+  background: var(--ca-negative-bg);
+  color: var(--ca-negative);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.retryBtn {
+  padding: 6px 14px;
+  border-radius: var(--radius-btn, 9999px);
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, sans-serif;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+}

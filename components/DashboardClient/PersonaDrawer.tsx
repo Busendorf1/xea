@@ -3,7 +3,7 @@
 import React, { useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import Collapsible from "../ui/Collapsible";
-import styles from "./page.module.css";
+import styles from "./PersonaDrawer.module.css";
 
 interface PersonaDrawerProps {
   interest?: string[];

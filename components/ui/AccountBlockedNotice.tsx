@@ -3,6 +3,7 @@
 import React from "react";
 import NoticeModal from "@/components/MyAds/NoticeModal";
 import type { AccountAccessStatus } from "@/lib/authHelper";
+import styles from "./AccountBlockedNotice.module.css";
 
 interface AccountBlockedNoticeProps {
   blocked: Pick<AccountAccessStatus, "blockType" | "blockedUntil" | "reason" | "message">;
@@ -33,13 +34,7 @@ export default function AccountBlockedNotice({ blocked }: AccountBlockedNoticePr
   };
 
   return (
-    <main
-      style={{
-        minHeight: "100vh",
-        width: "100%",
-        background: "var(--background, #0a0a0a)",
-      }}
-    >
+    <main className={styles.container}>
       <NoticeModal
         notice={{
           title,

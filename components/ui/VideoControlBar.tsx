@@ -1,6 +1,6 @@
 import React from "react";
 import { Play, Pause, Volume2, VolumeX, Maximize, Minimize } from "lucide-react";
-import styles from "./AdCard.module.css";
+import styles from "./ad-card/AdCardMedia.module.css";
 
 interface VideoControlBarProps {
   index: number;

@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Download, Check, Edit2, ExternalLink } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
 import AdminUserSuiteSpecialRolesCard from "./AdminUserSuiteSpecialRolesCard";
 
 export interface AdminUserSuiteProfileTabProps {

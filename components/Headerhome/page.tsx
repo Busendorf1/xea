@@ -3,7 +3,10 @@
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useUser } from "@auth0/nextjs-auth0";
-import styles from "../Headerhome/page.module.css";
+import baseStyles from "../Headerhome/page.module.css";
+import notifStyles from "../Headerhome/notifications.module.css";
+
+const styles = { ...baseStyles, ...notifStyles };
 import { useTheme } from "../ThemeProvider";
 import { Sun, Moon, Bell, Trash2 } from "lucide-react";
 import SignInModal from "@/components/ui/SignInModal";

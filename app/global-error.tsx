@@ -2,6 +2,7 @@
 
 import * as Sentry from "@sentry/nextjs";
 import { useEffect } from "react";
+import styles from "./global-error.module.css";
 
 export default function GlobalError({
   error,
@@ -18,17 +19,9 @@ export default function GlobalError({
 
   return (
     <html lang="en">
-      <body style={{ fontFamily: "sans-serif", padding: "2rem", textAlign: "center" }}>
+      <body className={styles.errorBody}>
         <h2>Something went wrong</h2>
-        <button
-          onClick={() => reset()}
-          style={{
-            marginTop: "1rem",
-            padding: "0.5rem 1.5rem",
-            borderRadius: "9999px",
-            cursor: "pointer",
-          }}
-        >
+        <button onClick={() => reset()} className={styles.retryBtn}>
           Try again
         </button>
       </body>

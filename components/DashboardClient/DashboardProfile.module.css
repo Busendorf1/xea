@@ -1,0 +1,384 @@
+/* components/DashboardClient/DashboardProfile.module.css */
+
+/* Profile Details details */
+.profileCard,
+.profileSectionCard {
+  border: none !important;
+  border-radius: 0 !important;
+  background-color: transparent !important;
+  overflow: hidden;
+  box-shadow: none !important;
+  outline: none !important;
+  border-bottom: 1px solid var(--card-border) !important;
+  padding-bottom: 0.25rem;
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.profileBanner {
+  height: 85px;
+  background: linear-gradient(135deg, var(--card-border) 0%, var(--card-bg) 50%, var(--sidebar-bg) 100%);
+  position: relative;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.avatarRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  padding: 0 0.5rem;
+  margin-top: -35px;
+  margin-bottom: 0.75rem;
+  position: relative;
+  z-index: 2;
+}
+
+.profileImgContainer {
+  width: 72px;
+  height: 72px;
+  min-width: 72px;
+  min-height: 72px;
+  max-width: 72px;
+  max-height: 72px;
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 3px solid var(--sidebar-bg) !important;
+  background-color: var(--card-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  position: relative;
+  z-index: 3;
+}
+
+.profileImg {
+  width: 100% !important;
+  height: 100% !important;
+  aspect-ratio: 1 / 1 !important;
+  border-radius: 50% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+}
+
+img.profileImg {
+  object-fit: cover !important;
+  display: block !important;
+}
+
+.profileAvatarPlaceholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  background-color: var(--sidebar-bg);
+  color: var(--foreground);
+}
+
+.editProfileBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 6px 14px;
+  border: 1px solid #000000 !important;
+  background-color: #000000;
+  color: #ffffff;
+  border-radius: 9999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-family: var(--font-geist-sans), "Geist", sans-serif;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+[data-theme='dark'] .editProfileBtn,
+:global([data-theme='dark']) .editProfileBtn {
+  border-color: rgba(255, 255, 255, 0.22) !important;
+}
+
+.editProfileBtnLocked {
+  border-color: #000000 !important;
+  background-color: #000000;
+  color: #ffffff;
+}
+
+.editProfileCountdownBadge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  letter-spacing: -0.01em;
+}
+
+[data-theme='white'] .editProfileCountdownBadge,
+[data-theme='light'] .editProfileCountdownBadge {
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.editProfileBtn:hover {
+  background-color: #18181b;
+  border-color: #18181b !important;
+}
+
+[data-theme='white'] .editProfileBtn:hover,
+[data-theme='light'] .editProfileBtn:hover {
+  background-color: #18181b;
+}
+
+.editProfileBtn:active {
+  transform: scale(0.97);
+}
+
+.profileInfo {
+  padding: 0 0.5rem 0.5rem 0.5rem;
+}
+
+.profileName {
+  font-size: 1.12rem;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.usernameText {
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  margin: 0.1rem 0 0.45rem 0;
+}
+
+.representativeBadge {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin: 0 0 0.5rem 0;
+}
+
+.representativeBadge strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.profileBio {
+  font-size: 0.88rem;
+  line-height: 1.45;
+  color: var(--foreground);
+  margin: 0 0 0.65rem 0;
+}
+
+.profileMetaRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.9rem;
+  margin-bottom: 0.65rem;
+}
+
+.profileStatsRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.55rem;
+  padding-top: 0.15rem;
+}
+
+.profileStatItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+}
+
+.profileStatValue {
+  color: var(--foreground);
+  font-weight: 700;
+}
+
+.profileStatLabel {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.profileStatDot {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  user-select: none;
+}
+
+.profileDetails {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.detailItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.detailIcon {
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.monetizedBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.72rem;
+  color: var(--foreground);
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border) !important;
+  padding: 4px 10px;
+  border-radius: var(--radius-inner, 12px);
+  font-weight: 600;
+  margin-top: 0.5rem;
+}
+
+.profileMonetizeBtn {
+  background-color: transparent;
+  color: var(--foreground);
+  border: none !important;
+  border-radius: var(--radius-pill, 9999px);
+  padding: 6px 14px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  margin-top: 0.75rem;
+  width: 100%;
+  text-align: center;
+  box-shadow: none !important;
+}
+
+.profileMonetizeBtn:hover {
+  background-color: var(--card-border);
+  color: var(--foreground);
+  transform: translateY(-1px);
+}
+
+.profileMonetizeBtn:active {
+  transform: scale(0.98);
+}
+
+.profileMonetizeBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.verifiedIcon {
+  width: 12px;
+  height: 12px;
+  color: var(--foreground);
+}
+
+.detailItemCenter {
+  align-items: center;
+  position: relative;
+}
+
+.skeletonCircle {
+  border-radius: 50%;
+}
+
+.skeletonPill {
+  border-radius: 9999px;
+}
+
+.skeletonNameRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.skeletonMt4 {
+  margin-top: 4px;
+}
+
+.skeletonMt6 {
+  margin-top: 6px;
+}
+
+.skeletonMt8 {
+  margin-top: 8px;
+}
+
+.skeletonMt12 {
+  margin-top: 12px;
+}
+
+.skeletonMt14 {
+  margin-top: 14px;
+}
+
+.skeletonMt16 {
+  margin-top: 16px;
+}
+
+@media screen and (max-width: 768px) {
+  .profileCard,
+  .profileSectionCard {
+    padding-left: 0.25rem;
+    padding-right: 0.25rem;
+    box-sizing: border-box;
+  }
+
+  .avatarRow {
+    padding-left: 0.38rem !important;
+    padding-right: 0.38rem !important;
+  }
+
+  .profileInfo {
+    padding-left: 0.38rem !important;
+    padding-right: 0.38rem !important;
+  }
+}
+
+@media screen and (min-width: 1440px) {
+  .profileName {
+    font-size: 1.25rem;
+  }
+  .usernameText {
+    font-size: 0.88rem;
+  }
+  .profileBio {
+    font-size: 0.92rem;
+  }
+  .detailItem {
+    font-size: 0.85rem;
+  }
+}
+
+@media screen and (min-width: 1800px) {
+  .profileName {
+    font-size: 1.4rem;
+  }
+  .usernameText {
+    font-size: 0.95rem;
+  }
+  .profileBio {
+    font-size: 1rem;
+    line-height: 1.5;
+  }
+  .detailItem {
+    font-size: 0.92rem;
+  }
+}

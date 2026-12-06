@@ -2,7 +2,8 @@
 
 import React from "react";
 import { Zap, CheckCircle, Trash2, Play, Pause, Edit3, Sparkles } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import campaignStyles from "./AdminCampaignsExtras.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import {
   getHighlightViewsCount,
@@ -117,7 +118,7 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
   const styleInfo = getAdPostStyleLabel(highlight);
 
   return (
-    <div className={styles.card} style={{ opacity: highlight.is_paused ? 0.75 : 1 }}>
+    <div className={`${styles.card} ${highlight.is_paused ? campaignStyles.highlightCardPaused : ""}`}>
       <div className={styles.mediaBox}>
         <img
           src={
@@ -135,44 +136,38 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
         {isQueue ? (
           isApproved ? (
             <span
-              className={`${styles.badgeStatus} ${styles.badgeApprovedPending}`}
-              style={{ top: "0.85rem", right: "0.85rem" }}
+              className={`${styles.badgeStatus} ${styles.badgeApprovedPending} ${campaignStyles.highlightStatusOffset}`}
             >
               Approved • Pending Payment
             </span>
           ) : isRejected ? (
             <span
-              className={`${styles.badgeStatus} ${styles.badgeRejected}`}
-              style={{ top: "0.85rem", right: "0.85rem" }}
+              className={`${styles.badgeStatus} ${styles.badgeRejected} ${campaignStyles.highlightStatusOffset}`}
             >
               Rejected
             </span>
           ) : (
             <span
-              className={`${styles.badgeStatus} ${styles.adminCls_26}`}
-              style={{ top: "0.85rem", right: "0.85rem" }}
+              className={`${styles.badgeStatus} ${styles.adminCls_26} ${campaignStyles.highlightStatusOffset}`}
             >
               Status: Pending review
             </span>
           )
         ) : highlight.is_paused ? (
           <span
-            className={`${styles.badgeStatus} ${styles.badgePaused}`}
-            style={{ top: "0.85rem", right: "0.85rem" }}
+            className={`${styles.badgeStatus} ${styles.badgePaused} ${campaignStyles.highlightStatusOffset}`}
           >
             {styleInfo.isAdminPost ? "Admin Free • Paused" : "Approved • Paid • Paused"}
           </span>
         ) : scheduleInfo.isEnded ? (
           <span
-            className={`${styles.badgeStatus} ${styles.badgeCompleted}`}
-            style={{ top: "0.85rem", right: "0.85rem" }}
+            className={`${styles.badgeStatus} ${styles.badgeCompleted} ${campaignStyles.highlightStatusOffset}`}
           >
             {styleInfo.isAdminPost ? "Admin Free • Completed" : "Approved • Paid • Completed"}
           </span>
         ) : (
           <span
-            className={`${styles.badgeStatus} ${styles.badgeLiveDelivering}`}
-            style={{ top: "0.85rem", right: "0.85rem" }}
+            className={`${styles.badgeStatus} ${styles.badgeLiveDelivering} ${campaignStyles.highlightStatusOffset}`}
           >
             {styleInfo.isAdminPost
               ? "Admin Free • Live • Delivering"
@@ -223,7 +218,7 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
             </div>
             <div className={styles.scheduleItem}>
               <span>Remaining:</span>
-              <strong style={{ color: scheduleInfo.isEnded ? "var(--text-muted)" : "#10b981" }}>
+              <strong className={scheduleInfo.isEnded ? campaignStyles.statusMuted : campaignStyles.statusPositive}>
                 {scheduleInfo.remainingText}
               </strong>
             </div>
@@ -290,8 +285,7 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
             {isApproved ? (
               <button
                 disabled
-                className={styles.btnApprovedDisabled}
-                style={{ flex: 1 }}
+                className={`${styles.btnApprovedDisabled} ${campaignStyles.highlightFlexOne}`}
                 title="Highlight is already approved and waiting for advertiser payment"
               >
                 <CheckCircle size={14} />
@@ -301,16 +295,7 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
               <button
                 onClick={() => handleApproveHighlight(highlight)}
                 disabled={!!campaignActionLoading}
-                className={styles.btnSubmit}
-                style={{
-                  flex: 1,
-                  padding: "0.5rem",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: "6px",
-                  opacity: campaignActionLoading ? 0.7 : 1,
-                }}
+                className={`${styles.btnSubmit} ${campaignStyles.highlightApproveBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
               >
                 {campaignActionLoading === `approve-hl-${highlight.id}` && (
                   <span className={styles.btnSpinner} />
@@ -325,14 +310,7 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
             <button
               onClick={() => handleRejectHighlight(highlight)}
               disabled={!!campaignActionLoading}
-              className={`${styles.btnAction} ${styles.btnWarning}`}
-              style={{
-                padding: "0.5rem 0.9rem",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-                opacity: campaignActionLoading ? 0.7 : 1,
-              }}
+              className={`${styles.btnAction} ${styles.btnWarning} ${campaignStyles.highlightQueueActionBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
               title="Reject highlight with feedback reason for advertiser to adjust"
             >
               {campaignActionLoading === `reject-hl-${highlight.id}` && (
@@ -343,14 +321,7 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
             <button
               onClick={() => handleDeleteHighlight(highlight)}
               disabled={!!campaignActionLoading}
-              className={`${styles.btnAction} ${styles.btnDanger}`}
-              style={{
-                padding: "0.5rem 0.9rem",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-                opacity: campaignActionLoading ? 0.7 : 1,
-              }}
+              className={`${styles.btnAction} ${styles.btnDanger} ${campaignStyles.highlightQueueActionBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
               title="Permanently delete highlight"
             >
               {campaignActionLoading === `delete-hl-${highlight.id}` && (
@@ -365,15 +336,7 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
             <button
               onClick={() => handleTogglePauseHighlight(highlight)}
               disabled={!!campaignActionLoading}
-              className={styles.btnAction}
-              style={{
-                flex: 1,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "0.25rem",
-                opacity: campaignActionLoading ? 0.7 : 1,
-              }}
+              className={`${styles.btnAction} ${campaignStyles.highlightPauseBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
             >
               {campaignActionLoading === `pause-hl-${highlight.id}` && (
                 <span className={styles.btnSpinner} />
@@ -398,8 +361,7 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
             <button
               onClick={() => handleDeleteHighlight(highlight)}
               disabled={!!campaignActionLoading}
-              className={`${styles.btnAction} ${styles.btnDanger}`}
-              style={{ padding: "0.5rem", opacity: campaignActionLoading ? 0.7 : 1 }}
+              className={`${styles.btnAction} ${styles.btnDanger} ${campaignStyles.highlightDeleteIconBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
               title="Delete highlight"
             >
               {campaignActionLoading === `delete-hl-${highlight.id}` && (

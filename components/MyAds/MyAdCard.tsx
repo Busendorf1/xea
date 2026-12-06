@@ -6,6 +6,7 @@ import { Info, AlertTriangle, BarChart2 } from "lucide-react";
 import { formatCurrency, NGN_AD_RATES } from "@/lib/utils/currency";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
 import { buildCampaignPerformanceReport } from "@/lib/ads/campaignReport";
+import { BOOKMARK_EXPLANATION_TEXT } from "@/lib/bookmarks/messageValidation";
 import { Ad, AnalyticsSeriesPoint, parseTargetingList, formatAgeRange, parseMyAdPollBreakdown } from "./types";
 import {
   formatAdTimestamp,
@@ -23,7 +24,7 @@ import AdPerformanceChart from "./AdPerformanceChart";
 import CampaignSpecsDrawer from "./CampaignSpecsDrawer";
 import MyAdCardFooter from "./MyAdCardFooter";
 import AiContentTag from "@/components/ui/AiContentTag";
-import styles from "./page.module.css";
+import styles from "./MyAdCard.module.css";
 
 export { getCampaignDaysInfo };
 
@@ -45,6 +46,7 @@ interface MyAdCardProps {
   onExportCsv: (ad: Ad) => void;
   onShowNotice: (title: string, message: string, adId?: string) => void;
   onPublish?: (ad: Ad) => void;
+  onOpenBookmarkReminder?: (ad: Ad) => void;
   actionLoading?: boolean;
   ratedAdIds: Set<string>;
   timeNow: number;
@@ -68,6 +70,7 @@ function MyAdCard({
   onExportCsv,
   onShowNotice,
   onPublish,
+  onOpenBookmarkReminder,
   actionLoading = false,
   ratedAdIds,
   timeNow,
@@ -226,20 +229,20 @@ function MyAdCard({
 
           {isRejected && rejectionFeedback && (
             <div className={styles.statusReasonBanner}>
-              <AlertTriangle size={15} color="#ef4444" style={{ flexShrink: 0, marginTop: "2px" }} />
+              <AlertTriangle size={15} color="#ef4444" className={styles.statusReasonIcon} />
               <div>
-                <strong style={{ color: "var(--foreground)" }}>Reason: </strong>
-                <span style={{ color: "var(--text-muted)" }}>{rejectionFeedback}</span>
+                <strong className={styles.statusReasonLabel}>Reason: </strong>
+                <span className={styles.statusReasonText}>{rejectionFeedback}</span>
               </div>
             </div>
           )}
 
           {adminCustomNote && (
             <div className={styles.statusReasonBanner}>
-              <Info size={15} color="var(--primary)" style={{ flexShrink: 0, marginTop: "2px" }} />
+              <Info size={15} color="var(--primary)" className={styles.statusReasonIcon} />
               <div>
-                <strong style={{ color: "var(--foreground)" }}>Admin Note: </strong>
-                <span style={{ color: "var(--text-muted)" }}>{adminCustomNote}</span>
+                <strong className={styles.statusReasonLabel}>Admin Note: </strong>
+                <span className={styles.statusReasonText}>{adminCustomNote}</span>
               </div>
             </div>
           )}
@@ -296,145 +299,102 @@ function MyAdCard({
 
           {status === "active" && isCompleted && perfReport && (
             <div
-              style={{
-                marginTop: "0.75rem",
-                padding: "0.85rem 0.95rem",
-                borderRadius: "10px",
-                border: perfReport.isSuccessful
-                  ? "1px solid rgba(16, 185, 129, 0.35)"
+              className={`${styles.perfReportCard} ${
+                perfReport.isSuccessful
+                  ? styles.perfReportSuccess
                   : perfReport.isUnsuccessful
-                  ? "1px solid rgba(239, 68, 68, 0.35)"
-                  : "1px solid var(--border-color, rgba(255,255,255,0.12))",
-                background: perfReport.isSuccessful
-                  ? "rgba(16, 185, 129, 0.08)"
-                  : perfReport.isUnsuccessful
-                  ? "rgba(239, 68, 68, 0.08)"
-                  : "rgba(59, 130, 246, 0.06)",
-                display: "flex",
-                flexDirection: "column",
-                gap: "0.45rem",
-              }}
+                  ? styles.perfReportUnsuccessful
+                  : ""
+              }`}
             >
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  flexWrap: "wrap",
-                  gap: "0.5rem",
-                }}
-              >
-                <span style={{ fontWeight: 700, fontSize: "0.86rem" }}>
+              <div className={styles.perfReportHeader}>
+                <span className={styles.perfReportTitle}>
                   Campaign Performance Report • {perfReport.successPercentage}%
                 </span>
                 <span
-                  style={{
-                    fontSize: "0.75rem",
-                    fontWeight: 700,
-                    padding: "0.2rem 0.6rem",
-                    borderRadius: "999px",
-                    backgroundColor:
-                      perfReport.rating === "Excellent"
-                        ? "#10b981"
-                        : perfReport.rating === "Very Good"
-                        ? "#3b82f6"
-                        : perfReport.rating === "Good"
-                        ? "#f59e0b"
-                        : "#ef4444",
-                    color: "#ffffff",
-                  }}
+                  className={`${styles.perfRatingPill} ${
+                    perfReport.rating === "Excellent"
+                      ? styles.perfRatingExcellent
+                      : perfReport.rating === "Very Good"
+                      ? styles.perfRatingVeryGood
+                      : perfReport.rating === "Good"
+                      ? styles.perfRatingGood
+                      : styles.perfRatingPoor
+                  }`}
                 >
                   {perfReport.rating}
                 </span>
               </div>
-              <p style={{ margin: 0, fontSize: "0.82rem", lineHeight: 1.45 }}>
-                {perfReport.summaryText}
-              </p>
+              <p className={styles.perfReportSummary}>{perfReport.summaryText}</p>
               {perfReport.ctaBreakdown.length > 0 && (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+                <div className={styles.perfReportCtaList}>
                   {perfReport.ctaBreakdown.map((cta) => (
-                    <span
-                      key={cta.key}
-                      style={{
-                        fontSize: "0.76rem",
-                        padding: "0.18rem 0.5rem",
-                        borderRadius: "6px",
-                        backgroundColor: "rgba(255,255,255,0.06)",
-                        border: "1px solid var(--border-color, rgba(255,255,255,0.12))",
-                      }}
-                    >
+                    <span key={cta.key} className={styles.perfReportCtaChip}>
                       {cta.clicks.toLocaleString()} {cta.label}
                     </span>
                   ))}
                 </div>
               )}
               {perfReport.adviceText && (
-                <p
-                  style={{
-                    margin: "0.15rem 0 0",
-                    fontSize: "0.8rem",
-                    fontWeight: 600,
-                    color: "#ef4444",
-                    lineHeight: 1.4,
-                  }}
-                >
-                  {perfReport.adviceText}
-                </p>
+                <p className={styles.perfReportAdvice}>{perfReport.adviceText}</p>
               )}
             </div>
           )}
 
-          <div className={styles.ctaClickRow}>
-            {isCtaButtonAllowedForCategory(ad.ad_type, "phone") && (
-              <span className={styles.ctaClickItem}>
-                Phone: <strong>{phoneClicks}</strong>
-              </span>
-            )}
-            {isCtaButtonAllowedForCategory(ad.ad_type, "whatsapp") && (
-              <span className={styles.ctaClickItem}>
-                WhatsApp: <strong>{whatsappClicks}</strong>
-              </span>
-            )}
-            {(isCtaButtonAllowedForCategory(ad.ad_type, "website") || websiteClicks > 0) && (
-              <span className={styles.ctaClickItem}>
-                Website: <strong>{websiteClicks}</strong>
-              </span>
-            )}
-            {(isCtaButtonAllowedForCategory(ad.ad_type, "email") || emailClicks > 0) && (
-              <span className={styles.ctaClickItem}>
-                Email: <strong>{emailClicks}</strong>
-              </span>
-            )}
-            {productCtaClicks > 0 && (
-              <span className={styles.ctaClickItem}>
-                Product: <strong>{productCtaClicks}</strong>
-              </span>
-            )}
-            {iosClicks > 0 && (
-              <span className={styles.ctaClickItem}>
-                iOS: <strong>{iosClicks}</strong>
-              </span>
-            )}
-            {androidClicks > 0 && (
-              <span className={styles.ctaClickItem}>
-                Android: <strong>{androidClicks}</strong>
-              </span>
-            )}
-            {watchNowClicks > 0 && (
-              <span className={styles.ctaClickItem}>
-                Watch: <strong>{watchNowClicks}</strong>
-              </span>
-            )}
-            {readMoreClicks > 0 && (
-              <span className={styles.ctaClickItem}>
-                Read More: <strong>{readMoreClicks}</strong>
-              </span>
-            )}
-            {(pollBreakdown !== null || pollClicks > 0) && (
-              <span className={styles.ctaClickItem}>
-                Poll Votes: <strong>{Math.max(pollClicks, pollBreakdown?.totalVotes ?? 0)}</strong>
-              </span>
-            )}
+          <div className={styles.clickBreakdownBox}>
+            <span className={styles.clickBreakdownTitle}>Detailed Click Type Breakdown</span>
+            <div className={styles.ctaClickRow}>
+              {(isCtaButtonAllowedForCategory(ad.ad_type, "phone") || phoneClicks > 0) && (
+                <span className={styles.ctaClickItem}>
+                  Phone: <strong>{phoneClicks.toLocaleString()}</strong>
+                </span>
+              )}
+              {(isCtaButtonAllowedForCategory(ad.ad_type, "whatsapp") || whatsappClicks > 0) && (
+                <span className={styles.ctaClickItem}>
+                  WhatsApp: <strong>{whatsappClicks.toLocaleString()}</strong>
+                </span>
+              )}
+              {(isCtaButtonAllowedForCategory(ad.ad_type, "website") || websiteClicks > 0) && (
+                <span className={styles.ctaClickItem}>
+                  Website: <strong>{websiteClicks.toLocaleString()}</strong>
+                </span>
+              )}
+              {(isCtaButtonAllowedForCategory(ad.ad_type, "email") || emailClicks > 0) && (
+                <span className={styles.ctaClickItem}>
+                  Email: <strong>{emailClicks.toLocaleString()}</strong>
+                </span>
+              )}
+              {(Boolean((ad as any).product_cta_link) || productCtaClicks > 0) && (
+                <span className={styles.ctaClickItem}>
+                  Product CTA: <strong>{productCtaClicks.toLocaleString()}</strong>
+                </span>
+              )}
+              {(Boolean(ad.action_ios) || iosClicks > 0) && (
+                <span className={styles.ctaClickItem}>
+                  iOS App: <strong>{iosClicks.toLocaleString()}</strong>
+                </span>
+              )}
+              {(Boolean(ad.action_android) || androidClicks > 0) && (
+                <span className={styles.ctaClickItem}>
+                  Android App: <strong>{androidClicks.toLocaleString()}</strong>
+                </span>
+              )}
+              {(Boolean(ad.action_watch_now) || watchNowClicks > 0) && (
+                <span className={styles.ctaClickItem}>
+                  Watch Now: <strong>{watchNowClicks.toLocaleString()}</strong>
+                </span>
+              )}
+              {((ad.ad_content || "").length > 180 || readMoreClicks > 0) && (
+                <span className={styles.ctaClickItem}>
+                  Read More: <strong>{readMoreClicks.toLocaleString()}</strong>
+                </span>
+              )}
+              {(pollBreakdown !== null || pollClicks > 0) && (
+                <span className={styles.ctaClickItem}>
+                  Poll Votes: <strong>{Math.max(pollClicks, pollBreakdown?.totalVotes ?? 0).toLocaleString()}</strong>
+                </span>
+              )}
+            </div>
           </div>
 
           {pollBreakdown && (
@@ -452,10 +412,20 @@ function MyAdCard({
               <div className={styles.pollResultsList}>
                 {pollBreakdown.options.map((opt, idx) => (
                   <div key={`myad-poll-${ad.id}-${idx}`} className={styles.pollResultsRow}>
-                    <div
-                      className={styles.pollResultsFill}
-                      style={{ width: `${opt.percent}%` }}
-                    />
+                    <svg
+                      className={styles.pollResultsFillSvg}
+                      viewBox="0 0 100 100"
+                      preserveAspectRatio="none"
+                      aria-hidden="true"
+                    >
+                      <rect
+                        x={0}
+                        y={0}
+                        width={Math.max(0, Math.min(100, opt.percent))}
+                        height={100}
+                        className={styles.pollResultsFillRect}
+                      />
+                    </svg>
                     <div className={styles.pollResultsRowContent}>
                       <span className={styles.pollResultsOptionLabel}>{opt.label}</span>
                       <span className={styles.pollResultsStat}>
@@ -483,6 +453,17 @@ function MyAdCard({
           <div className={styles.metricCell}>
             <span className={styles.metricTitle}>Mutual Adds</span>
             <span className={styles.metricVal}>{(ad.mutual_adds_count ?? 0).toLocaleString()}</span>
+          </div>
+          <div className={styles.metricCell} title={BOOKMARK_EXPLANATION_TEXT}>
+            <span className={styles.metricTitle}>Bookmarked</span>
+            <span className={styles.metricVal}>
+              {ad.allow_bookmark === false ? "Off" : (ad.bookmark_count ?? 0).toLocaleString()}
+            </span>
+            <span className={styles.metricSubValBlock}>
+              {ad.allow_bookmark === false
+                ? "Bookmarks disabled on this ad"
+                : BOOKMARK_EXPLANATION_TEXT}
+            </span>
           </div>
           <div className={styles.metricCell}>
             <span className={styles.metricTitle}>Total Spend</span>
@@ -549,6 +530,7 @@ function MyAdCard({
         onExportCsv={onExportCsv}
         onShowNotice={onShowNotice}
         onPublish={onPublish}
+        onOpenBookmarkReminder={ad.allow_bookmark !== false ? onOpenBookmarkReminder : undefined}
         onContinue={(targetAd) =>
           onPublish && onPublish({ ...targetAd, __continueCampaign: true } as Ad)
         }

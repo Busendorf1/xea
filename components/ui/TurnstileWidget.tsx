@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
+import styles from "./TurnstileWidget.module.css";
 
 export interface TurnstileWidgetProps {
   onVerify: (token: string) => void;
@@ -118,8 +119,7 @@ export default function TurnstileWidget({
   return (
     <div
       ref={containerRef}
-      className={className}
-      style={{ display: "none" }}
+      className={[styles.hiddenContainer, className].filter(Boolean).join(" ")}
       aria-hidden="true"
     />
   );

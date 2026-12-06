@@ -21,6 +21,7 @@
   position: relative;
   width: 100%;
   max-width: 410px;
+  font-family: var(--font-geist-sans), "Geist", sans-serif;
   background-color: var(--card-bg, #ffffff);
   color: var(--foreground, #0f172a);
   border: 1px solid var(--card-border, #e2e8f0);
@@ -263,10 +264,32 @@
 }
 
 .refText {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.72rem;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-xs, 0.75rem);
   color: var(--foreground, #0f172a);
   word-break: break-all;
+}
+
+.earningArrowIcon {
+  margin-right: 6px;
+  flex-shrink: 0;
+}
+
+.detailValueEarning {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.monoValue {
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.refundRestoredValue {
+  color: #10b981;
+  font-weight: 600;
 }
 
 .copyBtn {

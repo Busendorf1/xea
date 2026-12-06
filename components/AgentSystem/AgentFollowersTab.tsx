@@ -210,7 +210,7 @@ export default function AgentFollowersTab({
         );
       })}
       {hasMoreInvites && onLoadMore && (
-        <div style={{ display: "flex", justifyContent: "center", padding: "12px 0 4px" }}>
+        <div className={styles.loadMoreRow}>
           <button
             type="button"
             disabled={loadingMore || actionLoading}

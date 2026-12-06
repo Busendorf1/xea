@@ -2,7 +2,7 @@
 
 import React from "react";
 import { ShieldAlert } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./AdSteps0And1AndBanners.module.css";
 
 export interface AdAccountSuspendedCardProps {
   adAccountRestriction: {

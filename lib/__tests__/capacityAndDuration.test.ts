@@ -1115,23 +1115,29 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     const path = await import("node:path");
     const root = process.cwd();
     const step2Src = fs.readFileSync(path.join(root, "components/Ad/Step2Budget.tsx"), "utf8");
+    const step2CssSrc = fs.readFileSync(path.join(root, "components/Ad/Step2Budget.module.css"), "utf8");
     const step4Src = fs.readFileSync(path.join(root, "components/Ad/Step4Summary.tsx"), "utf8");
     const adCssSrc = fs.readFileSync(path.join(root, "components/Ad/page.module.css"), "utf8");
     const boosterSrc = fs.readFileSync(path.join(root, "components/MyAds/CampaignBoosterModal.tsx"), "utf8");
+    const boosterCssSrc = fs.readFileSync(path.join(root, "components/MyAds/CampaignBoosterModal.module.css"), "utf8");
     const scaleSql = fs.readFileSync(
       path.join(root, "supabase/migrations/20261114190000_500m_scale_ad_capacity_stats_and_indexes.sql"),
       "utf8"
     );
 
     expect(step2Src).not.toContain("[500, 1000, 2500, 5000]");
-    expect(step2Src).toContain('width: "fit-content"');
-    expect(step2Src).toContain('display: "inline-flex"');
+    expect(step2Src).toContain("step2Styles.capacityCheckingPill");
+    expect(step2Src).toContain("styles.capacityStatusBox");
+    expect(step2CssSrc).toContain("width: fit-content");
+    expect(step2CssSrc).toContain("display: inline-flex");
     expect(step4Src).toContain("styles.capacityStatusBox");
     expect(step4Src).toContain("styles.capacityBadgePill");
     expect(adCssSrc).toContain(".capacityBadgePill");
     expect(adCssSrc).toContain("display: inline-flex");
-    expect(boosterSrc).toContain('width: "fit-content"');
-    expect(boosterSrc).toContain('display: "inline-flex"');
+    expect(adCssSrc).toContain("width: fit-content");
+    expect(boosterSrc).toContain("styles.capacityStatusBox");
+    expect(boosterCssSrc).toContain("width: fit-content");
+    expect(boosterCssSrc).toContain("display: inline-flex");
     expect(scaleSql).toContain("CREATE TABLE IF NOT EXISTS public.ad_capacity_stats");
     expect(scaleSql).toContain("get_ad_capacity_counts");
     expect(scaleSql).toContain("refresh_ad_capacity_stats");
@@ -1496,10 +1502,13 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
         path.join(mobileRoot, "components/campaigns/FrequencySlider.tsx"),
         "utf8"
       );
-      const mobileBoosterModal = fs.readFileSync(
+      const mobileBoosterPaths = [
         path.join(mobileRoot, "components/campaigns/BoosterModal.tsx"),
-        "utf8"
-      );
+        path.join(mobileRoot, "components/campaigns/useBoosterCapacityAndInit.ts"),
+      ].filter((p) => fs.existsSync(p));
+      const mobileBoosterModal = mobileBoosterPaths
+        .map((p) => fs.readFileSync(p, "utf8"))
+        .join("\n");
 
       expect(mobileFreqSlider).toContain("max = SLIDER_MAX_FREQUENCY_CAP");
       expect(mobileFreqSlider).toContain("APPROXIMATE DAILY VIEW");

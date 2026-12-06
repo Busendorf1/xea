@@ -110,7 +110,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
             <motion.span
               animate={{ rotate: loading || refreshing ? 360 : 0 }}
               transition={{ repeat: loading || refreshing ? Infinity : 0, duration: 1, ease: "linear" }}
-              style={{ display: "inline-flex" }}
+              className={styles.refreshIconWrap}
             >
               <RotateCw size={13} />
             </motion.span>
@@ -171,15 +171,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
             type="button"
             onClick={() => fetchNews(true)}
             disabled={refreshing}
-            style={{
-              marginLeft: 10,
-              textDecoration: "underline",
-              background: "transparent",
-              border: "none",
-              color: "inherit",
-              cursor: "pointer",
-              fontWeight: 600,
-            }}
+            className={styles.retryInlineBtn}
           >
             Retry
           </button>

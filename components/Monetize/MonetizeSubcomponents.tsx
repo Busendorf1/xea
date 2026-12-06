@@ -3,61 +3,87 @@
 import React from "react";
 import { AlertTriangle, AlertCircle, X } from "lucide-react";
 import Skeleton from "@/components/ui/Skeleton";
-import styles from "./page.module.css";
+import pageStyles from "./page.module.css";
+import subStyles from "./MonetizeSubcomponents.module.css";
 
 export function MonetizeLoadingSkeleton() {
   return (
-    <div className={styles.container} aria-busy="true" aria-label="Loading monetization status">
-      <main className={styles.main}>
-        <div className={styles.header}>
+    <div className={pageStyles.container} aria-busy="true" aria-label="Loading monetization status">
+      <main className={pageStyles.main}>
+        <div className={pageStyles.header}>
           <Skeleton variant="title" width={180} height={32} />
-          <div style={{ marginTop: 8 }}>
+          <div className={subStyles.skeletonHeaderSub}>
             <Skeleton variant="text" width="75%" height={16} />
           </div>
         </div>
 
-        <div className={styles.contentGrid}>
-          <div className={styles.statusCard} style={{ background: "var(--card-bg)" }}>
-            <div className={styles.statusHeaderRow}>
-              <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
-                <Skeleton variant="rect" width={44} height={44} style={{ borderRadius: "50%" }} />
+        <div className={pageStyles.contentGrid}>
+          <div className={`${pageStyles.statusCard} ${subStyles.skeletonStatusCard}`}>
+            <div className={pageStyles.statusHeaderRow}>
+              <div className={subStyles.skeletonStatusRow}>
+                <Skeleton
+                  variant="rect"
+                  width={44}
+                  height={44}
+                  className={subStyles.skeletonCircle}
+                />
                 <div>
                   <Skeleton variant="title" width={220} height={20} />
-                  <div style={{ marginTop: 6 }}>
+                  <div className={subStyles.skeletonMt6}>
                     <Skeleton variant="text" width={280} height={14} />
                   </div>
                 </div>
               </div>
-              <Skeleton variant="rect" width={90} height={28} style={{ borderRadius: 9999 }} />
+              <Skeleton
+                variant="rect"
+                width={90}
+                height={28}
+                className={subStyles.skeletonPill}
+              />
             </div>
           </div>
 
-          <div className={styles.progressGrid} style={{ marginTop: 24 }}>
-            <div className={styles.progressCard}>
-              <div className={styles.progressHeaderRow}>
+          <div className={`${pageStyles.progressGrid} ${subStyles.skeletonProgressGrid}`}>
+            <div className={pageStyles.progressCard}>
+              <div className={pageStyles.progressHeaderRow}>
                 <Skeleton variant="title" width={240} height={20} />
-                <Skeleton variant="rect" width={52} height={24} style={{ borderRadius: 8 }} />
+                <Skeleton
+                  variant="rect"
+                  width={52}
+                  height={24}
+                  className={subStyles.skeletonRadius8}
+                />
               </div>
-              <div style={{ marginTop: 16 }}>
+              <div className={subStyles.skeletonMt16}>
                 <Skeleton variant="text" width="92%" height={14} />
-                <Skeleton variant="text" width="65%" height={14} style={{ marginTop: 6 }} />
+                <Skeleton
+                  variant="text"
+                  width="65%"
+                  height={14}
+                  className={subStyles.skeletonMt6}
+                />
               </div>
-              <div className={styles.metricsGrid} style={{ marginTop: 20 }}>
-                <div className={styles.metricBox}>
+              <div className={`${pageStyles.metricsGrid} ${subStyles.skeletonMt20}`}>
+                <div className={pageStyles.metricBox}>
                   <Skeleton variant="text" width={75} height={12} />
-                  <div style={{ marginTop: 6 }}>
+                  <div className={subStyles.skeletonMt6}>
                     <Skeleton variant="title" width={95} height={22} />
                   </div>
                 </div>
-                <div className={styles.metricBox}>
+                <div className={pageStyles.metricBox}>
                   <Skeleton variant="text" width={75} height={12} />
-                  <div style={{ marginTop: 6 }}>
+                  <div className={subStyles.skeletonMt6}>
                     <Skeleton variant="title" width={95} height={22} />
                   </div>
                 </div>
               </div>
-              <div className={styles.progressBarWrapper} style={{ marginTop: 20 }}>
-                <Skeleton variant="rect" width="100%" height={10} style={{ borderRadius: 9999 }} />
+              <div className={`${pageStyles.progressBarWrapper} ${subStyles.skeletonMt20}`}>
+                <Skeleton
+                  variant="rect"
+                  width="100%"
+                  height={10}
+                  className={subStyles.skeletonPill}
+                />
               </div>
             </div>
           </div>
@@ -97,27 +123,28 @@ export function MonetizeCancelModal({
   const strokeDashoffset = circumference - (holdProgress / 100) * circumference;
 
   return (
-    <div className={styles.modalOverlay}>
-      <div className={styles.modalCard}>
-        <div className={styles.modalHeader}>
-          <h3 className={styles.modalTitle}>
+    <div className={subStyles.modalOverlay}>
+      <div className={subStyles.modalCard}>
+        <div className={subStyles.modalHeader}>
+          <h3 className={subStyles.modalTitle}>
             <AlertTriangle size={20} color="var(--danger)" />
             Confirm Cancellation
           </h3>
           <button
             onClick={onClose}
-            className={styles.modalCloseBtn}
+            className={subStyles.modalCloseBtn}
             aria-label="Close modal"
           >
             <X size={18} />
           </button>
         </div>
-        <p className={styles.modalText}>
-          Are you sure you want to cancel your monetization? Your wallet balance is <strong>fully preserved and remains available for withdrawal</strong>.
+        <p className={subStyles.modalText}>
+          Are you sure you want to cancel your monetization? Your wallet balance is{" "}
+          <strong>fully preserved and remains available for withdrawal</strong>.
         </p>
 
-        <div className={styles.modalFieldGroup}>
-          <label className={styles.modalLabel}>
+        <div className={subStyles.modalFieldGroup}>
+          <label className={subStyles.modalLabel}>
             Type your email or username to confirm:
           </label>
           <input
@@ -125,18 +152,18 @@ export function MonetizeCancelModal({
             placeholder="Enter Email or Username"
             value={confirmEmailInput}
             onChange={(e) => setConfirmEmailInput(e.target.value)}
-            className={styles.modalInput}
+            className={subStyles.modalInput}
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
           />
         </div>
 
-        <div className={styles.modalOrDivider}>
+        <div className={subStyles.modalOrDivider}>
           <span>OR</span>
         </div>
 
-        <div style={{ textAlign: "center", marginBottom: "16px" }}>
+        <div className={subStyles.holdBtnWrap}>
           <button
             type="button"
             onMouseDown={startHold}
@@ -145,10 +172,17 @@ export function MonetizeCancelModal({
             onTouchStart={startHold}
             onTouchEnd={cancelHold}
             disabled={isSubmittingCancel}
-            className={styles.holdCancelBtn}
+            className={subStyles.holdCancelBtn}
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" style={{ transform: "rotate(-90deg)", flexShrink: 0 }}>
-              <circle cx="12" cy="12" r={radius} stroke="rgba(239,68,68,0.25)" strokeWidth="2.5" fill="none" />
+            <svg width="20" height="20" viewBox="0 0 24 24" className={subStyles.holdRingSvg}>
+              <circle
+                cx="12"
+                cy="12"
+                r={radius}
+                stroke="rgba(239,68,68,0.25)"
+                strokeWidth="2.5"
+                fill="none"
+              />
               <circle
                 cx="12"
                 cy="12"
@@ -166,14 +200,14 @@ export function MonetizeCancelModal({
         </div>
 
         {cancelError && (
-          <div className={styles.modalError}>
+          <div className={subStyles.modalError}>
             <AlertCircle size={16} color="var(--danger)" />
             <span>{cancelError}</span>
           </div>
         )}
 
-        <div className={styles.modalFooter}>
-          <button onClick={onClose} className={styles.modalCancelBtn}>
+        <div className={subStyles.modalFooter}>
+          <button onClick={onClose} className={subStyles.modalCancelBtn}>
             Not now
           </button>
 
@@ -187,7 +221,7 @@ export function MonetizeCancelModal({
               }
               await onExecuteCancel({ confirmEmail: input });
             }}
-            className={styles.modalConfirmBtn}
+            className={subStyles.modalConfirmBtn}
           >
             {isSubmittingCancel ? "Cancelling..." : "Confirm with Input"}
           </button>

@@ -1,23 +1,29 @@
 "use client";
 
 import { useEffect, useState, useTransition, useRef, useCallback } from "react";
-import { cancelMonetizationSchema } from "@/lib/validationSchemas";
 import supabase from "@/lib/utils/db";
 import styles from "./page.module.css";
-import Link from "next/link";
-import {
-  AlertTriangle,
-  Clock,
-  Award,
-  MousePointer,
-  ShieldCheck,
-  Calendar,
-} from "lucide-react";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
-import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
+import {
+  postCancelMonetization,
+  postResumeMonetization,
+  dispatchMonetizationStatusChanged,
+  startHoldTimer,
+  resolveInitialMonetizeState,
+} from "./monetizeActions";
 import { MonetizeCancelModal, MonetizeLoadingSkeleton } from "./MonetizeSubcomponents";
+import {
+  MonetizeStatusCard,
+  MonetizeProgressCard,
+  MonetizePolicyCard,
+} from "./MonetizeCards";
+import {
+  MonetizeCachePayload,
+  readInitialMonetizeCache,
+  writeMonetizeCache,
+} from "./monetizeCache";
 
 interface Session {
   user?: {
@@ -35,111 +41,40 @@ type MonetizeProps = {
   initialAtwTier?: string;
 };
 
-export default function Monetize({ session, initialMonetized, initialHasCancelled, initialClicks, initialAtwTier }: MonetizeProps) {
+export default function Monetize({
+  session,
+  initialMonetized,
+  initialHasCancelled,
+  initialClicks,
+  initialAtwTier,
+}: MonetizeProps) {
   const email = session?.user?.email;
   const [, startTransition] = useTransition();
-
   const isExempt = isExemptFromBarriersAndInactivity(email);
 
-  // Track latest hasCancelled in a ref so realtime/focus listeners never read stale state
   const hasCancelledRef = useRef<boolean>(false);
-
-  const [initialCache] = useState<{
-    hasCached: boolean;
-    isMonetized?: boolean;
-    hasCancelled?: boolean;
-    clicksCount?: number;
-    clicksRemaining?: number;
-    atwTier?: string;
-    attentionScore?: number;
-    holdingCap?: number | null;
-  }>(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const cached = localStorage.getItem("paayh_monetize_cache_v2") || sessionStorage.getItem("paayh_monetize_cache_v2");
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (!parsed.email || !email || parsed.email === email.toLowerCase()) {
-            return {
-              hasCached: true,
-              isMonetized: typeof parsed.isMonetized === "boolean" ? parsed.isMonetized : undefined,
-              hasCancelled: Boolean(parsed.hasCancelled),
-              clicksCount: typeof parsed.clicksCount === "number" ? parsed.clicksCount : undefined,
-              clicksRemaining: typeof parsed.clicksRemaining === "number" ? parsed.clicksRemaining : undefined,
-              atwTier: parsed.atwTier || undefined,
-              attentionScore: typeof parsed.attentionScore === "number" ? parsed.attentionScore : undefined,
-              holdingCap: typeof parsed.holdingCap === "number" || parsed.holdingCap === null ? parsed.holdingCap : undefined,
-            };
-          }
-        }
-      } catch {}
-    }
-    return { hasCached: false };
-  });
-
-  // Instant SWR state initialization: prioritize explicit SSR props, then fresh cache, checking hasCancelled & isMonetized BEFORE click threshold
-  const [hasResolved, setHasResolved] = useState(() => {
-    if (typeof initialMonetized === "boolean" || typeof initialHasCancelled === "boolean") return true;
-    if (initialCache.hasCached && typeof initialCache.isMonetized === "boolean") return true;
-    return false;
-  });
-
-  const [hasCancelled, setHasCancelled] = useState(() => {
-    if (typeof initialHasCancelled === "boolean") return initialHasCancelled;
-    if (typeof initialCache.hasCancelled === "boolean") return initialCache.hasCancelled;
-    return false;
-  });
-  hasCancelledRef.current = hasCancelled;
-
-  const [isMonetized, setIsMonetized] = useState(() => {
-    const cancelled =
-      typeof initialHasCancelled === "boolean"
-        ? initialHasCancelled
-        : Boolean(initialCache.hasCancelled);
-    if (cancelled) return false;
-    if (isExempt) return true;
-    if (typeof initialMonetized === "boolean") return initialMonetized;
-    if (typeof initialCache.isMonetized === "boolean") return initialCache.isMonetized;
-    if (typeof initialClicks === "number") return initialClicks >= 500;
-    if (typeof initialCache.clicksCount === "number") return initialCache.clicksCount >= 500;
-    return false;
-  });
-
-  const [attentionScore, setAttentionScore] = useState<number>(() => {
-    if (typeof initialCache.attentionScore === "number") return initialCache.attentionScore;
-    return 0.1;
-  });
-
-  const [clicksCount, setClicksCount] = useState(() => {
-    const cancelled =
-      typeof initialHasCancelled === "boolean"
-        ? initialHasCancelled
-        : Boolean(initialCache.hasCancelled);
-    const hasInitial = typeof initialClicks === "number";
-    const hasCached = typeof initialCache.clicksCount === "number";
-    if (hasInitial && hasCached) {
-      return cancelled ? initialClicks : Math.max(initialClicks, initialCache.clicksCount!);
-    }
-    if (hasInitial) return initialClicks;
-    if (hasCached) return initialCache.clicksCount!;
-    return 0;
-  });
-
-  const [atwTier, setAtwTier] = useState(() => {
-    if (isExempt) return "Unlimited";
-    if (initialAtwTier) return initialAtwTier;
-    if (initialCache.atwTier) return initialCache.atwTier;
-    return "ATW1";
-  });
-
-  const [clicksRemaining, setClicksRemaining] = useState(() => {
-    return computeAtwTierDetails(
-      clicksCount,
-      atwTier,
+  const [initialState] = useState(() =>
+    resolveInitialMonetizeState({
       isExempt,
-      attentionScore
-    ).clicksRemaining;
-  });
+      initialMonetized,
+      initialHasCancelled,
+      initialClicks,
+      initialAtwTier,
+      initialCache: readInitialMonetizeCache(email),
+    })
+  );
+
+  const [hasResolved, setHasResolved] = useState(initialState.hasResolved);
+  const [hasCancelled, setHasCancelled] = useState(initialState.hasCancelled);
+  hasCancelledRef.current = hasCancelled;
+  const [isMonetized, setIsMonetized] = useState(initialState.isMonetized);
+  const [attentionScore, setAttentionScore] = useState<number>(initialState.attentionScore);
+  const [clicksCount, setClicksCount] = useState(initialState.clicksCount);
+  const [atwTier, setAtwTier] = useState(initialState.atwTier);
+
+  const [clicksRemaining, setClicksRemaining] = useState(() =>
+    computeAtwTierDetails(clicksCount, atwTier, isExempt, attentionScore).clicksRemaining
+  );
 
   const [daysInactive, setDaysInactive] = useState(0);
   const [showCancelModal, setShowCancelModal] = useState(false);
@@ -164,24 +99,8 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
   const lastFetchAtRef = useRef<number>(0);
 
   const persistCache = useCallback(
-    (payload: {
-      hasCancelled: boolean;
-      isMonetized: boolean;
-      clicksCount: number;
-      clicksRemaining: number;
-      atwTier: string;
-      attentionScore: number;
-      daysInactive: number;
-    }) => {
-      if (!email) return;
-      try {
-        const serialized = JSON.stringify({
-          email: email.toLowerCase(),
-          ...payload,
-        });
-        localStorage.setItem("paayh_monetize_cache_v2", serialized);
-        sessionStorage.setItem("paayh_monetize_cache_v2", serialized);
-      } catch {}
+    (payload: MonetizeCachePayload) => {
+      writeMonetizeCache(email, payload);
     },
     [email]
   );
@@ -285,7 +204,7 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
               : typeof data.monetized === "boolean"
               ? data.monetized
               : undefined;
-          // Check hasCancelled FIRST, then trust authoritative server boolean BEFORE click threshold
+
           const resolvedMonetized = isCancelled
             ? false
             : Boolean(
@@ -337,21 +256,13 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
   const startHold = () => {
     if (isSubmittingCancel) return;
     setHoldProgress(0);
-    const startTime = Date.now();
-    const duration = 2000;
-
-    holdIntervalRef.current = setInterval(() => {
-      const elapsed = Date.now() - startTime;
-      const progress = Math.min(100, (elapsed / duration) * 100);
-      setHoldProgress(progress);
-      if (elapsed >= duration) {
-        if (holdIntervalRef.current) {
-          clearInterval(holdIntervalRef.current);
-          holdIntervalRef.current = null;
-        }
-        executeCancel({ holdConfirmed: true });
+    holdIntervalRef.current = startHoldTimer(
+      (progress) => setHoldProgress(progress),
+      () => {
+        holdIntervalRef.current = null;
+        void executeCancel({ holdConfirmed: true });
       }
-    }, 25);
+    );
   };
 
   const cancelHold = () => {
@@ -363,19 +274,12 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
   };
 
   const executeCancel = async (payload: { confirmEmail?: string; holdConfirmed?: boolean }) => {
+    setIsSubmittingCancel(true);
+    setCancelError("");
     try {
-      setIsSubmittingCancel(true);
-      setCancelError("");
-      const res = await fetch("/api/monetize/cancel", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        setCancelError(
-          toClientFriendlyApiError(res.status, data, "Something went wrong, please try again.")
-        );
+      const result = await postCancelMonetization(payload);
+      if (!result.ok) {
+        setCancelError(result.error);
         return;
       }
       setShowCancelModal(false);
@@ -395,16 +299,12 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
         attentionScore: attentionScoreRef.current,
         daysInactive,
       });
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(
-          new CustomEvent("xea:monetization-status-changed", {
-            detail: { isMonetized: false, hasCancelled: true, clicksCount: 0 },
-          })
-        );
-      }
+      dispatchMonetizationStatusChanged({
+        isMonetized: false,
+        hasCancelled: true,
+        clicksCount: 0,
+      });
       void fetchStatus({ force: true });
-    } catch (err: any) {
-      setCancelError(toClientFriendlyError(err));
     } finally {
       setIsSubmittingCancel(false);
     }
@@ -413,46 +313,39 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
   const handleResumeMonetization = async () => {
     setIsResuming(true);
     try {
-      const res = await fetch("/api/monetize/resume", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
-        etagRef.current = null;
-        hasCancelledRef.current = false;
-        isMonetizedRef.current = Boolean(isExempt);
-        clicksCountRef.current = 0;
-        attentionScoreRef.current = 0.1;
-        atwTierRef.current = isExempt ? "Unlimited" : "ATW1";
-        setHasCancelled(false);
-        setIsMonetized(Boolean(isExempt));
-        setClicksCount(0);
-        setClicksRemaining(500);
-        setAttentionScore(0.1);
-        setAtwTier(isExempt ? "Unlimited" : "ATW1");
-        persistCache({
-          hasCancelled: false,
-          isMonetized: Boolean(isExempt),
-          clicksCount: 0,
-          clicksRemaining: 500,
-          atwTier: isExempt ? "Unlimited" : "ATW1",
-          attentionScore: 0.1,
-          daysInactive: 0,
-        });
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(
-            new CustomEvent("xea:monetization-status-changed", {
-              detail: { isMonetized: Boolean(isExempt), hasCancelled: false, clicksCount: 0 },
-            })
-          );
-        }
-        await fetchStatus({ force: true, allowReset: true });
-      } else {
-        showAppleAlert(toClientFriendlyApiError(res.status, data, "Something went wrong, please try again."), "error");
+      const result = await postResumeMonetization();
+      if (!result.ok) {
+        showAppleAlert(result.error, "error");
+        return;
       }
-    } catch (err: any) {
-      showAppleAlert(toClientFriendlyError(err), "error");
+      const nextTier = isExempt ? "Unlimited" : "ATW1";
+      etagRef.current = null;
+      hasCancelledRef.current = false;
+      isMonetizedRef.current = Boolean(isExempt);
+      clicksCountRef.current = 0;
+      attentionScoreRef.current = 0.1;
+      atwTierRef.current = nextTier;
+      setHasCancelled(false);
+      setIsMonetized(Boolean(isExempt));
+      setClicksCount(0);
+      setClicksRemaining(500);
+      setAttentionScore(0.1);
+      setAtwTier(nextTier);
+      persistCache({
+        hasCancelled: false,
+        isMonetized: Boolean(isExempt),
+        clicksCount: 0,
+        clicksRemaining: 500,
+        atwTier: nextTier,
+        attentionScore: 0.1,
+        daysInactive: 0,
+      });
+      dispatchMonetizationStatusChanged({
+        isMonetized: Boolean(isExempt),
+        hasCancelled: false,
+        clicksCount: 0,
+      });
+      await fetchStatus({ force: true, allowReset: true });
     } finally {
       setIsResuming(false);
     }
@@ -472,7 +365,12 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
       }
     };
 
-    const applyRealtimeClicks = (totalClicks?: number, isMon?: boolean, tier?: string, score?: number) => {
+    const applyRealtimeClicks = (
+      totalClicks?: number,
+      isMon?: boolean,
+      tier?: string,
+      score?: number
+    ) => {
       if (typeof totalClicks === "number") {
         const currentCancelled = hasCancelledRef.current;
         const monotonicClicks = Math.max(totalClicks, clicksCountRef.current);
@@ -494,7 +392,9 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
 
         const finalMon = currentCancelled
           ? false
-          : Boolean(isExempt || (typeof isMon === "boolean" ? isMon : details.effectiveClicks >= 500));
+          : Boolean(
+              isExempt || (typeof isMon === "boolean" ? isMon : details.effectiveClicks >= 500)
+            );
         if (finalMon) {
           isMonetizedRef.current = true;
           setIsMonetized(true);
@@ -544,7 +444,9 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
         }
         persistCache({
           hasCancelled: currentCancelled,
-          isMonetized: currentCancelled ? false : isMonetizedRef.current || details.effectiveClicks >= 500 || isExempt,
+          isMonetized: currentCancelled
+            ? false
+            : isMonetizedRef.current || details.effectiveClicks >= 500 || isExempt,
           clicksCount: next,
           clicksRemaining: details.clicksRemaining,
           atwTier: details.tierCode,
@@ -591,16 +493,6 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
   }, [email, isExempt, fetchStatus, persistCache]);
 
   const tierDetails = computeAtwTierDetails(clicksCount, atwTier, isExempt, attentionScore);
-  const ratingBonusClicks = tierDetails.ratingBonusClicks;
-  const currentMilestoneTarget = tierDetails.currentMilestoneTarget;
-  const effectiveRemaining = tierDetails.clicksRemaining;
-  const clicksPercent = tierDetails.clicksPercent;
-  const atwLevelNum = tierDetails.level;
-  const displayAtwTier = tierDetails.tierCode;
-  const isUnlimited = tierDetails.isUnlimited;
-  const isMaxTier = tierDetails.isMaxTier;
-  const nextAtwLevel = tierDetails.nextAtwLevel;
-  const nextHoldingCap = tierDetails.nextHoldingCap;
 
   if (!hasResolved) {
     return <MonetizeLoadingSkeleton />;
@@ -609,7 +501,6 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
   return (
     <div className={styles.container}>
       <main className={styles.main}>
-        {/* Page Header */}
         <div className={styles.header}>
           <h1 className={styles.title}>Monetization</h1>
           <p className={styles.subtitle}>
@@ -618,74 +509,20 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
         </div>
 
         <div className={styles.contentGrid}>
-          {/* Status Banner */}
-          <div className={`${styles.statusCard} ${isMonetized ? styles.statusMonetized : styles.statusPending}`}>
-            <div className={styles.statusHeaderRow}>
-              <div className={styles.statusTitleGroup}>
-                <div className={isMonetized ? styles.iconBadgeSuccess : styles.iconBadgePending}>
-                  {isMonetized ? (
-                    <ShieldCheck size={22} className={styles.successIcon} />
-                  ) : (
-                    <Clock size={22} className={styles.pendingIcon} />
-                  )}
-                </div>
-                <div>
-                  <h2 className={styles.statusTitle}>
-                    {hasCancelled
-                      ? "Opted Out • Browsing Only"
-                      : isMonetized
-                      ? isUnlimited
-                        ? "Active • Unlimited Tier"
-                        : isMaxTier
-                        ? "Active • ATW Level 14 (Peak Tier)"
-                        : `Active • ATW Level ${atwLevelNum}`
-                      : "Not Monetized"}
-                  </h2>
-                  <p className={styles.statusSub}>
-                    {hasCancelled
-                      ? "Monetization is paused. Seen counts continue; reapply anytime to earn."
-                      : isMonetized
-                      ? isUnlimited
-                        ? "Your account is monetized at Unlimited Tier (Unlimited holding balance cap)."
-                        : isMaxTier
-                        ? "Monetized at ATW14 (₦420,000 peak cap)."
-                        : `Your account is monetized at ATW Tier ${displayAtwTier} (${tierDetails.holdingCapFormatted} holding cap).`
-                      : "Complete 500 ad clicks in the feed to unlock monetization."}
-                  </p>
-                </div>
-              </div>
-              <div className={styles.statusActionsRow}>
-                {hasCancelled ? (
-                  <>
-                    <span className={styles.badgeOptedOut}>Browsing Only</span>
-                    <button
-                      onClick={handleResumeMonetization}
-                      disabled={isResuming}
-                      className={styles.resumeBtn}
-                    >
-                      {isResuming ? "Reapplying..." : "Reapply for Monetization"}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <span className={isMonetized ? styles.badgeActive : styles.badgeProgress}>
-                      {isMonetized ? "Monetized" : `${clicksPercent}% Complete`}
-                    </span>
-                    {isMonetized && (
-                      <button
-                        onClick={() => setShowCancelModal(true)}
-                        className={styles.cancelBtn}
-                      >
-                        <AlertTriangle size={14} /> Cancel
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
+          <MonetizeStatusCard
+            hasCancelled={hasCancelled}
+            isMonetized={isMonetized}
+            isUnlimited={tierDetails.isUnlimited}
+            isMaxTier={tierDetails.isMaxTier}
+            atwLevelNum={tierDetails.level}
+            displayAtwTier={tierDetails.tierCode}
+            holdingCapFormatted={tierDetails.holdingCapFormatted}
+            clicksPercent={tierDetails.clicksPercent}
+            isResuming={isResuming}
+            onResume={handleResumeMonetization}
+            onOpenCancel={() => setShowCancelModal(true)}
+          />
 
-          {/* CANCELLATION CONFIRMATION MODAL */}
           {showCancelModal && (
             <MonetizeCancelModal
               confirmEmailInput={confirmEmailInput}
@@ -706,108 +543,21 @@ export default function Monetize({ session, initialMonetized, initialHasCancelle
             />
           )}
 
-          {/* QUALIFICATION PROGRESS CARD */}
-          <div className={styles.progressGrid}>
-            <div className={styles.progressCard}>
-              <div className={styles.progressHeaderRow}>
-                <h3 className={`${styles.cardSectionTitle} ${styles.cardSectionTitleFlex}`}>
-                  <div className={styles.titleIconBox}>
-                    <Award size={18} color="var(--primary)" />
-                  </div>
-                  <span className={styles.cardSectionTitleText}>
-                    {isUnlimited
-                      ? `Next Milestone: ${currentMilestoneTarget} Ad Clicks (Unlimited Tier • Unlimited Cap)`
-                      : clicksCount < 500
-                      ? "Requirement: 500 Ad Clicks"
-                      : isMaxTier
-                      ? `Next Milestone: ${currentMilestoneTarget} Ad Clicks (ATW14 Peak Tier • ₦420,000 cap)`
-                      : `Next Milestone: ${currentMilestoneTarget} Ad Clicks (ATW${nextAtwLevel} • ₦${nextHoldingCap.toLocaleString()} cap)`}
-                  </span>
-                </h3>
-                <span className={styles.percentBadge}>
-                  {clicksPercent}%
-                </span>
-              </div>
+          <MonetizeProgressCard
+            hasCancelled={hasCancelled}
+            isUnlimited={tierDetails.isUnlimited}
+            isMaxTier={tierDetails.isMaxTier}
+            clicksCount={clicksCount}
+            currentMilestoneTarget={tierDetails.currentMilestoneTarget}
+            nextAtwLevel={tierDetails.nextAtwLevel}
+            nextHoldingCap={tierDetails.nextHoldingCap}
+            clicksPercent={tierDetails.clicksPercent}
+            ratingBonusClicks={tierDetails.ratingBonusClicks}
+            attentionScore={attentionScore}
+            effectiveRemaining={tierDetails.clicksRemaining}
+          />
 
-              <p className={styles.cardInstructionText}>
-                {hasCancelled ? (
-                  <>
-                    Browsing-only mode. Click <strong>Reapply for Monetization</strong> above and complete 500 verified views to earn again.
-                  </>
-                ) : isUnlimited ? (
-                  <>
-                    <strong>Unlimited Tier</strong> &amp; cap. Every <strong>Seen</strong>, <strong>Earn+</strong>, or <strong>Mutual+</strong> advances your 500-click cycle.
-                  </>
-                ) : clicksCount < 500 ? (
-                  <>
-                    Click <strong>Seen</strong> or <strong>Mutual+</strong> on ads to unlock monetization and ATW1 (₦30,000 cap).
-                  </>
-                ) : isMaxTier ? (
-                  <>
-                    <strong>Earn+</strong> unlocked at Peak Tier (<strong>ATW14 • ₦420,000 cap</strong>). Reach <strong>{currentMilestoneTarget} clicks</strong> in your 500-click cycle.
-                  </>
-                ) : (
-                  <>
-                    <strong>Earn+</strong> unlocked! Reach <strong>{currentMilestoneTarget} clicks</strong> for <strong>ATW{nextAtwLevel} (₦{nextHoldingCap.toLocaleString()} cap)</strong>.
-                  </>
-                )}
-              </p>
-
-              <div className={styles.metricsGrid}>
-                <div className={styles.metricBox}>
-                  <span className={`${styles.metricLabel} ${styles.metricLabelFlex}`}>
-                    <MousePointer size={13} color="var(--primary)" /> Completed
-                  </span>
-                  <strong className={styles.metricValue}>
-                    {clicksCount} / {currentMilestoneTarget}
-                  </strong>
-                  {ratingBonusClicks > 0 && (
-                    <span style={{ fontSize: "0.72rem", color: "#10b981", fontWeight: 600 }}>
-                      +{ratingBonusClicks} rating boost (ATW score {attentionScore.toFixed(2)})
-                    </span>
-                  )}
-                </div>
-                <div className={styles.metricBox}>
-                  <span className={`${styles.metricLabel} ${styles.metricLabelFlex}`}>
-                    <Clock size={13} color="var(--primary)" /> Remaining
-                  </span>
-                  <strong className={styles.metricValueRemaining}>
-                    {effectiveRemaining} clicks
-                  </strong>
-                </div>
-              </div>
-
-              <div className={styles.progressBarWrapper}>
-                <div className={styles.progressBarTrack}>
-                  <div className={styles.progressBarFill} style={{ width: `${clicksPercent}%` }} />
-                </div>
-              </div>
-
-              <div className={styles.feedBtnMargin}>
-                <Link href="/" className={styles.feedBtn}>
-                  <span>Go to Feed</span>
-                </Link>
-              </div>
-            </div>
-          </div>
-
-          {/* 30-Day Inactivity Warning Card */}
-          <div className={styles.policyCard}>
-            <div className={styles.policyHeader}>
-              <div className={styles.policyIconBox}>
-                <Calendar size={18} color="var(--primary)" />
-              </div>
-              <h4 className={styles.policyTitle}>30-Day Activity Policy</h4>
-            </div>
-            <p className={styles.policyDesc}>
-              Engage at least once every 30 days to keep monetization active and click progress intact.
-            </p>
-            {daysInactive > 0 && (
-              <p className={styles.inactivityAlertText}>
-                Current Inactivity: {daysInactive} day{daysInactive > 1 ? "s" : ""} / 30 days
-              </p>
-            )}
-          </div>
+          <MonetizePolicyCard daysInactive={daysInactive} />
         </div>
       </main>
     </div>

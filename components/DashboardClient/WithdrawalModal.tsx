@@ -8,7 +8,7 @@ import { getMinWithdrawalAmount, getUserCurrency, NGN_PER_USD } from "@/lib/util
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { UserProfile, DEFAULT_NIGERIAN_BANKS } from "./types";
 import { TransferSuccessData } from "@/components/ui/TransferSuccessModal";
-import styles from "./page.module.css";
+import styles from "./DashboardModals.module.css";
 
 interface WithdrawalModalProps {
   isOpen: boolean;
@@ -362,7 +362,7 @@ export default function WithdrawalModal({
                   className={styles.formInput}
                 />
                 {isUSD && (
-                  <p style={{ fontSize: "0.74rem", color: "var(--text-muted)", marginTop: "0.25rem", lineHeight: 1.35 }}>
+                  <p className={styles.usdDisbursementHint}>
                     Disbursements are cleared in Nigerian Naira (₦). Global reference: $1.00 USD = ₦1,500 NGN.
                   </p>
                 )}

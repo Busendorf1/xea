@@ -55,6 +55,7 @@ export interface DashboardClientProps {
   initialSharedAdUnavailable?: boolean;
   initialSharedAd?: Ad | null;
   initialSharedAdProfiles?: Record<string, AdvertiserProfile>;
+  centerView?: "feed" | "bookmarks";
 }
 
 export const DEFAULT_NIGERIAN_BANKS = [

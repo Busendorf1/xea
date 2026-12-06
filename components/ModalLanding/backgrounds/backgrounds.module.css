@@ -65,20 +65,20 @@
   align-items: center;
   gap: clamp(8px, 0.8vw, 12px);
   padding: clamp(9px, 1vw, 14px) clamp(16px, 1.6vw, 24px);
-  border-radius: 9999px;
+  border-radius: var(--radius-pill, 9999px);
   background: rgba(255, 255, 255, 0.85);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(0, 0, 0, 0.09);
+  border: 1px solid var(--card-border);
   box-shadow: 0 10px 30px -6px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(255, 255, 255, 0.4);
-  font-family: var(--font-geist-sans), -apple-system, sans-serif;
-  font-size: clamp(1rem, 1.25vw, 1.35rem);
-  font-weight: 550;
-  color: var(--modal-ink, #000000);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(var(--font-size-base), 1.25vw, var(--font-size-lg));
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--foreground);
   user-select: none;
   white-space: nowrap;
   pointer-events: none;
-  transition: opacity 0.55s cubic-bezier(0.16, 1, 0.3, 1),
+  transition: opacity 0.55s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
               filter 0.55s ease,
               visibility 0.55s ease;
   will-change: opacity, filter;
@@ -86,9 +86,31 @@
 
 :global([data-theme='dark']) .badge {
   background: rgba(18, 18, 18, 0.75);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--card-border);
   box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.05);
-  color: #f8fafc;
+  color: var(--foreground);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .dotMatrix {
+    background-image: radial-gradient(circle, rgba(255, 255, 255, 0.22) 1.3px, transparent 1.3px);
+  }
+
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .flashlight {
+    background: radial-gradient(
+      600px circle at var(--mouse-x, 50%) var(--mouse-y, 50%),
+      rgba(16, 185, 129, 0.20) 0%,
+      rgba(16, 185, 129, 0.06) 40%,
+      transparent 70%
+    );
+  }
+
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .badge {
+    background: rgba(18, 18, 18, 0.75);
+    border: 1px solid var(--card-border);
+    box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.05);
+    color: var(--foreground);
+  }
 }
 
 .badgeDot {
@@ -122,8 +144,8 @@
   transform: translate(-50%, 0px) scale(1);
   filter: blur(0px);
   pointer-events: auto;
-  transition: opacity 0.65s cubic-bezier(0.16, 1, 0.3, 1),
-              transform 0.65s cubic-bezier(0.16, 1, 0.3, 1),
+  transition: opacity 0.65s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
+              transform 0.65s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
               filter 0.65s ease;
 }
 
@@ -150,7 +172,7 @@
   }
   .badge {
     padding: 8px 18px;
-    font-size: clamp(0.92rem, 1.8vw, 1.12rem);
+    font-size: clamp(var(--font-size-base), 1.8vw, var(--font-size-md));
   }
 }
 
@@ -161,7 +183,7 @@
   }
   .badge {
     padding: 9px 18px;
-    font-size: clamp(0.86rem, 3.4vw, 1.02rem);
+    font-size: clamp(var(--font-size-sm), 3.4vw, var(--font-size-base));
     gap: 8px;
     max-width: calc(100vw - 2.5rem);
   }
@@ -173,5 +195,3 @@
     display: none;
   }
 }
-
-

@@ -1,0 +1,99 @@
+/* Admin Access Gate Page — Geist Typography & Light/Dark Semantic Tokens */
+
+.gatePage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  padding: 2rem;
+  text-align: center;
+}
+
+.gateCard {
+  padding: 2.5rem;
+  border-radius: 16px;
+  background-color: var(--surface-elevated);
+  border: 1px solid var(--card-border);
+  max-width: 480px;
+  width: 100%;
+}
+
+.gateIconWrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 1rem;
+  color: var(--danger);
+}
+
+.gateTitle {
+  font-size: var(--font-size-xl);
+  font-weight: 700;
+  margin-bottom: 0.75rem;
+  color: var(--danger);
+  letter-spacing: -0.025em;
+}
+
+.gateMessage {
+  font-size: var(--font-size-base);
+  color: var(--text-muted);
+  line-height: 1.5;
+  margin-bottom: 1.5rem;
+}
+
+.gateActions {
+  display: flex;
+  gap: 1rem;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.gateSecondaryLink {
+  padding: 0.6rem 1.2rem;
+  border-radius: 8px;
+  background-color: var(--sidebar-bg);
+  color: var(--foreground);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  border: 1px solid var(--card-border);
+  transition: border-color 0.2s ease, opacity 0.2s ease;
+}
+
+.gateSecondaryLink:hover {
+  border-color: var(--primary);
+}
+
+.gateDangerLink {
+  padding: 0.6rem 1.2rem;
+  border-radius: 8px;
+  background-color: var(--danger);
+  color: #ffffff;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  transition: opacity 0.2s ease;
+}
+
+.gateDangerLink:hover {
+  opacity: 0.9;
+}
+
+:global([data-theme="dark"]) .gateTitle {
+  color: #f87171;
+}
+
+:global([data-theme="dark"]) .gateIconWrap {
+  color: #f87171;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .gateTitle {
+    color: #f87171;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .gateIconWrap {
+    color: #f87171;
+  }
+}

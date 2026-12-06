@@ -1,0 +1,585 @@
+/* Step 3: Media Assets, Product Offer & Copy, Contact & Poll CTAs */
+.adCreativeSection {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+/* Media Format Grid Selector */
+.mediaTypeGrid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-top: 6px;
+  margin-bottom: 10px;
+}
+
+@media (max-width: 640px) {
+  .mediaTypeGrid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.mediaTypeCard {
+  background: var(--input-bg, var(--card-bg));
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-inner, 12px);
+  padding: 8px 10px;
+  cursor: pointer;
+  transition: border-color 0.2s var(--ease-spring), background-color 0.2s var(--ease-spring), transform 0.2s var(--ease-spring);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+  color: var(--foreground);
+}
+
+.mediaTypeCard:hover {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+
+.mediaTypeCardActive {
+  border-color: var(--primary);
+  background: var(--primary-glow);
+}
+
+.mediaTypeCardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mediaTypeCardIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: var(--surface-elevated, var(--input-bg));
+  border: 1px solid var(--card-border);
+  flex-shrink: 0;
+  color: var(--foreground);
+}
+
+.mediaTypeCardBadge {
+  font-size: var(--font-size-2xs, 0.6875rem);
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--sidebar-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--card-border);
+}
+
+.mediaTypeCardActive .mediaTypeCardBadge {
+  color: var(--foreground);
+  border-color: var(--primary);
+}
+
+.mediaTypeCardTitle {
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: 600;
+  color: var(--foreground);
+  margin: 0;
+  line-height: 1.2;
+}
+
+.mediaTypeCardDesc {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  line-height: 1.25;
+  margin: 0;
+}
+
+/* Selected Media Files Chips */
+.selectedFilesHint {
+  margin-top: 0.5rem;
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--text-muted);
+}
+
+.selectedFilesRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.selectedFileChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--surface-elevated, var(--sidebar-bg));
+  border: 1px solid var(--card-border);
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--foreground);
+}
+
+.selectedFileChipKind {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+}
+
+.selectedFileRemoveBtn {
+  border: none;
+  background: transparent;
+  color: var(--danger);
+  cursor: pointer;
+  font-weight: 700;
+  padding: 0 2px;
+  font-size: var(--font-size-sm, 0.8125rem);
+  line-height: 1;
+}
+
+.clearAllFilesBtn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: var(--font-size-xs, 0.75rem);
+  text-decoration: underline;
+}
+
+.clearAllFilesBtn:hover {
+  color: var(--foreground);
+}
+
+/* Admin Privilege Custom Branding */
+.adminPrivilegeCard {
+  border-color: var(--card-border);
+  background-color: var(--surface-elevated, var(--card-bg));
+}
+
+.adminPrivilegeHeader {
+  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+  background-color: transparent;
+  padding: 0 0 0.75rem 0;
+}
+
+.adminPrivilegeTitle {
+  color: var(--primary);
+}
+
+.adminPrivilegeBadge {
+  background-color: var(--primary-glow);
+  border: 1px solid var(--card-border);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill, 9999px);
+  color: var(--primary);
+}
+
+/* Offer & Copy Inputs */
+.customCtaInputWrap {
+  margin-top: 8px;
+}
+
+.inputHelperText {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  margin-top: 4px;
+  display: block;
+}
+
+.ctaLabelRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.25rem;
+}
+
+.ctaLabelRow label {
+  margin: 0;
+}
+
+.ctaPreviewRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-inner, 12px);
+  background: var(--surface-elevated, var(--sidebar-bg));
+  border: 1px solid var(--card-border);
+}
+
+.ctaPreviewLabel {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.ctaPreviewBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--primary);
+  color: var(--background);
+  border: 1px solid var(--primary);
+  padding: 5px 12px;
+  border-radius: var(--radius-pill, 9999px);
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: 700;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.textareaContainerWithCounter {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.textareaAutoResize {
+  min-height: 115px;
+  max-height: 210px;
+  overflow-y: auto;
+  resize: vertical;
+  padding-bottom: 2.25rem !important;
+  line-height: 1.5;
+  box-sizing: border-box;
+}
+
+/* Interactive Action CTA Command Deck */
+.actionSubHint {
+  margin: 0;
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--text-muted);
+}
+
+.actionMeterRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-inner, 12px);
+  background: var(--input-bg, var(--card-bg));
+  border: 1px solid var(--card-border);
+}
+
+.actionMeterText {
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: 600;
+  color: var(--foreground);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.actionMeterBadge {
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--primary-glow);
+  color: var(--primary);
+  border: 1px solid var(--card-border);
+}
+
+.actionDeckGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.actionCard {
+  background: var(--input-bg, var(--card-bg));
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-inner, 12px);
+  padding: 12px 14px;
+  transition: border-color 0.2s var(--ease-spring), background-color 0.2s var(--ease-spring);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  color: var(--foreground);
+}
+
+.actionCard:hover {
+  border-color: var(--card-border-hover);
+}
+
+.actionCardActive {
+  border-color: var(--primary);
+  background: var(--primary-glow);
+}
+
+.actionCardDisabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.actionCardSpacedTop {
+  margin-top: 1rem;
+}
+
+.actionCardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.actionIconWrapper {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  background: var(--surface-elevated, var(--sidebar-bg));
+  color: var(--foreground);
+  border: 1px solid var(--card-border);
+  transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.actionCardActive .actionIconWrapper {
+  background: var(--primary);
+  color: var(--background);
+  border-color: var(--primary);
+}
+
+.actionTextCol {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.actionCardTitle {
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: 700;
+  color: var(--foreground);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.actionCardSubtitle {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
+/* Apple-style Toggle Switch */
+.actionToggleSwitch {
+  width: 44px;
+  height: 24px;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.25s ease, border-color 0.25s ease;
+}
+
+.actionToggleSwitchActive {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.actionToggleThumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  display: block;
+  margin-left: 0;
+  transition: background-color 0.2s ease;
+}
+
+.actionToggleThumbActive {
+  margin-left: auto;
+}
+
+.actionToggleSwitchActive .actionToggleThumb {
+  background: var(--background);
+}
+
+/* Action Configuration Drawer */
+.actionConfigDrawer {
+  padding-top: 8px;
+  border-top: 1px dashed var(--card-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.actionInputContainer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.actionInputLeadingIcon {
+  position: absolute;
+  left: 12px;
+  color: var(--foreground);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.actionInputStyled {
+  padding-left: 36px !important;
+  font-size: var(--font-size-sm, 0.8125rem) !important;
+}
+
+.actionPreviewChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.actionPreviewButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--primary);
+  color: var(--background);
+  border: 1px solid var(--primary);
+  font-weight: 700;
+  font-size: var(--font-size-xs, 0.75rem);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* Poll Builder Controls */
+.pollFormGroupSpaced {
+  margin-bottom: 0.75rem;
+}
+
+.pollFormGroupCompact {
+  margin-bottom: 0.5rem;
+}
+
+.pollOptionsStack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.pollOptionEditRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.pollOptionRemoveBtn {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.pollOptionRemoveBtn:hover {
+  color: var(--danger);
+  border-color: var(--danger);
+  background-color: rgba(239, 68, 68, 0.08);
+}
+
+.pollActionsRow {
+  margin-top: 0.6rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.pollAddOptionBtn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--primary);
+  background: var(--primary-glow);
+  color: var(--primary);
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.pollAddOptionBtn:hover:not(:disabled) {
+  opacity: 0.85;
+}
+
+.pollAddOptionBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  border-color: var(--card-border);
+  color: var(--text-muted);
+  background: transparent;
+}
+
+.pollFrequencyGuidance {
+  margin-top: 0.75rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--divider-hairline, var(--card-border));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.pollFrequencyGuidanceText {
+  flex: 1 1 220px;
+  line-height: 1.45;
+  margin-top: 0;
+}
+
+.pollUseOneXBtn {
+  appearance: none;
+  border: 1px solid var(--foreground);
+  background: transparent;
+  color: var(--foreground);
+  border-radius: var(--radius-pill, 9999px);
+  padding: 0.28rem 0.75rem;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pollUseOneXBtn:hover {
+  background: var(--primary-glow);
+}

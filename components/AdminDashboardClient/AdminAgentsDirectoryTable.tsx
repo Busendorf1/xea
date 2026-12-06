@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Users, User } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
 

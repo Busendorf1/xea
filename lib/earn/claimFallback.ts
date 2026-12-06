@@ -258,8 +258,31 @@ export async function runEarnClaimFallback(
       ),
       userFreqCap,
       maxCap,
-      existingViews
     );
+  }
+
+  // Enforce well-spaced 24h Earn+ cadence (`24h / X`, e.g. 8h for 3x/day retargets)
+  if (existingViews > 0 && existingImp?.last_viewed_at) {
+    const lastMs = new Date(String(existingImp.last_viewed_at)).getTime();
+    const dailyRetargets = Math.max(1, Math.floor(Number(plan?.dailyUserCap || 1)));
+    const spacingMs = Math.floor(86_400_000 / dailyRetargets);
+    const elapsedMs = Date.now() - lastMs;
+    if (Number.isFinite(lastMs) && elapsedMs + 120_000 < spacingMs) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((lastMs + spacingMs - Date.now()) / 1000));
+      return emptyFailure(
+        NextResponse.json(
+          {
+            success: false,
+            code: "RETARGET_COOLDOWN",
+            error: "Retarget earn reward is spaced across 24 hours. Please try again later.",
+            retryAfterSeconds,
+          },
+          { status: 429 }
+        ),
+        userFreqCap,
+        maxCap,
+      );
+    }
   }
 
   const atomicViews = existingViews + 1;

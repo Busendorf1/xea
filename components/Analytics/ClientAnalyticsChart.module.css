@@ -1,0 +1,351 @@
+/* components/Analytics/ClientAnalyticsChart.module.css */
+
+.chartOuter {
+  --ca-positive: #047857;
+  --ca-positive-bg: rgba(4, 120, 87, 0.11);
+  --ca-negative: var(--danger, #dc2626);
+  --ca-negative-bg: rgba(220, 38, 38, 0.1);
+  --ca-neutral-bg: rgba(110, 110, 115, 0.12);
+  --ca-stroke-up: #059669;
+  --ca-stroke-down: #dc2626;
+  --ca-tag-bg-up: #047857;
+  --ca-tag-bg-down: #dc2626;
+  --ca-tag-fg: #ffffff;
+  --ca-surface-top: var(--surface-elevated);
+  --ca-surface-bot: var(--card-bg);
+  --ca-card-tint: var(--surface-elevated);
+  --ca-tooltip-bg: var(--surface-elevated);
+  --ca-pill-bg: var(--sidebar-bg, #f4f4f2);
+  --ca-track-bg: var(--divider-hairline);
+  --ca-skeleton-base: rgba(110, 110, 115, 0.08);
+  --ca-skeleton-shine: rgba(110, 110, 115, 0.16);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  color: var(--foreground);
+}
+
+:global([data-theme='dark']) .chartOuter {
+  --ca-positive: #34d399;
+  --ca-positive-bg: rgba(52, 211, 153, 0.14);
+  --ca-negative: #f87171;
+  --ca-negative-bg: rgba(248, 113, 113, 0.14);
+  --ca-neutral-bg: rgba(152, 152, 157, 0.16);
+  --ca-stroke-up: #34d399;
+  --ca-stroke-down: #f87171;
+  --ca-tag-bg-up: #34d399;
+  --ca-tag-bg-down: #f87171;
+  --ca-tag-fg: #000000;
+  --ca-surface-top: var(--surface-elevated);
+  --ca-surface-bot: var(--card-bg);
+  --ca-card-tint: var(--surface-elevated);
+  --ca-tooltip-bg: #141418;
+  --ca-pill-bg: var(--surface-elevated);
+  --ca-track-bg: #26262b;
+  --ca-skeleton-base: rgba(255, 255, 255, 0.05);
+  --ca-skeleton-shine: rgba(255, 255, 255, 0.11);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .chartOuter {
+    --ca-positive: #34d399;
+    --ca-positive-bg: rgba(52, 211, 153, 0.14);
+    --ca-negative: #f87171;
+    --ca-negative-bg: rgba(248, 113, 113, 0.14);
+    --ca-neutral-bg: rgba(152, 152, 157, 0.16);
+    --ca-stroke-up: #34d399;
+    --ca-stroke-down: #f87171;
+    --ca-tag-bg-up: #34d399;
+    --ca-tag-bg-down: #f87171;
+    --ca-tag-fg: #000000;
+    --ca-surface-top: var(--surface-elevated);
+    --ca-surface-bot: var(--card-bg);
+    --ca-card-tint: var(--surface-elevated);
+    --ca-tooltip-bg: #141418;
+    --ca-pill-bg: var(--surface-elevated);
+    --ca-track-bg: #26262b;
+    --ca-skeleton-base: rgba(255, 255, 255, 0.05);
+    --ca-skeleton-shine: rgba(255, 255, 255, 0.11);
+  }
+}
+
+/* Header & Controls */
+.chartHeaderRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.chartHeadlineCol {
+  min-width: 0;
+}
+
+.chartTitleEyebrow {
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 0.25rem;
+}
+
+.chartHeadlineVal {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, sans-serif;
+  font-size: clamp(var(--font-size-xl), 3.2vw, var(--font-size-3xl));
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  letter-spacing: -0.04em;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.chartDeltaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 0.55rem;
+}
+
+.deltaPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.26rem 0.7rem;
+  border-radius: var(--radius-pill, 9999px);
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.deltaUp {
+  background: var(--ca-positive-bg);
+  color: var(--ca-positive);
+}
+
+.deltaDown {
+  background: var(--ca-negative-bg);
+  color: var(--ca-negative);
+}
+
+.deltaFlat {
+  background: var(--ca-neutral-bg);
+  color: var(--text-muted);
+}
+
+.chartTimestamp {
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.chartControlsRight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.sizeToggleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--card-border);
+  background: var(--ca-pill-bg);
+}
+
+.sizeBtn {
+  min-width: 28px;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-pill, 9999px);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.sizeBtn:hover {
+  color: var(--foreground);
+}
+
+.sizeBtnActive {
+  background: var(--foreground);
+  color: var(--background);
+}
+
+.sizeBtnActive:hover {
+  color: var(--background);
+}
+
+.modeGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--card-border);
+  background: var(--ca-pill-bg);
+}
+
+.modeBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 13px;
+  border: none;
+  border-radius: var(--radius-pill, 9999px);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, sans-serif;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.modeBtn:hover {
+  color: var(--foreground);
+}
+
+.modeBtnActive {
+  color: var(--background);
+}
+
+.modeBtnActive:hover {
+  color: var(--background);
+}
+
+.modeActiveBg {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--foreground);
+  z-index: 0;
+}
+
+.modeContent {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Timeframe Bar (1H -> ALL) */
+.timeframeDock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.timeframeBar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--card-border);
+  background: var(--ca-pill-bg);
+}
+
+.timeframeBtn {
+  position: relative;
+  padding: 6px 13px;
+  border: none;
+  border-radius: var(--radius-pill, 9999px);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.timeframeBtn:hover {
+  color: var(--foreground);
+}
+
+.timeframeBtnActive {
+  color: var(--background);
+}
+
+.timeframeBtnActive:hover {
+  color: var(--background);
+}
+
+.timeframeActiveBg {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--foreground);
+  z-index: 0;
+}
+
+.timeframeLabel {
+  position: relative;
+  z-index: 1;
+}
+
+.windowCaption {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, sans-serif;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+/* Skeletons */
+.skeletonBlock {
+  height: 228px;
+  border-radius: 18px;
+  background: linear-gradient(
+    90deg,
+    var(--ca-skeleton-base) 25%,
+    var(--ca-skeleton-shine) 50%,
+    var(--ca-skeleton-base) 75%
+  );
+  background-size: 200% 100%;
+  animation: caSkeletonShimmer 1.6s ease-in-out infinite;
+}
+
+.skeletonSm {
+  height: 164px;
+}
+
+.skeletonMd {
+  height: 228px;
+}
+
+.skeletonLg {
+  height: 332px;
+}
+
+@keyframes caSkeletonShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}

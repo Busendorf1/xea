@@ -13,7 +13,8 @@ import {
   Copy,
   Check,
 } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import stmtStyles from "./AdminMasterStatement.module.css";
 
 export interface MasterTransaction {
   id: string;
@@ -51,95 +52,32 @@ function getStatusBadge(status: string) {
   switch (s) {
     case "success":
       return (
-        <span
-          style={{
-            background: "rgba(16, 185, 129, 0.12)",
-            color: "#10b981",
-            border: "1px solid rgba(16, 185, 129, 0.25)",
-            padding: "3px 8px",
-            borderRadius: "6px",
-            fontWeight: 600,
-            fontSize: "11px",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "4px",
-          }}
-        >
+        <span className={`${stmtStyles.badge} ${stmtStyles.badgeSuccess}`}>
           <CheckCircle2 size={11} /> Completed
         </span>
       );
     case "queued":
       return (
-        <span
-          style={{
-            background: "rgba(245, 158, 11, 0.12)",
-            color: "#f59e0b",
-            border: "1px solid rgba(245, 158, 11, 0.25)",
-            padding: "3px 8px",
-            borderRadius: "6px",
-            fontWeight: 600,
-            fontSize: "11px",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "4px",
-          }}
-        >
+        <span className={`${stmtStyles.badge} ${stmtStyles.badgeQueued}`}>
           <Clock size={11} /> Queued
         </span>
       );
     case "processing":
     case "pending":
       return (
-        <span
-          style={{
-            background: "rgba(59, 130, 246, 0.12)",
-            color: "#3b82f6",
-            border: "1px solid rgba(59, 130, 246, 0.25)",
-            padding: "3px 8px",
-            borderRadius: "6px",
-            fontWeight: 600,
-            fontSize: "11px",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "4px",
-          }}
-        >
-          <RotateCw size={11} className="spin" /> Processing
+        <span className={`${stmtStyles.badge} ${stmtStyles.badgeProcessing}`}>
+          <RotateCw size={11} className={stmtStyles.spin} /> Processing
         </span>
       );
     case "failed":
       return (
-        <span
-          style={{
-            background: "rgba(239, 68, 68, 0.12)",
-            color: "#ef4444",
-            border: "1px solid rgba(239, 68, 68, 0.25)",
-            padding: "3px 8px",
-            borderRadius: "6px",
-            fontWeight: 600,
-            fontSize: "11px",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "4px",
-          }}
-        >
+        <span className={`${stmtStyles.badge} ${stmtStyles.badgeFailed}`}>
           <AlertCircle size={11} /> Failed
         </span>
       );
     default:
       return (
-        <span
-          style={{
-            background: "var(--sidebar-bg)",
-            color: "var(--text-muted)",
-            border: "1px solid var(--card-border)",
-            padding: "3px 8px",
-            borderRadius: "6px",
-            fontSize: "11px",
-          }}
-        >
-          {status}
-        </span>
+        <span className={`${stmtStyles.badge} ${stmtStyles.badgeDefault}`}>{status}</span>
       );
   }
 }
@@ -156,107 +94,33 @@ function getTypeBadge(type: string, metadata?: Record<string, any>) {
         ? "Poll Earnings"
         : "Earnings";
     return (
-      <span
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "4px",
-          background: "rgba(16, 185, 129, 0.14)",
-          color: "#059669",
-          border: "1px solid rgba(16, 185, 129, 0.3)",
-          padding: "3px 8px",
-          borderRadius: "6px",
-          fontSize: "11px",
-          fontWeight: 600,
-        }}
-      >
-        <ArrowDown size={12} color="#10b981" strokeWidth={2.5} />
+      <span className={`${stmtStyles.badge} ${stmtStyles.badgeEarning}`}>
+        <ArrowDown size={12} strokeWidth={2.5} />
         {label}
       </span>
     );
   }
   if (t === "withdrawal") {
     return (
-      <span
-        style={{
-          background: "rgba(239, 68, 68, 0.12)",
-          color: "#ef4444",
-          border: "1px solid rgba(239, 68, 68, 0.2)",
-          padding: "3px 8px",
-          borderRadius: "6px",
-          fontSize: "11px",
-          fontWeight: 600,
-        }}
-      >
-        Withdrawal
-      </span>
+      <span className={`${stmtStyles.badge} ${stmtStyles.badgeWithdrawal}`}>Withdrawal</span>
     );
   }
   if (t.includes("ad") || t.includes("highlight")) {
     return (
-      <span
-        style={{
-          background: "rgba(16, 185, 129, 0.12)",
-          color: "#10b981",
-          border: "1px solid rgba(16, 185, 129, 0.2)",
-          padding: "3px 8px",
-          borderRadius: "6px",
-          fontSize: "11px",
-          fontWeight: 600,
-        }}
-      >
-        Campaign / Ad
-      </span>
+      <span className={`${stmtStyles.badge} ${stmtStyles.badgeCampaign}`}>Campaign / Ad</span>
     );
   }
   if (t.includes("transfer")) {
     return (
-      <span
-        style={{
-          background: "rgba(59, 130, 246, 0.12)",
-          color: "#3b82f6",
-          border: "1px solid rgba(59, 130, 246, 0.2)",
-          padding: "3px 8px",
-          borderRadius: "6px",
-          fontSize: "11px",
-          fontWeight: 600,
-        }}
-      >
-        P2P Transfer
-      </span>
+      <span className={`${stmtStyles.badge} ${stmtStyles.badgeTransfer}`}>P2P Transfer</span>
     );
   }
   if (t.includes("monetiz")) {
     return (
-      <span
-        style={{
-          background: "rgba(168, 85, 247, 0.12)",
-          color: "#a855f7",
-          border: "1px solid rgba(168, 85, 247, 0.2)",
-          padding: "3px 8px",
-          borderRadius: "6px",
-          fontSize: "11px",
-          fontWeight: 600,
-        }}
-      >
-        Monetization
-      </span>
+      <span className={`${stmtStyles.badge} ${stmtStyles.badgeMonetization}`}>Monetization</span>
     );
   }
-  return (
-    <span
-      style={{
-        background: "var(--sidebar-bg)",
-        color: "var(--text-muted)",
-        border: "1px solid var(--card-border)",
-        padding: "3px 8px",
-        borderRadius: "6px",
-        fontSize: "11px",
-      }}
-    >
-      {type}
-    </span>
-  );
+  return <span className={`${stmtStyles.badge} ${stmtStyles.badgeDefault}`}>{type}</span>;
 }
 
 export function AdminMasterStatementTable({
@@ -274,7 +138,7 @@ export function AdminMasterStatementTable({
 }: AdminMasterStatementTableProps) {
   return (
     <>
-      <div className={styles.tableContainer} style={{ scrollBehavior: "smooth" }}>
+      <div className={`${styles.tableContainer} ${stmtStyles.tableScroll}`}>
         <table className={styles.table}>
           <thead>
             <tr>
@@ -291,22 +155,17 @@ export function AdminMasterStatementTable({
           <tbody>
             {loading ? (
               <tr>
-                <td
-                  colSpan={8}
-                  className={styles.td}
-                  style={{ textAlign: "center", padding: "40px", color: "var(--text-muted)" }}
-                >
-                  <RotateCw size={24} className="spin" style={{ margin: "0 auto 8px" }} />
+                <td colSpan={8} className={`${styles.td} ${stmtStyles.emptyCell}`}>
+                  <RotateCw
+                    size={24}
+                    className={`${stmtStyles.spin} ${stmtStyles.loadingSpinner}`}
+                  />
                   <div>Loading master statement...</div>
                 </td>
               </tr>
             ) : transactions.length === 0 ? (
               <tr>
-                <td
-                  colSpan={8}
-                  className={styles.td}
-                  style={{ textAlign: "center", padding: "40px", color: "var(--text-muted)" }}
-                >
+                <td colSpan={8} className={`${styles.td} ${stmtStyles.emptyCell}`}>
                   No transactions found matching your criteria.
                 </td>
               </tr>
@@ -324,14 +183,14 @@ export function AdminMasterStatementTable({
                 return (
                   <tr key={tx.id} className={styles.tr}>
                     <td className={styles.td}>
-                      <div style={{ color: "var(--foreground)", fontSize: "13px", fontWeight: 600 }}>
+                      <div className={stmtStyles.datePrimary}>
                         {new Date(tx.created_at).toLocaleDateString("en-US", {
                           year: "numeric",
                           month: "short",
                           day: "numeric",
                         })}
                       </div>
-                      <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                      <div className={stmtStyles.dateSecondary}>
                         {new Date(tx.created_at).toLocaleTimeString("en-US", {
                           hour: "2-digit",
                           minute: "2-digit",
@@ -340,31 +199,16 @@ export function AdminMasterStatementTable({
                       </div>
                     </td>
                     <td className={styles.td}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                        <span
-                          style={{
-                            fontFamily: "monospace",
-                            fontSize: "12px",
-                            color: "var(--foreground)",
-                          }}
-                        >
-                          {tx.reference}
-                        </span>
+                      <div className={stmtStyles.refRow}>
+                        <span className={stmtStyles.refCode}>{tx.reference}</span>
                         <button
                           type="button"
                           onClick={() => onCopyRef(tx.reference)}
                           title="Copy Reference"
-                          style={{
-                            background: "transparent",
-                            border: "none",
-                            color: "var(--text-muted)",
-                            cursor: "pointer",
-                            padding: "2px",
-                            display: "inline-flex",
-                          }}
+                          className={stmtStyles.copyBtn}
                         >
                           {copiedRef === tx.reference ? (
-                            <Check size={12} color="#10b981" />
+                            <Check size={12} className={stmtStyles.copiedIcon} />
                           ) : (
                             <Copy size={12} />
                           )}
@@ -372,28 +216,26 @@ export function AdminMasterStatementTable({
                       </div>
                     </td>
                     <td className={styles.td}>
-                      <div style={{ fontWeight: 500, color: "var(--foreground)" }}>
-                        {tx.user_email}
-                      </div>
+                      <div className={stmtStyles.userEmail}>{tx.user_email}</div>
                     </td>
                     <td className={styles.td}>{getTypeBadge(tx.type, tx.metadata)}</td>
                     <td className={styles.td}>
                       <span
-                        style={{
-                          fontWeight: 700,
-                          fontSize: "14px",
-                          color: outflow ? "#ef4444" : "#10b981",
-                        }}
+                        className={`${stmtStyles.amountValue} ${
+                          outflow ? stmtStyles.amountOutflow : stmtStyles.amountInflow
+                        }`}
                       >
                         {outflow ? "-" : "+"}₦
                         {rawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
                       </span>
                       {(typeof dynamicFee === "number" || typeof dynamicNet === "number") && (
-                        <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                        <div className={stmtStyles.amountMeta}>
                           {typeof dynamicNet === "number"
                             ? `Net: ₦${Number(dynamicNet).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`
                             : null}
-                          {typeof dynamicNet === "number" && typeof dynamicFee === "number" ? " • " : ""}
+                          {typeof dynamicNet === "number" && typeof dynamicFee === "number"
+                            ? " • "
+                            : ""}
                           {typeof dynamicFee === "number"
                             ? `Fee: ₦${Number(dynamicFee).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`
                             : null}
@@ -401,34 +243,15 @@ export function AdminMasterStatementTable({
                       )}
                     </td>
                     <td className={styles.td}>{getStatusBadge(tx.status)}</td>
-                    <td
-                      className={styles.td}
-                      style={{ maxWidth: "260px", fontSize: "12px", color: "var(--text-muted)" }}
-                    >
-                      {destInfo}
-                    </td>
+                    <td className={`${styles.td} ${stmtStyles.descriptionCell}`}>{destInfo}</td>
                     <td className={styles.td}>
                       <button
                         type="button"
                         onClick={() => onSelectReceipt(tx)}
-                        style={{
-                          background: "var(--card-bg, #ffffff)",
-                          border: "1px solid var(--card-border, #cbd5e1)",
-                          color: "var(--foreground, #0f172a)",
-                          borderRadius: "6px",
-                          padding: "4px 8px",
-                          fontSize: "12px",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "4px",
-                          transition: "all 0.15s ease",
-                          whiteSpace: "nowrap",
-                        }}
+                        className={stmtStyles.receiptBtn}
                         title="Download or View Receipt"
                       >
-                        <Download size={12} color="#10b981" />
+                        <Download size={12} className={stmtStyles.receiptIcon} />
                         <span>Receipt</span>
                       </button>
                     </td>
@@ -441,25 +264,8 @@ export function AdminMasterStatementTable({
       </div>
 
       {/* Pagination Footer */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          padding: "8px 4px",
-          flexWrap: "wrap",
-          gap: "12px",
-        }}
-      >
-        <div
-          style={{
-            fontSize: "13px",
-            color: "var(--text-muted)",
-            display: "flex",
-            alignItems: "center",
-            gap: "12px",
-          }}
-        >
+      <div className={stmtStyles.paginationFooter}>
+        <div className={stmtStyles.paginationInfo}>
           <span>
             Page {page} of {totalPages} ({totalCount.toLocaleString()} total rows)
           </span>
@@ -468,15 +274,7 @@ export function AdminMasterStatementTable({
             value={limit}
             disabled={loading}
             onChange={(e) => onLimitChange(parseInt(e.target.value, 10))}
-            style={{
-              background: "var(--input-bg)",
-              border: "1px solid var(--input-border)",
-              color: "var(--foreground)",
-              borderRadius: "6px",
-              padding: "4px 8px",
-              fontSize: "12px",
-              outline: "none",
-            }}
+            className={stmtStyles.limitSelect}
           >
             <option value="25">25 per page</option>
             <option value="50">50 per page</option>
@@ -484,24 +282,12 @@ export function AdminMasterStatementTable({
           </select>
         </div>
 
-        <div style={{ display: "flex", gap: "8px" }}>
+        <div className={stmtStyles.paginationControls}>
           <button
             type="button"
             onClick={() => onPageChange(Math.max(1, page - 1))}
             disabled={page <= 1 || loading}
-            style={{
-              background: "var(--sidebar-bg)",
-              color: page <= 1 ? "var(--text-muted)" : "var(--foreground)",
-              border: "1px solid var(--card-border)",
-              borderRadius: "8px",
-              padding: "6px 14px",
-              cursor: page <= 1 || loading ? "not-allowed" : "pointer",
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-              fontSize: "13px",
-              opacity: page <= 1 ? 0.5 : 1,
-            }}
+            className={stmtStyles.pageBtn}
           >
             <ChevronLeft size={16} />
             <span>Previous</span>
@@ -511,19 +297,7 @@ export function AdminMasterStatementTable({
             type="button"
             onClick={() => onPageChange(Math.min(totalPages, page + 1))}
             disabled={page >= totalPages || loading}
-            style={{
-              background: "var(--sidebar-bg)",
-              color: page >= totalPages ? "var(--text-muted)" : "var(--foreground)",
-              border: "1px solid var(--card-border)",
-              borderRadius: "8px",
-              padding: "6px 14px",
-              cursor: page >= totalPages || loading ? "not-allowed" : "pointer",
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-              fontSize: "13px",
-              opacity: page >= totalPages ? 0.5 : 1,
-            }}
+            className={stmtStyles.pageBtn}
           >
             <span>Next</span>
             <ChevronRight size={16} />

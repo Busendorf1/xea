@@ -356,8 +356,8 @@ export default function PublishAdPaymentModal({
                   />
                 )}
                 {paymentMethod === "card" && (
-                  <p style={{ fontSize: "0.8rem", color: "var(--muted-foreground, #888)", marginTop: "8px", lineHeight: 1.45, textAlign: "center" }}>
-                  Proceed with payment.
+                  <p className={styles.cardProceedNote}>
+                    Proceed with payment.
                   </p>
                 )}
               </>
@@ -376,15 +376,13 @@ export default function PublishAdPaymentModal({
                 aria-live="polite"
               >
                 <span
-                  className={styles.capacityBadge}
-                  style={{
-                    color:
-                      safeCapacity.availability === "unavailable"
-                        ? "#ef4444"
-                        : safeCapacity.availability === "tight"
-                        ? "#f59e0b"
-                        : "#10b981",
-                  }}
+                  className={`${styles.capacityBadge} ${
+                    safeCapacity.availability === "unavailable"
+                      ? styles.capacityBadgeRed
+                      : safeCapacity.availability === "tight"
+                      ? styles.capacityBadgeAmber
+                      : styles.capacityBadgeGreen
+                  }`}
                 >
                   {safeCapacity.availability === "unavailable" ? (
                     <AlertCircle size={13} />
@@ -397,7 +395,7 @@ export default function PublishAdPaymentModal({
                 </span>
                 <span>{safeCapacity.message}</span>
                 {safeCapacity.actionableGuidance && (
-                  <strong style={{ fontSize: "0.77rem" }}>{safeCapacity.actionableGuidance}</strong>
+                  <strong className={styles.capacityGuidanceStrong}>{safeCapacity.actionableGuidance}</strong>
                 )}
               </div>
             )}

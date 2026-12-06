@@ -244,6 +244,7 @@ export async function POST(request: NextRequest) {
         poll_options: pollValidation.hasPoll ? pollValidation.pollOptions : [],
         poll_vote_counts: pollValidation.hasPoll ? pollValidation.pollOptions.map(() => 0) : [],
         poll_total_votes: 0,
+        allow_bookmark: (payload.allow_bookmark ?? payload.allowBookmark) !== false,
         is_ai_content: Boolean(payload.is_ai_content ?? payload.isAiContent),
       });
     } else {

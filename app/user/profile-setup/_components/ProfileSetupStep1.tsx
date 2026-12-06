@@ -7,6 +7,7 @@ import LocationSelector from "@/components/LocationSelector";
 import CustomSelect from "@/components/ui/CustomSelect";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
 import styles from "../page.module.css";
+import controlStyles from "./stepControls.module.css";
 import { ProfileFormData } from "./types";
 
 interface ProfileSetupStep1Props {
@@ -49,11 +50,11 @@ export default function ProfileSetupStep1({
   return (
     <div className={styles.formStep}>
       <div className={styles.grid}>
-        <div className={styles.inputGroup} style={{ gridColumn: "1 / -1" }}>
+        <div className={styles.inputGroupFull}>
           <label htmlFor="username" className={styles.inputLabel}>
             Username
           </label>
-          <div style={{ position: "relative" }}>
+          <div className={controlStyles.usernameWrap}>
             <input
               type="text"
               id="username"
@@ -63,43 +64,19 @@ export default function ProfileSetupStep1({
               maxLength={30}
               value={formData.username}
               onChange={handleInputChange}
-              className={styles.inputField}
-              style={{
-                paddingLeft: "32px",
-                borderColor:
-                  usernameAvailable === true
-                    ? "var(--primary)"
-                    : usernameAvailable === false
-                    ? "#ef4444"
-                    : undefined,
-              }}
+              className={`${styles.inputField} ${controlStyles.usernameInput} ${
+                usernameAvailable === true
+                  ? controlStyles.usernameInputAvailable
+                  : usernameAvailable === false
+                  ? controlStyles.usernameInputTaken
+                  : ""
+              }`}
             />
-            <span
-              style={{
-                position: "absolute",
-                left: "12px",
-                top: "50%",
-                transform: "translateY(-50%)",
-                color: "var(--text-muted)",
-                fontWeight: 700,
-              }}
-            >
-              @
-            </span>
+            <span className={controlStyles.usernameAtSymbol}>@</span>
           </div>
 
           {checkingUsername && (
-            <p
-              style={{
-                fontSize: "0.78rem",
-                color: "var(--primary)",
-                marginTop: "6px",
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                fontWeight: 500,
-              }}
-            >
+            <p className={controlStyles.usernameChecking}>
               <Loader2 size={14} className="animate-spin" color="var(--primary)" />
               <span>Checking availability...</span>
             </p>
@@ -107,27 +84,23 @@ export default function ProfileSetupStep1({
 
           {!checkingUsername && usernameStatus && (
             <p
-              style={{
-                fontSize: "0.78rem",
-                marginTop: "6px",
-                fontWeight: 600,
-                color: usernameAvailable ? "var(--primary)" : "#ef4444",
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-              }}
+              className={`${controlStyles.usernameStatus} ${
+                usernameAvailable
+                  ? controlStyles.usernameStatusAvailable
+                  : controlStyles.usernameStatusTaken
+              }`}
             >
               {usernameAvailable ? (
                 <CheckCircle2 size={14} color="var(--primary)" />
               ) : (
-                <XCircle size={14} color="#ef4444" />
+                <XCircle size={14} color="var(--danger)" />
               )}
               <span>{usernameStatus}</span>
             </p>
           )}
 
-          <div className={styles.privacyNotice}>
-            <Info size={15} color="var(--primary)" style={{ flexShrink: 0, marginTop: "2px" }} />
+          <div className={controlStyles.privacyNotice}>
+            <Info size={15} color="var(--primary)" className={controlStyles.noticeIcon} />
             <span>
               <strong>Public Handle Advisory:</strong> Your <code>@username</code> is what people
               see on the feed. Keep your email private and never use it as your username. Always
@@ -247,22 +220,8 @@ export default function ProfileSetupStep1({
             gpsEnforced={true}
           />
           {(!formData.country || !formData.state || !formData.location) && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "flex-start",
-                gap: "8px",
-                marginTop: "8px",
-                padding: "10px 12px",
-                borderRadius: "10px",
-                background: "rgba(245, 158, 11, 0.1)",
-                border: "1px solid rgba(245, 158, 11, 0.28)",
-                color: "#d97706",
-                fontSize: "0.78rem",
-                lineHeight: 1.45,
-              }}
-            >
-              <AlertCircle size={15} style={{ flexShrink: 0, marginTop: "2px" }} />
+            <div className={controlStyles.locationNotice}>
+              <AlertCircle size={15} className={controlStyles.noticeIcon} />
               <span>
                 <strong>Optional at Setup:</strong> You can continue without enabling GPS auto-detect
                 right now. However, location verification is important for localized campaigns, and
@@ -333,8 +292,7 @@ export default function ProfileSetupStep1({
           transition={{ type: "spring", stiffness: 450, damping: 25 }}
           type="button"
           onClick={onLogout}
-          className={styles.backBtn}
-          style={{ marginRight: "auto" }}
+          className={`${styles.backBtn} ${styles.logoutBtn}`}
         >
           Logout
         </motion.button>

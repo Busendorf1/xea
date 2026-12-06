@@ -1,3 +1,7 @@
+import {
+  consumeEightHourWindowQuota,
+  resolveDailyRetargetMultiplier,
+} from "@/lib/ads/eightHourWindowCap";
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
@@ -54,6 +58,21 @@ export async function POST(request: NextRequest) {
 
     if (!adId) {
       return NextResponse.json({ error: "adId is required" }, { status: 400 });
+    }
+
+    const isBookmarkSource =
+      String((body as any)?.source || "").toLowerCase().trim() === "bookmark" ||
+      Boolean((body as any)?.isBookmarkView);
+    if (isBookmarkSource) {
+      return NextResponse.json(
+        {
+          success: true,
+          duplicate: true,
+          bookmarkViewsDisabled: true,
+          windowCapped: true,
+        },
+        { headers: { "Cache-Control": "no-store, max-age=0" } }
+      );
     }
 
     const now = Date.now();
@@ -131,6 +150,7 @@ export async function POST(request: NextRequest) {
     let adCpi = 0;
     let dbImpressionsTarget = 0;
     let dbImpressionCount = 0;
+    let adMetaForCap: Record<string, any> | null = null;
 
     let existingLifetimeCached: string | null = null;
     let freqSeeded = false;
@@ -200,6 +220,7 @@ export async function POST(request: NextRequest) {
         if (cached) {
           try {
             const parsed = JSON.parse(cached);
+            adMetaForCap = parsed;
             const plan = computeCampaignBroadeningPlan(parsed);
             userCap = plan.effectiveUserCap;
             maxPossibleCap = plan.maxPossibleUserCap ?? userCap;
@@ -231,6 +252,7 @@ export async function POST(request: NextRequest) {
           .eq("id", adId)
           .maybeSingle();
         if (adRow) {
+          adMetaForCap = adRow as Record<string, any>;
           const plan = computeCampaignBroadeningPlan(adRow as any);
           userCap = plan.effectiveUserCap;
           maxPossibleCap = plan.maxPossibleUserCap ?? userCap;
@@ -341,6 +363,35 @@ export async function POST(request: NextRequest) {
       request.headers.get("x-vercel-ip-country") ||
       request.headers.get("cf-ipcountry") ||
       "Global";
+
+    // Enforce 8-hour anti-farming window cap (`2 * X`, default 2 per 8h, scaling to 2 * X for retargets)
+    // BEFORE recording any seen impression for the advertiser or monetization progress for the user.
+    const dailyRetargetMultiplier = resolveDailyRetargetMultiplier({
+      ...(adMetaForCap || {}),
+      user_frequency_cap: adMetaForCap?.user_frequency_cap ?? userCap,
+      is_admin_post: isPlatformPost,
+      impressions: dbImpressionsTarget,
+      impression_count: dbImpressionCount,
+    });
+    const seenWindowQuota = await consumeEightHourWindowQuota({
+      adId,
+      userEmail: emailKey,
+      channel: "seen",
+      dailyRetargetMultiplier,
+      supabaseAdmin,
+    });
+    if (!seenWindowQuota.allowed) {
+      return NextResponse.json({
+        success: true,
+        duplicate: true,
+        windowCapped: true,
+        windowCap: seenWindowQuota.limit,
+        windowCount: seenWindowQuota.count,
+        resetInSeconds: seenWindowQuota.resetInSeconds,
+        views: currentLifetimeViews,
+        cap: userCap,
+      });
+    }
 
     const newLifetimeViews = currentLifetimeViews + 1;
     const markSeenAds = isPlatformPost || newLifetimeViews >= maxPossibleCap;

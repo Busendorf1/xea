@@ -1,0 +1,416 @@
+/* Step 2: Demographics, Budget, Schedule, Frequency & Mutual Network */
+.compactFormGrid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+@media (max-width: 640px) {
+  .compactFormGrid2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Gender & Start Mode Segment Pills */
+.genderSegmentGroup {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.startModeGroup {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+@media (max-width: 520px) {
+  .startModeGroup {
+    grid-template-columns: 1fr;
+  }
+}
+
+.genderSegmentGroupSpaced {
+  margin-bottom: 10px;
+}
+
+.genderSegmentBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: var(--radius-inner, 12px);
+  border: 1px solid var(--input-border, var(--card-border));
+  background: var(--input-bg, var(--card-bg));
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.2s var(--ease-spring), background-color 0.2s var(--ease-spring), color 0.2s var(--ease-spring);
+}
+
+.genderSegmentBtn:hover {
+  border-color: var(--primary);
+  background: var(--primary-glow);
+}
+
+.genderSegmentBtnActive {
+  border-color: var(--primary);
+  background: var(--primary-glow);
+  color: var(--primary);
+}
+
+/* Age Range Row */
+.ageRangeRow {
+  display: flex;
+  gap: 1rem;
+  margin-top: 0.25rem;
+  margin-bottom: 0.25rem;
+}
+
+.ageRangeField {
+  flex: 1;
+}
+
+.ageRangeLabel {
+  display: block;
+  margin-bottom: 0.5rem;
+}
+
+/* Employment Status Checkboxes */
+.checkboxGroup {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+  margin-bottom: 1rem;
+  padding: 0.875rem 1rem;
+  background-color: var(--surface-elevated, var(--sidebar-bg));
+  border-radius: var(--radius-inner, 12px);
+  border: 1px solid var(--card-border);
+}
+
+.checkboxLabel {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  cursor: pointer;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--foreground);
+  user-select: none;
+  font-weight: 500;
+  padding: 0.35rem 0.5rem;
+  border-radius: 6px;
+  transition: background-color 0.15s ease;
+}
+
+.checkboxLabel:hover {
+  background-color: var(--primary-glow);
+}
+
+.checkboxLabel input[type="checkbox"] {
+  width: 1.15rem;
+  height: 1.15rem;
+  cursor: pointer;
+  accent-color: var(--primary);
+  margin-right: 0.45rem;
+  flex-shrink: 0;
+}
+
+/* Target Attentions & Delivery Controls */
+.labelBlock {
+  margin-top: 1rem;
+  display: block;
+}
+
+.labelNoMargin {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.impressionStack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+
+.impressionSliderFull {
+  width: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+
+.impressionInputRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.impressionInputLabel {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.impressionInput {
+  width: 140px;
+  text-align: right;
+  padding: 0.5rem;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-base, 0.9375rem);
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--input-border, var(--card-border));
+  border-radius: var(--radius-inner, 12px);
+  background-color: var(--input-bg, var(--card-bg));
+  color: var(--foreground);
+}
+
+.hintText {
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--text-muted);
+  margin-top: 0.25rem;
+}
+
+/* Capacity Checking Indicator (fit-content / inline-flex) */
+.capacityCheckingPill {
+  margin-top: 8px;
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+}
+
+/* Schedule Start Date Picker & Summary */
+.scheduleDateWrap {
+  margin-top: 8px;
+}
+
+.scheduleDateLabel {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.scheduleSummaryCard {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-inner, 12px);
+  background: var(--surface-elevated, var(--card-bg));
+  border: 1px solid var(--card-border);
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--foreground);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.scheduleEndDateAccent {
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.scheduleDurationMuted {
+  color: var(--text-muted);
+}
+
+/* Frequency Cap Slider + Audience Daily View */
+.freqHeaderRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  margin-bottom: 0.45rem;
+}
+
+.freqValueBadge {
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-base, 0.9375rem);
+  font-weight: 700;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.freqPresetRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.freqPresetBtn {
+  padding: 0.24rem 0.55rem;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  border-radius: 6px;
+  border: 1px solid var(--card-border);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.freqPresetBtn:hover {
+  border-color: var(--card-border-hover);
+  color: var(--foreground);
+}
+
+.freqPresetBtnActive {
+  border-color: var(--primary);
+  color: var(--foreground);
+  background: var(--primary-glow);
+  font-weight: 600;
+}
+
+.freqSummaryPanel {
+  margin-top: 0.7rem;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-inner, 12px);
+  padding: 0.7rem 0.85rem;
+  background: var(--surface-elevated, var(--sidebar-bg));
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.freqSummaryHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.freqSummaryHeading {
+  font-size: var(--font-size-2xs, 0.6875rem);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.freqSummaryContext {
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.freqSummaryGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+@media (max-width: 600px) {
+  .freqSummaryGrid {
+    grid-template-columns: 1fr;
+    gap: 0.4rem;
+  }
+}
+
+.freqSummaryItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.freqSummaryLabel {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+}
+
+.freqSummaryValue {
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: 600;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Mutual Features & Bookmark Toggle */
+.mutualLabel {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.875rem 1rem;
+  background-color: var(--surface-elevated, var(--sidebar-bg));
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-inner, 12px);
+  cursor: pointer;
+  font-weight: 600;
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--foreground);
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+  user-select: none;
+  line-height: 1.4;
+  margin: 0;
+}
+
+.mutualLabel:hover {
+  border-color: var(--card-border-hover);
+  background-color: var(--secondary-glow);
+}
+
+.mutualLabel input[type="checkbox"] {
+  width: 1.2rem;
+  height: 1.2rem;
+  cursor: pointer;
+  accent-color: var(--primary);
+  margin-right: 0.55rem;
+  flex-shrink: 0;
+}
+
+.bookmarkCheckboxCard {
+  align-items: flex-start;
+}
+
+.bookmarkCheckboxCard input[type="checkbox"] {
+  margin-top: 2px;
+}
+
+.checkboxTextColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.inputFieldSubtext {
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 400;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.mutualActivatedBox {
+  margin-top: 0.75rem;
+  padding: 0.75rem 0;
+  background-color: transparent;
+  border-top: 1px solid var(--divider-hairline, var(--card-border));
+  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+  border-radius: 0;
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--foreground);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.mutualActivatedTitle {
+  font-weight: 700;
+}
+
+.mutualActivatedHint {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+}

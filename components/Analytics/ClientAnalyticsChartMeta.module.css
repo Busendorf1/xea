@@ -1,0 +1,174 @@
+/* components/Analytics/ClientAnalyticsChartMeta.module.css */
+
+.metaBlock {
+  margin-top: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+.rangeCard {
+  padding: 0.95rem 1.15rem;
+  border-radius: 14px;
+  border: 1px solid var(--card-border);
+  background: var(--ca-card-tint, var(--surface-elevated));
+}
+
+.rangeLabels {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.55rem;
+}
+
+.rangeCol {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.rangeColEnd {
+  align-items: flex-end;
+  text-align: right;
+}
+
+.rangeCaption {
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.rangeVal {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, sans-serif;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.rangeTrackSvg {
+  display: block;
+  width: 100%;
+  height: 16px;
+  overflow: visible;
+}
+
+.rangeTrackRect {
+  fill: var(--ca-track-bg, var(--divider-hairline));
+}
+
+.rangeFillUp {
+  fill: var(--ca-stroke-up, #059669);
+  fill-opacity: 0.88;
+}
+
+.rangeFillDown {
+  fill: var(--ca-stroke-down, #dc2626);
+  fill-opacity: 0.88;
+}
+
+.rangeThumbUp {
+  fill: var(--card-bg);
+  stroke: var(--ca-stroke-up, #059669);
+}
+
+.rangeThumbDown {
+  fill: var(--card-bg);
+  stroke: var(--ca-stroke-down, #dc2626);
+}
+
+.statStrip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.8rem;
+}
+
+@media (max-width: 820px) {
+  .statStrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .statStrip {
+    grid-template-columns: 1fr;
+  }
+}
+
+.statItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+  padding: 0.9rem 1rem;
+  border-radius: 14px;
+  border: 1px solid var(--card-border);
+  background: var(--ca-card-tint, var(--surface-elevated));
+}
+
+.subMetricLabel {
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.subMetricVal {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, sans-serif;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Concise 2-3 Sentence Metric Guide */
+.guideCard {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.85rem 1.25rem;
+  padding: 1rem 1.15rem;
+  border-radius: 16px;
+  border: 1px solid var(--card-border);
+  background: var(--ca-card-tint, var(--surface-elevated));
+}
+
+@media (max-width: 760px) {
+  .guideCard {
+    grid-template-columns: 1fr;
+  }
+}
+
+.guideCol {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.guideLabel {
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.guideText {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal);
+  color: var(--foreground);
+}

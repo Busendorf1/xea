@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useUser } from "@auth0/nextjs-auth0";
 import styles from "../HeaderJoin/page.module.css";
 import { useTheme } from "../ThemeProvider";
-import { Sun, Moon } from "lucide-react";
+import { Sun, Moon, Bookmark } from "lucide-react";
+import { useBookmarkSummary } from "@/lib/hooks/useBookmarks";
 import SidebarMenu from "../SidebarToggle/page";
 import SignInModal from "@/components/ui/SignInModal";
 
@@ -17,6 +18,7 @@ export default function HeaderJoin() {
   const { theme, setTheme } = useTheme();
   const [showHeader, setShowHeader] = useState(true);
   const headerRef = useRef<HTMLHeadingElement>(null);
+  const { unreadCount: bookmarkUnreadCount } = useBookmarkSummary();
 
   // Close hamburger dropdown on click outside
   useEffect(() => {
@@ -140,7 +142,7 @@ export default function HeaderJoin() {
             {renderThemeSwitcher()}
             {!isLoading && !user && (
             <div className={styles.create}>
-              <button type="button" onClick={() => setIsSignInOpen(true)} style={{ background: "none", border: "none", color: "inherit", font: "inherit", cursor: "pointer", padding: 0 }}>Sign In</button>
+              <button type="button" onClick={() => setIsSignInOpen(true)} className={styles.signInBtn}>Sign In</button>
             </div>
           )}
           {!isLoading && user && <SidebarMenu />}
@@ -175,6 +177,25 @@ export default function HeaderJoin() {
                 Home
               </Link>
             </div>
+            {!isLoading && user && (
+              <div className={styles.create}>
+                <Link
+                  href="/logged-in?view=bookmarks"
+                  onClick={() => {
+                    setMenuActive(false);
+                    if (typeof window !== "undefined") {
+                      sessionStorage.setItem("paayh_active_tab", "bookmarks");
+                      document.cookie = "paayh_active_tab=bookmarks; path=/; max-age=604800; SameSite=Lax";
+                      window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "bookmarks" } }));
+                    }
+                  }}
+                  className={styles.bookmarkLinkMobile}
+                >
+                  <Bookmark size={14} strokeWidth={2} />
+                  <span>Bookmark{bookmarkUnreadCount > 0 ? ` (${bookmarkUnreadCount > 99 ? "99+" : bookmarkUnreadCount})` : ""}</span>
+                </Link>
+              </div>
+            )}
             <div className={styles.create}>
               <Link href={"/../privacy"} onClick={() => setMenuActive(false)}>Policies</Link>
             </div>
@@ -183,7 +204,7 @@ export default function HeaderJoin() {
             </div>
             {!isLoading && !user && (
               <div className={styles.create}>
-                <button type="button" onClick={() => { setMenuActive(false); setIsSignInOpen(true); }} style={{ background: "none", border: "none", color: "inherit", font: "inherit", cursor: "pointer", padding: 0 }}>Sign In</button>
+                <button type="button" onClick={() => { setMenuActive(false); setIsSignInOpen(true); }} className={styles.signInBtn}>Sign In</button>
               </div>
             )}
           </div>
@@ -204,6 +225,24 @@ export default function HeaderJoin() {
               Home
             </Link>
           </div>
+          {!isLoading && user && (
+            <div className={styles.create}>
+              <Link
+                href="/logged-in?view=bookmarks"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    sessionStorage.setItem("paayh_active_tab", "bookmarks");
+                    document.cookie = "paayh_active_tab=bookmarks; path=/; max-age=604800; SameSite=Lax";
+                    window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "bookmarks" } }));
+                  }
+                }}
+                className={styles.bookmarkLinkDesktop}
+              >
+                <Bookmark size={14} strokeWidth={2} />
+                <span>Bookmark{bookmarkUnreadCount > 0 ? ` (${bookmarkUnreadCount > 99 ? "99+" : bookmarkUnreadCount})` : ""}</span>
+              </Link>
+            </div>
+          )}
           <div className={styles.create}>
             <Link href={"/../privacy"}>Policies</Link>
           </div>

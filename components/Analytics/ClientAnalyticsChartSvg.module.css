@@ -1,0 +1,245 @@
+/* components/Analytics/ClientAnalyticsChartSvg.module.css */
+
+.chartSurface {
+  position: relative;
+  overflow: hidden;
+  padding: 1rem 0.9rem 0.75rem;
+  border-radius: 20px;
+  border: 1px solid var(--card-border);
+  background: linear-gradient(
+    180deg,
+    var(--ca-surface-top, var(--surface-elevated)) 0%,
+    var(--ca-surface-bot, var(--card-bg)) 100%
+  );
+  transition: opacity 0.2s ease;
+}
+
+.chartSurfaceRefreshing {
+  opacity: 0.68;
+}
+
+@keyframes caBarSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.chartRefreshingBar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  height: 2px;
+  border-radius: var(--radius-pill, 9999px);
+  background: linear-gradient(90deg, transparent, var(--ca-positive, #047857), transparent);
+  animation: caBarSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  z-index: 12;
+}
+
+.svgWrap {
+  position: relative;
+  width: 100%;
+  padding: 0.35rem 0 0.15rem;
+  cursor: crosshair;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.chartSvg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.svgGridLine {
+  stroke: var(--foreground);
+  stroke-opacity: 0.08;
+  stroke-width: 1;
+}
+
+.svgOpenRefLine {
+  stroke: var(--foreground);
+  stroke-opacity: 0.2;
+  stroke-dasharray: 3 5;
+  stroke-width: 1;
+}
+
+.svgStopUpHigh {
+  stop-color: var(--ca-stroke-up, #059669);
+  stop-opacity: 0.22;
+}
+
+.svgStopUpMid {
+  stop-color: var(--ca-stroke-up, #059669);
+  stop-opacity: 0.04;
+}
+
+.svgStopUpLow {
+  stop-color: var(--ca-stroke-up, #059669);
+  stop-opacity: 0;
+}
+
+.svgStopDownHigh {
+  stop-color: var(--ca-stroke-down, #dc2626);
+  stop-opacity: 0.22;
+}
+
+.svgStopDownMid {
+  stop-color: var(--ca-stroke-down, #dc2626);
+  stop-opacity: 0.04;
+}
+
+.svgStopDownLow {
+  stop-color: var(--ca-stroke-down, #dc2626);
+  stop-opacity: 0;
+}
+
+.svgLineUp {
+  fill: none;
+  stroke: var(--ca-stroke-up, #059669);
+  stroke-width: 2.35;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.svgLineDown {
+  fill: none;
+  stroke: var(--ca-stroke-down, #dc2626);
+  stroke-width: 2.35;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.svgDotUp {
+  fill: var(--ca-stroke-up, #059669);
+  stroke: var(--card-bg);
+}
+
+.svgDotDown {
+  fill: var(--ca-stroke-down, #dc2626);
+  stroke: var(--card-bg);
+}
+
+.svgDotHaloUp {
+  fill: var(--ca-stroke-up, #059669);
+  fill-opacity: 0.2;
+}
+
+.svgDotHaloDown {
+  fill: var(--ca-stroke-down, #dc2626);
+  fill-opacity: 0.2;
+}
+
+.svgBarUp {
+  fill: var(--ca-stroke-up, #059669);
+  fill-opacity: 0.78;
+}
+
+.svgBarDown {
+  fill: var(--ca-stroke-down, #dc2626);
+  fill-opacity: 0.78;
+}
+
+.svgBarHover {
+  fill-opacity: 0.98;
+}
+
+.svgBarZero {
+  fill: var(--foreground);
+  fill-opacity: 0.12;
+}
+
+.svgBarZeroHover {
+  fill: var(--foreground);
+  fill-opacity: 0.34;
+}
+
+.svgAxisText {
+  fill: var(--text-muted);
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.svgSpotTagRectUp {
+  fill: var(--ca-tag-bg-up, #047857);
+}
+
+.svgSpotTagRectDown {
+  fill: var(--ca-tag-bg-down, #dc2626);
+}
+
+.svgSpotTagText {
+  fill: var(--ca-tag-fg, #ffffff);
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
+  font-variant-numeric: tabular-nums;
+}
+
+.svgCrosshairVertical {
+  stroke: var(--foreground);
+  stroke-opacity: 0.28;
+  stroke-dasharray: 3 3;
+  stroke-width: 1.2;
+}
+
+.svgCrosshairHorizUp {
+  stroke: var(--ca-stroke-up, #059669);
+  stroke-opacity: 0.32;
+  stroke-dasharray: 3 3;
+  stroke-width: 1;
+}
+
+.svgCrosshairHorizDown {
+  stroke: var(--ca-stroke-down, #dc2626);
+  stroke-opacity: 0.32;
+  stroke-dasharray: 3 3;
+  stroke-width: 1;
+}
+
+.svgTooltipGroup {
+  pointer-events: none;
+}
+
+.svgTooltipBg {
+  fill: var(--ca-tooltip-bg, var(--surface-elevated));
+  stroke: var(--card-border);
+  stroke-width: 1;
+}
+
+.svgTooltipVal {
+  fill: var(--foreground);
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  font-variant-numeric: tabular-nums;
+}
+
+.svgTooltipTime {
+  fill: var(--text-muted);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, sans-serif;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-medium);
+}
+
+.chartXAxis {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.65rem 90px 0 10px;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.chartXAxisBar {
+  padding-left: 16px;
+}
+
+.chartXAxisCompact {
+  padding-right: 72px;
+}

@@ -2,7 +2,8 @@
 
 import React from "react";
 import { ShieldAlert, XCircle } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import suiteStyles from "./AdminUserSuiteExtras.module.css";
 
 interface AdminUserSuiteAgencyBanModalProps {
   open: boolean;
@@ -44,13 +45,11 @@ export function AdminUserSuiteAgencyBanModal({
   return (
     <div
       role="presentation"
-      className={styles.modalOverlay}
-      style={{ zIndex: 1200 }}
+      className={`${styles.modalOverlay} ${suiteStyles.agencyBanOverlay}`}
       onClick={onClose}
     >
       <div
-        className={`${styles.modalContent} ${styles.adminCls_159}`}
-        style={{ maxWidth: 560, width: "100%" }}
+        className={`${styles.modalContent} ${styles.adminCls_159} ${suiteStyles.agencyBanModalContent}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className={styles.modalHeader}>
@@ -70,19 +69,19 @@ export function AdminUserSuiteAgencyBanModal({
           </button>
         </div>
 
-        <div className={styles.modalBody} style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-          <div style={{ background: "rgba(239, 68, 68, 0.08)", padding: "10px 14px", borderRadius: 8, border: "1px solid rgba(239, 68, 68, 0.2)" }}>
-            <div style={{ fontSize: "0.85rem", color: "var(--foreground)" }}>
+        <div className={`${styles.modalBody} ${suiteStyles.modalBodyStack}`}>
+          <div className={suiteStyles.banWarningBanner}>
+            <div className={suiteStyles.banTargetTitle}>
               Target User: <strong>@{activeUser.username}</strong> ({activeUser.email})
             </div>
-            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 2 }}>
+            <div className={suiteStyles.banTargetHint}>
               This sanction restricts the user from earning agency commissions, revokes agency status, and prevents registration as an agent.
             </div>
           </div>
 
           <div className={styles.formGroup}>
             <label className={styles.formLabel}>Ban Duration / Type</label>
-            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+            <div className={suiteStyles.durationOptionsRow}>
               {[7, 30, 90].map((d) => (
                 <button
                   key={d}
@@ -91,8 +90,7 @@ export function AdminUserSuiteAgencyBanModal({
                     setAgencyBanType("temp");
                     setAgencyBanDays(d);
                   }}
-                  className={`${styles.btnAction} ${agencyBanType === "temp" && agencyBanDays === d ? styles.btnDanger : ""}`}
-                  style={{ fontSize: "0.8rem", padding: "6px 12px" }}
+                  className={`${styles.btnAction} ${suiteStyles.durationChipBtn} ${agencyBanType === "temp" && agencyBanDays === d ? styles.btnDanger : ""}`}
                 >
                   {d} Days
                 </button>
@@ -100,8 +98,7 @@ export function AdminUserSuiteAgencyBanModal({
               <button
                 type="button"
                 onClick={() => setAgencyBanType("perm")}
-                className={`${styles.btnAction} ${agencyBanType === "perm" ? styles.btnDanger : ""}`}
-                style={{ fontSize: "0.8rem", padding: "6px 12px" }}
+                className={`${styles.btnAction} ${suiteStyles.durationChipBtn} ${agencyBanType === "perm" ? styles.btnDanger : ""}`}
               >
                 Permanent Ban
               </button>
@@ -137,18 +134,18 @@ export function AdminUserSuiteAgencyBanModal({
             </span>
           </div>
 
-          <label style={{ display: "flex", alignItems: "flex-start", gap: "0.6rem", cursor: "pointer", background: "var(--card-bg)", padding: "10px", borderRadius: 8, border: "1px solid var(--card-border)" }}>
+          <label className={suiteStyles.detachFollowersLabel}>
             <input
               type="checkbox"
               checked={agencyBanDetachFollowers}
               onChange={(e) => setAgencyBanDetachFollowers(e.target.checked)}
-              style={{ marginTop: 3, cursor: "pointer" }}
+              className={suiteStyles.detachCheckbox}
             />
             <div>
-              <div style={{ fontSize: "0.85rem", fontWeight: 600, color: "var(--foreground)" }}>
+              <div className={suiteStyles.detachTitle}>
                 Purge & Detach Existing Followers ({followersCount})
               </div>
-              <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 2 }}>
+              <div className={suiteStyles.detachDesc}>
                 Releases downline users from this agent so they are no longer subject to commission deductions.
               </div>
             </div>

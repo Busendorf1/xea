@@ -29,7 +29,11 @@ import {
 import { HighlightItem, getHighlightScheduleInfo } from "./types";
 import MultimediaCarousel from "../MyAds/MultimediaCarousel";
 import AiContentTag from "@/components/ui/AiContentTag";
-import styles from "../MyAds/page.module.css";
+import cardStyles from "../MyAds/MyAdCard.module.css";
+import footerStyles from "../MyAds/MyAdCardFooter.module.css";
+import specsStyles from "../MyAds/CampaignSpecsDrawer.module.css";
+
+const styles = { ...cardStyles, ...footerStyles, ...specsStyles };
 
 interface MyHighlightCardProps {
   item: HighlightItem;
@@ -227,28 +231,20 @@ function MyHighlightCard({
           </div>
 
           {/* Highlight Title & Story Copy */}
-          <h4
-            style={{
-              margin: 0,
-              fontSize: "1.02rem",
-              fontWeight: 700,
-              color: "var(--foreground)",
-              lineHeight: 1.35,
-            }}
-          >
+          <h4 className={styles.highlightTitle}>
             {item.title}
           </h4>
-          <p className={styles.adDescription} style={{ fontWeight: 400, color: "var(--text-muted)" }}>
+          <p className={`${styles.adDescription} ${styles.adDescriptionMuted}`}>
             {item.content}
           </p>
 
           {/* Single Rejection Reason Banner */}
           {isRejected && rejectionFeedback && (
             <div className={styles.statusReasonBanner}>
-              <AlertTriangle size={15} color="#ef4444" style={{ flexShrink: 0, marginTop: "2px" }} />
+              <AlertTriangle size={15} color="#ef4444" className={styles.statusReasonIcon} />
               <div>
-                <strong style={{ color: "var(--foreground)" }}>Reason: </strong>
-                <span style={{ color: "var(--text-muted)" }}>{rejectionFeedback}</span>
+                <strong className={styles.statusReasonLabel}>Reason: </strong>
+                <span className={styles.statusReasonText}>{rejectionFeedback}</span>
               </div>
             </div>
           )}
@@ -256,20 +252,17 @@ function MyHighlightCard({
           {/* Single Admin Custom Note Banner (if any manual note was given) */}
           {adminCustomNote && (
             <div className={styles.statusReasonBanner}>
-              <Info size={15} color="var(--primary)" style={{ flexShrink: 0, marginTop: "2px" }} />
+              <Info size={15} color="var(--primary)" className={styles.statusReasonIcon} />
               <div>
-                <strong style={{ color: "var(--foreground)" }}>Admin Note: </strong>
-                <span style={{ color: "var(--text-muted)" }}>{adminCustomNote}</span>
+                <strong className={styles.statusReasonLabel}>Admin Note: </strong>
+                <span className={styles.statusReasonText}>{adminCustomNote}</span>
               </div>
             </div>
           )}
 
           {/* Compact Targeting Summary Strip */}
           <div className={styles.targetTagsRow}>
-            <span
-              className={`${styles.tagPill} ${styles.tagPillIcon}`}
-              style={{ backgroundColor: "transparent" }}
-            >
+            <span className={`${styles.tagPill} ${styles.tagPillIcon} ${styles.tagPillTransparent}`}>
               <Tag size={12} /> {item.interest || "General"}
             </span>
             <span className={`${styles.tagPill} ${styles.tagPillIcon}`}>
@@ -378,20 +371,7 @@ function MyHighlightCard({
               {isApproved && !isApprovedExpired && (
                 <button
                   type="button"
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    backgroundColor: "#10b981",
-                    color: "#ffffff",
-                    border: "none",
-                    borderRadius: "8px",
-                    padding: "0.42rem 0.95rem",
-                    fontSize: "0.82rem",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    boxShadow: "0 2px 8px rgba(16, 185, 129, 0.35)",
-                  }}
+                  className={styles.publishPayBtn}
                   onClick={() => onPublish && onPublish(item)}
                   title={item.is_admin_post || totalCost <= 0 ? "Publish highlight live" : "Make payment and publish highlight live"}
                 >

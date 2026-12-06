@@ -190,6 +190,57 @@ function isBatchRpcSupportedResponse(res: { data?: unknown; error?: unknown } | 
   return false;
 }
 
+function isMissingMutualAddsColumnError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || "");
+  const msg = String(err.message || err.details || "");
+  return code === "42703" || msg.includes("mutual_adds_count");
+}
+
+async function incrementMutualAddsInTable(
+  table: "addsactive" | "adds" | "completed_ads",
+  adId: string,
+  delta: number
+): Promise<void> {
+  const { data: row, error: selErr } = await supabaseAdmin
+    .from(table)
+    .select("mutual_adds_count")
+    .eq("id", adId)
+    .maybeSingle();
+
+  if (selErr) {
+    if (isMissingMutualAddsColumnError(selErr)) return;
+    throw selErr;
+  }
+  if (!row) return;
+
+  const nextCount = Math.max(0, Number((row as any).mutual_adds_count || 0)) + delta;
+  const { error: updErr } = await supabaseAdmin
+    .from(table)
+    .update({ mutual_adds_count: nextCount })
+    .eq("id", adId);
+
+  if (updErr && !isMissingMutualAddsColumnError(updErr)) {
+    throw updErr;
+  }
+}
+
+async function flushMutualAddsChunkFallback(
+  chunk: Array<{ adId: string; delta: number }>
+): Promise<void> {
+  const LEGACY_CHUNK_SIZE = 10;
+  for (let j = 0; j < chunk.length; j += LEGACY_CHUNK_SIZE) {
+    const subChunk = chunk.slice(j, j + LEGACY_CHUNK_SIZE);
+    await Promise.all(
+      subChunk.map(async ({ adId, delta }) => {
+        await incrementMutualAddsInTable("addsactive", adId, delta);
+        await incrementMutualAddsInTable("adds", adId, delta);
+        await incrementMutualAddsInTable("completed_ads", adId, delta);
+      })
+    );
+  }
+}
+
 /**
  * Bulk Flush Worker: Flushes accumulated Redis impression, click, poll vote & mutual add counts
  * to PostgreSQL safely. Guarantees Zero Data Loss via orphan recovery, per-chunk HDEL, and rollback.
@@ -459,7 +510,14 @@ export async function runTwoPhaseImpressionAndClickFlush(params: {
             p_deltas: chunk.map((m) => m.delta),
           });
           if (mutualRpcErr) {
-            throw mutualRpcErr;
+            if (isMissingMutualAddsColumnError(mutualRpcErr)) {
+              console.warn(
+                "⚠️ increment_ad_mutual_adds_batch hit missing mutual_adds_count column (42703); falling back to direct table updates."
+              );
+              await flushMutualAddsChunkFallback(chunk);
+            } else {
+              throw mutualRpcErr;
+            }
           }
           await hdelCommittedChunk(
             processingMutualKey,

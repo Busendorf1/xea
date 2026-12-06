@@ -1,9 +1,12 @@
+/* FrontText Hero Stage, Orbital Motion Graphics & Value Proposition */
 .heroContainer {
   position: relative;
   width: 100%;
   min-height: 100vh;
   background-color: var(--background);
-  background-image: 
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  background-image:
     radial-gradient(at 0% 0%, var(--primary-glow) 0px, transparent 50%),
     radial-gradient(at 50% 0%, rgba(0, 242, 254, 0.05) 0px, transparent 50%),
     radial-gradient(at 100% 100%, rgba(111, 45, 189, 0.05) 0px, transparent 50%);
@@ -77,6 +80,7 @@
   pointer-events: none;
   overflow: hidden;
   z-index: 0;
+  opacity: 0.25;
 }
 
 .horizonGlow {
@@ -85,7 +89,12 @@
   left: -20%;
   right: -20%;
   height: 55%;
-  background: radial-gradient(ellipse 70% 40% at 50% 100%, rgba(0, 242, 254, 0.12), rgba(29, 155, 240, 0.04) 50%, transparent 80%);
+  background: radial-gradient(
+    ellipse 70% 40% at 50% 100%,
+    rgba(0, 242, 254, 0.12),
+    rgba(29, 155, 240, 0.04) 50%,
+    transparent 80%
+  );
   filter: blur(30px);
 }
 
@@ -95,9 +104,9 @@
   left: 0;
   right: 0;
   height: 45vh;
-  background-image: 
-    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-image:
+    linear-gradient(rgba(0, 0, 0, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.05) 1px, transparent 1px);
   background-size: 44px 44px;
   transform: perspective(600px) rotateX(65deg);
   transform-origin: bottom center;
@@ -137,7 +146,7 @@
 }
 
 .orbitRing3 {
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--card-border);
   transform: rotateX(82deg);
   animation: orbitRotate3 40s linear infinite;
 }
@@ -204,7 +213,7 @@
   position: absolute;
   width: 14px;
   height: 14px;
-  border-color: rgba(255, 255, 255, 0.18);
+  border-color: rgba(0, 0, 0, 0.15);
   border-style: solid;
   pointer-events: none;
 }
@@ -233,10 +242,42 @@
   border-width: 0 1.5px 1.5px 0;
 }
 
+/* Dark Theme Orbital & Reticle Adjustments (Explicit + System Preference) */
+:global([data-theme='dark']) .orbitalStage {
+  opacity: 1;
+}
+
+:global([data-theme='dark']) .perspectiveGrid {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+}
+
+:global([data-theme='dark']) .reticleMark {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .orbitalStage {
+    opacity: 1;
+  }
+
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .perspectiveGrid {
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  }
+
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .reticleMark {
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+}
+
+/* Value Proposition Typography */
 .title {
-  font-size: clamp(2.5rem, 4.5vw, 4rem);
-  font-weight: 850;
-  line-height: 1.1;
+  font-size: clamp(var(--font-size-3xl), 4.5vw, 4rem);
+  font-weight: var(--font-weight-bold, 700);
+  line-height: var(--line-height-tight, 1.15);
   letter-spacing: -0.03em;
   margin-bottom: 1.5rem;
   color: var(--foreground);
@@ -255,9 +296,9 @@
 }
 
 .subtitle {
-  font-size: 1.15rem;
+  font-size: var(--font-size-md);
   color: var(--text-muted);
-  line-height: 1.6;
+  line-height: var(--line-height-relaxed, 1.625);
   margin-bottom: 2.5rem;
   max-width: 600px;
 }
@@ -276,11 +317,11 @@
 }
 
 .featureIcon {
-  font-size: 1.5rem;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  font-size: var(--font-size-lg);
+  background: var(--surface-elevated);
+  border: 1px solid var(--card-border);
   padding: 0.6rem;
-  border-radius: 12px;
+  border-radius: var(--radius-inner, 12px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -289,194 +330,61 @@
 }
 
 .featureItem h4 {
-  font-size: 1.05rem;
-  font-weight: 600;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold, 600);
   color: var(--foreground);
   margin-bottom: 0.25rem;
 }
 
 .featureItem p {
-  font-size: 0.9rem;
+  font-size: var(--font-size-base);
   color: var(--text-muted);
   line-height: 1.4;
 }
 
-/* Right Section - Login Card */
-.rightSection {
-  display: flex;
-  justify-content: center;
-}
-
-.loginCard {
+/* How Paayh Works Button */
+.howItWorksWrapper {
   width: 100%;
-  max-width: 420px;
-  background: var(--card-bg);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid var(--card-border);
-  border-radius: 24px;
-  padding: 2.5rem;
-  transition: border-color 0.3s ease, box-shadow 0.3s ease;
-  display: flex;
-  flex-direction: column;
-  gap: 1.75rem;
+  max-width: 600px;
+  margin-bottom: 2.5rem;
+  z-index: 10;
 }
 
-.loginCard:hover {
-  border-color: var(--card-border-hover);
-  box-shadow: 0 20px 50px var(--primary-glow);
-}
-
-.cardHeader h3 {
-  font-size: 1.75rem;
-  font-weight: 750;
-  color: var(--foreground);
-  margin-bottom: 0.5rem;
-}
-
-.cardHeader p {
-  font-size: 0.95rem;
-  color: var(--text-muted);
-}
-
-.ctaWrapper {
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-  width: 100%;
-}
-
-.googleLoginBtn {
+.howItWorksBtn {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 0.85rem;
-  background: var(--card-bg);
-  color: var(--foreground);
-  padding: 0.9rem 1.5rem;
+  gap: 0.75rem;
+  background: var(--sidebar-bg);
   border: 1px solid var(--card-border);
+  padding: 0.75rem 1.25rem;
   border-radius: var(--radius-pill, 9999px);
-  font-weight: 600;
-  font-size: 1rem;
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-bold, 700);
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
-  text-decoration: none;
+  transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.15s ease;
 }
 
-.googleLoginBtn:hover {
-  background-color: var(--card-border);
+.howItWorksBtn:hover {
+  background: var(--card-bg);
   border-color: var(--card-border-hover);
   transform: translateY(-1px);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
 }
 
-.googleLoginBtn:active {
-  transform: scale(0.985);
-}
-
-.googleIcon {
-  flex-shrink: 0;
-}
-
-.appleLoginBtn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.85rem;
-  background: var(--foreground);
-  color: var(--background);
-  padding: 0.9rem 1.5rem;
-  border: 1px solid var(--foreground);
-  border-radius: var(--radius-pill, 9999px);
-  font-weight: 600;
-  font-size: 1rem;
-  cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-  text-decoration: none;
-}
-
-.appleLoginBtn:hover {
-  opacity: 0.92;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
-}
-
-.appleLoginBtn:active {
-  transform: scale(0.985);
-}
-
-.appleIcon {
-  flex-shrink: 0;
-  fill: currentColor;
-}
-
-.loginBtnLoading {
-  opacity: 0.8 !important;
-  cursor: wait !important;
-  pointer-events: none !important;
-}
-
-.btnSpinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid currentColor;
-  border-top-color: transparent;
-  border-radius: 50%;
-  animation: btnSpin 0.7s linear infinite;
+.arrowIcon {
   display: inline-block;
-  flex-shrink: 0;
-}
-
-@keyframes btnSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.trustBadge {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  line-height: 1.4;
-  text-align: center;
-}
-
-.trustDot {
   width: 6px;
   height: 6px;
-  background-color: #10b981;
-  border-radius: 50%;
-  flex-shrink: 0;
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  margin-left: 2px;
+  transition: transform 0.2s ease;
 }
 
-.cardFooter {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  text-align: center;
-  border-top: 1px solid var(--card-border);
-  padding-top: 1.25rem;
-}
-
-.cardFooter p {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  line-height: 1.4;
-}
-
-.cardFooter a {
-  color: var(--secondary);
-  text-decoration: underline;
-}
-
-.cardFooter a:hover {
-  color: var(--foreground);
+.howItWorksBtn:hover .arrowIcon {
+  transform: rotate(-45deg) translate(2px, 2px);
 }
 
 /* Responsiveness */
@@ -491,10 +399,7 @@
     text-align: center;
   }
 
-  .title {
-    text-align: center;
-  }
-
+  .title,
   .titleLine {
     text-align: center;
   }
@@ -568,7 +473,7 @@
 
   .title {
     font-size: clamp(2.15rem, 8vw, 2.75rem);
-    font-weight: 850;
+    font-weight: var(--font-weight-bold, 700);
     line-height: 1.12;
     letter-spacing: -0.03em;
     text-align: left;
@@ -583,7 +488,7 @@
   }
 
   .subtitle {
-    font-size: 0.95rem;
+    font-size: var(--font-size-base);
     line-height: 1.55;
     text-align: left;
     margin-bottom: 1.25rem;
@@ -599,8 +504,8 @@
 
   .howItWorksBtn {
     padding: 0.6rem 1.15rem;
-    font-size: 0.85rem;
-    font-weight: 700;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-bold, 700);
     border-radius: var(--radius-pill, 9999px);
     background: var(--sidebar-bg);
     border: 1px solid var(--card-border);
@@ -611,127 +516,6 @@
     align-items: center;
     gap: 0.6rem;
   }
-
-  .rightSection {
-    width: 100%;
-    margin-top: auto;
-    margin-bottom: 4.5vh;
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .loginCard {
-    width: 100%;
-    max-width: 100%;
-    padding: 0;
-    border-radius: 0;
-    gap: 0.75rem;
-    background: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-  }
-
-  /* Without Get Started and tagline on mobile */
-  .cardHeader {
-    display: none;
-  }
-
-  .ctaWrapper {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-
-  .googleLoginBtn {
-    width: 100%;
-    height: 50px;
-    padding: 0.85rem 1.25rem;
-    font-size: 0.95rem;
-    font-weight: 600;
-    border-radius: 10px;
-    background: var(--card-bg);
-    color: var(--foreground);
-    border: 1px solid var(--card-border) !important;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08) !important;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.75rem;
-    letter-spacing: -0.01em;
-    transition: transform 0.15s ease, background 0.15s ease;
-  }
-
-  .appleLoginBtn {
-    width: 100%;
-    height: 50px;
-    padding: 0.85rem 1.25rem;
-    font-size: 0.95rem;
-    font-weight: 600;
-    border-radius: 10px;
-    background: var(--foreground);
-    color: var(--background);
-    border: 1px solid var(--foreground) !important;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.75rem;
-    letter-spacing: -0.01em;
-    transition: transform 0.15s ease, opacity 0.15s ease;
-  }
-
-  .googleLoginBtn:active,
-  .appleLoginBtn:active {
-    transform: scale(0.985);
-  }
-
-  .cardFooter {
-    border-top: none !important;
-    padding-top: 0.5rem;
-    text-align: center;
-    width: 100%;
-  }
-
-  .cardFooter p {
-    font-size: 0.76rem;
-    color: var(--text-muted);
-  }
-}
-
-/* Color Theme Switch Compliance for Web Homepage */
-[data-theme='white'] .googleLoginBtn,
-[data-theme='light'] .googleLoginBtn {
-  background: var(--card-bg) !important;
-  color: var(--foreground) !important;
-  border-color: var(--card-border) !important;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04) !important;
-}
-
-[data-theme='white'] .appleLoginBtn,
-[data-theme='light'] .appleLoginBtn {
-  background: var(--card-bg) !important;
-  color: var(--foreground) !important;
-  border-color: var(--card-border) !important;
-}
-
-[data-theme='white'] .orbitalStage,
-[data-theme='light'] .orbitalStage {
-  opacity: 0.2;
-}
-
-[data-theme='white'] .perspectiveGrid,
-[data-theme='light'] .perspectiveGrid {
-  background-image: 
-    linear-gradient(rgba(0, 0, 0, 0.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(0, 0, 0, 0.05) 1px, transparent 1px);
-}
-
-[data-theme='white'] .reticleMark,
-[data-theme='light'] .reticleMark {
-  border-color: rgba(0, 0, 0, 0.15);
 }
 
 @media screen and (max-width: 480px) {
@@ -744,214 +528,11 @@
   }
 
   .title {
-    font-size: 2.15rem;
+    font-size: var(--font-size-3xl);
   }
 
   .subtitle {
-    font-size: 0.9rem;
+    font-size: var(--font-size-base);
     margin-bottom: 1rem;
   }
-
-  .loginCard {
-    padding: 1.1rem 1rem;
-    border-radius: 14px;
-  }
-
-  .rightSection {
-    margin-bottom: 2.5vh;
-  }
 }
-
-/* How Paayh Works Button and Dropdown Styles */
-.howItWorksWrapper {
-  width: 100%;
-  max-width: 600px;
-  margin-bottom: 2.5rem;
-  z-index: 10;
-}
-
-.howItWorksBtn {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  background: var(--sidebar-bg);
-  border: 1px solid var(--card-border);
-  padding: 0.75rem 1.25rem;
-  border-radius: var(--radius-pill, 9999px);
-  color: var(--foreground);
-  font-size: 0.95rem;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.15s ease;
-}
-
-.howItWorksBtn:hover {
-  background: var(--card-bg);
-  border-color: var(--card-border-hover);
-  transform: translateY(-1px);
-}
-
-.arrowIcon {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-right: 2px solid currentColor;
-  border-bottom: 2px solid currentColor;
-  transform: rotate(-45deg);
-  margin-left: 2px;
-  transition: transform 0.2s ease;
-}
-
-.howItWorksBtn:hover .arrowIcon {
-  transform: rotate(-45deg) translate(2px, 2px);
-}
-
-/* How Paayh Works Modal */
-.modalOverlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.65);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  z-index: 100000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1.5rem;
-  animation: fadeIn 0.2s ease-out;
-}
-
-@keyframes fadeIn {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
-
-.modalDialog {
-  background: var(--card-bg);
-  border: 1px solid var(--card-border);
-  border-radius: var(--radius-card, 22px);
-  width: 100%;
-  max-width: 560px;
-  max-height: 85vh;
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.3), 0 0 0 1px var(--primary-glow);
-  animation: scaleIn 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-@keyframes scaleIn {
-  from { opacity: 0; transform: scale(0.93); }
-  to   { opacity: 1; transform: scale(1); }
-}
-
-.modalHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 1.5rem 1.75rem 1.25rem;
-  border-bottom: 1px solid var(--card-border);
-  flex-shrink: 0;
-}
-
-.modalTitle {
-  font-size: 1.2rem;
-  font-weight: 750;
-  color: var(--foreground);
-  margin: 0;
-}
-
-.modalClose {
-  background: var(--secondary-glow);
-  border: 1px solid var(--card-border);
-  color: var(--text-muted);
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  font-size: 0.85rem;
-  transition: background 0.2s, color 0.2s;
-  flex-shrink: 0;
-}
-
-.modalClose:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: var(--foreground);
-}
-
-.modalBody {
-  padding: 1.5rem 1.75rem;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
-}
-
-.modalBody::-webkit-scrollbar {
-  width: 4px;
-}
-.modalBody::-webkit-scrollbar-track {
-  background: transparent;
-}
-.modalBody::-webkit-scrollbar-thumb {
-  background: var(--card-border);
-  border-radius: 4px;
-}
-
-.stepItem {
-  display: flex;
-  gap: 1rem;
-  align-items: flex-start;
-}
-
-.stepNum {
-  background: var(--primary-glow);
-  color: var(--primary);
-  border: 1px solid var(--primary);
-  font-weight: 800;
-  font-size: 0.9rem;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.stepText {
-  font-size: 0.9rem;
-  color: var(--text-muted);
-  line-height: 1.5;
-  margin: 0;
-  text-align: left;
-}
-
-.stepText strong {
-  color: var(--foreground);
-  font-weight: 600;
-  display: inline-block;
-  margin-right: 0.25rem;
-}
-
-.termsCallout {
-  border-top: 1px solid var(--card-border);
-  padding-top: 1rem;
-  font-size: 0.85rem;
-  color: var(--text-muted);
-  line-height: 1.4;
-  text-align: left;
-}
-
-.termsLink {
-  color: var(--secondary) !important;
-  text-decoration: underline !important;
-}
-
-.termsLink:hover {
-  color: var(--foreground) !important;
-}
-
-

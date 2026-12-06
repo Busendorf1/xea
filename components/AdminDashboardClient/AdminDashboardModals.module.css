@@ -1,0 +1,59 @@
+/* Dedicated styles extracted from AdminDashboardModals (Geist Typography + Dark Mode) */
+
+.modalFontRoot {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.statusActive {
+  font-weight: 700;
+  color: var(--ed-positive, #047857);
+}
+
+.statusPaused {
+  font-weight: 700;
+  color: var(--ed-negative, var(--danger, #dc2626));
+}
+
+.fraudBlockedPositive {
+  color: var(--ed-positive, #047857);
+  font-weight: 600;
+}
+
+.warnIcon {
+  color: var(--ed-warn, #b45309);
+  flex-shrink: 0;
+}
+
+.monoCode {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-xs);
+}
+
+:global([data-theme="dark"]) .statusActive,
+:global([data-theme="dark"]) .fraudBlockedPositive {
+  color: var(--ed-positive, #34d399);
+}
+
+:global([data-theme="dark"]) .statusPaused {
+  color: var(--ed-negative, #f87171);
+}
+
+:global([data-theme="dark"]) .warnIcon {
+  color: var(--ed-warn, #fbbf24);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .statusActive,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .fraudBlockedPositive {
+    color: var(--ed-positive, #34d399);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .statusPaused {
+    color: var(--ed-negative, #f87171);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .warnIcon {
+    color: var(--ed-warn, #fbbf24);
+  }
+}

@@ -142,15 +142,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
               <label className={styles.inputLabel}>
                 Account to be permanently deleted:
               </label>
-              <div style={{
-                padding: "12px 14px",
-                background: "var(--bg-muted, rgba(125,125,125,0.08))",
-                borderRadius: "8px",
-                fontWeight: 600,
-                fontSize: "0.95rem",
-                wordBreak: "break-all",
-                border: "1px solid var(--border-color, rgba(125,125,125,0.2))"
-              }}>
+              <div className={styles.accountEmailBox}>
                 {email || "Current Account"}
               </div>
             </div>
@@ -259,13 +251,12 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                         onTouchEnd={cancelHold}
                         disabled={loading}
                         className={styles.confirmDeleteBtn}
-                        style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px" }}
                       >
                         {loading ? (
                           "Deleting Account..."
                         ) : (
                           <>
-                            <svg width="20" height="20" viewBox="0 0 24 24" style={{ transform: "rotate(-90deg)", flexShrink: 0 }}>
+                            <svg width="20" height="20" viewBox="0 0 24 24" className={styles.holdRingSvg}>
                               <circle cx="12" cy="12" r={radius} stroke="rgba(255,255,255,0.25)" strokeWidth="2.5" fill="none" />
                               <circle
                                 cx="12"

@@ -61,6 +61,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid type" }, { status: 400 });
     }
 
+    const isBookmarkSource =
+      String((body as any)?.source || "").toLowerCase().trim() === "bookmark" ||
+      Boolean((body as any)?.isBookmarkView);
+    if (isBookmarkSource) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "BOOKMARK_NOT_EARNABLE",
+          error: "Bookmarked ads do not support Earn+, Mutual+, or view verification.",
+        },
+        { status: 403 }
+      );
+    }
+
     const rapidClickLockKey = `lock:click:${emailKey}:${adId}:${type}`;
 
     if (isRedisReady()) {

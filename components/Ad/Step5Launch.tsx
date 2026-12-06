@@ -8,7 +8,10 @@ import PaymentConfirmationModal from "@/components/ui/PaymentConfirmationModal";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { getAdCategoryLabel } from "@/lib/utils/currency";
 import { AdFormSelections, normalizePrivacySafeCapacity } from "./types";
-import styles from "./page.module.css";
+import baseStyles from "./page.module.css";
+import launchStyles from "./Step4And5SummaryLaunch.module.css";
+
+const styles = { ...baseStyles, ...launchStyles };
 import {
   resolveUserLogoUrl,
   isProfileMonetizedBadgeEligible,
@@ -121,19 +124,19 @@ export default function Step5Launch({
 
       {hasPollPreview && (
         <div className={styles.pollLaunchPreviewCard}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.78rem", fontWeight: 700, color: "var(--primary)" }}>
+          <div className={styles.pollPreviewHeaderRow}>
+            <span className={styles.pollPreviewHeaderTitle}>
               <BarChart2 size={14} />
               <span>Interactive Poll Preview</span>
             </span>
-            <span style={{ fontSize: "0.72rem", color: "var(--text-muted)", fontWeight: 600, flexShrink: 0 }}>
+            <span className={styles.pollPreviewHeaderMeta}>
               Vote to earn
             </span>
           </div>
           <p className={styles.pollPreviewQuestion}>
             {formSelections.pollQuestion || "Poll Question"}
           </p>
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.42rem", minWidth: 0, width: "100%" }}>
+          <div className={styles.pollPreviewOptionsStack}>
             {previewPollOptions.map((opt, idx) => (
               <div key={`launch-poll-prev-${idx}`} className={styles.pollPreviewOptionPill}>
                 <span className={styles.pollPreviewOptionText}>{opt}</span>
@@ -146,14 +149,13 @@ export default function Step5Launch({
 
       {safeCapacity && safeCapacity.telemetryAvailable && (
         <div
-          className={`${styles.capacityStatusBox} ${
+          className={`${styles.capacityStatusBox} ${styles.capacityBoxLaunch} ${
             safeCapacity.availability === "unavailable"
               ? styles.capacityStatusUnavailable
               : safeCapacity.availability === "tight"
               ? styles.capacityStatusTight
               : styles.capacityStatusAvailable
           }`}
-          style={{ marginTop: "1rem", marginBottom: "0.5rem" }}
           role="status"
           aria-live="polite"
         >
@@ -194,11 +196,11 @@ export default function Step5Launch({
           </p>
         </div>
       ) : (
-        <div style={{ margin: "1.25rem 0 1rem", textAlign: "left" }}>
-          <h4 style={{ margin: "0 0 0.25rem", fontSize: "0.925rem", fontWeight: 600, color: "var(--foreground)" }}>
+        <div className={styles.payOnApprovalBox}>
+          <h4 className={styles.payOnApprovalTitle}>
             Pay on Approval
           </h4>
-          <p style={{ margin: 0, fontSize: "0.825rem", color: "var(--text-muted)", lineHeight: 1.4 }}>
+          <p className={styles.payOnApprovalDesc}>
             Once approved, pay and launch from My Ads.
           </p>
         </div>
@@ -239,7 +241,7 @@ export default function Step5Launch({
         checkboxLabel="I accept the Advertising Policies and Non-Refundable Terms, and confirm this ad complies with guidelines."
         required
       />
-      <p style={{ fontSize: "12px", color: "var(--text-muted, #64748b)", margin: "0 0 12px 0", lineHeight: 1.45 }}>
+      <p className={styles.rolloverNoticeText}>
         Unexhausted campaigns enter Rollover to gradually broaden reach until fulfilled, and completed campaigns include a Campaign Performance Report in My Ads for 72 hours before archival.
       </p>
 
@@ -249,7 +251,7 @@ export default function Step5Launch({
         disabled={isSubmitting || !agreedToPolicy || isCapacityBlocked || isCheckingCapacity}
       >
         {isSubmitting ? (
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+          <span className={styles.submitButtonSpinnerWrap}>
             <span className="btnSpinner" aria-hidden="true" />
             <span>Submitting for Review...</span>
           </span>

@@ -14,18 +14,21 @@
 
 .hoverCardPopover {
   position: fixed;
+  top: var(--popover-top, 0px);
+  left: var(--popover-left, 0px);
   width: 236px;
   max-width: calc(100vw - 20px);
-  background-color: var(--card-bg, #0f172a);
-  border: 1px solid var(--card-border, rgba(255, 255, 255, 0.12));
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
   border-radius: 16px;
   padding: 11px 12px;
-  box-shadow: 0 16px 38px -10px rgba(0, 0, 0, 0.28);
   z-index: 1000020;
   cursor: default;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
   animation: popoverFadeIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
   backdrop-filter: blur(12px);
-  color: var(--foreground, #f8fafc);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--foreground);
   text-align: left;
   box-sizing: border-box;
 }
@@ -66,7 +69,18 @@
   box-sizing: border-box;
   cursor: zoom-in;
   will-change: width, height;
-  transition: width 0.16s cubic-bezier(0.16, 1, 0.3, 1), height 0.16s cubic-bezier(0.16, 1, 0.3, 1), border-radius 0.16s ease;
+  transition: width 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+    height 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+    border-radius 0.16s ease;
+}
+
+.popoverAvatar > * {
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 100% !important;
+  min-height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
 }
 
 .popoverAvatarZoomed {
@@ -78,7 +92,6 @@
   max-height: 88px;
   border-radius: 12px;
   cursor: zoom-out;
-  box-shadow: 0 8px 20px -6px rgba(0, 0, 0, 0.35);
 }
 
 .popoverNames {
@@ -97,9 +110,9 @@
 }
 
 .popoverDisplayName {
-  font-size: 0.84rem;
+  font-size: var(--font-size-sm);
   font-weight: 700;
-  color: var(--foreground, #f8fafc);
+  color: var(--foreground);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -122,7 +135,7 @@
   gap: 4px;
   padding: 2px 8px;
   border-radius: 9999px;
-  font-size: 0.69rem;
+  font-size: var(--font-size-2xs);
   font-weight: 700;
   line-height: 1.3;
   max-width: 100%;
@@ -164,8 +177,8 @@
 }
 
 .popoverHandle {
-  font-size: 0.74rem;
-  color: var(--text-muted, #94a3b8);
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -173,9 +186,9 @@
 }
 
 .popoverBio {
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
-  color: var(--foreground, #e2e8f0);
+  color: var(--foreground);
   margin-bottom: 8px;
   word-break: break-word;
   white-space: pre-line;
@@ -186,9 +199,9 @@
 }
 
 .emptyBio {
-  color: var(--text-muted, #94a3b8);
+  color: var(--text-muted);
   font-style: italic;
-  font-size: 0.73rem;
+  font-size: var(--font-size-xs);
 }
 
 .popoverMetaRow {
@@ -196,9 +209,9 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  font-size: 0.7rem;
-  color: var(--text-muted, #94a3b8);
-  border-top: 1px solid var(--card-border, rgba(255, 255, 255, 0.08));
+  font-size: var(--font-size-2xs);
+  color: var(--text-muted);
+  border-top: 1px solid var(--card-border);
   padding-top: 6px;
 }
 

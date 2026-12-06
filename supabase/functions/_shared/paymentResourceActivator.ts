@@ -86,8 +86,19 @@ export async function activatePaidResource(
       completed_at: _ca,
       ...restAd
     } = compAd;
+    let preservedBookmarkCount = Math.max(0, Number(compAd.bookmark_count || 0));
+    try {
+      const { count: liveBmCount } = await supabaseAdmin
+        .from("ad_bookmarks")
+        .select("id", { count: "exact", head: true })
+        .eq("ad_id", adId);
+      if (typeof liveBmCount === "number") {
+        preservedBookmarkCount = Math.max(preservedBookmarkCount, liveBmCount);
+      }
+    } catch {}
     const activePayload: Record<string, unknown> = {
       ...restAd,
+      bookmark_count: preservedBookmarkCount,
       approved_at: compAd.approved_at || new Date().toISOString(),
       admin_statement: null,
       is_paused: false,
@@ -173,6 +184,7 @@ export async function activatePaidResource(
           poll_vote_counts: draft.poll_vote_counts ?? [],
           poll_total_votes: Number(draft.poll_total_votes || 0),
           post_style: draft.post_style ?? "standard",
+          allow_bookmark: draft.allow_bookmark !== false,
           custom_brand_name: draft.custom_brand_name ?? null,
           custom_logo_url: draft.custom_logo_url ?? null,
           custom_sponsor_name: draft.custom_sponsor_name ?? null,

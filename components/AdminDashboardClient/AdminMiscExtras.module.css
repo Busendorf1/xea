@@ -1,0 +1,81 @@
+/* Admin Miscellaneous Tab Extras — Geist Typography & Dark Mode Semantic Tokens */
+
+.varianceHealthy {
+  color: #059669;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.varianceFlagged {
+  color: var(--danger);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.treasuryLabelRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.forfeituresActive {
+  color: #d97706;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.forfeituresZero {
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.segmentRuleHint {
+  margin-top: 6px;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.inlineStatusIcon {
+  display: inline;
+  vertical-align: text-bottom;
+  margin-right: 6px;
+}
+
+.accountsFilterRowSpacing {
+  margin-top: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.affiliateYieldPrimary {
+  color: var(--primary);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+:global([data-theme="dark"]) .varianceHealthy {
+  color: #34d399;
+}
+
+:global([data-theme="dark"]) .varianceFlagged {
+  color: #f87171;
+}
+
+:global([data-theme="dark"]) .forfeituresActive {
+  color: #fbbf24;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .varianceHealthy {
+    color: #34d399;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .varianceFlagged {
+    color: #f87171;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .forfeituresActive {
+    color: #fbbf24;
+  }
+}

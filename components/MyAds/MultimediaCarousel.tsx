@@ -1,11 +1,10 @@
 "use client";
 
 import React, { useState, useMemo, useCallback, useEffect, useRef } from "react";
-import { createPortal } from "react-dom";
-import { Video, Image as ImageIcon, Megaphone, ArrowLeft, ChevronLeft, ChevronRight } from "lucide-react";
-import FullscreenVideoPlayer from "./FullscreenVideoPlayer";
+import { Video, Image as ImageIcon, Megaphone } from "lucide-react";
 import AsymmetricMediaGrid from "@/components/ui/AsymmetricMediaGrid";
-import styles from "./page.module.css";
+import MultimediaLightbox from "./MultimediaLightbox";
+import styles from "./MultimediaCarousel.module.css";
 
 interface MultimediaCarouselProps {
   rawMedia?: string | null;
@@ -33,14 +32,18 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
     return rawMedia
       .split(",")
       .map((s) => s.trim())
-      .filter((s) => s.length > 0 && s.toLowerCase() !== "text" && s.toLowerCase() !== "null" && s.toLowerCase() !== "undefined");
+      .filter(
+        (s) =>
+          s.length > 0 &&
+          s.toLowerCase() !== "text" &&
+          s.toLowerCase() !== "null" &&
+          s.toLowerCase() !== "undefined"
+      );
   }, [rawMedia]);
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [fullscreenIndex, setFullscreenIndex] = useState<number | null>(null);
   const [isClosingFullscreen, setIsClosingFullscreen] = useState(false);
-  const [fsSwipeOffsetY, setFsSwipeOffsetY] = useState(0);
-  const [fsSwipeOffsetX, setFsSwipeOffsetX] = useState(0);
 
   const inlineContainerRef = useRef<HTMLDivElement | null>(null);
   const inlineSlideRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -50,27 +53,17 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
   const inlinePointerDownRef = useRef(false);
   const inlineDraggedRef = useRef(false);
 
-  const touchStartXRef = useRef<number | null>(null);
-  const touchStartYRef = useRef<number | null>(null);
-  const fsPointerDownRef = useRef(false);
-  const fsSwipeAxisRef = useRef<"x" | "y" | null>(null);
-  const fsWheelCooldownRef = useRef<number>(0);
-
   const closeFullscreen = useCallback(() => {
     if (isClosingFullscreen) return;
     setIsClosingFullscreen(true);
     setTimeout(() => {
       setFullscreenIndex(null);
       setIsClosingFullscreen(false);
-      setFsSwipeOffsetY(0);
-      setFsSwipeOffsetX(0);
     }, 220);
   }, [isClosingFullscreen]);
 
   const openFullscreen = useCallback((index: number) => {
     setIsClosingFullscreen(false);
-    setFsSwipeOffsetY(0);
-    setFsSwipeOffsetX(0);
     setFullscreenIndex(index);
   }, []);
 
@@ -85,7 +78,9 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
       } else if (e.key === "ArrowLeft" && mediaList.length > 1) {
         setFullscreenIndex((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
       } else if (e.key === "ArrowRight" && mediaList.length > 1) {
-        setFullscreenIndex((prev) => (prev !== null ? Math.min(mediaList.length - 1, prev + 1) : null));
+        setFullscreenIndex((prev) =>
+          prev !== null ? Math.min(mediaList.length - 1, prev + 1) : null
+        );
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -211,9 +206,7 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
 
     if (isVid) {
       return (
-        <div
-          style={{ width: "100%", height: "100%", position: "relative", cursor: "zoom-in" }}
-        >
+        <div className={styles.videoSlideTrigger}>
           <video
             ref={(el) => {
               if (!el) return;
@@ -233,7 +226,6 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
             controls={false}
             preload="metadata"
             className={styles.mediaVideo}
-            style={{ pointerEvents: "none", width: "100%", height: "100%", objectFit: "cover" }}
             onError={() => setImgError(true)}
           />
         </div>
@@ -246,7 +238,6 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
         alt={`Slide ${idx + 1}`}
         className={styles.adImgElement}
         draggable={false}
-        style={{ cursor: "zoom-in", userSelect: "none", width: "100%", height: "100%", objectFit: "cover" }}
         onError={() => setImgError(true)}
       />
     );
@@ -254,7 +245,7 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
 
   return (
     <>
-      <div className={styles.carouselContainer} style={{ position: "relative" }}>
+      <div className={styles.carouselContainer}>
         {mediaList.length > 1 ? (
           <AsymmetricMediaGrid
             variant="compact"
@@ -291,7 +282,6 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
                   e.stopPropagation();
                   openFullscreen(0);
                 }}
-                style={{ cursor: "zoom-in" }}
                 title="Click to view full screen"
               >
                 {renderSlideMedia(mediaList[0], 0)}
@@ -301,296 +291,16 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
         )}
       </div>
 
-      {/* Fullscreen Media Modal: Modal on Desktop, Full-Screen on Mobile, NO CTAs at the bottom */}
-      {mounted &&
-        fullscreenIndex !== null &&
-        mediaList[fullscreenIndex] &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className={`${styles.lightboxOverlay} ${isClosingFullscreen ? styles.lightboxOverlayExiting : ""}`}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Full screen media preview"
-            onClick={closeFullscreen}
-          >
-            <div
-              className={`${styles.lightboxDialog} ${isClosingFullscreen ? styles.lightboxDialogExiting : ""}`}
-              onClick={(e) => e.stopPropagation()}
-            >
-              {/* Top Bar: Back Button + Top-Left Off-White Line Indicator */}
-              <div className={styles.lightboxTopBar}>
-                <div className={styles.lightboxTopLeftGroup}>
-                  <button
-                    type="button"
-                    className={styles.lightboxBackBtn}
-                    onClick={closeFullscreen}
-                    aria-label="Back"
-                    title="Back"
-                  >
-                    <ArrowLeft size={20} strokeWidth={2.2} />
-                  </button>
-
-                  {mediaList.length > 1 && (
-                    <div
-                      className={styles.lightboxLineIndicators}
-                      aria-label={`Slide ${fullscreenIndex + 1} of ${mediaList.length}`}
-                    >
-                      {mediaList.map((_: string, idx: number) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          className={`${styles.topLineSegment} ${
-                            idx === fullscreenIndex ? styles.topLineSegmentActive : ""
-                          }`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setFullscreenIndex(idx);
-                          }}
-                          aria-label={`Slide ${idx + 1} of ${mediaList.length}`}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Center Media Stage with Smooth Horizontal Track & Vertical Swipe-to-Dismiss */}
-              <div
-                className={styles.lightboxStage}
-                style={{
-                  transform:
-                    fsSwipeOffsetY !== 0
-                      ? `translate3d(0, ${fsSwipeOffsetY}px, 0) scale(${Math.max(
-                          0.86,
-                          1 - Math.abs(fsSwipeOffsetY) / 900
-                        )})`
-                      : undefined,
-                  opacity:
-                    fsSwipeOffsetY !== 0 ? Math.max(0.35, 1 - Math.abs(fsSwipeOffsetY) / 380) : 1,
-                  transition:
-                    fsSwipeOffsetY === 0
-                      ? "transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.32s ease"
-                      : "none",
-                }}
-                onWheel={(e) => {
-                  if (mediaList.length <= 1) return;
-                  if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 22) {
-                    const now = Date.now();
-                    if (now - fsWheelCooldownRef.current < 420) return;
-                    fsWheelCooldownRef.current = now;
-                    if (e.deltaX > 0) {
-                      setFullscreenIndex((prev) =>
-                        prev !== null ? Math.min(mediaList.length - 1, prev + 1) : null
-                      );
-                    } else {
-                      setFullscreenIndex((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
-                    }
-                  }
-                }}
-                onTouchStart={(e) => {
-                  if (e.touches.length === 1) {
-                    touchStartXRef.current = e.touches[0].clientX;
-                    touchStartYRef.current = e.touches[0].clientY;
-                    fsSwipeAxisRef.current = null;
-                  }
-                }}
-                onTouchMove={(e) => {
-                  if (
-                    touchStartXRef.current !== null &&
-                    touchStartYRef.current !== null &&
-                    e.touches.length === 1
-                  ) {
-                    const dx = e.touches[0].clientX - touchStartXRef.current;
-                    const dy = e.touches[0].clientY - touchStartYRef.current;
-                    if (!fsSwipeAxisRef.current) {
-                      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
-                        fsSwipeAxisRef.current =
-                          Math.abs(dx) >= Math.abs(dy) && mediaList.length > 1 ? "x" : "y";
-                      }
-                    }
-                    if (fsSwipeAxisRef.current === "x") {
-                      const isAtEdge =
-                        (fullscreenIndex === 0 && dx > 0) ||
-                        (fullscreenIndex === mediaList.length - 1 && dx < 0);
-                      setFsSwipeOffsetX(isAtEdge ? dx * 0.28 : dx);
-                    } else if (fsSwipeAxisRef.current === "y" && Math.abs(dy) > 10) {
-                      setFsSwipeOffsetY(dy);
-                    }
-                  }
-                }}
-                onTouchEnd={(e) => {
-                  if (
-                    touchStartXRef.current !== null &&
-                    touchStartYRef.current !== null &&
-                    e.changedTouches.length > 0
-                  ) {
-                    const deltaX = e.changedTouches[0].clientX - touchStartXRef.current;
-                    const deltaY = e.changedTouches[0].clientY - touchStartYRef.current;
-                    const axis = fsSwipeAxisRef.current;
-                    touchStartXRef.current = null;
-                    touchStartYRef.current = null;
-                    fsSwipeAxisRef.current = null;
-
-                    if ((axis === "y" || (!axis && Math.abs(deltaY) > Math.abs(deltaX))) && Math.abs(deltaY) > 65) {
-                      setFsSwipeOffsetX(0);
-                      closeFullscreen();
-                      return;
-                    }
-                    setFsSwipeOffsetY(0);
-                    setFsSwipeOffsetX(0);
-
-                    if (
-                      mediaList.length > 1 &&
-                      (axis === "x" || Math.abs(deltaX) >= Math.abs(deltaY)) &&
-                      Math.abs(deltaX) > 36
-                    ) {
-                      if (deltaX < 0) {
-                        setFullscreenIndex((prev) =>
-                          prev !== null ? Math.min(mediaList.length - 1, prev + 1) : null
-                        );
-                      } else {
-                        setFullscreenIndex((prev) =>
-                          prev !== null ? Math.max(0, prev - 1) : null
-                        );
-                      }
-                    }
-                  }
-                }}
-                onMouseDown={(e) => {
-                  fsPointerDownRef.current = true;
-                  touchStartXRef.current = e.clientX;
-                  touchStartYRef.current = e.clientY;
-                  fsSwipeAxisRef.current = null;
-                }}
-                onMouseMove={(e) => {
-                  if (
-                    !fsPointerDownRef.current ||
-                    touchStartXRef.current === null ||
-                    touchStartYRef.current === null
-                  ) {
-                    return;
-                  }
-                  const dx = e.clientX - touchStartXRef.current;
-                  const dy = e.clientY - touchStartYRef.current;
-                  if (!fsSwipeAxisRef.current) {
-                    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
-                      fsSwipeAxisRef.current =
-                        Math.abs(dx) >= Math.abs(dy) && mediaList.length > 1 ? "x" : "y";
-                    }
-                  }
-                  if (fsSwipeAxisRef.current === "x") {
-                    const isAtEdge =
-                      (fullscreenIndex === 0 && dx > 0) ||
-                      (fullscreenIndex === mediaList.length - 1 && dx < 0);
-                    setFsSwipeOffsetX(isAtEdge ? dx * 0.28 : dx);
-                  } else if (fsSwipeAxisRef.current === "y" && Math.abs(dy) > 12) {
-                    setFsSwipeOffsetY(dy);
-                  }
-                }}
-                onMouseUp={(e) => {
-                  if (
-                    !fsPointerDownRef.current ||
-                    touchStartXRef.current === null ||
-                    touchStartYRef.current === null
-                  ) {
-                    return;
-                  }
-                  fsPointerDownRef.current = false;
-                  const deltaX = e.clientX - touchStartXRef.current;
-                  const deltaY = e.clientY - touchStartYRef.current;
-                  const axis = fsSwipeAxisRef.current;
-                  touchStartXRef.current = null;
-                  touchStartYRef.current = null;
-                  fsSwipeAxisRef.current = null;
-
-                  if ((axis === "y" || (!axis && Math.abs(deltaY) > Math.abs(deltaX))) && Math.abs(deltaY) > 70) {
-                    setFsSwipeOffsetX(0);
-                    closeFullscreen();
-                    return;
-                  }
-                  setFsSwipeOffsetY(0);
-                  setFsSwipeOffsetX(0);
-
-                  if (
-                    mediaList.length > 1 &&
-                    (axis === "x" || Math.abs(deltaX) >= Math.abs(deltaY)) &&
-                    Math.abs(deltaX) > 40
-                  ) {
-                    if (deltaX < 0) {
-                      setFullscreenIndex((prev) =>
-                        prev !== null ? Math.min(mediaList.length - 1, prev + 1) : null
-                      );
-                    } else {
-                      setFullscreenIndex((prev) =>
-                        prev !== null ? Math.max(0, prev - 1) : null
-                      );
-                    }
-                  }
-                }}
-                onMouseLeave={() => {
-                  if (fsPointerDownRef.current) {
-                    fsPointerDownRef.current = false;
-                    touchStartXRef.current = null;
-                    touchStartYRef.current = null;
-                    fsSwipeAxisRef.current = null;
-                    setFsSwipeOffsetY(0);
-                    setFsSwipeOffsetX(0);
-                  }
-                }}
-              >
-                <div
-                  className={styles.lightboxTrack}
-                  style={{
-                    transform: `translate3d(calc(${-fullscreenIndex * 100}% + ${fsSwipeOffsetX}px), 0, 0)`,
-                    transition:
-                      fsSwipeOffsetX === 0
-                        ? "transform 0.44s cubic-bezier(0.22, 1, 0.36, 1)"
-                        : "none",
-                  }}
-                >
-                  {mediaList.map((url: string, idx: number) => {
-                    const isSlideActive = idx === fullscreenIndex;
-                    const isVid =
-                      adMediaType === "video" ||
-                      /\.(mp4|webm|mov|avi|mkv|3gp|m3u8)$/i.test(url.split("?")[0]);
-                    return (
-                      <div
-                        key={`myads-fs-slide-${idx}-${url}`}
-                        className={`${styles.lightboxSlide} ${
-                          isSlideActive
-                            ? styles.lightboxSlideActive
-                            : styles.lightboxSlideInactive
-                        }`}
-                      >
-                        {isVid ? (
-                          <div
-                            className={styles.lightboxVideoPlayerWrap}
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <FullscreenVideoPlayer
-                              key={`myads-fs-${idx}-${url}`}
-                              src={url}
-                              autoPlay={isSlideActive}
-                            />
-                          </div>
-                        ) : (
-                          <img
-                            src={url}
-                            alt={`Ad preview ${idx + 1}`}
-                            className={styles.lightboxMediaImage}
-                            draggable={false}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      {mounted && fullscreenIndex !== null && (
+        <MultimediaLightbox
+          mediaList={mediaList}
+          adMediaType={adMediaType}
+          fullscreenIndex={fullscreenIndex}
+          isClosingFullscreen={isClosingFullscreen}
+          onSelectIndex={setFullscreenIndex}
+          onClose={closeFullscreen}
+        />
+      )}
     </>
   );
 }

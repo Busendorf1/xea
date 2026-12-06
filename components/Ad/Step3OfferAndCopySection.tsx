@@ -9,7 +9,10 @@ import {
   containsLink,
 } from "./types";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
-import styles from "./page.module.css";
+import baseStyles from "./page.module.css";
+import creativeStyles from "./Step3Creative.module.css";
+
+const styles = { ...baseStyles, ...creativeStyles };
 
 interface Step3OfferAndCopySectionProps {
   formSelections: AdFormSelections;
@@ -205,7 +208,7 @@ export default function Step3OfferAndCopySection({
               />
               {(formSelections.productCtaType === "" ||
                 (formSelections.productCtaType && !PRESET_CTA_SET.has(formSelections.productCtaType))) && (
-                <div style={{ marginTop: "8px" }}>
+                <div className={styles.customCtaInputWrap}>
                   <input
                     type="text"
                     maxLength={10}
@@ -294,7 +297,7 @@ export default function Step3OfferAndCopySection({
               />
               {(formSelections.productCtaType === "" ||
                 (formSelections.productCtaType && !PRESET_CTA_SET.has(formSelections.productCtaType))) && (
-                <div style={{ marginTop: "8px" }}>
+                <div className={styles.customCtaInputWrap}>
                   <input
                     type="text"
                     maxLength={10}

@@ -35,6 +35,24 @@
   box-sizing: border-box;
 }
 
+.mediaRowSquareDefault {
+  aspect-ratio: 1 / 1;
+}
+
+.mediaRowVideoDefault {
+  aspect-ratio: 16 / 9;
+}
+
+.readMoreBtn {
+  background: none;
+  border: none;
+  color: var(--primary);
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 0 0 4px;
+  font-size: inherit;
+}
+
 .mediaRowContainer::-webkit-scrollbar {
   display: none;
   width: 0;

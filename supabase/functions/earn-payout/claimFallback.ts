@@ -1,0 +1,310 @@
+import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
+import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.ts";
+import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
+import { archiveExhaustedAd } from "./tokenAndArchive.ts";
+
+export interface FallbackEarningPaymentContext {
+  adId: string;
+  cleanEmail: string;
+  adOwnerEmail: string;
+  brandName: string;
+  categoryKey: string;
+  isBidded: boolean;
+  isPoll: boolean;
+  rawCpi: number;
+  netCredited: number;
+}
+
+export async function executeDirectDbEarnFallback(params: {
+  // deno-lint-ignore no-explicit-any
+  supabase: any;
+  adId: string;
+  cleanEmail: string;
+  // deno-lint-ignore no-explicit-any
+  adRow: Record<string, any>;
+  currentImpCount: number;
+  targetImpressions: number;
+  rawCpi: number;
+  earnedRate: number;
+  onRecordPayment: (ctx: FallbackEarningPaymentContext) => Promise<void>;
+}): Promise<Response> {
+  const {
+    supabase,
+    adId,
+    cleanEmail,
+    adRow,
+    currentImpCount,
+    targetImpressions,
+    rawCpi,
+    earnedRate,
+    onRecordPayment,
+  } = params;
+
+  const { data: user, error: userErr } = await supabase
+    .from("users")
+    .select(
+      "id, email, balance, monetization_clicks, monetized, has_cancelled_monetization, suspended_until, ad_account_status, attention_worth_score, atw_tier, is_affiliate, is_career",
+    )
+    .eq("email", cleanEmail)
+    .maybeSingle();
+
+  if (userErr || !user) return errorResponse("User profile not found.", 404);
+
+  if (
+    user.ad_account_status === "deactivated" ||
+    user.ad_account_status === "banned" ||
+    user.ad_account_status === "perm_banned" ||
+    (user.suspended_until && new Date(user.suspended_until).getTime() > Date.now())
+  ) {
+    return jsonResponse(
+      { success: false, code: "USER_SUSPENDED", error: "Account is currently restricted." },
+      403,
+    );
+  }
+
+  const isExempt = Boolean(user.is_affiliate || user.is_career || AFFILIATE_EMAILS.has(cleanEmail));
+  const hasCancelled = Boolean(user.has_cancelled_monetization);
+  const currentlyMonetized =
+    !hasCancelled &&
+    (isExempt ||
+      ["true", "yes", "1", "t"].includes(String(user.monetized || "").toLowerCase().trim()) ||
+      Number(user.monetization_clicks || 0) >= 500);
+
+  if (!currentlyMonetized) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "MONETIZATION_REQUIRED",
+        error: "Account is not yet monetized.",
+      },
+      403,
+    );
+  }
+
+  const freqCap = Math.max(1, Number(adRow.user_frequency_cap ?? adRow.frequency_cap ?? 1));
+  const { data: existingImp } = await supabase
+    .from("ad_impressions")
+    .select("id, view_count, today_view_count, last_viewed_at")
+    .eq("ad_id", adId)
+    .eq("user_email", cleanEmail)
+    .maybeSingle();
+
+  const existingViews = Number(existingImp?.view_count || 0);
+  if (existingViews >= freqCap) {
+    return jsonResponse(
+      { success: false, code: "ALREADY_EARNED", error: "You have already earned from this campaign." },
+      409,
+    );
+  }
+
+  if (existingViews > 0 && existingImp?.last_viewed_at) {
+    const lastMs = new Date(String(existingImp.last_viewed_at)).getTime();
+    const days = Math.max(1, Number(adRow.campaign_days || 1));
+    const dailyCap = Math.max(1, Math.ceil(freqCap / days));
+    const spacingMs = Math.floor(86_400_000 / dailyCap);
+    const elapsedMs = Date.now() - lastMs;
+    if (Number.isFinite(lastMs) && elapsedMs + 120_000 < spacingMs) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((lastMs + spacingMs - Date.now()) / 1000));
+      return jsonResponse(
+        {
+          success: false,
+          code: "RETARGET_COOLDOWN",
+          error: "Retarget earn reward is spaced across 24 hours. Please try again later.",
+          retryAfterSeconds,
+        },
+        429,
+      );
+    }
+  }
+
+  const nextImpCount = currentImpCount + 1;
+  const isNowExhausted = targetImpressions > 0 && nextImpCount >= targetImpressions;
+  let adUpdQuery = supabase
+    .from("addsactive")
+    .update({
+      impression_count: nextImpCount,
+      completed_at: isNowExhausted ? new Date().toISOString() : adRow.completed_at,
+    })
+    .eq("id", adId);
+  adUpdQuery = adRow.impression_count == null
+    ? adUpdQuery.is("impression_count", null)
+    : adUpdQuery.eq("impression_count", currentImpCount);
+  const { data: updatedAd, error: adUpdErr } = await adUpdQuery.select("id").maybeSingle();
+
+  if (adUpdErr || !updatedAd) {
+    return jsonResponse(
+      { success: false, code: "ALREADY_EARNED", error: "Impression slot claimed concurrently. Please refresh." },
+      409,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const todayIso = nowIso.slice(0, 10);
+  const lastDay = existingImp?.last_viewed_at ? String(existingImp.last_viewed_at).slice(0, 10) : "";
+  if (existingImp?.id) {
+    await supabase
+      .from("ad_impressions")
+      .update({
+        view_count: existingViews + 1,
+        today_view_count: lastDay === todayIso ? Number(existingImp.today_view_count || 0) + 1 : 1,
+        last_viewed_at: nowIso,
+      })
+      .eq("id", existingImp.id);
+  } else {
+    await supabase.from("ad_impressions").insert([
+      { ad_id: adId, user_email: cleanEmail, view_count: 1, today_view_count: 1, last_viewed_at: nowIso },
+    ]);
+  }
+
+  const nextClicks = Number(user.monetization_clicks || 0) + 1;
+  const atwAfter = computeAtwTierDetails({
+    email: cleanEmail,
+    clicks: nextClicks,
+    attentionWorthScore: user.attention_worth_score,
+    currentTier: user.atw_tier,
+    isAffiliate: user.is_affiliate,
+    isCareer: user.is_career,
+  });
+
+  const currentBal = Number(user.balance || 0);
+  let netCredited = 0;
+  let isCapped = false;
+  if (currentlyMonetized) {
+    if (atwAfter.isUnlimited) {
+      netCredited = earnedRate;
+    } else {
+      const room = Math.max(0, atwAfter.holdingCap - currentBal);
+      netCredited = Math.round(Math.min(earnedRate, room) * 100) / 100;
+      isCapped = netCredited < earnedRate;
+    }
+  }
+
+  const nextBalance = Math.round((currentBal + netCredited) * 100) / 100;
+  const nextMonetized = hasCancelled ? "false" : currentlyMonetized || nextClicks >= 500 ? "true" : "false";
+
+  await supabase
+    .from("users")
+    .update({
+      balance: nextBalance,
+      monetization_clicks: nextClicks,
+      atw_tier: atwAfter.tier,
+      monetized: nextMonetized,
+      ...(nextMonetized === "true" && !currentlyMonetized ? { monetized_at: nowIso } : {}),
+      last_active_at: nowIso,
+    })
+    .eq("id", user.id);
+
+  const fbMilestoneRes = await checkAndInsertEdgeMilestoneNotifications(supabase, {
+    email: cleanEmail,
+    prevClicks: Number(user.monetization_clicks || 0),
+    prevMonetized: currentlyMonetized,
+    prevAtwTier: user.atw_tier,
+    nextClicks,
+    nextMonetized: nextMonetized === "true",
+    nextAtwTier: atwAfter.tier,
+    attentionWorthScore: user.attention_worth_score,
+    isExempt,
+    hasCancelled,
+  });
+
+  if (currentlyMonetized && netCredited > 0) {
+    await Promise.resolve(
+      supabase.rpc("credit_affiliate_platform_share_atomic", {
+        p_raw_cpi: rawCpi,
+        p_ad_id: adId,
+        p_earner_email: cleanEmail,
+      }),
+    ).catch(() => {});
+  }
+
+  if (isNowExhausted) {
+    await archiveExhaustedAd(supabase, adRow, nextImpCount);
+  }
+
+  if (netCredited > 0) {
+    try {
+      const adOwnerEmail = String(adRow.user_email || "").toLowerCase().trim();
+      let brandName =
+        (typeof adRow.custom_brand_name === "string" && !/^enc:v[12]:/.test(adRow.custom_brand_name)
+          ? adRow.custom_brand_name.trim()
+          : "") ||
+        (typeof adRow.custom_sponsor_name === "string" && !/^enc:v[12]:/.test(adRow.custom_sponsor_name)
+          ? adRow.custom_sponsor_name.trim()
+          : "");
+      if (!brandName && adOwnerEmail) {
+        const { data: advRow } = await supabase
+          .from("users")
+          .select('business_name, "firstName", username')
+          .eq("email", adOwnerEmail)
+          .maybeSingle();
+        if (advRow) {
+          brandName =
+            (advRow.business_name && !/^enc:v[12]:/.test(String(advRow.business_name))
+              ? String(advRow.business_name).trim()
+              : "") ||
+            (advRow.firstName && !/^enc:v[12]:/.test(String(advRow.firstName))
+              ? String(advRow.firstName).trim()
+              : "") ||
+            (advRow.username ? String(advRow.username).replace(/^@+/, "").trim() : "");
+        }
+      }
+      if (!brandName) {
+        brandName =
+          (typeof adRow.product_name === "string" ? adRow.product_name.trim() : "") ||
+          (adRow.is_admin_post ? "Paayh" : "Advertiser");
+      }
+
+      let isBidded = Boolean(adRow.is_bidded);
+      if (!isBidded) {
+        const { data: bidRow } = await supabase
+          .from("bidded_ads")
+          .select("id")
+          .eq("ad_id", adId)
+          .eq("is_active", true)
+          .maybeSingle();
+        if (bidRow?.id) isBidded = true;
+      }
+
+      let isPoll = Array.isArray(adRow.poll_options) && adRow.poll_options.filter(Boolean).length >= 2;
+      if (!isPoll) {
+        const { data: voteRow } = await supabase
+          .from("ad_poll_votes")
+          .select("option_index")
+          .eq("ad_id", adId)
+          .eq("user_email", cleanEmail)
+          .maybeSingle();
+        if (voteRow && typeof voteRow.option_index === "number") isPoll = true;
+      }
+
+      const categoryKey = String(adRow.ad_type || "business").toLowerCase().trim() || "business";
+      await onRecordPayment({
+        adId,
+        cleanEmail,
+        adOwnerEmail,
+        brandName,
+        categoryKey,
+        isBidded,
+        isPoll,
+        rawCpi,
+        netCredited,
+      });
+    } catch {}
+  }
+
+  return jsonResponse({
+    success: true,
+    code: "EARN_SUCCESS",
+    amount: netCredited,
+    net_credited: netCredited,
+    raw_earn_rate: earnedRate,
+    capped: isCapped,
+    balance: nextBalance,
+    clicks: nextClicks,
+    atw_tier: atwAfter.tier,
+    atw_level: atwAfter.tierLevel,
+    holding_cap: atwAfter.isUnlimited ? null : atwAfter.holdingCap,
+    attention_worth_score: atwAfter.score,
+    monetized: nextMonetized === "true",
+    milestoneNotified: fbMilestoneRes.monetizationNotified || fbMilestoneRes.atwNotified,
+  });
+}

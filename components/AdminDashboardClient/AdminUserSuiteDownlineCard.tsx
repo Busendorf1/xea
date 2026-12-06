@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 
 const formatCurrency = (amount: number | string, country?: string | null) =>

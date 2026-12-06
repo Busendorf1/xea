@@ -35,7 +35,7 @@
   transform: translateX(-50%);
   background: rgba(18, 18, 18, 0.96);
   color: #ffffff;
-  font-size: 11px;
+  font-size: var(--font-size-2xs, 0.6875rem);
   font-weight: 600;
   letter-spacing: 0.02em;
   padding: 3px 8px;
@@ -84,7 +84,7 @@
 }
 
 .labelPurple {
-  font-size: 11px;
+  font-size: var(--font-size-2xs, 0.6875rem);
   font-weight: 700;
   color: #9333ea;
   margin-left: 4px;
@@ -93,10 +93,28 @@
 }
 
 .labelGold {
-  font-size: 11px;
+  font-size: var(--font-size-2xs, 0.6875rem);
   font-weight: 700;
   color: #ca8a04;
   margin-left: 4px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .labelPurple {
+    color: #c084fc;
+  }
+
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .labelGold {
+    color: #facc15;
+  }
+}
+
+:global([data-theme='dark']) .labelPurple {
+  color: #c084fc;
+}
+
+:global([data-theme='dark']) .labelGold {
+  color: #facc15;
 }

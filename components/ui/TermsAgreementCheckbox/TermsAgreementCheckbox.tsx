@@ -68,8 +68,7 @@ export default function TermsAgreementCheckbox({
                     e.preventDefault();
                     term.onClick!();
                   }}
-                  className={styles.termLink}
-                  style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}
+                  className={`${styles.termLink} ${styles.termLinkButton}`}
                 >
                   {term.label}
                   <ExternalLink size={11} />

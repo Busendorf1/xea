@@ -1,0 +1,554 @@
+/* Interactive Simulator */
+.simContainer {
+  height: 100dvh;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), sans-serif;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Top Sticky Preview Bar */
+.previewBar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  width: 100%;
+  background: color-mix(in srgb, var(--background) 92%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--card-border);
+  padding: 0.75rem 1rem;
+}
+
+.previewInner {
+  max-width: 600px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.previewHeader {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.previewActions {
+  display: flex;
+  gap: 12px;
+}
+
+.previewHeaderTitle {
+  font-weight: var(--font-weight-semibold, 600);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.previewDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: #2563eb;
+  animation: pulseDot 2s infinite;
+}
+
+.previewResetBtn {
+  background: none;
+  border: none;
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.previewResetBtn:hover {
+  color: var(--foreground);
+}
+
+.previewSurface {
+  width: 100%;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  padding: 1rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.previewSurface.flash {
+  animation: repaintFlash 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.previewButtonsRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* Simulated Preview Buttons (intentional game visual states) */
+.simBtnBase {
+  border-radius: 6px;
+  padding: 10px 18px;
+  font-family: var(--font-geist-sans), sans-serif;
+  font-size: var(--font-size-base, 0.9375rem);
+  font-weight: var(--font-weight-medium, 500);
+  letter-spacing: 0;
+  outline: none;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btnBlack {
+  background: #111111;
+  color: #ffffff;
+  border: 1px solid #111111;
+}
+
+:global([data-theme='dark']) .btnBlack {
+  border-color: #3f3f46;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .btnBlack {
+    border-color: #3f3f46;
+  }
+}
+
+.btnSharedBlue {
+  background: #1565c0;
+  color: #ffffff;
+  border: 1px solid #1565c0;
+}
+
+.btnGradientFive {
+  background: linear-gradient(
+    90deg,
+    #3fd3e0 0%,
+    #16b8c4 25%,
+    #1ea0d8 50%,
+    #1976d2 75%,
+    #0d47a1 100%
+  );
+  color: #ffffff;
+  border: 1px solid #1976d2;
+}
+
+.btnGradientLeftThird {
+  background: linear-gradient(90deg, #3fd3e0 0%, #2cc7d2 50%, #16b8c4 100%);
+  color: #0b2f33;
+  border: 1px solid #16b8c4;
+}
+
+.btnFlatCyan {
+  background: #16b8c4;
+  color: #0b2f33;
+  border: 1px solid #16b8c4;
+}
+
+.btnAlphaDoubledCart {
+  background: #8adce2;
+  color: #5d8f94;
+  border: 1px solid #8adce2;
+}
+
+.btnAlphaDoubledCancel {
+  background: #888888;
+  color: #d0d0d0;
+  border: 1px solid #888888;
+}
+
+.btnSecondaryBroken {
+  background: #ffffff;
+  color: #111111;
+  border: 1px dashed #9e9e9e;
+}
+
+.btnGrayDisabled {
+  background: #9e9e9e;
+  color: #f5f5f5;
+  border: 1px solid #9e9e9e;
+}
+
+.btnBlueActive {
+  background: #2563eb;
+  color: #ffffff;
+  border: 1px solid #2563eb;
+}
+
+/* Auxiliary Elements in Preview Surface */
+.auxPanel {
+  width: 100%;
+  border-radius: 6px;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-2xs, 0.6875rem);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  background-color: #1f2933;
+  color: #ffffff;
+  border: 1px solid #37474f;
+  padding: 16px 18px;
+  animation: riseIn 0.25s ease;
+}
+
+.auxText {
+  font-family: var(--font-geist-sans), sans-serif;
+  color: var(--text-muted);
+  font-size: var(--font-size-2xs, 0.6875rem);
+  text-align: center;
+  text-decoration: underline;
+  cursor: pointer;
+  animation: riseIn 0.25s ease;
+}
+
+/* Chat Feed */
+.chatScroll {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 1.25rem 1rem 10rem;
+}
+
+.chatInner {
+  max-width: 600px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.userMessage {
+  align-self: flex-end;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+  padding: 0.75rem 1.15rem;
+  border-radius: 20px 20px 4px 20px;
+  font-size: var(--font-size-base, 0.9375rem);
+  line-height: 1.4;
+  max-width: 82%;
+  animation: riseIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.aiMessageWrap {
+  align-self: flex-start;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  animation: riseIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.aiSender {
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.toolStepPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  margin-right: 6px;
+  margin-bottom: 6px;
+}
+
+.toolStepCheck {
+  color: var(--success);
+  font-size: var(--font-size-xs, 0.75rem);
+}
+
+.phraseBanner {
+  background-color: var(--sidebar-bg);
+  border-left: 3px solid var(--primary);
+  padding: 0.5rem 0.85rem;
+  border-radius: 0 8px 8px 0;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-semibold, 600);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--foreground);
+  margin: 0.4rem 0;
+  animation: slotSpin 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.aiBubble {
+  background-color: var(--surface-elevated);
+  border: 1px solid var(--card-border);
+  border-radius: 18px;
+  padding: 1.15rem 1.25rem;
+  font-size: var(--font-size-base, 0.9375rem);
+  line-height: 1.55;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.aiBubble p {
+  margin: 0 0 0.75rem 0;
+}
+
+.aiBubble p:last-child {
+  margin-bottom: 0;
+}
+
+.thinkingIndicator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm, 0.8125rem);
+  padding: 0.5rem 0;
+}
+
+.dots {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--foreground);
+  animation: breatheDot 1.1s ease-in-out infinite;
+}
+
+.dot:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.dot:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+/* Floating Bottom Choice Dock */
+.bottomDock {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--background) 75%, transparent 100%);
+  padding: 1.5rem 1rem 1rem;
+}
+
+.bottomDockInner {
+  pointer-events: auto;
+  max-width: 600px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.choiceCard {
+  background-color: color-mix(in srgb, var(--surface-elevated) 95%, transparent);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--card-border);
+  border-radius: 20px;
+  padding: 0.85rem;
+  animation: riseIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.choicePrompt {
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--text-muted);
+  margin: 0 0 0.5rem 4px;
+}
+
+.choiceList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.choiceBtn {
+  text-align: left;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  padding: 0.65rem 0.9rem;
+  font-size: var(--font-size-sm, 0.8125rem);
+  line-height: 1.35;
+  color: var(--foreground);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.choiceBtn:hover {
+  background-color: var(--card-border);
+}
+
+.choiceBtn.selected {
+  background-color: var(--primary);
+  color: var(--background);
+  border-color: var(--primary);
+}
+
+.replyActionRow {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.5rem;
+}
+
+.sendReplyBtn {
+  background-color: var(--primary);
+  color: var(--background);
+  border: none;
+  border-radius: var(--radius-btn, 9999px);
+  padding: 0.55rem 1.4rem;
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: var(--font-weight-medium, 500);
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.sendReplyBtn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.sendReplyBtn:not(:disabled):hover {
+  opacity: 0.85;
+}
+
+/* Status / Usage Limit Banner */
+.statusBanner {
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  padding: 0.75rem 1.1rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--foreground);
+  animation: riseIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.statusActionBtn {
+  background-color: var(--primary);
+  color: var(--background);
+  border: none;
+  border-radius: 8px;
+  padding: 0.4rem 0.85rem;
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: var(--font-weight-medium, 500);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.statusActionBtn:hover {
+  opacity: 0.85;
+}
+
+.dismissBtn {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 1rem;
+  padding: 2px 6px;
+  transition: color 0.15s ease;
+}
+
+.dismissBtn:hover {
+  color: var(--foreground);
+}
+
+/* Keyframes (co-located in this module) */
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes repaintFlash {
+  0% {
+    background-color: var(--card-bg);
+  }
+  30% {
+    background-color: color-mix(in srgb, #2563eb 12%, var(--card-bg));
+    border-color: #93c5fd;
+  }
+  100% {
+    background-color: var(--card-bg);
+    border-color: var(--card-border);
+  }
+}
+
+@keyframes breatheDot {
+  0%,
+  100% {
+    transform: scale(0.8);
+    opacity: 0.4;
+  }
+  50% {
+    transform: scale(1.2);
+    opacity: 1;
+  }
+}
+
+@keyframes pulseDot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.85);
+  }
+}
+
+@keyframes slotSpin {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

@@ -13,7 +13,8 @@ import {
   Eye,
   EyeOff,
 } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import miscStyles from "./AdminMiscExtras.module.css";
 
 export interface AdminReconciliationEmergencyHeaderProps {
   reconciliationData: {
@@ -179,15 +180,14 @@ export function AdminReconciliationEmergencyHeader({
         <div className={styles.statCard}>
           <span className={styles.statLabel}>Net Variance Difference</span>
           <div
-            className={styles.statValue}
-            style={{ color: reconciliationData?.metrics?.variance_naira === 0 ? "#10b981" : "#ef4444" }}
+            className={`${styles.statValue} ${reconciliationData?.metrics?.variance_naira === 0 ? miscStyles.varianceHealthy : miscStyles.varianceFlagged}`}
           >
             ₦{(reconciliationData?.metrics?.variance_naira || 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
           </div>
         </div>
 
         <div className={styles.statCard}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div className={miscStyles.treasuryLabelRow}>
             <span className={styles.statLabel}>Platform Treasury Balance</span>
             <button
               type="button"
@@ -215,8 +215,7 @@ export function AdminReconciliationEmergencyHeader({
         <div className={styles.statCard}>
           <span className={styles.statLabel}>Pending Forfeited Balances</span>
           <div
-            className={styles.statValue}
-            style={{ color: (reconciliationData?.pendingForfeituresCount || 0) > 0 ? "#f59e0b" : "var(--foreground)" }}
+            className={`${styles.statValue} ${(reconciliationData?.pendingForfeituresCount || 0) > 0 ? miscStyles.forfeituresActive : miscStyles.forfeituresZero}`}
           >
             ₦{(reconciliationData?.pendingForfeituresTotal || 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
           </div>

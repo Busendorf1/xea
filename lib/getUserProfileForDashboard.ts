@@ -4,24 +4,27 @@ import { UserProfile } from "@/components/DashboardClient/page";
 import type { Ad, AdvertiserProfile } from "@/types/ads";
 import type { HighlightItem } from "@/components/MyNews/types";
 import redisConnection, { isRedisReady } from "@/lib/redis";
-import crypto from "crypto";
-import * as authHelper from "@/lib/authHelper";
-import {
-  isAdminEmail,
-  type AccountAccessStatus,
-} from "@/lib/authHelper";
-import { getSpecialRoleProfile, isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
+import { isAdminEmail, type AccountAccessStatus } from "@/lib/authHelper";
+import { getSpecialRoleProfile } from "@/lib/adminHelper";
 import { touchUserActivity } from "@/lib/utils/activityTracker";
-import { invalidateCachedProfile, getCachedProfile, setCachedProfile, getCachedHighlights } from "@/lib/utils/cache";
-import { isDefaultProviderAvatar } from "@/lib/utils/avatar";
-import { signAdImpressionToken, evaluateAdTargeting } from "@/lib/targetingEngine";
-import { isHighlightCurrentlyActive, sortHighlightsByBidAndRecency } from "@/lib/highlights/highlightLifecycle";
-import { hydratePublisherProfiles, sanitizePublicFeedItems } from "./feed/publisherProfiles";
-import { decryptProfilePII, encryptSensitiveField } from "@/lib/security/piiCrypto";
+import { getCachedProfile, getCachedHighlights } from "@/lib/utils/cache";
+import { signAdImpressionToken, evaluateAdTargeting, computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
+import { sanitizePublicFeedItems } from "./feed/publisherProfiles";
+import { hydrateFeedPollAndStyleMetadata } from "./feed/pollVoteCache";
+import { decryptProfilePII } from "@/lib/security/piiCrypto";
 import {
-  isCancelledMonetizationFlag,
-  isExplicitlyDisabledMonetized,
-} from "@/lib/utils/monetizationStatus";
+  autoProvisionDashboardUser,
+  checkDashboardAccountAccess,
+  enforceDormantInactivityForfeiture,
+  fetchDashboardUserFromDb,
+  reconcileDashboardUserStatus,
+} from "./dashboard/dashboardAccountAndProfile";
+import {
+  filterAndSortInitialHighlights,
+  hydrateInitialHighlightProfiles,
+  hydrateMissingInitialAdProfiles,
+  resolveDeactivatedAdOwners,
+} from "./dashboard/dashboardSsrHelpers";
 
 export interface DashboardProfileResult {
   user?: UserProfile;
@@ -34,16 +37,6 @@ export interface DashboardProfileResult {
   blockedAccount?: AccountAccessStatus;
   redirectUrl?: string;
   error?: string;
-}
-
-function filterAndSortInitialHighlights(cachedHighlights: unknown): any[] | undefined {
-  if (!Array.isArray(cachedHighlights) || cachedHighlights.length === 0) {
-    return undefined;
-  }
-  const hlNowMs = Date.now();
-  return cachedHighlights
-    .filter((h: any) => isHighlightCurrentlyActive(h, hlNowMs))
-    .sort(sortHighlightsByBidAndRecency);
 }
 
 export interface SessionLike {
@@ -60,146 +53,101 @@ export interface SessionLike {
   [key: string]: unknown;
 }
 
-export async function getUserProfileForDashboard(session: SessionLike | null | undefined): Promise<DashboardProfileResult> {
+const BASELINE_COLUMNS = `
+  id,
+  "profileImage",
+  username,
+  "firstName",
+  "lastName",
+  "lastUpdated",
+  bio,
+  interest,
+  email,
+  industry,
+  behavior,
+  lifestyle,
+  personality,
+  gender,
+  monetized,
+  monetized_at,
+  created_at,
+  monetized_until,
+  monetization_type,
+  country,
+  state,
+  location,
+  phone,
+  business_name,
+  passphrase,
+  wallet_pin_hash,
+  mutuals,
+  mutual_count,
+  balance,
+  withdrawal,
+  monetization_clicks,
+  last_active_at,
+  has_updated_profile,
+  ad_account_status,
+  has_cancelled_monetization
+`;
+
+const PROFILE_COLUMNS = `
+  id,
+  "profileImage",
+  username,
+  "firstName",
+  "lastName",
+  "lastUpdated",
+  bio,
+  interest,
+  email,
+  industry,
+  behavior,
+  lifestyle,
+  personality,
+  gender,
+  monetized,
+  monetized_at,
+  created_at,
+  monetized_until,
+  monetization_type,
+  country,
+  state,
+  location,
+  phone,
+  business_name,
+  passphrase,
+  wallet_pin_hash,
+  mutuals,
+  mutual_count,
+  balance,
+  withdrawal,
+  monetization_clicks,
+  last_active_at,
+  has_updated_profile,
+  referral_code,
+  atw_tier,
+  attention_worth_score,
+  wallet_pin_hash,
+  suspended_until,
+  is_career,
+  is_affiliate,
+  affiliate_role,
+  ad_account_status,
+  has_cancelled_monetization
+`;
+
+export async function getUserProfileForDashboard(
+  session: SessionLike | null | undefined
+): Promise<DashboardProfileResult> {
   const rawEmail = session?.user?.email;
   if (!rawEmail || typeof rawEmail !== "string" || !rawEmail.trim()) {
     return { error: "No valid email associated with session" };
   }
   const email = rawEmail.toLowerCase().trim();
 
-  let getAccountAccessStatusFn: typeof authHelper.getAccountAccessStatus | undefined;
-  let isEmailPermanentlyBannedFn: typeof authHelper.isEmailPermanentlyBanned | undefined;
-  let isEmailDeactivatedFn: typeof authHelper.isEmailDeactivated | undefined;
-  try {
-    getAccountAccessStatusFn = authHelper.getAccountAccessStatus;
-  } catch {}
-  try {
-    isEmailPermanentlyBannedFn = authHelper.isEmailPermanentlyBanned;
-  } catch {}
-  try {
-    isEmailDeactivatedFn = authHelper.isEmailDeactivated;
-  } catch {}
-
-  if (typeof getAccountAccessStatusFn === "function") {
-    const accessStatus = await getAccountAccessStatusFn(email);
-    if (accessStatus.state === "perm_banned" || accessStatus.state === "temp_blocked") {
-      await invalidateCachedProfile(email).catch(() => {});
-      return {
-        blockedAccount: accessStatus,
-        error: accessStatus.message || "Your account is currently blocked from accessing Paayh.",
-      };
-    }
-    if (accessStatus.state === "deactivated") {
-      await invalidateCachedProfile(email).catch(() => {});
-      return {
-        error: "Account has been permanently deactivated.",
-        redirectUrl: "/auth/logout",
-      };
-    }
-  } else {
-    if (typeof isEmailPermanentlyBannedFn === "function" && (await isEmailPermanentlyBannedFn(email))) {
-      await invalidateCachedProfile(email).catch(() => {});
-      return {
-        blockedAccount: {
-          state: "perm_banned",
-          blocked: true,
-          blockType: "permanent",
-          message: "Your account has been permanently blocked from accessing Paayh.",
-        },
-        error: "Account has been permanently banned.",
-      };
-    }
-
-    if (typeof isEmailDeactivatedFn === "function" && (await isEmailDeactivatedFn(email))) {
-      await invalidateCachedProfile(email).catch(() => {});
-      return {
-        error: "Account has been permanently deactivated.",
-        redirectUrl: "/auth/logout",
-      };
-    }
-  }
-
-  const BASELINE_COLUMNS = `
-    id,
-    "profileImage",
-    username,
-    "firstName",
-    "lastName",
-    "lastUpdated",
-    bio,
-    interest,
-    email,
-    industry,
-    behavior,
-    lifestyle,
-    personality,
-    gender,
-    monetized,
-    monetized_at,
-    created_at,
-    monetized_until,
-    monetization_type,
-    country,
-    state,
-    location,
-    phone,
-    business_name,
-    passphrase,
-    wallet_pin_hash,
-    mutual_count,
-    balance,
-    withdrawal,
-    monetization_clicks,
-    last_active_at,
-    has_updated_profile,
-    ad_account_status,
-    has_cancelled_monetization
-  `;
-
-  const PROFILE_COLUMNS = `
-    id,
-    "profileImage",
-    username,
-    "firstName",
-    "lastName",
-    "lastUpdated",
-    bio,
-    interest,
-    email,
-    industry,
-    behavior,
-    lifestyle,
-    personality,
-    gender,
-    monetized,
-    monetized_at,
-    created_at,
-    monetized_until,
-    monetization_type,
-    country,
-    state,
-    location,
-    phone,
-    business_name,
-    passphrase,
-    wallet_pin_hash,
-    mutual_count,
-    balance,
-    withdrawal,
-    monetization_clicks,
-    last_active_at,
-    has_updated_profile,
-    referral_code,
-    atw_tier,
-    attention_worth_score,
-    wallet_pin_hash,
-    suspended_until,
-    is_career,
-    is_affiliate,
-    affiliate_role,
-    ad_account_status,
-    has_cancelled_monetization
-  `;
+  const accessBlock = await checkDashboardAccountAccess(email);
+  if (accessBlock) return accessBlock;
 
   let dbError: any = null;
 
@@ -233,123 +181,22 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
   if (user) {
     console.log(`🚀 Profile cache hit in Server Component for: ${email}`);
   } else {
-    // Fetch user profile from Supabase with retries (resilience to flaky networks / transient DNS hiccups)
-    let dbData = null;
-    const maxAttempts = 3;
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      try {
-        // Query users table with exact B-tree indexed email equality and priority on established profiles
-        const res = await supabaseAdmin
-          .from("users")
-          .select(PROFILE_COLUMNS)
-          .eq("email", email)
-          .order("has_updated_profile", { ascending: false, nullsFirst: false })
-          .limit(2);
-
-        if (res.error) {
-          const fallback = await supabaseAdmin
-            .from("users")
-            .select(BASELINE_COLUMNS)
-            .eq("email", email)
-            .limit(2);
-
-          if (fallback.data && fallback.data.length > 0) {
-            const chosen = fallback.data.find((u: any) => u.country && u.country !== "PLACEHOLDER") || fallback.data[0];
-            dbData = chosen as any;
-            dbError = null;
-            break;
-          } else {
-            dbError = fallback.error || res.error;
-          }
-        } else if (res.data && res.data.length > 0) {
-          const chosen = res.data.find((u: any) => u.country && u.country !== "PLACEHOLDER") || res.data[0];
-          dbData = chosen as any;
-          dbError = null;
-          break;
-        } else {
-          // User truly not in DB
-          dbData = null;
-          dbError = null;
-          break;
-        }
-      } catch (err: any) {
-        dbError = err;
-        console.warn(`⚠️ Supabase profile fetch attempt ${attempt + 1} encountered exception:`, err?.message || err);
-      }
-
-      if (attempt < maxAttempts - 1) {
-        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
-      }
-    }
-
-    user = dbData;
+    const fetched = await fetchDashboardUserFromDb(email, PROFILE_COLUMNS, BASELINE_COLUMNS);
+    user = fetched.user;
+    dbError = fetched.dbError;
     dbFetchedProfile = Boolean(user);
   }
 
   // Reconcile monetization_clicks with live Redis counter if present to ensure SSR matches real-time clicks
   if (user) {
-    if (user.ad_account_status === "perm_banned") {
-      await invalidateCachedProfile(email).catch(() => {});
-      if (isRedisReady()) {
-        await redisConnection.set(`perm_banned:${email}`, "1", "EX", 315360000).catch(() => {});
-      }
-      return {
-        error: "Account has been permanently banned.",
-        redirectUrl: "/auth/logout?reason=perm_banned",
-      };
-    }
-
-    if (user.ad_account_status === "deactivated") {
-      await invalidateCachedProfile(email).catch(() => {});
-      if (isRedisReady()) {
-        await redisConnection.set(`deactivated:${email}`, "1", "EX", 2592000).catch(() => {});
-      }
-      return {
-        error: "Account has been permanently deactivated.",
-        redirectUrl: "/auth/logout",
-      };
-    }
-
-    let profileMutatedDuringReconcile = false;
-    const hasCancelled = isCancelledMonetizationFlag(user.has_cancelled_monetization);
-    const explicitlyDisabled = isExplicitlyDisabledMonetized(user.monetized);
-    if (prefetchedLiveClicksStr && !hasCancelled) {
-      const liveClicks = Number(prefetchedLiveClicksStr) || 0;
-      if (liveClicks > (user.monetization_clicks || 0)) {
-        user.monetization_clicks = liveClicks;
-        profileMutatedDuringReconcile = true;
-      }
-    }
-    if (hasCancelled) {
-      if (user.monetized !== false) {
-        user.monetized = false;
-        profileMutatedDuringReconcile = true;
-      }
-    } else if (!explicitlyDisabled && (user.monetization_clicks || 0) >= 500) {
-      if (user.monetized !== true && user.monetized !== "true") {
-        user.monetized = true;
-        profileMutatedDuringReconcile = true;
-      }
-    }
-
-    // Write profile cache AFTER banning checks and AFTER live monetization reconciliation
-    // so /api/earn never reads raw un-reconciled DB `monetized: false` when clicks >= 500.
-    if (dbFetchedProfile || profileMutatedDuringReconcile) {
-      await setCachedProfile(email, user);
-    }
-    if (prefetchedCooldownStr) {
-      try {
-        const parsedCooldown = JSON.parse(prefetchedCooldownStr);
-        if (parsedCooldown?.cooldownUntil && new Date(parsedCooldown.cooldownUntil).getTime() > Date.now()) {
-          user.cooldown_until = parsedCooldown.cooldownUntil;
-          user.cooldown_type = parsedCooldown.cooldownType || "pacing_15m";
-        }
-      } catch {}
-    } else if (user.suspended_until && new Date(user.suspended_until).getTime() > Date.now()) {
-      user.cooldown_until = user.suspended_until;
-      user.cooldown_type = "review_hours";
-    }
+    const statusRedirect = await reconcileDashboardUserStatus({
+      email,
+      user,
+      prefetchedLiveClicksStr,
+      prefetchedCooldownStr,
+      dbFetchedProfile,
+    });
+    if (statusRedirect) return statusRedirect;
   }
 
   // 2. If user does not exist in DB, auto-provision
@@ -357,112 +204,7 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
     if (dbError) {
       throw new Error(`Database connection failed while fetching user profile: ${dbError.message || dbError}`);
     }
-    console.log(`👤 User not found in database. Auto-provisioning profile for: ${email}`);
-    const sessionUser = session?.user;
-    const givenName = String(sessionUser?.given_name || sessionUser?.name || email.split("@")[0] || "User").trim();
-    const familyName = String(sessionUser?.family_name || "").trim();
-    const encryptedFirstName = encryptSensitiveField(givenName) || givenName;
-    const encryptedLastName = familyName ? (encryptSensitiveField(familyName) || familyName) : "";
-    const rawPicture = typeof sessionUser?.picture === "string" ? (sessionUser.picture as string) : "";
-    const profileImage = isDefaultProviderAvatar(rawPicture) ? "" : rawPicture;
-    const business_name = typeof sessionUser?.business_name === "string" ? (sessionUser.business_name as string) : "";
-
-    const timestamp = Date.now();
-    const rand = Math.floor(Math.random() * 1000000);
-    const dummyPhone = `PLACEHOLDER_PHONE_${timestamp}_${rand}`;
-    const dummyPassphrase = `PLACEHOLDER_PASS_${timestamp}_${rand}`;
-
-    let provisionSucceeded = false;
-
-    // Try RPC auto-provisioning first
-    try {
-      const { error: insertError } = await supabaseAdmin.rpc("auto_provision_user", {
-        p_email: email,
-        p_first_name: encryptedFirstName,
-        p_last_name: encryptedLastName,
-        p_profile_image: profileImage,
-        p_business_name: business_name,
-        p_phone: dummyPhone,
-        p_passphrase: dummyPassphrase,
-      });
-
-      if (!insertError) {
-        provisionSucceeded = true;
-      } else {
-        const errDetail = {
-          message: insertError.message || "(no message)",
-          code: insertError.code || "(no code)",
-          details: insertError.details || "(no details)",
-          hint: insertError.hint || "(no hint)",
-        };
-        console.warn("⚠️ Auto-provisioning RPC failed:", JSON.stringify(errDetail));
-      }
-    } catch (rpcErr: any) {
-      console.warn("⚠️ Auto-provisioning RPC network exception:", rpcErr?.message || rpcErr);
-    }
-
-    if (!provisionSucceeded) {
-      // Attempt resilient direct insert fallback into public.users
-      console.log(`🔄 Attempting direct table insert fallback for: ${email}`);
-      try {
-        const { error: directInsertError } = await supabaseAdmin
-          .from("users")
-          .insert({
-            email,
-            username: email,
-            business_name,
-            firstName: encryptedFirstName,
-            lastName: encryptedLastName,
-            profileImage,
-            dob: "1970-01-01",
-            country: "PLACEHOLDER",
-            state: "PLACEHOLDER",
-            location: "PLACEHOLDER",
-            phone: dummyPhone,
-            passphrase: dummyPassphrase,
-            industry: [],
-            interest: [],
-            behavior: [],
-            lifestyle: [],
-            personality: [],
-            intl_travel: false,
-            local_travel: false,
-            balance: 0.0,
-            withdrawal: 0.0,
-            mutual_count: 0,
-            mutuals: [],
-            monetized: false,
-          });
-
-        if (!directInsertError) {
-          provisionSucceeded = true;
-        } else {
-          const directErrDetail = {
-            message: directInsertError.message || "(no message)",
-            code: directInsertError.code || "(no code)",
-            details: directInsertError.details || "(no details)",
-            hint: directInsertError.hint || "(no hint)",
-          };
-          console.warn("⚠️ Direct fallback insert warning:", JSON.stringify(directErrDetail));
-
-          // Check if user actually exists despite the error (e.g. race condition / unique constraint collision)
-          const { data: existingUser } = await supabaseAdmin
-            .from("users")
-            .select(BASELINE_COLUMNS)
-            .eq("email", email)
-            .maybeSingle();
-
-          if (existingUser) {
-            console.log(`✅ User was resolved after insert conflict for: ${email}`);
-            user = existingUser;
-            await setCachedProfile(email, user);
-          }
-        }
-      } catch (directErr: any) {
-        console.warn("⚠️ Direct fallback insert network exception:", directErr?.message || directErr);
-      }
-    }
-
+    user = await autoProvisionDashboardUser(email, session, BASELINE_COLUMNS);
     // Always gracefully redirect new / unprovisioned users to profile-setup rather than crashing dashboard
     if (!user) {
       return { redirectUrl: "/user/profile-setup" };
@@ -470,7 +212,13 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
   }
 
   // 3. If user has not completed initial profile setup, redirect
-  const hasPlaceholders = !user.country || user.country === "PLACEHOLDER" || !user.state || user.state === "PLACEHOLDER" || !user.location || user.location === "PLACEHOLDER";
+  const hasPlaceholders =
+    !user.country ||
+    user.country === "PLACEHOLDER" ||
+    !user.state ||
+    user.state === "PLACEHOLDER" ||
+    !user.location ||
+    user.location === "PLACEHOLDER";
   if (hasPlaceholders && !user.has_updated_profile) {
     return { redirectUrl: "/user/profile-setup" };
   }
@@ -483,49 +231,7 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
   const parsedInterest = safeParseArray(user.interest);
 
   // Lazy evaluation of 60-day dormancy & 30-day inactivity reset before updating last_active_at
-  if (user.last_active_at && !isExemptFromBarriersAndInactivity(email, user as any)) {
-    const lastActiveMs = new Date(user.last_active_at).getTime();
-    if (!Number.isNaN(lastActiveMs)) {
-      const daysInactive = Math.max(0, Math.floor((Date.now() - lastActiveMs) / (1000 * 60 * 60 * 24)));
-      if (daysInactive >= 60 && Number(user.balance || 0) > 0) {
-        try {
-          const { error: singleForfeitErr } = await supabaseAdmin.rpc(
-            "forfeit_single_dormant_user_60_days",
-            { p_email: email }
-          );
-          if (singleForfeitErr) {
-            const bal = Number(user.balance || 0);
-            const nowIso = new Date().toISOString();
-            await supabaseAdmin
-              .from("forfeited_balances")
-              .insert({
-                user_email: email,
-                username: user.username || null,
-                amount: bal,
-                currency: "NGN",
-                reason: "60-day dormant inactivity forfeiture",
-                status: "PENDING",
-                created_at: nowIso,
-              })
-              .then(() => {}, () => {});
-            await supabaseAdmin
-              .from("users")
-              .update({
-                balance: 0,
-                monetized: "false",
-                monetization_clicks: 0,
-                atw_tier: "ATW1",
-              })
-              .eq("email", email);
-          }
-          user.balance = 0;
-          user.monetized = false;
-          user.monetization_clicks = 0;
-          await invalidateCachedProfile(email);
-        } catch {}
-      }
-    }
-  }
+  await enforceDormantInactivityForfeiture(email, user);
 
   // Kick off activity check/update concurrently with SSR Redis/highlights pre-loading (zero extra RTT)
   const touchUserActivityPromise = touchUserActivity(email, user).catch(() => null);
@@ -557,10 +263,32 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
       const adIds: string[] = isUserOnCooldown ? [] : JSON.parse(prefetchedAdIdsStr).slice(0, 10);
       if (adIds.length > 0) {
         const detailKeys = adIds.map((id) => `ad:detail:${id}`);
-        const [rawDetails, cachedHighlights, seenAdIds] = await Promise.all([
+        const cleanViewerEmail = email.toLowerCase().trim();
+        const todayDate = new Date().toISOString().slice(0, 10);
+        const safeHgetAll = (k: string): Promise<Record<string, string>> =>
+          typeof (redisConnection as any)?.hgetall === "function"
+            ? Promise.resolve((redisConnection as any).hgetall(k)).catch(() => ({}))
+            : Promise.resolve({});
+        const [
+          rawDetails,
+          cachedHighlights,
+          seenAdIds,
+          earnedAdIds,
+          todayPacingMap,
+          todayFreqMap,
+          lifetimeFreqMap,
+          lastViewedMap,
+        ] = await Promise.all([
           redisConnection.mget(detailKeys).catch(() => []),
           highlightsPromise,
-          redisConnection.smembers(`seen:ads:${email.toLowerCase().trim()}`).catch(() => []),
+          redisConnection.smembers(`seen:ads:${cleanViewerEmail}`).catch(() => []),
+          typeof (redisConnection as any)?.smembers === "function"
+            ? Promise.resolve((redisConnection as any).smembers(`earned:ads:${cleanViewerEmail}`)).catch(() => [])
+            : Promise.resolve([]),
+          safeHgetAll(`user:pacing:${cleanViewerEmail}:${todayDate}`),
+          safeHgetAll(`user:freq:${cleanViewerEmail}:${todayDate}`),
+          safeHgetAll(`user:freq_lifetime:${cleanViewerEmail}`),
+          safeHgetAll(`user:last_viewed:${cleanViewerEmail}`),
         ]);
         const parsedRawAds = (rawDetails || [])
           .map((raw: any) => {
@@ -572,37 +300,9 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
             }
           })
           .filter(Boolean);
-        const ownerEmails = Array.from(
-          new Set(
-            parsedRawAds
-              .map((ad: any) => (ad?.user_email || ad?.email || "").toLowerCase().trim())
-              .filter(Boolean)
-          )
-        );
-        const deactSet = new Set<string>();
-        if (ownerEmails.length > 0) {
-          try {
-            if (isRedisReady() && typeof (redisConnection as any).smismember === "function") {
-              const flags: number[] = await (redisConnection as any)
-                .smismember("deactivated:users", ...ownerEmails)
-                .catch(() => []);
-              if (Array.isArray(flags) && flags.length === ownerEmails.length) {
-                ownerEmails.forEach((em, idx) => {
-                  if (flags[idx] === 1) deactSet.add(em);
-                });
-              }
-            } else {
-              const { data: deactRows } = await supabaseAdmin
-                .from("deactivated_users")
-                .select("email")
-                .in("email", ownerEmails);
-              (deactRows || []).forEach((d: any) => {
-                if (d?.email) deactSet.add(String(d.email).toLowerCase().trim());
-              });
-            }
-          } catch {}
-        }
+        const deactSet = await resolveDeactivatedAdOwners(parsedRawAds);
         const seenSet = new Set<string>(seenAdIds || []);
+        const earnedSet = new Set<string>(earnedAdIds || []);
         initialHighlights = filterAndSortInitialHighlights(cachedHighlights);
         const servedAt = Date.now();
 
@@ -613,20 +313,62 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
               if (ad.completed_at || ad.is_paused === true) return null;
               const ownerEmail = (ad.user_email || ad.email || "").toLowerCase().trim();
               if (ownerEmail && deactSet.has(ownerEmail)) return null;
-              if (seenSet.has(String(ad.id))) return null;
+              const idStr = String(ad.id);
+              if (seenSet.has(idStr)) return null;
+              const plan =
+                typeof computeCampaignBroadeningPlan === "function"
+                  ? computeCampaignBroadeningPlan(ad as any, servedAt)
+                  : {
+                      isScheduledFuture: false,
+                      isExpiredPlatformPost: false,
+                      effectiveUserCap: Math.max(1, Number(ad?.user_frequency_cap || 1)),
+                      dailyUserCap: Math.max(1, Number(ad?.daily_frequency_cap || ad?.user_frequency_cap || 1)),
+                      broadeningStage: 1 as const,
+                    };
+              if (plan.isScheduledFuture || plan.isExpiredPlatformPost) return null;
+              const viewsToday = Math.max(
+                Number((todayPacingMap as Record<string, string> | null)?.[idStr] || 0),
+                Number((todayFreqMap as Record<string, string> | null)?.[idStr] || 0)
+              );
+              const lifetimeViews = Math.max(
+                Number((lifetimeFreqMap as Record<string, string> | null)?.[idStr] || 0),
+                viewsToday,
+                earnedSet.has(idStr) ? 1 : 0
+              );
+              const isPost = Boolean(
+                ad.is_admin_post ||
+                  isAdminEmail(ad.user_email || ad.email) ||
+                  !ad.cost_per_impression ||
+                  Number(ad.cost_per_impression) <= 0
+              );
+              if (!isPost && lifetimeViews >= plan.effectiveUserCap) return null;
+              if (!isPost && lifetimeViews > 0 && viewsToday >= plan.dailyUserCap) return null;
+              if (earnedSet.has(idStr) && plan.effectiveUserCap <= 1) return null;
+              if (lifetimeViews > 0 && Number((plan as any).minSpacingMs || 0) > 0) {
+                const lastViewedRaw = (lastViewedMap as Record<string, string> | null)?.[idStr];
+                if (lastViewedRaw) {
+                  const lastViewedMs = new Date(lastViewedRaw).getTime();
+                  if (!Number.isNaN(lastViewedMs) && servedAt - lastViewedMs < Number((plan as any).minSpacingMs || 0)) {
+                    return null;
+                  }
+                }
+              }
               const impressionsTarget = Number(ad.impressions || 0);
               const impressionCount = Number(ad.impression_count ?? ad.view_count ?? 0);
-              if (impressionsTarget > 0 && impressionCount >= impressionsTarget) return null;
-              const targetCheck = evaluateAdTargeting(ad, user as any, { allowRolloverPsychographics: true });
+              if (!isPost && impressionsTarget > 0 && impressionCount >= impressionsTarget) return null;
+              const targetCheck = evaluateAdTargeting(ad, user as any, {
+                allowRolloverPsychographics: plan.broadeningStage >= 1,
+                broadeningStage: plan.broadeningStage,
+              });
               if (!targetCheck.matches) return null;
 
               const isPlatformPost = Boolean(
                 ad.is_admin_post ||
-                isAdminEmail(ad.user_email || ad.email) ||
-                !ad.cost_per_impression ||
-                Number(ad.cost_per_impression) <= 0 ||
-                !ad.impressions ||
-                Number(ad.impressions) <= 0
+                  isAdminEmail(ad.user_email || ad.email) ||
+                  !ad.cost_per_impression ||
+                  Number(ad.cost_per_impression) <= 0 ||
+                  !ad.impressions ||
+                  Number(ad.impressions) <= 0
               );
               const token = signAdImpressionToken(String(ad.id), email, servedAt);
               return {
@@ -651,24 +393,7 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
           } catch {}
         }
 
-        if (Array.isArray(initialAds) && initialAds.length > 0 && typeof hydratePublisherProfiles === "function") {
-          const missingAdPubEmails = Array.from(
-            new Set(
-              initialAds
-                .map((ad: any) => (typeof ad?.user_email === "string" ? ad.user_email.trim() : ""))
-                .filter((em: string) => Boolean(em) && !initialProfiles?.[em.toLowerCase()])
-            )
-          );
-          if (missingAdPubEmails.length > 0) {
-            const hydratedMap: Record<string, AdvertiserProfile> = { ...(initialProfiles || {}) };
-            try {
-              await hydratePublisherProfiles(missingAdPubEmails, hydratedMap);
-              if (Object.keys(hydratedMap).length > 0) {
-                initialProfiles = hydratedMap;
-              }
-            } catch {}
-          }
-        }
+        initialProfiles = await hydrateMissingInitialAdProfiles(initialAds, initialProfiles);
       } else {
         const cachedHighlights = await highlightsPromise;
         initialHighlights = filterAndSortInitialHighlights(cachedHighlights);
@@ -678,24 +403,7 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
       initialHighlights = filterAndSortInitialHighlights(cachedHighlights);
     }
 
-    if (Array.isArray(initialHighlights) && initialHighlights.length > 0) {
-      const hlOwnerEmails = Array.from(
-        new Set(
-          initialHighlights
-            .map((h: any) => (typeof h?.user_email === "string" ? h.user_email.trim() : ""))
-            .filter(Boolean)
-        )
-      );
-      if (hlOwnerEmails.length > 0 && typeof hydratePublisherProfiles === "function") {
-        const hlProfilesMap: Record<string, AdvertiserProfile> = {};
-        try {
-          await hydratePublisherProfiles(hlOwnerEmails, hlProfilesMap);
-          if (Object.keys(hlProfilesMap).length > 0) {
-            initialHighlightProfiles = hlProfilesMap;
-          }
-        } catch {}
-      }
-    }
+    initialHighlightProfiles = await hydrateInitialHighlightProfiles(initialHighlights);
   } catch {
     // Non-blocking prefetch failure fallback
   }
@@ -720,8 +428,14 @@ export async function getUserProfileForDashboard(session: SessionLike | null | u
     affiliate_role: specialRole.affiliateRole,
   };
 
-  const viewerMutuals = Array.isArray((user as any)?.mutuals) ? ((user as any).mutuals as string[]) : null;
+  const rawUserMutuals = (user as any)?.mutuals;
+  const viewerMutuals: string[] | null = Array.isArray(rawUserMutuals)
+    ? (rawUserMutuals as string[])
+    : typeof rawUserMutuals === "string" && rawUserMutuals.trim()
+      ? rawUserMutuals.split(",").map((m) => m.trim()).filter(Boolean)
+      : null;
   if (Array.isArray(initialAds) && initialAds.length > 0) {
+    initialAds = await hydrateFeedPollAndStyleMetadata(supabaseAdmin, initialAds, email);
     const sanitizedInitAds = sanitizePublicFeedItems(initialAds, initialProfiles || {}, {
       viewerEmail: email,
       viewerMutuals,

@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from "react";
+import React, { useRef, useEffect } from "react";
 import styles from "./Collapsible.module.css";
 
 interface CollapsibleProps {
@@ -10,25 +10,37 @@ interface CollapsibleProps {
 export default function Collapsible({
   isOpen,
   children,
-  className = ""
+  className = "",
 }: CollapsibleProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [maxHeight, setMaxHeight] = useState<string | number>(isOpen ? "none" : 0);
+  const hasMountedRef = useRef(false);
 
   useEffect(() => {
-    if (!containerRef.current) return;
+    const el = containerRef.current;
+    if (!el) return;
+
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      el.style.setProperty("--collapsible-max-height", isOpen ? "none" : "0px");
+      return;
+    }
+
     if (isOpen) {
-      const height = containerRef.current.scrollHeight;
-      setMaxHeight(height);
+      const height = el.scrollHeight;
+      el.style.setProperty("--collapsible-max-height", `${height}px`);
       const timer = setTimeout(() => {
-        setMaxHeight("none");
+        if (containerRef.current) {
+          containerRef.current.style.setProperty("--collapsible-max-height", "none");
+        }
       }, 400);
       return () => clearTimeout(timer);
     } else {
-      const height = containerRef.current.scrollHeight;
-      setMaxHeight(height);
+      const height = el.scrollHeight;
+      el.style.setProperty("--collapsible-max-height", `${height}px`);
       const frame = requestAnimationFrame(() => {
-        setMaxHeight(0);
+        if (containerRef.current) {
+          containerRef.current.style.setProperty("--collapsible-max-height", "0px");
+        }
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -37,15 +49,13 @@ export default function Collapsible({
   const classes = [
     styles.collapsible,
     isOpen ? styles.expanded : styles.collapsed,
-    className
-  ].filter(Boolean).join(" ");
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
-    <div
-      ref={containerRef}
-      className={classes}
-      style={{ maxHeight }}
-    >
+    <div ref={containerRef} className={classes}>
       {children}
     </div>
   );

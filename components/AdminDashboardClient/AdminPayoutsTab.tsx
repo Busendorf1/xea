@@ -8,6 +8,7 @@ import {
   type PayoutMetrics,
 } from "./AdminPayoutsMetricsAndActions";
 import { AdminPayoutsTable, type PayoutItem } from "./AdminPayoutsTable";
+import payoutStyles from "./AdminPayouts.module.css";
 
 export default function AdminPayoutsTab() {
   const [payouts, setPayouts] = useState<PayoutItem[]>([]);
@@ -386,7 +387,7 @@ export default function AdminPayoutsTab() {
   };
 
   return (
-    <div ref={containerRef} style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+    <div ref={containerRef} className={payoutStyles.container}>
       <AdminPayoutsMetricsAndActions
         metrics={metrics}
         showBalance={showBalance}

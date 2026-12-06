@@ -10,7 +10,7 @@ import LocationSelector from "../LocationSelector";
 import PaymentConfirmationModal from "@/components/ui/PaymentConfirmationModal";
 import { isWalletPinErrorResponse, formatWalletPinErrorMessage } from "@/components/ui/WalletPinField";
 import { HighlightItem } from "./types";
-import styles from "../MyAds/page.module.css";
+import styles from "../MyAds/CampaignBoosterModal.module.css";
 
 interface HighlightBoosterModalProps {
   item: HighlightItem | null;
@@ -242,9 +242,8 @@ export default function HighlightBoosterModal({
             animate={{ scale: 1, opacity: 1, y: 0 }}
             exit={{ scale: 0.95, opacity: 0, y: 10 }}
             transition={{ type: "spring", damping: 25, stiffness: 350 }}
-            className={styles.modalContent}
+            className={`${styles.modalContent} ${styles.modalContentCompact}`}
             onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: 540 }}
           >
             {/* Header */}
             <div className={styles.modalHeader}>
@@ -265,19 +264,8 @@ export default function HighlightBoosterModal({
 
             {/* Responsive Form Grid */}
             <div className={styles.boosterGrid}>
-              <div
-                className={`${styles.boosterGroup} ${styles.boosterFullWidth}`}
-                style={{
-                  background: "var(--input-bg, rgba(148, 163, 184, 0.08))",
-                  padding: "10px 12px",
-                  borderRadius: 10,
-                  border: "1px solid var(--card-border)",
-                  fontSize: "0.78rem",
-                  color: "var(--text-muted)",
-                  lineHeight: 1.4,
-                }}
-              >
-                <strong style={{ color: "var(--foreground)" }}>
+              <div className={`${styles.boosterGroup} ${styles.boosterFullWidth} ${styles.boosterInfoCallout}`}>
+                <strong className={styles.boosterInfoCalloutStrong}>
                   {hlType === "feed" ? "Feed Highlight Boost" : "Flash Highlights Boost"}:
                 </strong>{" "}
                 {hlType === "feed"
@@ -312,7 +300,7 @@ export default function HighlightBoosterModal({
                   <label className={styles.boosterLabel}>
                     Daily Retargets (Max 3/day · +175% per tier)
                   </label>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
+                  <div className={styles.retargetTierGrid}>
                     {([1, 2, 3] as const).map((tier) => {
                       const baseFeeLocal = getHighlightDailyFloorRateLocal("feed", pricingCountry);
                       const tierCostLocal = computeFeedRetargetDailyCost(tier, baseFeeLocal);
@@ -322,20 +310,12 @@ export default function HighlightBoosterModal({
                           key={tier}
                           type="button"
                           onClick={() => setDailyRetargetCap(tier)}
-                          style={{
-                            padding: "8px 10px",
-                            borderRadius: 10,
-                            border: isSel ? "1.5px solid var(--primary)" : "1px solid var(--card-border)",
-                            background: isSel ? "rgba(16, 185, 129, 0.1)" : "transparent",
-                            color: "var(--foreground)",
-                            textAlign: "left",
-                            cursor: "pointer",
-                          }}
+                          className={`${styles.retargetTierBtn} ${isSel ? styles.retargetTierBtnActive : ""}`}
                         >
-                          <div style={{ fontWeight: 700, fontSize: "0.8rem" }}>
+                          <div className={styles.retargetTierTitle}>
                             {tier} {tier === 1 ? "Retarget" : "Retargets"}
                           </div>
-                          <div style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
+                          <div className={styles.retargetTierSub}>
                             {formatCurrency(tierCostLocal, pricingCountry)}/day
                           </div>
                         </button>

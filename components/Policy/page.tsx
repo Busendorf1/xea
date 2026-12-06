@@ -87,6 +87,7 @@ export default function PolicyPage() {
           <ol className={styles.list}>
             <li className={styles.listItem}>To authenticate your account session, protect wallet transactions with your mandatory 4 digit PIN, and maintain account security.</li>
             <li className={styles.listItem}>To deliver chosen interest sponsored content, configurable duration Highlights (1 to 90 days or scheduled expiry), verified mandatory watch time delivery for Promoters, and voluntary attention rewards for Listeners (51% baseline after initial 16s focus up to 85% max across the second 16s countdown, with a 15% minimum charge on the value created / booked for) plus single tier direct only referral commissions (1% follower or 2% Agent on positive direct earn credits).</li>
+            <li className={styles.listItem}>To prevent bookmark view farming and budget exhaustion: ads saved in Bookmarks disable Earn+, Seen, Mutual+, and verification records; unique CTA/contact button clicks and seen impressions are capped at 2 per channel in any 8-hour window by default (scaling to <code>2 * X</code>, e.g. 6 for 3x/day retargeting with evenly spaced 24h Earn+ windows), and excess hits are discarded from <code>/myAds</code>, Ad Manager, and Monetization Hub counters.</li>
             <li className={styles.listItem}>To process 3 dot feed safety reports (<code>Block &amp; report Ad</code>, <code>Block &amp; report Advertiser</code>, <code>Don&apos;t show this Ad again</code>) so blocked campaigns and advertisers are immediately excluded from your feed.</li>
             <li className={styles.listItem}>To audit transactions for fraud prevention, sybil defense, and Nigerian Anti Money Laundering (AML) compliance.</li>
             <li className={styles.listItem}>To disburse verified settlement payouts in NGN through Korapay (Kora) with statutory pass through rail fees and verified Nigerian bank accounts (NUBAN). We do <strong>NOT</strong> sell, rent, or trade your personal information to third party data brokers.</li>
@@ -169,12 +170,12 @@ export default function PolicyPage() {
           <p>
             Email: <code>privacy@paayh.com</code> or <code>legal@paayh.com</code>
             <br />
-            Support Portal: <Link href="/help" className={styles.link}>Paayh Help Center</Link>
+            Support Portal: <Link href="/help" className={styles.policyLink}>Paayh Help Center</Link>
           </p>
-          <div className={styles.policyBanner} style={{ marginTop: "1.5rem" }}>
+          <div className={`${styles.policyBanner} ${styles.policyBannerTop}`}>
             <strong>Apple Inc. &amp; Google LLC Non Affiliation Disclaimer:</strong> Neither Apple Inc. nor Google LLC (Alphabet Inc.) is a sponsor of, affiliated with, or responsible for administering or maintaining the Paayh application, rewards, promotions, campaigns, or payouts.
           </div>
-          <p style={{ fontSize: "0.85rem", color: "var(--muted-foreground, #888)", marginTop: "1rem" }}>
+          <p className={styles.liabilityNote}>
             Aggregate platform liability is subject to the uniform liability cap of Fifty United States Dollars ($50.00 USD) or Seventy Five Thousand Naira (₦75,000.00 NGN) set forth in our Terms of Service.
           </p>
         </section>

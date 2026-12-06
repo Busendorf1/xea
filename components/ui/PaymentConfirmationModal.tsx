@@ -149,7 +149,7 @@ export default function PaymentConfirmationModal({
               />
             )}
             {paymentMethodText && paymentMethodText.toLowerCase().includes("card") && (
-              <p style={{ fontSize: "0.8rem", color: "var(--muted-foreground, #888)", marginTop: "4px", marginBottom: "12px", textAlign: "center", lineHeight: 1.4 }}>
+              <p className={styles.gatewayNote}>
                 You will be directed to the secure payment gateway on the web to complete checkout, and returned automatically to your dashboard.
               </p>
             )}

@@ -1,0 +1,348 @@
+/* components/DashboardClient/DashboardHeader.module.css */
+
+/* Header styling */
+.header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 68px;
+  background-color: var(--background);
+  border-bottom: 1px solid var(--card-border);
+  z-index: 1100;
+  transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.35s ease;
+  will-change: transform, opacity;
+  box-sizing: border-box;
+}
+
+.headerVisible {
+  transform: translateY(0);
+  opacity: 1;
+}
+
+.headerHidden {
+  transform: translateY(-100%) !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  border-bottom-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.headerContent {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  height: 100%;
+  padding: 0 1%;
+  max-width: 1400px;
+  margin: 0 auto;
+}
+
+.logoGroup {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  cursor: pointer;
+}
+
+.logoIcon {
+  width: 32px;
+  height: 32px;
+  background-color: var(--primary);
+  color: var(--background);
+  border-radius: var(--radius-inner, 10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 1.25rem;
+  box-shadow: 0 4px 10px var(--primary-glow);
+}
+
+.primaryBtn {
+  background-color: var(--primary);
+  color: var(--background);
+  padding: 0.6rem 1.25rem;
+  border-radius: var(--radius-pill, 9999px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+}
+
+.nameBlock {
+  display: flex;
+  flex-direction: column;
+}
+
+.appName {
+  font-size: 1.2rem;
+  font-weight: 800;
+  color: var(--foreground);
+}
+
+.appSub {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  margin-top: -2px;
+}
+
+.headerRight {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+}
+
+.desktopNav {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+}
+
+.desktopNav a {
+  font-size: 0.88rem;
+  color: var(--foreground);
+  font-weight: 500;
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.desktopNav a:hover {
+  color: var(--primary);
+}
+
+/* Theme switcher */
+.themeSwitcher {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.themeBtn {
+  background: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  cursor: pointer;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--foreground);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  padding: 0;
+}
+
+.themeBtn:hover {
+  color: var(--primary);
+  background: var(--card-border);
+  border-color: var(--card-border-hover);
+  transform: translateY(-1px);
+}
+
+.themeBtnActive {
+  background: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+}
+
+.themeBtnActive:hover {
+  background: var(--card-border);
+  border-color: var(--card-border-hover);
+  color: var(--primary);
+}
+
+/* Tablet Toggle Btn */
+.tabletToggleBtn {
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+  padding: 6px 14px;
+  border-radius: var(--radius-pill, 9999px);
+  font-size: 0.8rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.tabletToggleBtn:hover {
+  background-color: var(--card-border);
+}
+
+.tabletToggleBtnActive {
+  background-color: var(--primary);
+  color: var(--background);
+  border-color: var(--primary);
+}
+
+/* Mobile Toggles Elements */
+.mobileControls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.controlBtn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.controlBtn:hover {
+  background-color: var(--sidebar-bg);
+  color: var(--foreground);
+}
+
+.controlBtnActive {
+  background-color: var(--primary);
+  color: var(--background) !important;
+}
+
+.sidebarMobileHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem;
+  border-bottom: 1px solid var(--card-border);
+  background-color: var(--sidebar-bg);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.backBtn {
+  background: transparent;
+  border: none;
+  color: var(--foreground);
+  font-weight: 600;
+  font-size: 0.88rem;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+}
+
+.mobilePanelTitle {
+  font-size: 1rem;
+  font-weight: 700;
+  margin: 0;
+}
+
+@media screen and (max-width: 400px) {
+  .headerContent {
+    padding: 0 0.5rem;
+  }
+  .logoIcon {
+    width: 28px;
+    height: 28px;
+    font-size: 1rem;
+  }
+  .appName {
+    font-size: 1.05rem;
+  }
+  .controlBtn {
+    width: 32px;
+    height: 32px;
+  }
+  .themeBtn {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+  }
+  .themeSwitcher {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    padding: 0;
+  }
+}
+
+.controlBtnRelative {
+  position: relative;
+}
+
+.mobileBookmarkBadge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 9999px;
+  background-color: #ef4444;
+  color: #ffffff;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs, 0.6875rem);
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.desktopBookmarkLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+}
+
+.desktopBookmarkLinkActive {
+  color: var(--primary) !important;
+  font-weight: 700 !important;
+}
+
+.desktopBookmarkBadge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background-color: #ef4444;
+  color: #ffffff;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs, 0.6875rem);
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+@media screen and (max-width: 768px) {
+  .appSub {
+    display: none !important;
+  }
+
+}
+
+@media screen and (min-width: 1440px) {
+  .headerContent {
+    max-width: 1560px;
+  }
+  .desktopNav a {
+    font-size: 0.95rem;
+  }
+}
+
+@media screen and (min-width: 1800px) {
+  .headerContent {
+    max-width: 1760px;
+  }
+  .desktopNav a {
+    font-size: 1.05rem;
+  }
+}

@@ -270,19 +270,19 @@ describe("Boost Calculations Accuracy (NGN, USD, Combined Upgrades & Completed A
     expect(quote.totalCostNgn).toBe(42000);
   });
 
-  it("enforces full standard product_sales floor rate (48 NGN) on boost without subscriber subsidy", () => {
+  it("enforces full standard product_sales floor rate (49 NGN) on boost without subscriber subsidy", () => {
     const quote = computeAdBoostQuote({
       adType: "product_sales",
       pricingCountry: "Nigeria",
       currentImpressions: 100,
       deliveredImpressions: 0,
-      currentCostPerImpressionNgn: 48,
+      currentCostPerImpressionNgn: 49,
       additionalImpressions: 100,
       requestedBidLocal: 33.6,
     });
-    expect(quote.adFloorNgn).toBe(48);
-    expect(quote.currentCostNgn).toBe(48);
-    expect(quote.totalCostNgn).toBe(4800);
+    expect(quote.adFloorNgn).toBe(49);
+    expect(quote.currentCostNgn).toBe(49);
+    expect(quote.totalCostNgn).toBe(4900);
   });
 
   it("computes exact Highlight boost totals in both NGN and USD", () => {

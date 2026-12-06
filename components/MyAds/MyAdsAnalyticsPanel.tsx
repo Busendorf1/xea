@@ -3,7 +3,7 @@
 import React, { useId, useMemo, useState } from "react";
 import { formatCurrency } from "@/lib/utils/currency";
 import { AnalyticsSeriesPoint, AnalyticsSummary } from "./types";
-import styles from "./page.module.css";
+import styles from "./MyAdsAnalytics.module.css";
 
 type ChartMetric = "views" | "clicks" | "ctr";
 
@@ -309,7 +309,7 @@ export default function MyAdsAnalyticsPanel({
                     width={Math.max(18, sliceWidth)}
                     height={chartGeometry.plotH + 14}
                     fill="transparent"
-                    style={{ cursor: "pointer" }}
+                    className={styles.chartHitArea}
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onFocus={() => setHoveredIdx(idx)}
                     tabIndex={0}

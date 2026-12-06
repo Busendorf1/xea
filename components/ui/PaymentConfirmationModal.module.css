@@ -2,7 +2,7 @@
   position: fixed;
   inset: 0;
   z-index: 10000;
-  background-color: rgba(0, 0, 0, 0.78);
+  background-color: rgba(0, 0, 0, 0.56);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   display: flex;
@@ -11,18 +11,28 @@
   padding: 1rem;
 }
 
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .backdrop {
+    background-color: rgba(0, 0, 0, 0.78);
+  }
+}
+
+:global([data-theme='dark']) .backdrop {
+  background-color: rgba(0, 0, 0, 0.78);
+}
+
 .modalCard {
-  background: var(--card-bg, #0d0d0c);
-  border: 1px solid var(--card-border, #262624);
+  background: var(--surface-elevated, var(--card-bg));
+  border: 1px solid var(--card-border);
   border-radius: 20px;
   width: 100%;
   max-width: 480px;
   padding: 1.5rem;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
   display: flex;
   flex-direction: column;
   gap: 1.15rem;
-  color: var(--foreground, #ffffff);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
   max-height: 90vh;
   overflow-y: auto;
 }
@@ -60,16 +70,16 @@
 
 .title {
   margin: 0;
-  font-size: 1.15rem;
+  font-size: var(--font-size-md, 1.0625rem);
   font-weight: 700;
-  color: var(--foreground, #ffffff);
-  letter-spacing: -0.01em;
+  color: var(--foreground);
+  letter-spacing: -0.015em;
 }
 
 .subtitle {
   margin: 2px 0 0 0;
-  font-size: 0.78rem;
-  color: var(--text-muted, #94a3b8);
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
 }
 
 .closeBtn {
@@ -158,15 +168,15 @@
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  color: var(--foreground, #ffffff);
-  font-size: 0.86rem;
+  color: var(--foreground);
+  font-size: var(--font-size-sm, 0.8125rem);
   font-weight: 700;
 }
 
 .policyText {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm, 0.8125rem);
   line-height: 1.45;
-  color: var(--foreground, #ffffff);
+  color: var(--foreground);
   margin: 0;
   opacity: 0.88;
 }
@@ -197,16 +207,24 @@
 }
 
 .affirmationLabel {
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm, 0.8125rem);
   line-height: 1.45;
-  color: var(--text-muted, #94a3b8);
+  color: var(--text-muted);
   cursor: pointer;
   padding-left: 2px;
 }
 
 .affirmationLabelStrong {
-  color: var(--foreground, #ffffff);
+  color: var(--foreground);
   font-weight: 600;
+}
+
+.gatewayNote {
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--text-muted);
+  margin: 4px 0 12px;
+  text-align: center;
+  line-height: 1.4;
 }
 
 .policyLink {
@@ -234,10 +252,11 @@
   max-height: 38px;
   padding: 0 1rem;
   border-radius: var(--radius-btn, 9999px);
-  border: 1px solid var(--card-border, #333330);
+  border: 1px solid var(--card-border);
   background: transparent;
-  color: var(--foreground, #ffffff);
-  font-size: 0.84rem;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: var(--font-size-sm, 0.8125rem);
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
@@ -248,8 +267,8 @@
 }
 
 .cancelBtn:hover:not(:disabled) {
-  background-color: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.25);
+  background-color: var(--primary-glow);
+  border-color: var(--card-border-hover);
 }
 
 .cancelBtn:disabled {
@@ -264,9 +283,10 @@
   padding: 0 1.25rem;
   border-radius: var(--radius-btn, 9999px);
   border: none;
-  background: var(--foreground, #ffffff);
-  color: var(--background, #000000);
-  font-size: 0.85rem;
+  background: var(--primary);
+  color: var(--background);
+  font-family: inherit;
+  font-size: var(--font-size-sm, 0.8125rem);
   font-weight: 700;
   cursor: pointer;
   display: inline-flex;

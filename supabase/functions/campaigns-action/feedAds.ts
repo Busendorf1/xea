@@ -15,8 +15,9 @@ async function fetchEdgeRedisViewerFreq(viewerEmail: string, todayDate: string):
   lifetimeMap: Record<string, number>;
   todayMap: Record<string, number>;
   seenSet: Set<string>;
+  lastViewedMap: Record<string, number>;
 }> {
-  const empty = { lifetimeMap: {}, todayMap: {}, seenSet: new Set<string>() };
+  const empty = { lifetimeMap: {}, todayMap: {}, seenSet: new Set<string>(), lastViewedMap: {} };
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
   const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
   if (!url || !token || !viewerEmail) return empty;
@@ -36,6 +37,7 @@ async function fetchEdgeRedisViewerFreq(viewerEmail: string, todayDate: string):
         ["HGETALL", `user:pacing:${viewerEmail}:${todayDate}`],
         ["SMEMBERS", `seen:ads:${viewerEmail}`],
         ["SMEMBERS", `earned:ads:${viewerEmail}`],
+        ["HGETALL", `user:last_viewed:${viewerEmail}`],
       ]),
       signal: controller.signal,
     }).finally(() => clearTimeout(timer));
@@ -61,6 +63,27 @@ async function fetchEdgeRedisViewerFreq(viewerEmail: string, todayDate: string):
       return map;
     };
 
+    const parseTimestampHashPairs = (raw: unknown): Record<string, number> => {
+      const map: Record<string, number> = {};
+      const applyEntry = (k: string, val: unknown) => {
+        if (!k || !val) return;
+        const ms = typeof val === "number" ? val : Date.parse(String(val));
+        if (Number.isFinite(ms) && ms > 0) {
+          map[k] = Math.max(map[k] || 0, ms);
+        }
+      };
+      if (Array.isArray(raw)) {
+        for (let i = 0; i < raw.length; i += 2) {
+          applyEntry(String(raw[i] ?? ""), raw[i + 1]);
+        }
+      } else if (raw && typeof raw === "object") {
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+          applyEntry(k, v);
+        }
+      }
+      return map;
+    };
+
     const lifetimeMap = parseHashPairs(rows[0]?.result);
     const freqToday = parseHashPairs(rows[1]?.result);
     const pacingToday = parseHashPairs(rows[2]?.result);
@@ -77,7 +100,8 @@ async function fetchEdgeRedisViewerFreq(viewerEmail: string, todayDate: string):
         }
       }
     }
-    return { lifetimeMap, todayMap, seenSet };
+    const lastViewedMap = parseTimestampHashPairs(rows[5]?.result);
+    return { lifetimeMap, todayMap, seenSet, lastViewedMap };
   } catch {
     return empty;
   }
@@ -105,7 +129,7 @@ export async function handleGetFeed(
       ? supabase
           .from("users")
           .select(
-            "id, email, gender, dob, country, state, location, interest, industry, behavior, lifestyle, personality, employment, employment_status, ad_account_status, suspended_until, ad_ban_reason",
+            "id, email, gender, dob, country, state, location, interest, industry, behavior, lifestyle, personality, employment, employment_status, ad_account_status, suspended_until, ad_ban_reason, mutuals",
           )
           .eq("email", viewerEmail)
           .maybeSingle()
@@ -291,14 +315,23 @@ export async function handleGetFeed(
     });
   }
 
-  for (const adId of new Set([...Object.keys(redisFreq.lifetimeMap), ...Object.keys(redisFreq.todayMap)])) {
+  for (const adId of new Set([
+    ...Object.keys(redisFreq.lifetimeMap),
+    ...Object.keys(redisFreq.todayMap),
+    ...Object.keys(redisFreq.lastViewedMap),
+  ])) {
     const prev = impressionMap.get(adId);
     const mergedToday = Math.max(prev?.todayViewCount || 0, redisFreq.todayMap[adId] || 0);
     const mergedTotal = Math.max(prev?.viewCount || 0, redisFreq.lifetimeMap[adId] || 0, mergedToday);
+    const redisLastMs = redisFreq.lastViewedMap[adId] || null;
+    const mergedLastMs =
+      prev?.lastViewedMs && redisLastMs
+        ? Math.max(prev.lastViewedMs, redisLastMs)
+        : prev?.lastViewedMs ?? redisLastMs ?? null;
     impressionMap.set(adId, {
       viewCount: mergedTotal,
       todayViewCount: mergedToday,
-      lastViewedMs: prev?.lastViewedMs ?? null,
+      lastViewedMs: mergedLastMs,
     });
   }
 

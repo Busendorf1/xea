@@ -1,170 +1,211 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
-import { TrendingUp, TrendingDown, Minus, BarChart2, Activity } from "lucide-react";
-import styles from "./page.module.css";
-import type {
-  MetricValueUnit,
-  StockSeriesPoint,
-  TimeseriesResponse,
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import { motion } from "framer-motion";
+import {
+  TrendingUp,
+  TrendingDown,
+  Minus,
+  BarChart2,
+  Activity,
+} from "lucide-react";
+import styles from "./adminStyles";
+import localStyles from "./AdminStockChart.module.css";
+import {
+  getMetricGuide,
+  GRANULARITY_OPTIONS,
+  isRateOrLevelMetric,
+  type MetricValueUnit,
+  type StockSeriesPoint,
 } from "@/lib/admin/adminTimeseriesDefs";
+import {
+  computeChartGeometry,
+  computeHeadlineMeta,
+  computeXLabelIndices,
+  formatMetricValue,
+  formatShortActivityDate,
+  formatSignedMetricDelta,
+  type AdminStockChartProps,
+  type ChartMode,
+  type ChartSizePreset,
+} from "./market/stockChartUtils";
+import StockChartCanvas from "./market/StockChartCanvas";
+import StockChartMetaFooter from "./market/StockChartMetaFooter";
 
-interface AdminStockChartProps {
-  data: TimeseriesResponse | null;
-  loading?: boolean;
-  height?: number;
-  formatCurrency: (amount: number | string) => string;
-  showAdminBalance: boolean;
-  compact?: boolean;
-}
-
-function formatMetricValue(
-  value: number,
-  unit: MetricValueUnit,
-  formatCurrency: (amount: number | string) => string,
-  showAdminBalance: boolean
-): string {
-  if (unit === "currency") {
-    return showAdminBalance ? formatCurrency(value) : "₦••••••";
-  }
-  return Math.round(value).toLocaleString();
-}
+export type { AdminStockChartProps };
 
 export default function AdminStockChart({
   data,
+  metric,
   loading = false,
-  height = 240,
+  height = 232,
   formatCurrency,
   showAdminBalance,
   compact = false,
+  granularity,
+  onSelectGranularity,
 }: AdminStockChartProps) {
-  const [chartMode, setChartMode] = useState<"area" | "bar">("area");
+  const gradId = useId().replace(/:/g, "");
+  const [chartMode, setChartMode] = useState<ChartMode>("area");
+  const [sizePreset, setSizePreset] = useState<ChartSizePreset>("M");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [containerW, setContainerW] = useState<number>(820);
   const svgWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const isInitialSkeleton = loading && !data;
+
+  useEffect(() => {
+    if (isInitialSkeleton) return;
+    const el = svgWrapRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      const w = el.clientWidth;
+      if (w > 220) setContainerW(w);
+    };
+    updateWidth();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(updateWidth);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", updateWidth);
+    return () => window.removeEventListener("resize", updateWidth);
+  }, [isInitialSkeleton]);
+
+  useEffect(() => {
+    setHoverIdx(null);
+  }, [data?.metric, data?.granularity, data?.entityId]);
+
+  const activeHeight = useMemo(() => {
+    if (sizePreset === "S") return Math.max(150, height - 60);
+    if (sizePreset === "L") return Math.min(400, height + 110);
+    return height;
+  }, [sizePreset, height]);
 
   const points: StockSeriesPoint[] = useMemo(() => data?.points ?? [], [data]);
   const unit: MetricValueUnit = data?.unit ?? "currency";
+  const isLevelMetric = data ? isRateOrLevelMetric(data.metric) : false;
 
-  const chartStats = useMemo(() => {
-    if (points.length === 0) {
-      return {
-        minV: 0,
-        maxV: 1,
-        range: 1,
-        coords: [] as Array<{ x: number; y: number; point: StockSeriesPoint }>,
-        linePath: "",
-        areaPath: "",
-        openY: 50,
-      };
-    }
+  const activeGran = granularity ?? data?.granularity;
+  const activeWindowLabel = useMemo(
+    () => GRANULARITY_OPTIONS.find((g) => g.id === activeGran)?.windowLabel || "",
+    [activeGran]
+  );
 
-    const svgW = 800;
-    const svgH = height;
-    const padTop = 18;
-    const padBot = 24;
-    const padLeft = 10;
-    const padRight = 10;
-    const plotW = svgW - padLeft - padRight;
-    const plotH = Math.max(40, svgH - padTop - padBot);
+  const nonZeroBucketCount = useMemo(
+    () => points.reduce((acc, p) => acc + (Number(p.value || 0) > 0 ? 1 : 0), 0),
+    [points]
+  );
 
-    const vals = points.map((p) => Number(p.value || 0));
-    let minV = Math.min(...vals);
-    let maxV = Math.max(...vals);
-    if (minV === maxV) {
-      if (minV === 0) {
-        maxV = 10;
-      } else {
-        minV = Math.max(0, minV * 0.85);
-        maxV = maxV * 1.15;
-      }
-    } else {
-      const pad = (maxV - minV) * 0.1;
-      minV = Math.max(0, minV - pad);
-      maxV = maxV + pad;
-    }
-    const range = Math.max(0.0001, maxV - minV);
-
-    const coords = points.map((p, idx) => {
-      const x =
-        points.length === 1
-          ? padLeft + plotW / 2
-          : padLeft + (idx / (points.length - 1)) * plotW;
-      const y = padTop + plotH - ((Number(p.value || 0) - minV) / range) * plotH;
-      return { x, y, point: p };
-    });
-
-    const linePath = coords
-      .map((c, idx) => `${idx === 0 ? "M" : "L"} ${c.x.toFixed(2)} ${c.y.toFixed(2)}`)
-      .join(" ");
-
-    const baselineY = padTop + plotH;
-    const first = coords[0];
-    const last = coords[coords.length - 1];
-    const areaPath =
-      coords.length > 0
-        ? `${linePath} L ${last.x.toFixed(2)} ${baselineY.toFixed(2)} L ${first.x.toFixed(2)} ${baselineY.toFixed(2)} Z`
-        : "";
-
-    const openY = padTop + plotH - ((Number(points[0].value || 0) - minV) / range) * plotH;
-    return { minV, maxV, range, coords, linePath, areaPath, openY };
-  }, [points, height]);
+  const chartStats = useMemo(
+    () =>
+      computeChartGeometry({
+        points,
+        activeHeight,
+        containerW,
+        chartMode,
+        unit,
+      }),
+    [points, activeHeight, containerW, chartMode, unit]
+  );
 
   const activePoint =
     hoverIdx !== null && points[hoverIdx] ? points[hoverIdx] : points[points.length - 1] ?? null;
+  const activeCoord =
+    hoverIdx !== null && chartStats.coords[hoverIdx]
+      ? chartStats.coords[hoverIdx]
+      : chartStats.coords[chartStats.coords.length - 1] ?? null;
 
-  const displayValue = activePoint ? activePoint.value : data?.currentValue ?? 0;
-  const startVal = data?.startValue ?? (points[0]?.value ?? 0);
-  const activeDelta = Math.round((displayValue - startVal) * 100) / 100;
-  const activeDeltaPct =
-    startVal > 0
-      ? Math.round(((displayValue - startVal) / startVal) * 10000) / 100
-      : displayValue > 0
-      ? 100
-      : 0;
-  const isUp = activeDelta > 0;
-  const isDown = activeDelta < 0;
-  const strokeColor = isDown ? "#ef4444" : "#10b981";
+  const headlineMeta = useMemo(
+    () =>
+      computeHeadlineMeta({
+        hoverIdx,
+        activePoint,
+        isLevelMetric,
+        data,
+        points,
+        unit,
+        activeWindowLabel,
+      }),
+    [hoverIdx, activePoint, isLevelMetric, data, points, unit, activeWindowLabel]
+  );
+
+  const spotAxisValue = activePoint ? Number(activePoint.value || 0) : data?.currentValue ?? 0;
+  const isUp = headlineMeta.delta > 0;
+  const isDown = headlineMeta.delta < 0;
+  const strokeColor = isDown ? "var(--ed-negative, #ef4444)" : "var(--ed-positive, #10b981)";
 
   const handlePointerMove = (clientX: number) => {
     if (!svgWrapRef.current || points.length === 0) return;
     const rect = svgWrapRef.current.getBoundingClientRect();
     if (rect.width <= 0) return;
-    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    const plotLeftPx = rect.width * (chartStats.padLeft / chartStats.svgW);
+    const plotRightPx = rect.width * ((chartStats.svgW - chartStats.padRight) / chartStats.svgW);
+    const ratio = Math.min(
+      1,
+      Math.max(0, (clientX - rect.left - plotLeftPx) / Math.max(1, plotRightPx - plotLeftPx))
+    );
     const idx = Math.min(points.length - 1, Math.max(0, Math.round(ratio * (points.length - 1))));
     setHoverIdx(idx);
   };
 
-  const xLabelIndices = useMemo(() => {
-    if (points.length <= 5) return points.map((_, i) => i);
-    return [
-      0,
-      Math.floor((points.length - 1) * 0.25),
-      Math.floor((points.length - 1) * 0.5),
-      Math.floor((points.length - 1) * 0.75),
-      points.length - 1,
-    ];
-  }, [points]);
+  const xLabelIndices = useMemo(() => computeXLabelIndices(points.length), [points.length]);
 
-  if (loading && !data) {
+  const rangeFocusValue =
+    hoverIdx !== null && activePoint ? Number(activePoint.value || 0) : data?.currentValue ?? 0;
+  const rangeSpan = Math.max(0.0001, (data?.high ?? 0) - (data?.low ?? 0));
+  const rangePct =
+    data && data.high > data.low
+      ? Math.min(100, Math.max(0, ((rangeFocusValue - data.low) / rangeSpan) * 100))
+      : data && data.high > 0
+      ? 100
+      : 0;
+
+  const showEmptyWindowHelper =
+    !loading && Boolean(data) && !isLevelMetric && Number(data?.total || 0) === 0;
+  const showSparseDots =
+    chartMode === "area" && nonZeroBucketCount > 0 && nonZeroBucketCount <= 12;
+  const lastActivityShort = formatShortActivityDate(data?.lastActivityAt);
+  const spotTagW = Math.max(58, chartStats.padRight - 10);
+  const showOpenReferenceLine =
+    isLevelMetric || Math.abs(chartStats.openY - (chartStats.padTop + chartStats.plotH)) > 4;
+
+  const activeMetricKey = metric ?? data?.metric;
+  const metricGuide = useMemo(
+    () => (activeMetricKey ? getMetricGuide(activeMetricKey) : null),
+    [activeMetricKey]
+  );
+
+  if (isInitialSkeleton) {
     return (
-      <div className={styles.emptyStateText} style={{ padding: "2rem 0" }}>
-        Loading live market trajectory...
+      <div className={styles.edChartLoadingState}>
+        <div className={`${styles.edSkeletonPulseBar} ${localStyles.skeletonDynamicHeight}`}>
+          <svg
+            width="100%"
+            height={activeHeight}
+            className={localStyles.skeletonSpacer}
+            aria-hidden="true"
+          />
+        </div>
+        <p className={`${styles.emptyStateText} ${localStyles.loadingCaption}`}>
+          Loading metric series...
+        </p>
       </div>
     );
   }
 
   return (
     <div className={styles.edStockChartOuter}>
-      {/* Stock Price / Headline Bar */}
+      {/* Headline Metric Readout + Height Preset (S/M/L) + Mode Switcher (Line / Bars) */}
       <div className={styles.edStockPriceRow}>
-        <div>
+        <div className={localStyles.headlineCol}>
           <div className={styles.edStockHeadlineVal}>
-            {formatMetricValue(displayValue, unit, formatCurrency, showAdminBalance)}
+            {formatMetricValue(headlineMeta.value, unit, formatCurrency, showAdminBalance)}
           </div>
           <div className={styles.edStockDeltaRow}>
             <span
               className={`${styles.edDeltaPill} ${
-                isDown ? styles.edDeltaDown : styles.edDeltaUp
+                isDown ? styles.edDeltaDown : isUp ? styles.edDeltaUp : styles.edDeltaFlat
               }`}
             >
               {isDown ? (
@@ -175,206 +216,119 @@ export default function AdminStockChart({
                 <Minus size={13} />
               )}
               <span>
-                {activeDelta >= 0 ? "+" : ""}
-                {formatMetricValue(activeDelta, unit, formatCurrency, showAdminBalance)} (
-                {activeDeltaPct >= 0 ? "+" : ""}
-                {activeDeltaPct.toFixed(2)}%)
+                {formatSignedMetricDelta(headlineMeta.delta, unit, formatCurrency, showAdminBalance)} (
+                {headlineMeta.deltaPct >= 0 ? "+" : ""}
+                {headlineMeta.deltaPct.toFixed(2)}%)
               </span>
             </span>
-            <span className={styles.edStockTimestamp}>
-              {activePoint ? activePoint.label : "Latest"}
-              {hoverIdx !== null && " (Scrubbing)"}
-            </span>
+            <span className={styles.edStockTimestamp}>{headlineMeta.caption}</span>
           </div>
         </div>
 
-        <div className={styles.edSegmentControl} role="group" aria-label="Chart visual style">
-          <button
-            type="button"
-            onClick={() => setChartMode("area")}
-            className={`${styles.edSegmentBtn} ${
-              chartMode === "area" ? styles.edSegmentBtnActive : ""
-            }`}
-            title="Line / Area stock view"
-          >
-            <Activity size={13} /> Line
-          </button>
-          <button
-            type="button"
-            onClick={() => setChartMode("bar")}
-            className={`${styles.edSegmentBtn} ${
-              chartMode === "bar" ? styles.edSegmentBtnActive : ""
-            }`}
-            title="Volume bars view"
-          >
-            <BarChart2 size={13} /> Bars
-          </button>
-        </div>
-      </div>
-
-      {/* SVG Interactive Plot */}
-      <div
-        ref={svgWrapRef}
-        className={styles.edStockSvgWrap}
-        onMouseMove={(e) => handlePointerMove(e.clientX)}
-        onMouseLeave={() => setHoverIdx(null)}
-        onTouchMove={(e) => {
-          if (e.touches[0]) handlePointerMove(e.touches[0].clientX);
-        }}
-        onTouchEnd={() => setHoverIdx(null)}
-      >
-        <svg
-          viewBox={`0 0 800 ${height}`}
-          preserveAspectRatio="none"
-          className={styles.edStockSvg}
-          role="img"
-          aria-label={data?.title || "Metric trend graph"}
-        >
-          <defs>
-            <linearGradient id={`stockGrad-${isDown ? "red" : "green"}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={strokeColor} stopOpacity="0.28" />
-              <stop offset="100%" stopColor={strokeColor} stopOpacity="0.02" />
-            </linearGradient>
-          </defs>
-
-          {/* Subtle horizontal grid */}
-          {[0.25, 0.5, 0.75].map((pct) => {
-            const y = 18 + (height - 42) * pct;
-            return (
-              <line
-                key={pct}
-                x1="10"
-                y1={y}
-                x2="790"
-                y2={y}
-                stroke="currentColor"
-                strokeOpacity="0.08"
-                strokeWidth="1"
-              />
-            );
-          })}
-
-          {/* Period Open dashed reference baseline */}
-          <line
-            x1="10"
-            y1={chartStats.openY}
-            x2="790"
-            y2={chartStats.openY}
-            stroke="currentColor"
-            strokeOpacity="0.22"
-            strokeDasharray="4 4"
-            strokeWidth="1"
-          />
-
-          {chartMode === "area" ? (
-            <>
-              {chartStats.areaPath && (
-                <path
-                  d={chartStats.areaPath}
-                  fill={`url(#stockGrad-${isDown ? "red" : "green"})`}
-                />
-              )}
-              {chartStats.linePath && (
-                <path
-                  d={chartStats.linePath}
-                  fill="none"
-                  stroke={strokeColor}
-                  strokeWidth="2.4"
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
-              )}
-            </>
-          ) : (
-            chartStats.coords.map((c, idx) => {
-              const barW = Math.max(4, Math.min(28, 760 / Math.max(1, points.length) - 3));
-              const baseline = height - 24;
-              const barH = Math.max(2, baseline - c.y);
-              return (
-                <rect
-                  key={c.point.ts}
-                  x={c.x - barW / 2}
-                  y={c.y}
-                  width={barW}
-                  height={barH}
-                  rx="2"
-                  fill={strokeColor}
-                  fillOpacity={hoverIdx === idx ? 0.95 : 0.72}
-                />
-              );
-            })
-          )}
-
-          {/* Active / Hover Crosshair Dot */}
-          {hoverIdx !== null && chartStats.coords[hoverIdx] && (
-            <>
-              <line
-                x1={chartStats.coords[hoverIdx].x}
-                y1="12"
-                x2={chartStats.coords[hoverIdx].x}
-                y2={height - 20}
-                stroke={strokeColor}
-                strokeOpacity="0.45"
-                strokeDasharray="3 3"
-                strokeWidth="1.2"
-              />
-              <circle
-                cx={chartStats.coords[hoverIdx].x}
-                cy={chartStats.coords[hoverIdx].y}
-                r="5"
-                fill={strokeColor}
-                stroke="var(--card-bg, #ffffff)"
-                strokeWidth="2"
-              />
-            </>
-          )}
-        </svg>
-
-        {/* X-Axis Labels */}
-        {points.length > 0 && (
-          <div className={styles.edStockXAxis}>
-            {xLabelIndices.map((idx) => (
-              <span key={`${idx}-${points[idx]?.ts}`}>{points[idx]?.label}</span>
+        <div className={styles.edChartControlsRight}>
+          {/* Live Graph Height Adjuster */}
+          <div className={styles.edSizeToggleGroup} role="group" aria-label="Graph height size">
+            {(["S", "M", "L"] as const).map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                onClick={() => setSizePreset(sz)}
+                className={`${styles.edSizeBtn} ${
+                  sizePreset === sz ? styles.edSizeBtnActive : ""
+                }`}
+                title={
+                  sz === "S"
+                    ? "Compact height"
+                    : sz === "M"
+                    ? "Balanced fit (default)"
+                    : "Tall expanded height"
+                }
+              >
+                {sz}
+              </button>
             ))}
           </div>
-        )}
-      </div>
 
-      {/* Period Summary Stats Strip */}
-      {!compact && data && (
-        <div className={styles.edStockStatStrip}>
-          <div>
-            <span className={styles.edSubMetricLabel}>Period Open</span>
-            <strong className={styles.edSubMetricVal}>
-              {formatMetricValue(data.startValue, unit, formatCurrency, showAdminBalance)}
-            </strong>
-          </div>
-          <div>
-            <span className={styles.edSubMetricLabel}>Period High</span>
-            <strong className={styles.edSubMetricVal}>
-              {formatMetricValue(data.high, unit, formatCurrency, showAdminBalance)}
-            </strong>
-          </div>
-          <div>
-            <span className={styles.edSubMetricLabel}>Period Low</span>
-            <strong className={styles.edSubMetricVal}>
-              {formatMetricValue(data.low, unit, formatCurrency, showAdminBalance)}
-            </strong>
-          </div>
-          <div>
-            <span className={styles.edSubMetricLabel}>Average / Bucket</span>
-            <strong className={styles.edSubMetricVal}>
-              {formatMetricValue(data.avg, unit, formatCurrency, showAdminBalance)}
-            </strong>
-          </div>
-          <div>
-            <span className={styles.edSubMetricLabel}>Period Total</span>
-            <strong className={styles.edSubMetricVal}>
-              {formatMetricValue(data.total, unit, formatCurrency, showAdminBalance)}
-            </strong>
+          <div className={styles.edChartModeGroup} role="group" aria-label="Chart visual style">
+            {(
+              [
+                { id: "area" as const, label: "Line", icon: <Activity size={13} /> },
+                { id: "bar" as const, label: "Bars", icon: <BarChart2 size={13} /> },
+              ] as const
+            ).map((mode) => {
+              const active = chartMode === mode.id;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => setChartMode(mode.id)}
+                  className={`${styles.edChartModeBtn} ${
+                    active ? styles.edChartModeBtnActive : ""
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId={`chart-mode-pill-${gradId}`}
+                      className={styles.edChartModeActiveBg}
+                      transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                    />
+                  )}
+                  <span className={styles.edChartModeContent}>
+                    {mode.icon}
+                    <span>{mode.label}</span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
-      )}
+      </div>
+
+      <StockChartCanvas
+        svgWrapRef={svgWrapRef}
+        gradId={gradId}
+        data={data}
+        loading={loading}
+        points={points}
+        unit={unit}
+        chartMode={chartMode}
+        chartStats={chartStats}
+        hoverIdx={hoverIdx}
+        activePoint={activePoint}
+        activeCoord={activeCoord}
+        strokeColor={strokeColor}
+        spotAxisValue={spotAxisValue}
+        spotTagW={spotTagW}
+        showOpenReferenceLine={showOpenReferenceLine}
+        showSparseDots={showSparseDots}
+        showEmptyWindowHelper={showEmptyWindowHelper}
+        activeWindowLabel={activeWindowLabel}
+        activeGran={activeGran}
+        lastActivityShort={lastActivityShort}
+        xLabelIndices={xLabelIndices}
+        formatCurrency={formatCurrency}
+        showAdminBalance={showAdminBalance}
+        onPointerMove={handlePointerMove}
+        onClearHover={() => setHoverIdx(null)}
+        onSelectGranularity={onSelectGranularity}
+      />
+
+      <StockChartMetaFooter
+        compact={compact}
+        data={data}
+        unit={unit}
+        isLevelMetric={isLevelMetric}
+        isDown={isDown}
+        rangePct={rangePct}
+        trackWidth={chartStats.svgW}
+        nonZeroBucketCount={nonZeroBucketCount}
+        pointsCount={points.length}
+        metricGuide={metricGuide}
+        formatCurrency={formatCurrency}
+        showAdminBalance={showAdminBalance}
+        periodTotalLabel="Period Total"
+        allTimeTotalLabel="All-Time Total"
+      />
     </div>
   );
 }

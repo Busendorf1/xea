@@ -67,17 +67,17 @@ export function computeHighlightTierDailyNgnEdge(
 
 export const NGN_AD_RATES: Record<string, number> = {
   individual: 15,
-  creators_and_artist: 20,
-  business: 33,
-  product_sales: 48,
+  creators_and_artist: 25,
+  business: 37,
+  product_sales: 49,
   government: 599,
   politics: 675,
 };
 
 export const USD_AD_RATES: Record<string, number> = {
   individual: 0.04,
-  creators_and_artist: 0.05,
-  business: 0.09,
+  creators_and_artist: 0.07,
+  business: 0.10,
   product_sales: 0.13,
   government: 1.60,
   politics: 1.80,

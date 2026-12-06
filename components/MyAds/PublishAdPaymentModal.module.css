@@ -24,15 +24,19 @@
   max-width: 480px;
   width: 90%;
   box-sizing: border-box;
-  background: var(--card-bg, #ffffff);
-  border: 1px solid var(--card-border, #e6e5e1);
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
   border-radius: var(--radius-card, 22px);
   padding: 1.5rem;
   margin: auto;
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
   position: relative;
   display: flex;
   flex-direction: column;
+  font-family: var(--font-geist-sans), "Geist", sans-serif;
+}
+
+:global([data-theme='dark']) .noticeModal {
+  background: var(--surface-elevated, #0c0c0e);
 }
 
 .modalHeader {
@@ -292,7 +296,31 @@
   align-self: flex-start;
   padding: 2px 8px;
   border-radius: 9999px;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs, 0.75rem);
   font-weight: 700;
+}
+
+.capacityBadgeRed {
+  color: var(--danger, #ef4444);
+}
+
+.capacityBadgeAmber {
+  color: #f59e0b;
+}
+
+.capacityBadgeGreen {
+  color: #10b981;
+}
+
+.capacityGuidanceStrong {
+  font-size: var(--font-size-xs, 0.75rem);
+}
+
+.cardProceedNote {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  margin: 8px 0 0;
+  line-height: 1.45;
+  text-align: center;
 }
 

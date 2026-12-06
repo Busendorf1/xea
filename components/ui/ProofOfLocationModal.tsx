@@ -286,7 +286,7 @@ export default function ProofOfLocationModal({
                   exit={{ opacity: 0, y: -4, scale: 0.97 }}
                   transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
                 >
-                  <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <AlertTriangle size={14} className={styles.errorIcon} />
                   <span>{errorMsg}</span>
                 </motion.div>
               )}
@@ -396,15 +396,7 @@ export default function ProofOfLocationModal({
                   // Tell the feed to hide sponsored content and show the Enable Location card
                   window.dispatchEvent(new CustomEvent("paayh:location_skipped"));
                 }}
-                style={{
-                  background: "none",
-                  border: "none",
-                  color: "var(--muted-foreground, #888)",
-                  fontSize: "0.78rem",
-                  cursor: "pointer",
-                  textDecoration: "underline",
-                  padding: "4px 8px"
-                }}
+                className={styles.skipBtn}
               >
                 Skip for now (Feed will be empty)
               </button>

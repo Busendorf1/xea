@@ -1,0 +1,263 @@
+/* Basic Steps: Restricted Account, Pending Limit Banner, Media, Title & Story */
+
+/* Disabled Account View */
+.disabledAccountCard {
+  max-width: 620px;
+  margin: 3rem auto;
+  padding: 2rem 1.25rem;
+  background-color: transparent;
+  border: none;
+  border-bottom: 1px solid var(--card-border);
+  border-radius: 0;
+  text-align: center;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.disabledAccountIcon {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background-color: var(--surface-elevated, var(--card-bg));
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto 1.25rem;
+}
+
+.disabledAccountTitle {
+  font-size: var(--font-size-lg, 1.375rem);
+  font-weight: var(--font-weight-bold, 700);
+  color: var(--foreground);
+  margin-bottom: 0.5rem;
+}
+
+.disabledAccountDesc {
+  font-size: var(--font-size-base, 0.9375rem);
+  color: var(--text-muted);
+  line-height: var(--line-height-relaxed, 1.625);
+  margin-bottom: 1rem;
+}
+
+.disabledAccountReason {
+  padding: 0.85rem 1rem;
+  background-color: var(--surface-elevated, var(--card-bg));
+  border-radius: var(--radius-inner, 12px);
+  border: 1px solid var(--card-border);
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--foreground);
+  margin-bottom: 1.5rem;
+  text-align: left;
+}
+
+.disabledAccountNote {
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--text-muted);
+  margin-bottom: 1.5rem;
+}
+
+.disabledAccountBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  background-color: var(--primary);
+  color: var(--background);
+  padding: 0.75rem 1.5rem;
+  border-radius: var(--radius-btn, 9999px);
+  font-weight: var(--font-weight-bold, 700);
+  font-size: var(--font-size-base, 0.9375rem);
+  text-decoration: none;
+  transition: opacity 0.2s ease;
+}
+
+.disabledAccountBtn:hover {
+  opacity: 0.88;
+}
+
+/* Pending Limit Banner */
+.pendingLimitBanner {
+  background-color: var(--surface-elevated, var(--card-bg));
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-inner, 12px);
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pendingLimitContent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pendingLimitIcon {
+  color: var(--danger);
+  flex-shrink: 0;
+}
+
+.pendingLimitTitle {
+  color: var(--foreground);
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.pendingLimitText {
+  margin: 2px 0 0;
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  line-height: var(--line-height-snug, 1.3);
+}
+
+.pendingLimitLink {
+  padding: 6px 14px;
+  background-color: var(--primary);
+  color: var(--background);
+  border-radius: var(--radius-btn, 9999px);
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-semibold, 600);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: opacity 0.2s ease;
+}
+
+.pendingLimitLink:hover {
+  opacity: 0.88;
+}
+
+/* Info Callout */
+.infoCallout {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-inner, 12px);
+  background-color: var(--surface-elevated, var(--card-bg));
+  border: 1px solid var(--card-border);
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--text-muted);
+  line-height: var(--line-height-normal, 1.5);
+}
+
+.infoCalloutStrong {
+  color: var(--foreground);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+/* Step 0: Media Upload & Preview */
+.uploadZone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px dashed var(--card-border);
+  border-radius: var(--radius-inner, 12px);
+  background-color: var(--surface-elevated, var(--card-bg));
+  padding: 2.5rem 1.5rem;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.uploadZone:hover {
+  background-color: var(--card-bg);
+  border-color: var(--primary);
+}
+
+.uploadTitle {
+  font-size: var(--font-size-base, 0.9375rem);
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--foreground);
+  margin: 0 0 4px;
+}
+
+.uploadSubtext {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.uploadBrowseBtn {
+  margin-top: 0.85rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 16px;
+  border-radius: var(--radius-btn, 9999px);
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.mediaPreviewContainer {
+  text-align: center;
+}
+
+.mediaPreviewImage {
+  max-width: 100%;
+  max-height: 280px;
+  border-radius: var(--radius-inner, 12px);
+  border: 1px solid var(--card-border);
+  object-fit: contain;
+  background-color: var(--surface-elevated, var(--card-bg));
+}
+
+.removeBtnContainer {
+  margin-top: 0.75rem;
+}
+
+.removeBtn {
+  padding: 6px 14px;
+  border-radius: var(--radius-btn, 9999px);
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  background: transparent;
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: var(--font-weight-semibold, 600);
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+.removeBtn:hover {
+  opacity: 0.8;
+}
+
+/* Step 1 & 2: Field Header & Counters */
+.fieldLabelRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.charCounter {
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  transition: color 0.2s ease;
+}
+
+.charCounterWarn {
+  color: var(--foreground);
+}
+
+.charCounterLimit {
+  color: var(--danger);
+}
+
+.minLengthHint {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}

@@ -2,7 +2,8 @@
 
 import React from "react";
 import { User, Shield, FileText } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import miscStyles from "./AdminMiscExtras.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
 import type { ChartLaunchRequest } from "@/lib/admin/adminTimeseriesDefs";
@@ -71,7 +72,7 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
       </div>
 
       {/* FAST FILTER PILLS */}
-      <div className={styles.subTabNavRow} style={{ marginTop: "0.5rem", marginBottom: "0.5rem" }}>
+      <div className={`${styles.subTabNavRow} ${miscStyles.accountsFilterRowSpacing}`}>
         <button
           type="button"
           onClick={() => {
@@ -345,13 +346,14 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
                           {onOpenChart && (
                             <GraphTriggerButton
                               size="md"
-                              title={`View earnings & activity graph for ${user.email}`}
+                              title={`View earnings & activity metrics for ${user.email}`}
                               onClick={() =>
                                 onOpenChart({
                                   metric: "user_earnings_single",
-                                  title: `${user.username ? `@${user.username}` : user.email} — Earnings & Views`,
+                                  title: `${user.username ? `@${user.username}` : user.email} — Earnings`,
                                   subtitle: user.email,
                                   entityId: user.email,
+                                  focused: true,
                                 })
                               }
                             />

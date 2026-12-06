@@ -1,0 +1,543 @@
+/* Media Carousel, Asymmetric Bento Grid, Video Controls & HLS Player */
+
+.carouselOuterWrapper {
+  width: 100%;
+  position: relative;
+  margin-bottom: 0.75rem;
+}
+
+.mediaRowContainer {
+  --single-max-h: 450px;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  width: 100%;
+  max-height: 460px;
+  position: relative;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  touch-action: pan-x pan-y pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+  box-sizing: border-box;
+  cursor: grab;
+}
+
+.mediaRowContainer:active {
+  cursor: grabbing;
+}
+
+.mediaRowContainer::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.mediaRowContainerMulti {
+  max-height: 330px;
+  width: calc(100% + 40px + 0.75rem + 2rem);
+  margin-left: calc(-40px - 0.75rem - 1rem);
+  margin-right: -1rem;
+  padding-left: calc(40px + 0.75rem + 1rem);
+  padding-right: 1rem;
+  scroll-padding-left: calc(40px + 0.75rem + 1rem);
+  scroll-padding-right: 1rem;
+}
+
+.mediaRowContainerCompact {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  margin: 0;
+  padding: 0;
+  scroll-padding-left: 0;
+  scroll-padding-right: 0;
+  gap: 3px;
+}
+
+.mediaRowItem {
+  flex-shrink: 0;
+  border-radius: 14px;
+  border: 1px solid var(--card-border);
+  background-color: var(--sidebar-bg);
+  overflow: hidden;
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  scroll-snap-align: start;
+}
+
+.mediaRowItemDynamic {
+  flex: 0 0 var(--cell-width-pct, 68%);
+  width: var(--cell-width-pct, 68%);
+  min-width: var(--cell-min-w, 165px);
+  max-width: var(--cell-max-w, 360px);
+}
+
+.mediaRowItemCompactHeight {
+  height: 100%;
+}
+
+.mediaRowItemSingle {
+  --single-media-ratio: 1;
+  flex: 0 0 auto;
+  width: min(100%, 480px, calc(var(--single-max-h, 450px) * var(--single-media-ratio, 1)));
+  max-width: min(100%, 480px);
+  max-height: var(--single-max-h, 450px);
+  min-height: 160px;
+  aspect-ratio: var(--single-media-ratio, 1);
+  scroll-snap-align: start;
+}
+
+.mediaRowItemMulti {
+  flex: 0 0 clamp(210px, 68%, 280px);
+  width: clamp(210px, 68%, 280px);
+  min-width: 210px;
+  max-width: 280px;
+  aspect-ratio: 0.85;
+  max-height: 330px;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
+.mediaRowItemMulti:last-child {
+  scroll-snap-align: end;
+}
+
+.mediaBentoGrid {
+  display: grid;
+  width: 100%;
+  max-width: 100%;
+  gap: 3px;
+  border-radius: 14px;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-border);
+  overflow: hidden;
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mediaBentoGridCompact {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  aspect-ratio: unset;
+  flex: 1;
+  min-height: 0;
+}
+
+.mediaBento2Ratio1to2 {
+  grid-template-columns: 1fr 2fr;
+  grid-template-rows: 1fr;
+  aspect-ratio: 16 / 9.5;
+  max-height: 330px;
+}
+
+.mediaBento2Ratio1to3 {
+  grid-template-columns: 1fr 3fr;
+  grid-template-rows: 1fr;
+  aspect-ratio: 16 / 9.5;
+  max-height: 330px;
+}
+
+.mediaBento3Ratio112 {
+  grid-template-columns: 1fr 1.35fr;
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  aspect-ratio: 16 / 10;
+  max-height: 345px;
+}
+
+.mediaBento3Cell0 {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.mediaBento3Cell1 {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.mediaBento3Cell2 {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
+.mediaBento4Ratio2111 {
+  grid-template-columns: 1.5fr 1fr;
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  aspect-ratio: 16 / 10.5;
+  max-height: 360px;
+}
+
+.mediaBento4Cell0 {
+  grid-column: 1;
+  grid-row: 1 / span 3;
+}
+
+.mediaBento4Cell1 {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.mediaBento4Cell2 {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.mediaBento4Cell3 {
+  grid-column: 2;
+  grid-row: 3;
+}
+
+.mediaBentoCell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--sidebar-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.mediaCellZoomable {
+  cursor: zoom-in;
+}
+
+.mediaCellClickable {
+  cursor: pointer;
+}
+
+.mediaBentoCell .adImgElement,
+.mediaBentoCell .mediaVideo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mediaBentoCell:hover .adImgElement {
+  transform: scale(1.02);
+}
+
+.mediaMoreOverlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 14, 24, 0.62);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-lg);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.topLineIndicators {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  pointer-events: auto;
+  margin-bottom: 6px;
+  padding: 0;
+  background: transparent;
+}
+
+.topLineSegment {
+  appearance: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  width: clamp(14px, 4vw, 22px);
+  height: 2px;
+  border-radius: 999px;
+  background-color: rgba(24, 24, 22, 0.14);
+  cursor: pointer;
+  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease;
+}
+
+.topLineSegment:hover {
+  background-color: rgba(24, 24, 22, 0.34);
+}
+
+.topLineSegmentActive {
+  width: clamp(22px, 6vw, 32px);
+  background-color: rgba(24, 24, 22, 0.48);
+}
+
+:global([data-theme='dark']) .topLineSegment {
+  background-color: rgba(244, 244, 238, 0.22);
+}
+
+:global([data-theme='dark']) .topLineSegment:hover {
+  background-color: rgba(244, 244, 238, 0.48);
+}
+
+:global([data-theme='dark']) .topLineSegmentActive {
+  background-color: rgba(244, 244, 238, 0.65);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .topLineSegment {
+    background-color: rgba(244, 244, 238, 0.22);
+  }
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .topLineSegment:hover {
+    background-color: rgba(244, 244, 238, 0.48);
+  }
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .topLineSegmentActive {
+    background-color: rgba(244, 244, 238, 0.65);
+  }
+}
+
+.adImgElement {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  display: block;
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: auto;
+  cursor: pointer;
+  background-color: transparent;
+}
+
+.mediaVideo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  display: block;
+  background-color: var(--sidebar-bg);
+}
+
+.hlsVideoBase {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  background-color: #000000;
+}
+
+.mediaVideo::-webkit-media-controls-start-playback-button,
+.mediaVideo::-webkit-media-controls-play-button,
+.mediaVideo::-webkit-media-controls-overlay-play-button,
+.mediaVideo::-webkit-media-controls-overlay-enclosure,
+.mediaVideo::-webkit-media-controls-enclosure,
+.mediaVideo::-webkit-media-controls-panel,
+.mediaVideo::-webkit-media-controls {
+  display: none !important;
+  -webkit-appearance: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  max-width: 0 !important;
+  max-height: 0 !important;
+}
+
+.webVideoContainer {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  overflow: hidden;
+  background-color: var(--background);
+}
+
+.videoControlBar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.65) 0%, rgba(0, 0, 0, 0.25) 60%, transparent 100%);
+  z-index: 10;
+  pointer-events: none;
+}
+
+.videoControlBar > * {
+  pointer-events: auto;
+}
+
+.videoDurationBadge {
+  background-color: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 0 8px;
+  height: 26px;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  letter-spacing: 0.02em;
+  min-width: 38px;
+  user-select: none;
+}
+
+.videoControlsResponsiveGroup {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  transition: opacity 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0.3s ease;
+}
+
+.controlsVisible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.controlsHidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(4px);
+}
+
+.videoMuteBtn,
+.videoFullscreenBtn {
+  background-color: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 10;
+  transition: transform 0.2s ease, background-color 0.2s ease;
+  color: #ffffff;
+  padding: 0;
+}
+
+.videoMuteBtn:hover,
+.videoFullscreenBtn:hover {
+  transform: scale(1.08);
+  background-color: rgba(0, 0, 0, 0.78);
+}
+
+.videoMuteBtn:active,
+.videoFullscreenBtn:active {
+  transform: scale(0.95);
+}
+
+.feedVideoMuteBtn {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  z-index: 12;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background-color: rgba(15, 17, 21, 0.68);
+  backdrop-filter: blur(10px) saturate(160%);
+  -webkit-backdrop-filter: blur(10px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.feedVideoMuteBtn:hover {
+  transform: scale(1.08);
+  background-color: rgba(15, 17, 21, 0.86);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.feedVideoMuteBtn:active {
+  transform: scale(0.93);
+}
+
+@media (max-width: 640px) {
+  .mediaRowContainer {
+    --single-max-h: 390px;
+    max-height: 400px;
+  }
+
+  .mediaBento2Ratio1to2,
+  .mediaBento2Ratio1to3 {
+    max-height: 270px;
+  }
+
+  .mediaBento3Ratio112 {
+    max-height: 285px;
+  }
+
+  .mediaBento4Ratio2111 {
+    max-height: 300px;
+  }
+
+  .mediaRowContainerMulti {
+    max-height: 300px;
+    width: calc(100% + 40px + 0.55rem + 1.3rem);
+    margin-left: calc(-40px - 0.55rem - 0.65rem);
+    margin-right: -0.65rem;
+    padding-left: calc(40px + 0.55rem + 0.65rem);
+    padding-right: 0.65rem;
+    scroll-padding-left: calc(40px + 0.55rem + 0.65rem);
+    scroll-padding-right: 0.65rem;
+  }
+
+  .mediaRowItemSingle {
+    width: min(100%, calc(var(--single-max-h, 390px) * var(--single-media-ratio, 1)));
+    max-width: 100%;
+    max-height: var(--single-max-h, 390px);
+    min-height: 150px;
+  }
+
+  .mediaRowItemMulti {
+    flex: 0 0 clamp(190px, 72%, 250px);
+    width: clamp(190px, 72%, 250px);
+    min-width: 190px;
+    max-width: 250px;
+    aspect-ratio: 0.85;
+    max-height: 295px;
+  }
+}

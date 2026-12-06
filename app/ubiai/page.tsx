@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { Check, X } from "lucide-react";
 import styles from "./ubiai.module.css";
+import simStyles from "./ubiaiSimulator.module.css";
 import {
   initialPage,
   mutations,
@@ -14,38 +14,22 @@ import {
   Resolution,
   PresentationStep,
 } from "./gameData";
-
-interface ChatMessage {
-  id: string;
-  kind: "user" | "ai";
-  text: string;
-  tools?: PresentationStep[];
-  phrase?: string;
-}
-
-interface StoredGame {
-  v: number;
-  currentSceneID: string;
-  history: ChatMessage[];
-  pageState: PageState;
-  turn: number;
-}
-
-const STORAGE_KEY = "ubiai_game_session_v1";
+import AboutTermsModal from "./_components/AboutTermsModal";
+import SimulatorPreviewBar from "./_components/SimulatorPreviewBar";
+import SimulatorChatFeed from "./_components/SimulatorChatFeed";
+import { ChatMessage, StoredGame, STORAGE_KEY } from "./_components/types";
 
 export default function UbiAiPage() {
   const [view, setView] = useState<"start" | "play">("start");
   const [showAbout, setShowAbout] = useState(false);
   const [savedSession, setSavedSession] = useState<StoredGame | null>(null);
 
-  // Game Engine State
   const [currentSceneID, setCurrentSceneID] = useState<string>("saga/open");
   const [pageState, setPageState] = useState<PageState>(initialPage);
   const [previewFlash, setPreviewFlash] = useState<boolean>(false);
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [turn, setTurn] = useState<number>(1);
 
-  // Current turn runtime animation state
   const [isAiThinking, setIsAiThinking] = useState<boolean>(false);
   const [activeTools, setActiveTools] = useState<PresentationStep[]>([]);
   const [activePhrase, setActivePhrase] = useState<string | null>(null);
@@ -53,14 +37,12 @@ export default function UbiAiPage() {
   const [streamingAiText, setStreamingAiText] = useState<string | null>(null);
   const [selectedChoiceId, setSelectedChoiceId] = useState<string | null>(null);
 
-  // Ending and quota warnings
   const [dismissQuotaWarning, setDismissQuotaWarning] = useState<boolean>(false);
   const [isEndingReached, setIsEndingReached] = useState<boolean>(false);
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const timeoutsRef = useRef<number[]>([]);
 
-  // Load saved session on mount
   useEffect(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -75,7 +57,6 @@ export default function UbiAiPage() {
     }
   }, []);
 
-  // Save session when history changes (if not at ending)
   useEffect(() => {
     if (history.length > 0 && !isEndingReached) {
       try {
@@ -94,7 +75,6 @@ export default function UbiAiPage() {
     }
   }, [currentSceneID, history, pageState, turn, isEndingReached]);
 
-  // Auto-scroll chat on updates
   useEffect(() => {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTo({
@@ -104,13 +84,17 @@ export default function UbiAiPage() {
     }
   }, [history, isAiThinking, activeTools, activePhrase, streamingAiText, interimNote]);
 
-  // Clean up timeouts on unmount
   useEffect(() => {
     return () => {
       timeoutsRef.current.forEach((t) => window.clearTimeout(t));
       timeoutsRef.current = [];
     };
   }, []);
+
+  const clearTimers = () => {
+    timeoutsRef.current.forEach((t) => window.clearTimeout(t));
+    timeoutsRef.current = [];
+  };
 
   const addTimeout = (fn: () => void, ms: number) => {
     const id = window.setTimeout(fn, ms);
@@ -119,8 +103,7 @@ export default function UbiAiPage() {
   };
 
   const handleStartGame = () => {
-    timeoutsRef.current.forEach((t) => window.clearTimeout(t));
-    timeoutsRef.current = [];
+    clearTimers();
     setCurrentSceneID("saga/open");
     setPageState(initialPage);
     setHistory([]);
@@ -133,8 +116,7 @@ export default function UbiAiPage() {
 
   const handleResumeGame = () => {
     if (!savedSession) return;
-    timeoutsRef.current.forEach((t) => window.clearTimeout(t));
-    timeoutsRef.current = [];
+    clearTimers();
     setCurrentSceneID(savedSession.currentSceneID);
     setPageState(savedSession.pageState);
     setHistory(savedSession.history);
@@ -145,8 +127,7 @@ export default function UbiAiPage() {
   };
 
   const handleResetBaseline = () => {
-    timeoutsRef.current.forEach((t) => window.clearTimeout(t));
-    timeoutsRef.current = [];
+    clearTimers();
     try {
       localStorage.removeItem(STORAGE_KEY);
     } catch {
@@ -163,19 +144,17 @@ export default function UbiAiPage() {
     setView("start");
   };
 
-  // Available choices for current scene
   const availableChoices: Choice[] = isEndingReached
     ? []
     : choices.filter((c) => c.scene === currentSceneID);
 
-  // Apply a mutation to page state
   const applyMutation = (mutationId?: string) => {
     if (!mutationId || mutationId === "none") return;
     const mut = mutations.find((m) => m.id === mutationId);
     if (!mut) return;
 
     setPreviewFlash(true);
-    setTimeout(() => setPreviewFlash(false), 500);
+    addTimeout(() => setPreviewFlash(false), 500);
 
     setPageState((prev) => {
       if (mut.reset) {
@@ -202,121 +181,6 @@ export default function UbiAiPage() {
         elements: nextElements,
       };
     });
-  };
-
-  // Execute player reply
-  const handleSelectChoice = (choice: Choice) => {
-    if (isAiThinking) return;
-
-    // 1. Append user message
-    const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
-      kind: "user",
-      text: choice.text,
-    };
-    setHistory((prev) => [...prev, userMsg]);
-    setSelectedChoiceId(null);
-    setIsAiThinking(true);
-    setActiveTools([]);
-    setActivePhrase(null);
-    setInterimNote(null);
-    setStreamingAiText(null);
-
-    // 2. Find resolution
-    let res: Resolution | undefined;
-    if (choice.resolutions && choice.resolutions.length > 0) {
-      res = resolutions.find((r) => choice.resolutions!.includes(r.id));
-    }
-    if (!res) {
-      res = resolutions.find((r) => r.scene === currentSceneID);
-    }
-    if (!res) {
-      res = resolutions[0];
-    }
-
-    const matchedRes = res;
-    const template = matchedRes.responseTemplates[0];
-
-    // Pick a phrase from family if specified
-    let chosenPhrase: string | null = null;
-    let chosenInline = "";
-    if (template?.phraseSlots && template.phraseSlots.length > 0) {
-      const familyName = template.phraseSlots[0].family;
-      const family = phraseFamilies.find((f) => f.id === familyName);
-      if (family && family.variants.length > 0) {
-        const variant = family.variants[Math.floor(Math.random() * family.variants.length)];
-        chosenPhrase = variant.reel;
-        chosenInline = variant.lead || variant.inline;
-      }
-    }
-
-    // Step sequence timings
-    const toolCount = matchedRes.presentation?.length || 0;
-    const thinkingDelay = 800;
-    const toolStagger = 600;
-
-    // Simulate tool executions
-    if (matchedRes.presentation) {
-      matchedRes.presentation.forEach((toolStep, idx) => {
-        addTimeout(() => {
-          setActiveTools((prev) => [...prev, toolStep]);
-        }, thinkingDelay + idx * toolStagger);
-      });
-    }
-
-    // Show phrase reel
-    const phraseDelay = thinkingDelay + toolCount * toolStagger + 400;
-    if (chosenPhrase) {
-      addTimeout(() => {
-        setActivePhrase(chosenPhrase);
-      }, phraseDelay);
-    }
-
-    // Prepare text template
-    let fullText = template?.text || "Done.";
-    if (chosenInline) {
-      fullText = fullText.replace(/\{phrase\}/g, chosenInline);
-    } else {
-      fullText = fullText.replace(/\{phrase\}/g, "");
-    }
-
-    // Check for interim note: e.g. [[delay:1800|Verifying the button...]]
-    const delayMatch = fullText.match(/\[\[delay:(\d+)\|([^\]]+)\]\]/);
-    const startStreamingDelay = phraseDelay + (chosenPhrase ? 600 : 200);
-
-    if (delayMatch) {
-      const delayMs = parseInt(delayMatch[1], 10);
-      const note = delayMatch[2];
-      const parts = fullText.split(/\[\[delay:\d+\|[^\]]+\]\]/);
-      const firstPart = parts[0].trim();
-      const secondPart = parts[1]?.trim() || "";
-
-      // Step 1: Stream first part
-      addTimeout(() => {
-        streamText(firstPart, () => {
-          // Step 2: Show interim note
-          setInterimNote(note);
-          // Apply mutation right around verification
-          applyMutation(matchedRes.mutation);
-
-          // Step 3: Wait delayMs, then stream second part
-          addTimeout(() => {
-            setInterimNote(null);
-            streamText(firstPart + "\n\n" + secondPart, () => {
-              finishTurn(matchedRes, firstPart + "\n\n" + secondPart, chosenPhrase);
-            });
-          }, delayMs);
-        });
-      }, startStreamingDelay);
-    } else {
-      addTimeout(() => {
-        // Apply mutation
-        applyMutation(matchedRes.mutation);
-        streamText(fullText, () => {
-          finishTurn(matchedRes, fullText, chosenPhrase);
-        });
-      }, startStreamingDelay);
-    }
   };
 
   const streamText = (targetText: string, onDone: () => void) => {
@@ -365,26 +229,105 @@ export default function UbiAiPage() {
     }
   };
 
-  // Helper to format button styles safely
-  const getButtonStyle = (btn: any): React.CSSProperties => {
-    return {
-      backgroundColor: btn.bg || "#111111",
-      color: btn.fg || "#ffffff",
-      border: btn.border || "1px solid #111111",
-      borderRadius: btn.radius || "6px",
-      padding: btn.padding || "10px 18px",
-      fontFamily: btn.fontFamily || "Inter, sans-serif",
-      fontSize: btn.fontSize || "15px",
-      fontWeight: btn.fontWeight || 500,
-      letterSpacing: btn.letterSpacing || "0",
-      outline: "none",
-      cursor: "pointer",
+  const handleSelectChoice = (choice: Choice) => {
+    if (isAiThinking) return;
+
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      kind: "user",
+      text: choice.text,
     };
+    setHistory((prev) => [...prev, userMsg]);
+    setSelectedChoiceId(null);
+    setIsAiThinking(true);
+    setActiveTools([]);
+    setActivePhrase(null);
+    setInterimNote(null);
+    setStreamingAiText(null);
+
+    let res: Resolution | undefined;
+    if (choice.resolutions && choice.resolutions.length > 0) {
+      res = resolutions.find((r) => choice.resolutions!.includes(r.id));
+    }
+    if (!res) {
+      res = resolutions.find((r) => r.scene === currentSceneID);
+    }
+    if (!res) {
+      res = resolutions[0];
+    }
+
+    const matchedRes = res;
+    const template = matchedRes.responseTemplates[0];
+
+    let chosenPhrase: string | null = null;
+    let chosenInline = "";
+    if (template?.phraseSlots && template.phraseSlots.length > 0) {
+      const familyName = template.phraseSlots[0].family;
+      const family = phraseFamilies.find((f) => f.id === familyName);
+      if (family && family.variants.length > 0) {
+        const variant = family.variants[Math.floor(Math.random() * family.variants.length)];
+        chosenPhrase = variant.reel;
+        chosenInline = variant.lead || variant.inline;
+      }
+    }
+
+    const toolCount = matchedRes.presentation?.length || 0;
+    const thinkingDelay = 800;
+    const toolStagger = 600;
+
+    if (matchedRes.presentation) {
+      matchedRes.presentation.forEach((toolStep, idx) => {
+        addTimeout(() => {
+          setActiveTools((prev) => [...prev, toolStep]);
+        }, thinkingDelay + idx * toolStagger);
+      });
+    }
+
+    const phraseDelay = thinkingDelay + toolCount * toolStagger + 400;
+    if (chosenPhrase) {
+      addTimeout(() => {
+        setActivePhrase(chosenPhrase);
+      }, phraseDelay);
+    }
+
+    let fullText = template?.text || "Done.";
+    fullText = fullText.replace(/\{phrase\}/g, chosenInline || "");
+
+    const delayMatch = fullText.match(/\[\[delay:(\d+)\|([^\]]+)\]\]/);
+    const startStreamingDelay = phraseDelay + (chosenPhrase ? 600 : 200);
+
+    if (delayMatch) {
+      const delayMs = parseInt(delayMatch[1], 10);
+      const note = delayMatch[2];
+      const parts = fullText.split(/\[\[delay:\d+\|[^\]]+\]\]/);
+      const firstPart = parts[0].trim();
+      const secondPart = parts[1]?.trim() || "";
+
+      addTimeout(() => {
+        streamText(firstPart, () => {
+          setInterimNote(note);
+          applyMutation(matchedRes.mutation);
+
+          addTimeout(() => {
+            setInterimNote(null);
+            streamText(firstPart + "\n\n" + secondPart, () => {
+              finishTurn(matchedRes, firstPart + "\n\n" + secondPart, chosenPhrase);
+            });
+          }, delayMs);
+        });
+      }, startStreamingDelay);
+    } else {
+      addTimeout(() => {
+        applyMutation(matchedRes.mutation);
+        streamText(fullText, () => {
+          finishTurn(matchedRes, fullText, chosenPhrase);
+        });
+      }, startStreamingDelay);
+    }
   };
 
   return (
     <div className={styles.root}>
-      {/* LANDING CARD VIEW */}
       {view === "start" && (
         <main className={styles.landingWrap}>
           <div className={styles.landingCard}>
@@ -425,347 +368,37 @@ export default function UbiAiPage() {
         </main>
       )}
 
-      {/* INTERACTIVE SIMULATOR VIEW */}
       {view === "play" && (
-        <main className={styles.simContainer}>
-          {/* Top Sticky Preview Bar */}
-          <header className={styles.previewBar}>
-            <div className={styles.previewInner}>
-              <div className={styles.previewHeader}>
-                <span className={styles.previewHeaderTitle}>
-                  <span className={styles.previewDot} />
-                  Live Preview · Stage {turn}
-                </span>
-                <div style={{ display: "flex", gap: "12px" }}>
-                  <button
-                    type="button"
-                    onClick={handleResetBaseline}
-                    className={styles.previewResetBtn}
-                  >
-                    Reset baseline
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setView("start")}
-                    className={styles.previewResetBtn}
-                  >
-                    Home
-                  </button>
-                </div>
-              </div>
-
-              {/* Surface containing the live buttons */}
-              <div className={`${styles.previewSurface} ${previewFlash ? styles.flash : ""}`}>
-                {/* Above Elements (e.g. Cookie Consent Banner) */}
-                {pageState.elements
-                  .filter((el) => el.placement === "ABOVE")
-                  .map((el) => (
-                    <div
-                      key={el.id}
-                      className={styles.auxPanel}
-                      style={{
-                        backgroundColor: el.bg || "#1f2933",
-                        color: el.fg || "#ffffff",
-                        border: el.border || "1px solid #37474f",
-                        padding: el.padding || "12px 14px",
-                        fontSize: el.fontSize || "0.72rem",
-                      }}
-                    >
-                      {el.text}
-                    </div>
-                  ))}
-
-                {/* The Add to Cart and Cancel Buttons */}
-                <div className={styles.previewButtonsRow}>
-                  {pageState.cart.visible !== false && (
-                    <button
-                      type="button"
-                      className={styles.cartBtn}
-                      style={getButtonStyle(pageState.cart)}
-                    >
-                      {pageState.cart.label || "Add to Cart"}
-                    </button>
-                  )}
-                  {pageState.cancel.visible !== false && (
-                    <button
-                      type="button"
-                      className={styles.cancelBtn}
-                      style={getButtonStyle(pageState.cancel)}
-                    >
-                      {pageState.cancel.label || "Cancel"}
-                    </button>
-                  )}
-                </div>
-
-                {/* Below Elements (e.g. Terms of Use link) */}
-                {pageState.elements
-                  .filter((el) => el.placement === "BELOW")
-                  .map((el) => (
-                    <div
-                      key={el.id}
-                      className={styles.auxText}
-                      style={{
-                        color: el.fg || "#6b7280",
-                        fontSize: el.fontSize || "0.65rem",
-                        textAlign: (el.align as any) || "center",
-                        textDecoration: "underline",
-                        cursor: "pointer",
-                      }}
-                    >
-                      {el.text}
-                    </div>
-                  ))}
-              </div>
-            </div>
-          </header>
-
-          {/* Chat Feed */}
-          <section
-            ref={chatScrollRef}
-            className={styles.chatScroll}
-            aria-label="Interactive Conversation"
-          >
-            <div className={styles.chatInner}>
-              {history.map((msg) => (
-                <React.Fragment key={msg.id}>
-                  {msg.kind === "user" ? (
-                    <div className={styles.userMessage}>{msg.text}</div>
-                  ) : (
-                    <div className={styles.aiMessageWrap}>
-                      <p className={styles.aiSender}>Claude · Assistant</p>
-
-                      {msg.tools && msg.tools.length > 0 && (
-                        <div>
-                          {msg.tools.map((t, idx) => (
-                            <span key={idx} className={styles.toolStepPill}>
-                              <span className={styles.toolStepCheck}><Check size={11} strokeWidth={2.8} /></span>
-                              {t.text}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      {msg.phrase && (
-                        <div className={styles.phraseBanner}>{msg.phrase}</div>
-                      )}
-
-                      <div className={styles.aiBubble}>
-                        {msg.text.split("\n\n").map((p, idx) => (
-                          <p key={idx}>{p}</p>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </React.Fragment>
-              ))}
-
-              {/* Active AI Turn in Progress */}
-              {isAiThinking && (
-                <div className={styles.aiMessageWrap}>
-                  <p className={styles.aiSender}>Claude · Assistant</p>
-
-                  {/* Thinking dots */}
-                  {activeTools.length === 0 && !streamingAiText && (
-                    <div className={styles.thinkingIndicator}>
-                      <div className={styles.dots}>
-                        <span className={styles.dot} />
-                        <span className={styles.dot} />
-                        <span className={styles.dot} />
-                      </div>
-                      <span>Analyzing tokens and stylesheets...</span>
-                    </div>
-                  )}
-
-                  {/* Tools executed so far */}
-                  {activeTools.length > 0 && (
-                    <div>
-                      {activeTools.map((t, idx) => (
-                        <span key={idx} className={styles.toolStepPill}>
-                          <span className={styles.toolStepCheck}><Check size={11} strokeWidth={2.8} /></span>
-                          {t.text}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Phrase Banner */}
-                  {activePhrase && (
-                    <div className={styles.phraseBanner}>{activePhrase}</div>
-                  )}
-
-                  {/* Interim status note (e.g. Verifying the button...) */}
-                  {interimNote && (
-                    <div className={styles.thinkingIndicator}>
-                      <div className={styles.dots}>
-                        <span className={styles.dot} />
-                        <span className={styles.dot} />
-                        <span className={styles.dot} />
-                      </div>
-                      <span>{interimNote}</span>
-                    </div>
-                  )}
-
-                  {/* Streaming Text Output */}
-                  {streamingAiText && (
-                    <div className={styles.aiBubble}>
-                      {streamingAiText.split("\n\n").map((p, idx) => (
-                        <p key={idx}>{p}</p>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </section>
-
-          {/* Floating Bottom Dock (Choices & Limit Banners) */}
-          <footer className={styles.bottomDock}>
-            <div className={styles.bottomDockInner}>
-              {/* Approaching usage limit warning */}
-              {turn >= 10 && !dismissQuotaWarning && !isEndingReached && (
-                <div className={styles.statusBanner}>
-                  <span>Approaching usage limit for this session</span>
-                  <button
-                    type="button"
-                    onClick={() => setDismissQuotaWarning(true)}
-                    className={styles.dismissBtn}
-                    aria-label="Dismiss"
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-              )}
-
-              {/* Final Climax Reached */}
-              {isEndingReached && (
-                <div className={styles.statusBanner}>
-                  <div>
-                    <strong>Usage limit reached</strong> · resets in 6d 2h
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleResetBaseline}
-                    className={styles.statusActionBtn}
-                  >
-                    Try again
-                  </button>
-                </div>
-              )}
-
-              {/* Available Choices */}
-              {!isEndingReached && availableChoices.length > 0 && !isAiThinking && (
-                <div className={styles.choiceCard}>
-                  <p className={styles.choicePrompt}>Select your reply:</p>
-                  <div className={styles.choiceList}>
-                    {availableChoices.map((choice) => (
-                      <button
-                        key={choice.id}
-                        type="button"
-                        onClick={() => setSelectedChoiceId(choice.id)}
-                        className={`${styles.choiceBtn} ${
-                          selectedChoiceId === choice.id ? styles.selected : ""
-                        }`}
-                      >
-                        {choice.text}
-                      </button>
-                    ))}
-                  </div>
-                  <div className={styles.replyActionRow}>
-                    <button
-                      type="button"
-                      disabled={!selectedChoiceId}
-                      onClick={() => {
-                        const c = availableChoices.find((x) => x.id === selectedChoiceId);
-                        if (c) handleSelectChoice(c);
-                      }}
-                      className={styles.sendReplyBtn}
-                    >
-                      {history.length === 0 ? "Send" : "Reply"}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </footer>
+        <main className={simStyles.simContainer}>
+          <SimulatorPreviewBar
+            turn={turn}
+            pageState={pageState}
+            previewFlash={previewFlash}
+            onResetBaseline={handleResetBaseline}
+            onGoHome={() => setView("start")}
+          />
+          <SimulatorChatFeed
+            chatScrollRef={chatScrollRef}
+            history={history}
+            turn={turn}
+            isAiThinking={isAiThinking}
+            activeTools={activeTools}
+            activePhrase={activePhrase}
+            interimNote={interimNote}
+            streamingAiText={streamingAiText}
+            dismissQuotaWarning={dismissQuotaWarning}
+            isEndingReached={isEndingReached}
+            availableChoices={availableChoices}
+            selectedChoiceId={selectedChoiceId}
+            onDismissQuotaWarning={() => setDismissQuotaWarning(true)}
+            onResetBaseline={handleResetBaseline}
+            onSelectChoiceId={setSelectedChoiceId}
+            onSendChoice={handleSelectChoice}
+          />
         </main>
       )}
 
-      {/* ABOUT & TERMS MODAL */}
-      {showAbout && (
-        <div role="presentation" className={styles.modalBackdrop} onClick={() => setShowAbout(false)}>
-          <div
-            className={styles.modalDialog}
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-          >
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>About &amp; Terms</h2>
-              <button
-                type="button"
-                onClick={() => setShowAbout(false)}
-                className={styles.modalClose}
-                aria-label="Close dialog"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <section className={styles.modalSection}>
-              <h3>What is this?</h3>
-              <p>
-                A parody game to test your sanity against the insanity of agentic AI assistants.
-                A simple request—“Make one button blue. Change nothing else.”—becomes a saga of
-                shared design tokens, gradients, color chemistry, and consent architecture.
-              </p>
-            </section>
-
-            <section className={styles.modalSection}>
-              <h3>Who made it?</h3>
-              <p>
-                Inspired by the viral comedy masterpiece{" "}
-                <a
-                  href="https://opusfived.dev/"
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ textDecoration: "underline", color: "inherit" }}
-                >
-                  opusfived.dev
-                </a>{" "}
-                by Miloš, integrated into this project as <strong>ubiai</strong>.
-              </p>
-            </section>
-
-            <section className={styles.modalSection}>
-              <h3>Am I talking to a real AI instance?</h3>
-              <p>No. The misery is hand-curated.</p>
-            </section>
-
-            <section className={styles.modalSection}>
-              <h3>Are you affiliated with Anthropic or OpenAI?</h3>
-              <p>I wish. But no.</p>
-            </section>
-
-            <section className={styles.modalSection}>
-              <h3>Legal &amp; Parody</h3>
-              <p>
-                Work of parody, obviously, no infringement intent, and if you think it’s a good
-                idea to sue someone so petty as to make this game, please do.
-              </p>
-            </section>
-
-            <section className={styles.modalSection}>
-              <h3>Privacy</h3>
-              <p>
-                No tracking or profiling. One essential local storage entry lets you resume
-                progress across sessions.
-              </p>
-            </section>
-
-            <p className={styles.modalCaveat}>One honest caveat, though…</p>
-          </div>
-        </div>
-      )}
+      {showAbout && <AboutTermsModal onClose={() => setShowAbout(false)} />}
     </div>
   );
 }

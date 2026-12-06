@@ -1,0 +1,164 @@
+/* Dedicated styles extracted from AdminMetricChartModal (Geist Typography + Dark Mode) */
+
+.modalScreenRoot {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.identityTextCol {
+  min-width: 0;
+  flex: 1;
+}
+
+.sidebarRowText {
+  text-align: left;
+  min-width: 0;
+}
+
+.scopeDotAccent {
+  background-color: var(--metric-accent, var(--ed-positive, #10b981));
+}
+
+.metricBadgeAccent {
+  background-color: rgba(var(--metric-accent-rgb, 16, 185, 129), 0.1);
+  color: var(--metric-accent, var(--ed-positive, #10b981));
+  border-color: rgba(var(--metric-accent-rgb, 16, 185, 129), 0.28);
+}
+
+.metricBadgeSmAccent {
+  background-color: rgba(var(--metric-accent-rgb, 16, 185, 129), 0.12);
+  color: var(--metric-accent, var(--ed-positive, #10b981));
+  border-color: rgba(var(--metric-accent-rgb, 16, 185, 129), 0.28);
+}
+
+.accentIcon {
+  color: var(--metric-accent, var(--ed-positive, #10b981));
+  flex-shrink: 0;
+}
+
+.mutedIcon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+:global([data-theme="dark"]) .metricBadgeAccent,
+:global([data-theme="dark"]) .metricBadgeSmAccent {
+  background-color: rgba(var(--metric-accent-rgb, 16, 185, 129), 0.16);
+  border-color: rgba(var(--metric-accent-rgb, 16, 185, 129), 0.34);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .metricBadgeAccent,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .metricBadgeSmAccent {
+    background-color: rgba(var(--metric-accent-rgb, 16, 185, 129), 0.16);
+    border-color: rgba(var(--metric-accent-rgb, 16, 185, 129), 0.34);
+  }
+}
+
+/* Metric Accent Palette Tokens */
+.accentEmerald {
+  --metric-accent: #10b981;
+  --metric-accent-rgb: 16, 185, 129;
+}
+
+.accentEmeraldDeep {
+  --metric-accent: #059669;
+  --metric-accent-rgb: 5, 150, 105;
+}
+
+.accentCyan {
+  --metric-accent: #06b6d4;
+  --metric-accent-rgb: 6, 182, 212;
+}
+
+.accentBlue {
+  --metric-accent: #3b82f6;
+  --metric-accent-rgb: 59, 130, 246;
+}
+
+.accentBlueLight {
+  --metric-accent: #60a5fa;
+  --metric-accent-rgb: 96, 165, 250;
+}
+
+.accentSky {
+  --metric-accent: #0ea5e9;
+  --metric-accent-rgb: 14, 165, 233;
+}
+
+.accentSkyDeep {
+  --metric-accent: #0284c7;
+  --metric-accent-rgb: 2, 132, 199;
+}
+
+.accentViolet {
+  --metric-accent: #8b5cf6;
+  --metric-accent-rgb: 139, 92, 246;
+}
+
+.accentPurple {
+  --metric-accent: #a855f7;
+  --metric-accent-rgb: 168, 85, 247;
+}
+
+.accentIndigo {
+  --metric-accent: #6366f1;
+  --metric-accent-rgb: 99, 102, 241;
+}
+
+.accentPink {
+  --metric-accent: #ec4899;
+  --metric-accent-rgb: 236, 72, 153;
+}
+
+.accentTeal {
+  --metric-accent: #14b8a6;
+  --metric-accent-rgb: 20, 184, 166;
+}
+
+.accentAmber {
+  --metric-accent: #f59e0b;
+  --metric-accent-rgb: 245, 158, 11;
+}
+
+.accentGreen {
+  --metric-accent: #22c55e;
+  --metric-accent-rgb: 34, 197, 94;
+}
+
+.accentOrange {
+  --metric-accent: #f97316;
+  --metric-accent-rgb: 249, 115, 22;
+}
+
+.accentOrangeLight {
+  --metric-accent: #fb923c;
+  --metric-accent-rgb: 251, 146, 60;
+}
+
+.accentRed {
+  --metric-accent: #ef4444;
+  --metric-accent-rgb: 239, 68, 68;
+}
+
+/* Dark mode contrast lift for deeper accents */
+:global([data-theme="dark"]) .accentEmeraldDeep {
+  --metric-accent: #34d399;
+  --metric-accent-rgb: 52, 211, 153;
+}
+
+:global([data-theme="dark"]) .accentSkyDeep {
+  --metric-accent: #38bdf8;
+  --metric-accent-rgb: 56, 189, 248;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .accentEmeraldDeep {
+    --metric-accent: #34d399;
+    --metric-accent-rgb: 52, 211, 153;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .accentSkyDeep {
+    --metric-accent: #38bdf8;
+    --metric-accent-rgb: 56, 189, 248;
+  }
+}

@@ -24,6 +24,12 @@ import {
   handleSubmitAd,
   handleSubmitHighlight,
 } from "./manage.ts";
+import {
+  handleGetBookmarkSummary,
+  handleGetBookmarks,
+  handleSendBookmarkMessage,
+  handleToggleBookmark,
+} from "./bookmarks.ts";
 
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
@@ -134,6 +140,18 @@ serve(async (req: Request) => {
     }
     if (action === "report_ad") {
       return withCors(await handleReportAd(supabase, cleanEmail, body), req);
+    }
+    if (action === "get_bookmark_summary") {
+      return withCors(await handleGetBookmarkSummary(supabase, cleanEmail), req);
+    }
+    if (action === "get_bookmarks") {
+      return withCors(await handleGetBookmarks(supabase, cleanEmail, body), req);
+    }
+    if (action === "toggle_bookmark") {
+      return withCors(await handleToggleBookmark(supabase, cleanEmail, body), req);
+    }
+    if (action === "send_bookmark_message") {
+      return withCors(await handleSendBookmarkMessage(supabase, cleanEmail, body), req);
     }
 
     return withCors(errorResponse("Unsupported campaign action.", 400), req);

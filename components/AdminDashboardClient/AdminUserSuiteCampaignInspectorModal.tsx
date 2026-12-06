@@ -2,7 +2,8 @@
 
 import React from "react";
 import { XCircle, Megaphone, Sparkles, Globe, ExternalLink } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import suiteStyles from "./AdminUserSuiteExtras.module.css";
 import { AdminAdMediaBox } from "./AdminAdMediaBox";
 import { AdminPollResultsBox } from "./AdminPollResultsBox";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
@@ -57,13 +58,11 @@ export function AdminUserSuiteCampaignInspectorModal({
   return (
     <div
       role="presentation"
-      className={styles.modalOverlay}
-      style={{ zIndex: 1100 }}
+      className={`${styles.modalOverlay} ${suiteStyles.inspectorOverlay}`}
       onClick={onClose}
     >
       <div
-        className={`${styles.modalContent} ${styles.adminCls_159}`}
-        style={{ maxWidth: 660, width: "100%", maxHeight: "90vh", overflowY: "auto" }}
+        className={`${styles.modalContent} ${styles.adminCls_159} ${suiteStyles.inspectorModalContent}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className={styles.modalHeader}>
@@ -87,18 +86,18 @@ export function AdminUserSuiteCampaignInspectorModal({
           </button>
         </div>
 
-        <div className={styles.modalBody} style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+        <div className={`${styles.modalBody} ${suiteStyles.modalBodyStack}`}>
           {type === "ad" ? (
             <AdminAdMediaBox
               adMedia={item.ad_media || item.ad_media_url || ""}
               adMediaType={item.ad_media_type}
             />
           ) : (
-            <div style={{ borderRadius: 10, overflow: "hidden", maxHeight: 260, background: "var(--card-border, #000)", display: "flex", justifyContent: "center", alignItems: "center" }}>
+            <div className={suiteStyles.highlightMediaFrame}>
               <img
                 src={item.image_url || item.media || "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=60"}
                 alt={item.title || "Highlight cover"}
-                style={{ maxHeight: 260, width: "100%", objectFit: "cover" }}
+                className={suiteStyles.highlightMediaImage}
                 onError={(e: any) => {
                   e.currentTarget.src = "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=60";
                 }}
@@ -107,10 +106,10 @@ export function AdminUserSuiteCampaignInspectorModal({
           )}
 
           <div>
-            <span style={{ fontSize: "0.75rem", textTransform: "uppercase", fontWeight: 700, color: "var(--text-muted)" }}>
+            <span className={suiteStyles.sectionEyebrow}>
               {type === "ad" ? "Campaign / Product Title" : "Highlight Title"}
             </span>
-            <h4 style={{ margin: "4px 0 0", fontSize: "1.15rem", fontWeight: 700, color: "var(--foreground)" }}>
+            <h4 className={suiteStyles.campaignTitle}>
               {type === "ad"
                 ? styleInfo.brandName || item.product_name || item.title || "Ad Campaign"
                 : item.title || "Business Highlight"}
@@ -119,7 +118,7 @@ export function AdminUserSuiteCampaignInspectorModal({
 
           <div className={styles.adminCls_173}>
             <div><strong>ID:</strong> <code className={styles.breakAll}>{item.id}</code></div>
-            <div><strong>Status:</strong> <span style={{ fontWeight: 700, color: item.is_paused ? "#ef4444" : "#10b981" }}>{item.is_paused ? "Paused" : "Live / Active"}</span></div>
+            <div><strong>Status:</strong> <span className={item.is_paused ? suiteStyles.statusPaused : suiteStyles.statusLive}>{item.is_paused ? "Paused" : "Live / Active"}</span></div>
             <div><strong>Creator / Email:</strong> <code className={styles.breakAll}>{item.user_email}</code></div>
             <div>
               <strong>Post Style:</strong>{" "}
@@ -152,7 +151,7 @@ export function AdminUserSuiteCampaignInspectorModal({
                     <span>{adClickBreakdown.map((c) => `${c.label}: ${c.count.toLocaleString()}`).join(" • ")}</span>
                   </div>
                 )}
-                <div><strong>Fraud Intercepted:</strong> <span style={{ color: adFraud > 0 ? "#10b981" : undefined }}>{adFraud.toLocaleString()} blocked</span></div>
+                <div><strong>Fraud Intercepted:</strong> <span className={adFraud > 0 ? suiteStyles.fraudPositive : undefined}>{adFraud.toLocaleString()} blocked</span></div>
                 <div><strong>Total Spend / Budget:</strong> <span>{styleInfo.isAdminPost ? "₦0 (Free Admin)" : globalFormatCurrency(adSpend)}</span></div>
                 <div><strong>Mutual Attention:</strong> <span>{(item.mutual_adds_count || 0).toLocaleString()}</span></div>
                 <div><strong>Bid / Cost:</strong> <span>{styleInfo.isAdminPost ? "₦0 / view" : `₦${item.cost_per_impression || 25} / view`}</span></div>
@@ -183,22 +182,22 @@ export function AdminUserSuiteCampaignInspectorModal({
               <strong className={styles.adminCls_85}>
                 {type === "ad" ? "Ad Copy / Content:" : "Highlight Story / Content:"}
               </strong>
-              <p className={styles.adminCls_176} style={{ whiteSpace: "pre-line" }}>
+              <p className={`${styles.adminCls_176} ${suiteStyles.copyPreLine}`}>
                 {item.content || item.ad_content}
               </p>
             </div>
           )}
 
           {targetUrl && (
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 14px", borderRadius: 8, background: "var(--card-bg)", border: "1px solid var(--card-border)" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, overflow: "hidden" }}>
+            <div className={suiteStyles.targetUrlBox}>
+              <div className={suiteStyles.targetUrlLeft}>
                 <Globe size={16} color="var(--primary)" />
-                <span style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>Target URL:</span>
+                <span className={suiteStyles.targetUrlLabel}>Target URL:</span>
                 <a
                   href={targetUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  style={{ fontSize: "0.85rem", color: "var(--primary)", fontWeight: 600, textDecoration: "underline", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                  className={suiteStyles.targetUrlAnchor}
                 >
                   {targetUrl}
                 </a>
@@ -207,8 +206,7 @@ export function AdminUserSuiteCampaignInspectorModal({
                 href={targetUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className={styles.btnAction}
-                style={{ padding: "4px 10px", fontSize: "0.75rem", display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}
+                className={`${styles.btnAction} ${suiteStyles.visitLinkBtn}`}
               >
                 <span>Visit Link</span>
                 <ExternalLink size={12} />
@@ -217,9 +215,9 @@ export function AdminUserSuiteCampaignInspectorModal({
           )}
 
           {item.admin_statement && (
-            <div style={{ padding: "8px 12px", borderRadius: 8, background: "rgba(245, 158, 11, 0.1)", border: "1px solid rgba(245, 158, 11, 0.3)", fontSize: "0.82rem" }}>
-              <strong style={{ color: "#f59e0b" }}>Admin Statement / Note:</strong>
-              <p style={{ margin: "4px 0 0", color: "var(--foreground)" }}>{item.admin_statement}</p>
+            <div className={suiteStyles.adminStatementBox}>
+              <strong className={suiteStyles.adminStatementHeading}>Admin Statement / Note:</strong>
+              <p className={suiteStyles.adminStatementText}>{item.admin_statement}</p>
             </div>
           )}
         </div>

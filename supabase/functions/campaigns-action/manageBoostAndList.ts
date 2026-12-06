@@ -397,6 +397,7 @@ export async function handleListCampaigns(
         remaining_impressions: Math.max(0, targetImps - deliveredImps),
         progress_percent: progressPct,
         fraud_intercepted_count: Math.max(0, Number(item.fraud_intercepted_count || 0)),
+        bookmark_count: Math.max(0, Number(item.bookmark_count || 0)),
         ...(boost ? { is_boosted: true, ...boost } : {}),
       };
       const { total_spend, effective_cpc, total_clicks, ctr } = computeAdSpendMetricsEdge(normalized);

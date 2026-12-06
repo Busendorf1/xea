@@ -7,7 +7,7 @@ import { sendMoneySchema } from "@/lib/validationSchemas";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { UserProfile } from "./types";
 import { TransferSuccessData } from "@/components/ui/TransferSuccessModal";
-import styles from "./page.module.css";
+import styles from "./DashboardModals.module.css";
 
 interface SendMoneyModalProps {
   isOpen: boolean;

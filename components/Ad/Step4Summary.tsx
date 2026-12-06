@@ -7,7 +7,10 @@ import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { computeAudienceDailyViewSummary } from "@/lib/ads/frequencyCap";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
 import { AdFormSelections, normalizePrivacySafeCapacity } from "./types";
-import styles from "./page.module.css";
+import baseStyles from "./page.module.css";
+import summaryStyles from "./Step4And5SummaryLaunch.module.css";
+
+const styles = { ...baseStyles, ...summaryStyles };
 
 const AttentionMarketTicker = dynamic(() => import("./AttentionMarketTicker"), { ssr: false });
 
@@ -262,6 +265,12 @@ export default function Step4Summary({
             </div>
 
             <div className={styles.costRow}>
+              <span className={styles.costKey}>Bookmarks</span>
+              <span className={styles.costVal}>
+                {formSelections.allowBookmark !== false ? "Enabled (8h click cap)" : "Disabled"}
+              </span>
+            </div>
+            <div className={styles.costRow}>
               <span className={styles.costKey}>Rate / attention</span>
               <span className={styles.costVal}>{formatCurrency(calculateTotalCostPerImpression())}</span>
             </div>
@@ -291,8 +300,7 @@ export default function Step4Summary({
 
             return (
               <div
-                className={`${styles.capacityStatusBox} ${boxVariant}`}
-                style={{ marginTop: 12 }}
+                className={`${styles.capacityStatusBox} ${styles.capacityBoxSpacedTop} ${boxVariant}`}
                 role="status"
                 aria-live="polite"
               >

@@ -3,12 +3,13 @@
 import { useEffect } from "react";
 import supabase from "@/lib/utils/db";
 import AppleSpinner from "@/components/ui/AppleSpinner";
+import styles from "./page.module.css";
 
 export default function DynamicLogoutPage() {
   useEffect(() => {
     const logout = async () => {
       try {
-        await supabase.auth.signOut(); // Clear Supabase session
+        await supabase.auth.signOut();
       } catch (err) {
         console.error("Supabase signOut error:", err);
       }
@@ -16,7 +17,6 @@ export default function DynamicLogoutPage() {
         const { clearClientAuthCaches } = await import("@/lib/utils/clientLogout");
         clearClientAuthCaches();
       } catch {}
-      // Redirect to Auth0 logout endpoint immediately
       window.location.href = "/auth/logout";
     };
 
@@ -24,15 +24,7 @@ export default function DynamicLogoutPage() {
   }, []);
 
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: "var(--background)",
-      }}
-    >
+    <div className={styles.container}>
       <AppleSpinner size={42} />
     </div>
   );

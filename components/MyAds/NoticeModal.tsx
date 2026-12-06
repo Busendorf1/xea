@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Info, AlertOctagon, XCircle, RotateCw, CheckCircle2 } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./CampaignDialogs.module.css";
 
 export interface NoticeModalData {
   title: string;
@@ -35,8 +35,7 @@ export default function NoticeModal({ notice, onClose }: NoticeModalProps) {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className={styles.modalOverlay}
-          style={{ zIndex: 12000 }}
+          className={`${styles.modalOverlay} ${styles.modalOverlayTop}`}
           onClick={isConfirming ? undefined : onClose}
         >
           <motion.div
@@ -103,7 +102,7 @@ export default function NoticeModal({ notice, onClose }: NoticeModalProps) {
                     }}
                   >
                     {isConfirming ? (
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                      <span className={styles.confirmSpinnerRow}>
                         <span className="btnSpinner" aria-hidden="true" />
                         <span>{notice.isDestructive ? "Deleting..." : "Processing..."}</span>
                       </span>

@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
-import { Geist, Geist_Mono, Inter } from "next/font/google";
+import { Geist } from "next/font/google";
 import "./globals.css"; 
 import { ThemeProvider } from "@/components/ThemeProvider";
 import AppDeepLinkBanner from "@/components/AppDeepLinkBanner";
@@ -13,16 +13,6 @@ export const viewport: Viewport = {
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
-
-const inter = Inter({
-  variable: "--font-inter",
   subsets: ["latin"],
 });
 
@@ -71,7 +61,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html
+      lang="en"
+      className={geistSans.variable}
+      suppressHydrationWarning
+    >
       <head>
         <link rel="preconnect" href="https://udgaognmnfsiwvvqvxdq.supabase.co" />
         <link rel="preconnect" href="https://hlhzlieeqcifcohqdmce.supabase.co" />
@@ -93,7 +87,7 @@ export default function RootLayout({
           }}
         />
       </head>
-      <body className={`${geistSans.variable} ${geistMono.variable} ${inter.variable}`}>
+      <body className={geistSans.variable}>
         <ThemeProvider>
           {children}
           <Suspense fallback={null}>

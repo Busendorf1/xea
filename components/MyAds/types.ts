@@ -32,6 +32,7 @@ export type Ad = {
   admin_statement?: string | null;
   is_bidded?: boolean | null;
   display_mutual_button?: boolean | null;
+  allow_bookmark?: boolean | null;
   mutual_targets?: string[] | null;
   mutual_adds_count?: number | null;
   clicks_phone?: number | null;
@@ -79,6 +80,9 @@ export type Ad = {
   email?: string | null;
   is_ai_content?: boolean | null;
   fraud_intercepted_count?: number | null;
+  bookmark_count?: number | null;
+  last_bookmark_message_at?: string | null;
+  last_bookmark_message?: string | null;
 };
 
 export interface AnalyticsSeriesPoint {

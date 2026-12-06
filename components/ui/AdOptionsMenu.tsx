@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MoreVertical, ShieldAlert, UserX, EyeOff, X } from "lucide-react";
-import styles from "./AdCard.module.css";
+import styles from "./ad-card/AdOptionsMenu.module.css";
 
 export type AdReportType = "ad" | "advertiser" | "dont_show";
 
@@ -277,43 +277,21 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
                 : "Block and report ad"
             }
             onClick={() => !submittingType && setModalReportType(null)}
-            style={{
-              position: "fixed",
-              inset: 0,
-              zIndex: 1000000,
-              background: "rgba(0, 0, 0, 0.65)",
-              backdropFilter: "blur(6px)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "16px",
-            }}
+            className={styles.reportOverlay}
           >
             <form
               onSubmit={handleConfirmModalReport}
               onClick={(e) => e.stopPropagation()}
-              style={{
-                width: "100%",
-                maxWidth: "430px",
-                borderRadius: "16px",
-                background: "var(--card-bg, #111827)",
-                border: "1px solid var(--card-border, rgba(148, 163, 184, 0.25))",
-                color: "var(--foreground, #f8fafc)",
-                padding: "20px",
-                boxShadow: "0 20px 50px rgba(0, 0, 0, 0.4)",
-                display: "flex",
-                flexDirection: "column",
-                gap: "12px",
-              }}
+              className={styles.reportDialog}
             >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <div className={styles.reportHeader}>
+                <div className={styles.reportHeaderTitleGroup}>
                   {modalReportType === "advertiser" ? (
-                    <UserX size={18} color="#ef4444" />
+                    <UserX size={18} className={styles.reportHeaderIcon} />
                   ) : (
-                    <ShieldAlert size={18} color="#ef4444" />
+                    <ShieldAlert size={18} className={styles.reportHeaderIcon} />
                   )}
-                  <h3 style={{ margin: 0, fontSize: "1rem", fontWeight: 700 }}>
+                  <h3 className={styles.reportTitle}>
                     {modalReportType === "advertiser"
                       ? "Block & Report Advertiser"
                       : "Block & Report Ad"}
@@ -324,26 +302,19 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
                   disabled={Boolean(submittingType)}
                   onClick={() => setModalReportType(null)}
                   aria-label="Close report dialog"
-                  style={{
-                    background: "transparent",
-                    border: "none",
-                    color: "var(--text-muted, #94a3b8)",
-                    cursor: "pointer",
-                    padding: "4px",
-                    display: "inline-flex",
-                  }}
+                  className={styles.reportCloseBtn}
                 >
                   <X size={18} />
                 </button>
               </div>
 
-              <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--text-muted, #94a3b8)", lineHeight: 1.45 }}>
+              <p className={styles.reportDescription}>
                 {modalReportType === "advertiser"
                   ? "This advertiser and their ads will be blocked from your feed immediately and flagged for moderation review."
                   : "This ad will be hidden from your feed immediately and flagged for moderation review."}
               </p>
 
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+              <div className={styles.reportReasonList}>
                 {REPORT_REASONS.map((reason) => {
                   const active = selectedReason === reason;
                   return (
@@ -352,18 +323,7 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
                       type="button"
                       disabled={Boolean(submittingType)}
                       onClick={() => setSelectedReason(reason)}
-                      style={{
-                        padding: "6px 10px",
-                        borderRadius: "999px",
-                        fontSize: "0.76rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        border: active
-                          ? "1px solid #ef4444"
-                          : "1px solid var(--card-border, rgba(148, 163, 184, 0.25))",
-                        background: active ? "rgba(239, 68, 68, 0.14)" : "transparent",
-                        color: active ? "#ef4444" : "var(--foreground)",
-                      }}
+                      className={`${styles.reportReasonChip} ${active ? styles.reportReasonChipSelected : ""}`}
                     >
                       {reason}
                     </button>
@@ -378,67 +338,28 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
                 disabled={Boolean(submittingType)}
                 onChange={(e) => setCustomDetails(e.target.value)}
                 placeholder="Optional details to help moderators review..."
-                style={{
-                  width: "100%",
-                  borderRadius: "10px",
-                  border: "1px solid var(--card-border, rgba(148, 163, 184, 0.25))",
-                  background: "var(--input-bg, transparent)",
-                  color: "var(--foreground)",
-                  padding: "10px 12px",
-                  fontSize: "0.84rem",
-                  resize: "vertical",
-                  boxSizing: "border-box",
-                }}
+                className={styles.reportTextarea}
               />
 
               {modalError && (
-                <div
-                  role="alert"
-                  style={{
-                    fontSize: "0.8rem",
-                    color: "#ef4444",
-                    background: "rgba(239, 68, 68, 0.1)",
-                    border: "1px solid rgba(239, 68, 68, 0.3)",
-                    borderRadius: "8px",
-                    padding: "8px 10px",
-                  }}
-                >
+                <div role="alert" className={styles.reportErrorBanner}>
                   {modalError}
                 </div>
               )}
 
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "4px" }}>
+              <div className={styles.reportActions}>
                 <button
                   type="button"
                   disabled={Boolean(submittingType)}
                   onClick={() => setModalReportType(null)}
-                  style={{
-                    padding: "8px 14px",
-                    borderRadius: "8px",
-                    border: "1px solid var(--card-border, rgba(148, 163, 184, 0.25))",
-                    background: "transparent",
-                    color: "var(--foreground)",
-                    fontSize: "0.84rem",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
+                  className={styles.reportCancelBtn}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={Boolean(submittingType)}
-                  style={{
-                    padding: "8px 16px",
-                    borderRadius: "8px",
-                    border: "none",
-                    background: "#ef4444",
-                    color: "#ffffff",
-                    fontSize: "0.84rem",
-                    fontWeight: 600,
-                    cursor: submittingType ? "not-allowed" : "pointer",
-                    opacity: submittingType ? 0.7 : 1,
-                  }}
+                  className={styles.reportSubmitBtn}
                 >
                   {submittingType ? "Submitting..." : "Submit & Block"}
                 </button>

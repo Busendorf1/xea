@@ -30,7 +30,7 @@ export default function TermsSafetyAndLegalSections() {
           access to real time moderation and feed control tools via the three dot menu (<code>...</code>) on every ad
           card:
         </p>
-        <ul className={styles.list} style={{ marginTop: "0.5rem", marginBottom: "0.75rem" }}>
+        <ul className={`${styles.list} ${styles.listSpaced}`}>
           <li className={styles.listItem}>
             <strong>Block &amp; Report Ad:</strong> Immediately records a report against the specific campaign, permanently
             hides that ad from your feed, removes it immediately from your active feed view, and links you directly to
@@ -283,7 +283,7 @@ export default function TermsSafetyAndLegalSections() {
           and content exchange platform, NOT a banking institution or remittance service. Funds paid for promotions can
           NEVER be withdrawn as cash or refunded to bank accounts under any circumstance.
         </div>
-        <ul className={styles.list} style={{ marginTop: "0.75rem" }}>
+        <ul className={`${styles.list} ${styles.listTopMargin}`}>
           <li className={styles.listItem}>
             All withdrawable funds must strictly originate from verified attention incentive rewards earned through active
             human engagement or authorized direct referral rewards.
@@ -341,7 +341,7 @@ export default function TermsSafetyAndLegalSections() {
 
       {/* SECTION 14 */}
       <section>
-        <div className={styles.noticeBox} style={{ marginBottom: "1.5rem" }}>
+        <div className={`${styles.noticeBox} ${styles.noticeBoxBottomMargin}`}>
           <strong>APPLE INC. &amp; GOOGLE LLC NON AFFILIATION DISCLAIMER:</strong> Neither Apple Inc. nor Google LLC
           (Alphabet Inc.) is a sponsor of, affiliated with, or responsible for administering or maintaining the Paayh
           application, rewards, promotions, campaigns, or payouts.

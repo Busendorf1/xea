@@ -2,7 +2,8 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { Archive, Trash2, RefreshCw, TrendingUp, AlertTriangle, FolderArchive } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import insightStyles from "./AdminCampaignInsights.module.css";
 import { buildCampaignPerformanceReport } from "@/lib/ads/campaignReport";
 import { formatCurrency } from "@/lib/utils/currency";
 
@@ -93,16 +94,7 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
     const rawUrl = String(row.ad_media_url || row.raw_payload?.ad_media || "").trim();
     if (!rawUrl || rawUrl.toLowerCase() === "text") {
       return (
-        <div
-          style={{
-            padding: "0.75rem",
-            borderRadius: "8px",
-            background: "rgba(255,255,255,0.03)",
-            border: "1px dashed rgba(255,255,255,0.14)",
-            fontSize: "0.8rem",
-            color: "var(--text-muted)",
-          }}
-        >
+        <div className={insightStyles.creativePlaceholder}>
           Text-only campaign
         </div>
       );
@@ -116,7 +108,7 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
           src={firstUrl}
           controls
           preload="metadata"
-          style={{ width: "100%", maxHeight: "220px", borderRadius: "8px", background: "#000" }}
+          className={insightStyles.creativeVideo}
         />
       );
     }
@@ -124,14 +116,14 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
       <img
         src={firstUrl}
         alt="Ad creative"
-        style={{ width: "100%", maxHeight: "220px", objectFit: "cover", borderRadius: "8px" }}
+        className={insightStyles.creativeImage}
       />
     );
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: "0.75rem" }}>
+    <div className={insightStyles.insightsRoot}>
+      <div className={insightStyles.headerRow}>
         <div>
           <h1 className={styles.sectionTitle}>Ad Outcome Learning & Archives</h1>
           <p className={styles.sectionSubtitle}>
@@ -142,53 +134,33 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
           type="button"
           onClick={() => void loadInsights()}
           disabled={loading}
-          className={styles.btnAction}
-          style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+          className={`${styles.btnAction} ${insightStyles.inlineActionBtn}`}
         >
           <RefreshCw size={14} className={loading ? "spin" : ""} />
           <span>{loading ? "Refreshing..." : "Refresh"}</span>
         </button>
       </div>
 
-      <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+      <div className={insightStyles.toolbarRow}>
+        <div className={insightStyles.bucketGroup}>
           <button
             type="button"
             onClick={() => { setBucket("successful"); setPage(0); }}
-            className={`${styles.btnAction} ${bucket === "successful" ? styles.tabButtonActive : ""}`}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              borderColor: bucket === "successful" ? "#10b981" : undefined,
-              color: bucket === "successful" ? "#10b981" : undefined,
-            }}
+            className={`${styles.btnAction} ${insightStyles.bucketBtn} ${bucket === "successful" ? `${styles.tabButtonActive} ${insightStyles.bucketBtnSuccessActive}` : ""}`}
           >
             <TrendingUp size={14} /> Successful ≥75% ({counts.successful})
           </button>
           <button
             type="button"
             onClick={() => { setBucket("unsuccessful"); setPage(0); }}
-            className={`${styles.btnAction} ${bucket === "unsuccessful" ? styles.tabButtonActive : ""}`}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              borderColor: bucket === "unsuccessful" ? "#ef4444" : undefined,
-              color: bucket === "unsuccessful" ? "#ef4444" : undefined,
-            }}
+            className={`${styles.btnAction} ${insightStyles.bucketBtn} ${bucket === "unsuccessful" ? `${styles.tabButtonActive} ${insightStyles.bucketBtnDangerActive}` : ""}`}
           >
             <AlertTriangle size={14} /> Unsuccessful ≤25% ({counts.unsuccessful})
           </button>
           <button
             type="button"
             onClick={() => { setBucket("archived"); setPage(0); }}
-            className={`${styles.btnAction} ${bucket === "archived" ? styles.tabButtonActive : ""}`}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-            }}
+            className={`${styles.btnAction} ${insightStyles.bucketBtn} ${bucket === "archived" ? styles.tabButtonActive : ""}`}
           >
             <FolderArchive size={14} /> Archived ({counts.archived})
           </button>
@@ -202,51 +174,26 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
             setPage(0);
           }}
           placeholder="Filter by category, copy, rating, email, country..."
-          style={{
-            padding: "0.5rem 0.75rem",
-            borderRadius: "8px",
-            border: "1px solid var(--border-color, rgba(255,255,255,0.14))",
-            background: "var(--card-bg, rgba(255,255,255,0.03))",
-            color: "var(--foreground)",
-            minWidth: "250px",
-            fontSize: "0.85rem",
-          }}
+          className={insightStyles.searchInput}
         />
       </div>
 
       {errorMsg && (
-        <div
-          style={{
-            padding: "0.65rem 0.85rem",
-            borderRadius: "8px",
-            background: "rgba(239, 68, 68, 0.12)",
-            border: "1px solid rgba(239, 68, 68, 0.35)",
-            color: "#ef4444",
-            fontSize: "0.84rem",
-          }}
-        >
+        <div className={insightStyles.errorBanner}>
           {errorMsg}
         </div>
       )}
 
       {loading && rows.length === 0 ? (
-        <div style={{ padding: "2rem", textAlign: "center", color: "var(--text-muted)" }}>
+        <div className={insightStyles.loadingState}>
           Loading ad outcome records...
         </div>
       ) : rows.length === 0 ? (
-        <div
-          style={{
-            padding: "2rem",
-            textAlign: "center",
-            borderRadius: "12px",
-            border: "1px solid var(--border-color, rgba(255,255,255,0.12))",
-            color: "var(--text-muted)",
-          }}
-        >
+        <div className={insightStyles.emptyState}>
           No campaigns in this bucket yet.
         </div>
       ) : (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: "1rem" }}>
+        <div className={insightStyles.cardsGrid}>
           {rows.map((row) => {
             const report = buildCampaignPerformanceReport(row);
             const pct = Number(row.success_percentage ?? report.successPercentage);
@@ -263,30 +210,20 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
             return (
               <div
                 key={row.id}
-                style={{
-                  borderRadius: "12px",
-                  border: "1px solid var(--border-color, rgba(255,255,255,0.12))",
-                  padding: "1rem",
-                  background: "var(--card-bg, rgba(255,255,255,0.02))",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "0.75rem",
-                }}
+                className={insightStyles.insightCard}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
-                  <span style={{ fontWeight: 700, fontSize: "0.85rem" }}>
+                <div className={insightStyles.cardHeaderRow}>
+                  <span className={insightStyles.cardMetaLabel}>
                     {row.ad_type || "Standard"} • {row.country || "Global"}
                   </span>
                   <span
-                    style={{
-                      fontSize: "0.75rem",
-                      fontWeight: 700,
-                      padding: "0.2rem 0.55rem",
-                      borderRadius: "999px",
-                      backgroundColor:
-                        pct >= 75 ? "#10b981" : pct <= 25 ? "#ef4444" : "#3b82f6",
-                      color: "#fff",
-                    }}
+                    className={`${insightStyles.scoreBadge} ${
+                      pct >= 75
+                        ? insightStyles.scoreBadgeSuccess
+                        : pct <= 25
+                          ? insightStyles.scoreBadgeDanger
+                          : insightStyles.scoreBadgeNeutral
+                    }`}
                   >
                     {pct}% ({rating})
                   </span>
@@ -295,37 +232,24 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
                 {renderCreativeMedia(row)}
 
                 {row.ad_content && (
-                  <p style={{ margin: 0, fontSize: "0.85rem", lineHeight: 1.45 }}>
+                  <p className={insightStyles.adContentCopy}>
                     {row.ad_content}
                   </p>
                 )}
 
-                <div
-                  style={{
-                    padding: "0.65rem 0.75rem",
-                    borderRadius: "8px",
-                    background: "rgba(255,255,255,0.04)",
-                    fontSize: "0.8rem",
-                    lineHeight: 1.45,
-                  }}
-                >
+                <div className={insightStyles.reportBox}>
                   <div><strong>Report:</strong> {summary}</div>
-                  <div style={{ marginTop: "0.25rem", color: "var(--text-muted)" }}>
+                  <div className={insightStyles.reportMetaRow}>
                     Spend: {formatCurrency(Number(row.total_cost || 0), row.country, { convertFromNgn: true })} • Advertiser: {row.user_email || "—"} • Archived: {row.archived_at ? new Date(row.archived_at).toLocaleDateString() : "—"}
                   </div>
                 </div>
 
                 {segments.length > 0 && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
+                  <div className={insightStyles.segmentsRow}>
                     {segments.map((seg, i) => (
                       <span
                         key={`${row.id}-seg-${i}`}
-                        style={{
-                          fontSize: "0.72rem",
-                          padding: "0.15rem 0.45rem",
-                          borderRadius: "6px",
-                          background: "rgba(255,255,255,0.06)",
-                        }}
+                        className={insightStyles.segmentChip}
                       >
                         {String(seg)}
                       </span>
@@ -333,14 +257,13 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
                   </div>
                 )}
 
-                <div style={{ display: "flex", gap: "0.5rem", marginTop: "auto", paddingTop: "0.4rem" }}>
+                <div className={insightStyles.cardActionsRow}>
                   {bucket !== "archived" && (
                     <button
                       type="button"
                       disabled={busyId === row.id}
                       onClick={() => void handleAction(row.id, "archive")}
-                      className={styles.btnAction}
-                      style={{ flex: 1, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px" }}
+                      className={`${styles.btnAction} ${insightStyles.cardActionBtn}`}
                     >
                       <Archive size={14} /> Archive
                     </button>
@@ -349,16 +272,7 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
                     type="button"
                     disabled={busyId === row.id}
                     onClick={() => void handleAction(row.id, "delete")}
-                    className={styles.btnAction}
-                    style={{
-                      flex: 1,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: "6px",
-                      color: "#ef4444",
-                      borderColor: "rgba(239, 68, 68, 0.35)",
-                    }}
+                    className={`${styles.btnAction} ${insightStyles.cardActionBtn} ${insightStyles.cardDeleteBtn}`}
                   >
                     <Trash2 size={14} /> Delete
                   </button>

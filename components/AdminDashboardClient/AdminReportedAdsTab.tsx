@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Search } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
 
 export interface AdminReportedAdsTabProps {
   loading: boolean;

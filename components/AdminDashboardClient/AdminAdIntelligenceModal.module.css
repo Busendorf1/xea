@@ -1,0 +1,103 @@
+/* Dedicated styles extracted from AdminAdIntelligenceModal (Geist Typography + Dark Mode) */
+
+.modalRoot {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.headerTitleBlock {
+  min-width: 0;
+}
+
+.inlineSpinIcon {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.specsColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.ratioLegendSpaced {
+  margin-bottom: 6px;
+}
+
+.deliveryProgress {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 5px;
+  border: none;
+  border-radius: 999px;
+  background-color: var(--divider-hairline);
+  overflow: hidden;
+}
+
+.deliveryProgress::-webkit-progress-bar {
+  background-color: var(--divider-hairline);
+  border-radius: 999px;
+}
+
+.deliveryProgress::-webkit-progress-value {
+  background-color: var(--foreground);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.deliveryProgress::-moz-progress-bar {
+  background-color: var(--foreground);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.progressCaption {
+  margin-top: 6px;
+}
+
+.ledgerValWrapped {
+  white-space: normal;
+  text-align: right;
+}
+
+.inlineShieldIcon {
+  vertical-align: middle;
+  margin-right: 4px;
+}
+
+.finGridSpaced {
+  margin-top: 0.75rem;
+}
+
+.detailSubBlock {
+  margin-bottom: 1.25rem;
+}
+
+.urlLinkWrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.shrinkIcon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.clickChannelsWrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.estimatedTag {
+  margin-left: 4px;
+}
+
+.idCode {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-xs);
+}

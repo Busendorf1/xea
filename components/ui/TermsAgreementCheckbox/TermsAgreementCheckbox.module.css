@@ -5,19 +5,33 @@
   width: 100%;
   margin: 12px 0;
   text-align: left;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 .containerCard {
-  background: var(--card-bg, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--card-border, rgba(255, 255, 255, 0.12));
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
   border-radius: var(--radius-inner, 12px);
   padding: 14px 16px;
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 
-:global([data-theme="white"]) .containerCard {
-  background: #ffffff;
+:global([data-theme="white"]) .containerCard,
+:global([data-theme="light"]) .containerCard {
+  background: var(--card-bg, #ffffff);
   border-color: var(--card-border, #e6e5e1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .containerCard {
+    background: var(--surface-elevated);
+    border-color: var(--card-border);
+  }
+}
+
+:global([data-theme="dark"]) .containerCard {
+  background: var(--surface-elevated);
+  border-color: var(--card-border);
 }
 
 .containerCard:hover {
@@ -25,7 +39,7 @@
 }
 
 .containerCardError {
-  border-color: #ef4444 !important;
+  border-color: var(--danger) !important;
   background: rgba(239, 68, 68, 0.04) !important;
 }
 
@@ -41,15 +55,16 @@
 }
 
 .instructionText {
-  font-size: 0.84rem;
+  font-size: var(--font-size-sm, 0.8125rem);
   font-weight: 500;
-  color: var(--foreground, #e2e8f0);
+  color: var(--foreground);
   line-height: 1.4;
   margin: 0;
 }
 
-:global([data-theme="white"]) .instructionText {
-  color: #0f172a;
+:global([data-theme="white"]) .instructionText,
+:global([data-theme="light"]) .instructionText {
+  color: var(--foreground, #000000);
 }
 
 .termsList {
@@ -74,7 +89,7 @@
 
 .termLink {
   color: #1d9bf0;
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm, 0.8125rem);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -84,12 +99,21 @@
   gap: 3px;
 }
 
+.termLinkButton {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+  font-family: inherit;
+}
+
 .termLink:hover {
   color: #60a5fa;
   opacity: 0.9;
 }
 
-:global([data-theme="white"]) .termLink {
+:global([data-theme="white"]) .termLink,
+:global([data-theme="light"]) .termLink {
   color: #0284c7;
 }
 
@@ -115,8 +139,8 @@
   width: 18px;
   height: 18px;
   border-radius: 5px;
-  border: 1.5px solid var(--card-border, rgba(255, 255, 255, 0.35));
-  background: var(--input-bg, rgba(255, 255, 255, 0.06));
+  border: 1.5px solid var(--card-border-hover, var(--card-border));
+  background: var(--input-bg);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -124,7 +148,8 @@
   transition: all 0.15s ease;
 }
 
-:global([data-theme="white"]) .customBox {
+:global([data-theme="white"]) .customBox,
+:global([data-theme="light"]) .customBox {
   border-color: #cbd5e1;
   background: #f8fafc;
 }
@@ -140,19 +165,20 @@
 }
 
 .customBoxError {
-  border-color: #ef4444 !important;
+  border-color: var(--danger) !important;
 }
 
 .checkboxLabelText {
-  font-size: 0.84rem;
-  color: var(--foreground, #cbd5e1);
+  font-size: var(--font-size-sm, 0.8125rem);
+  color: var(--foreground);
   line-height: 1.4;
   flex: 1;
   padding-left: 2px;
 }
 
-:global([data-theme="white"]) .checkboxLabelText {
-  color: #334155;
+:global([data-theme="white"]) .checkboxLabelText,
+:global([data-theme="light"]) .checkboxLabelText {
+  color: var(--foreground, #000000);
 }
 
 .errorBanner {
@@ -160,8 +186,8 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  color: #ef4444;
-  font-size: 0.78rem;
+  color: var(--danger);
+  font-size: var(--font-size-xs, 0.75rem);
   font-weight: 500;
   margin-top: 2px;
   padding-left: 28px;

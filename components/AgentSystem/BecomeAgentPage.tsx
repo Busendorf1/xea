@@ -7,7 +7,10 @@ import { Info } from "lucide-react";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import { buildInviteUrl } from "@/lib/utils/inviteLink";
 import { useAgentNetwork, formatCompactCount } from "./useAgentNetwork";
-import styles from "./AgentSystem.module.css";
+import baseStyles from "./AgentSystem.module.css";
+import pageStyles from "./BecomeAgentPage.module.css";
+
+const styles = { ...baseStyles, ...pageStyles };
 
 const AgentNetworkModal = dynamic(() => import("./AgentNetworkModal"), {
   ssr: false,

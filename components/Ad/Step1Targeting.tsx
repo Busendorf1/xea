@@ -4,7 +4,10 @@ import React from "react";
 import { AlertCircle, CheckCircle2, Info } from "lucide-react";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { Category, AdFormSelections, normalizePrivacySafeCapacity } from "./types";
-import styles from "./page.module.css";
+import baseStyles from "./page.module.css";
+import step01Styles from "./AdSteps0And1AndBanners.module.css";
+
+const styles = { ...baseStyles, ...step01Styles };
 
 interface Step1TargetingProps {
   adType: string;
@@ -35,12 +38,11 @@ export default function Step1Targeting({
     <>
       {safeCapacity && safeCapacity.telemetryAvailable && (safeCapacity.availability === "unavailable" || safeCapacity.availability === "tight") && (
         <div
-          className={`${styles.capacityStatusBox} ${
+          className={`${styles.capacityStatusBox} ${styles.capacityBoxSpacedBottom} ${
             safeCapacity.availability === "unavailable"
               ? styles.capacityStatusUnavailable
               : styles.capacityStatusTight
           }`}
-          style={{ marginBottom: 14 }}
           role="status"
           aria-live="polite"
         >
@@ -60,7 +62,7 @@ export default function Step1Targeting({
               <span>{safeCapacity.badgeLabel}</span>
             </span>
             {checkingCapacity && (
-              <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>Updating...</span>
+              <span className={styles.capacityUpdatingText}>Updating...</span>
             )}
           </div>
           <span>{safeCapacity.message}</span>
@@ -72,8 +74,7 @@ export default function Step1Targeting({
 
       {safeCapacity && safeCapacity.telemetryAvailable && safeCapacity.availability === "available" && (
         <div
-          className={`${styles.capacityStatusBox} ${styles.capacityStatusAvailable}`}
-          style={{ marginBottom: 14 }}
+          className={`${styles.capacityStatusBox} ${styles.capacityStatusAvailable} ${styles.capacityBoxSpacedBottom}`}
           role="status"
           aria-live="polite"
         >
@@ -83,7 +84,7 @@ export default function Step1Targeting({
               <span>Available</span>
             </span>
             {checkingCapacity && (
-              <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>Updating...</span>
+              <span className={styles.capacityUpdatingText}>Updating...</span>
             )}
           </div>
           <span>{safeCapacity.message}</span>

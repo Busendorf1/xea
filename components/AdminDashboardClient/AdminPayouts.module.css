@@ -1,0 +1,493 @@
+/* components/AdminDashboardClient/AdminPayouts.module.css */
+
+.container,
+.metricsGrid,
+.actionBar,
+.feedbackBanner,
+.filterSearchBar {
+  --payout-font-sans: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  --payout-positive: #047857;
+  --payout-positive-bg: rgba(16, 185, 129, 0.11);
+  --payout-positive-border: rgba(16, 185, 129, 0.28);
+  --payout-negative: #dc2626;
+  --payout-negative-bg: rgba(239, 68, 68, 0.11);
+  --payout-negative-border: rgba(239, 68, 68, 0.28);
+  --payout-warn: #b45309;
+  --payout-warn-bg: rgba(245, 158, 11, 0.12);
+  --payout-warn-border: rgba(245, 158, 11, 0.3);
+  --payout-info: #1d4ed8;
+  --payout-info-bg: rgba(59, 130, 246, 0.11);
+  --payout-info-border: rgba(59, 130, 246, 0.3);
+  --payout-secondary-bg: var(--sidebar-bg);
+  --payout-secondary-hover: var(--primary-glow);
+  --payout-btn-primary-bg: #2563eb;
+  --payout-btn-primary-hover: #1d4ed8;
+  --payout-btn-live-bg: linear-gradient(135deg, #10b981, #059669);
+  --payout-btn-live-hover: linear-gradient(135deg, #059669, #047857);
+  --payout-btn-test-bg: linear-gradient(135deg, #3b82f6, #2563eb);
+  --payout-btn-test-hover: linear-gradient(135deg, #2563eb, #1d4ed8);
+  --payout-btn-contrast-text: #ffffff;
+  font-family: var(--payout-font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+:global([data-theme='dark']) .container,
+:global([data-theme='dark']) .metricsGrid,
+:global([data-theme='dark']) .actionBar,
+:global([data-theme='dark']) .feedbackBanner,
+:global([data-theme='dark']) .filterSearchBar {
+  --payout-positive: #34d399;
+  --payout-positive-bg: rgba(16, 185, 129, 0.16);
+  --payout-positive-border: rgba(52, 211, 153, 0.32);
+  --payout-negative: #f87171;
+  --payout-negative-bg: rgba(239, 68, 68, 0.16);
+  --payout-negative-border: rgba(248, 113, 113, 0.34);
+  --payout-warn: #fbbf24;
+  --payout-warn-bg: rgba(245, 158, 11, 0.16);
+  --payout-warn-border: rgba(251, 191, 36, 0.34);
+  --payout-info: #60a5fa;
+  --payout-info-bg: rgba(59, 130, 246, 0.16);
+  --payout-info-border: rgba(96, 165, 250, 0.36);
+  --payout-secondary-bg: rgba(255, 255, 255, 0.06);
+  --payout-secondary-hover: rgba(255, 255, 255, 0.11);
+  --payout-btn-primary-bg: #3b82f6;
+  --payout-btn-primary-hover: #2563eb;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .container,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .metricsGrid,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .actionBar,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .feedbackBanner,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .filterSearchBar {
+    --payout-positive: #34d399;
+    --payout-positive-bg: rgba(16, 185, 129, 0.16);
+    --payout-positive-border: rgba(52, 211, 153, 0.32);
+    --payout-negative: #f87171;
+    --payout-negative-bg: rgba(239, 68, 68, 0.16);
+    --payout-negative-border: rgba(248, 113, 113, 0.34);
+    --payout-warn: #fbbf24;
+    --payout-warn-bg: rgba(245, 158, 11, 0.16);
+    --payout-warn-border: rgba(251, 191, 36, 0.34);
+    --payout-info: #60a5fa;
+    --payout-info-bg: rgba(59, 130, 246, 0.16);
+    --payout-info-border: rgba(96, 165, 250, 0.36);
+    --payout-secondary-bg: rgba(255, 255, 255, 0.06);
+    --payout-secondary-hover: rgba(255, 255, 255, 0.11);
+    --payout-btn-primary-bg: #3b82f6;
+    --payout-btn-primary-hover: #2563eb;
+  }
+}
+
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* Metrics Cards */
+.metricsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.metricCard {
+  background: var(--surface-elevated);
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.metricHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.metricLabel {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.metricLabelWarn,
+.metricValueWarn {
+  color: var(--payout-warn);
+}
+
+.metricLabelDanger,
+.metricValueDanger,
+.floatStatusEmpty {
+  color: var(--payout-negative);
+}
+
+.metricLabelInfo,
+.metricValueInfo {
+  color: var(--payout-info);
+}
+
+.metricValuePositive,
+.floatStatusReady {
+  color: var(--payout-positive);
+}
+
+.iconToggleBtn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.iconToggleBtn:hover {
+  color: var(--foreground);
+  background: var(--primary-glow);
+}
+
+.metricValue {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-lg);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.floatStatus {
+  font-size: var(--font-size-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.metricCaption {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+/* Action Bar */
+.actionBar {
+  background: var(--surface-elevated);
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  padding: 18px 24px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+
+.actionGroup {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.btnExecute {
+  color: var(--payout-btn-contrast-text);
+  border: none;
+  border-radius: 10px;
+  padding: 10px 18px;
+  font-family: var(--payout-font-sans);
+  font-weight: 600;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.btnExecuteLive {
+  background: var(--payout-btn-live-bg);
+}
+
+.btnExecuteLive:hover:not(:disabled) {
+  background: var(--payout-btn-live-hover);
+}
+
+.btnExecuteTest {
+  background: var(--payout-btn-test-bg);
+}
+
+.btnExecuteTest:hover:not(:disabled) {
+  background: var(--payout-btn-test-hover);
+}
+
+.btnBulkRetry {
+  background: var(--payout-warn-bg);
+  color: var(--payout-warn);
+  border: 1px solid var(--payout-warn-border);
+  border-radius: 10px;
+  padding: 10px 18px;
+  font-family: var(--payout-font-sans);
+  font-weight: 600;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: opacity 0.15s ease;
+}
+
+.btnBulkRetry:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.testModeLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  font-weight: 600;
+  background: var(--payout-secondary-bg);
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  user-select: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.testModeLabelActive {
+  color: var(--payout-info);
+  background: var(--payout-info-bg);
+  border-color: var(--payout-info-border);
+}
+
+.testModeLabelDisabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.testModeCheckbox {
+  cursor: pointer;
+  accent-color: var(--payout-info);
+}
+
+.testModeCheckbox:disabled {
+  cursor: not-allowed;
+}
+
+.btnSecondary,
+.btnSearch {
+  background: var(--payout-secondary-bg);
+  color: var(--foreground);
+  border: 1px solid var(--card-border);
+  font-family: var(--payout-font-sans);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.btnSecondary {
+  border-radius: 10px;
+  padding: 10px 14px;
+  gap: 6px;
+}
+
+.btnSearch {
+  border-radius: 8px;
+  padding: 8px 14px;
+}
+
+.btnSecondary:hover:not(:disabled),
+.btnSearch:hover:not(:disabled) {
+  background: var(--payout-secondary-hover);
+  border-color: var(--card-border-hover);
+}
+
+.manualRetryForm,
+.searchForm {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.manualRefInput,
+.searchInput {
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  color: var(--foreground);
+  border-radius: 8px;
+  font-size: var(--font-size-sm);
+  max-width: 100%;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.manualRefInput {
+  padding: 9px 14px;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  width: 250px;
+}
+
+.searchInput {
+  padding: 8px 12px 8px 34px;
+  font-family: var(--payout-font-sans);
+  width: 260px;
+}
+
+.manualRefInput:focus,
+.searchInput:focus {
+  border-color: var(--foreground);
+}
+
+.btnPrimary {
+  background: var(--payout-btn-primary-bg);
+  color: var(--payout-btn-contrast-text);
+  border: none;
+  border-radius: 8px;
+  padding: 9px 14px;
+  font-family: var(--payout-font-sans);
+  font-weight: 600;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.btnPrimary:hover:not(:disabled) {
+  background: var(--payout-btn-primary-hover);
+}
+
+.btnExecute:disabled,
+.btnBulkRetry:disabled,
+.btnSecondary:disabled,
+.btnPrimary:disabled,
+.statusPill:disabled,
+.btnSearch:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+/* Feedback Banner */
+.feedbackBanner {
+  padding: 12px 18px;
+  border-radius: 10px;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.feedbackSuccess {
+  background: var(--payout-positive-bg);
+  color: var(--payout-positive);
+  border: 1px solid var(--payout-positive-border);
+}
+
+.feedbackError {
+  background: var(--payout-negative-bg);
+  color: var(--payout-negative);
+  border: 1px solid var(--payout-negative-border);
+}
+
+.feedbackInfo {
+  background: var(--payout-info-bg);
+  color: var(--payout-info);
+  border: 1px solid var(--payout-info-border);
+}
+
+.dismissBtn {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 4px;
+}
+
+/* Filter & Search Bar */
+.filterSearchBar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+}
+
+.statusPills {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.statusPill {
+  background: var(--payout-secondary-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 7px 14px;
+  font-family: var(--payout-font-sans);
+  font-size: var(--font-size-sm);
+  font-weight: 400;
+  cursor: pointer;
+  text-transform: capitalize;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.statusPill:hover:not(:disabled) {
+  color: var(--foreground);
+  border-color: var(--card-border-hover);
+}
+
+.statusPillActive {
+  background: var(--foreground);
+  color: var(--background);
+  border-color: var(--foreground);
+  font-weight: 600;
+}
+
+.statusPillActive:hover:not(:disabled) {
+  color: var(--background);
+  opacity: 0.9;
+}
+
+.searchInputWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.searchIcon {
+  position: absolute;
+  left: 12px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.spin {
+  animation: payoutSpin 0.8s linear infinite;
+}
+
+@keyframes payoutSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}

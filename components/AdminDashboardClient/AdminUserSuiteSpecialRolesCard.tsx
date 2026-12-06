@@ -3,7 +3,7 @@
 import React from "react";
 import { Edit2, Check } from "lucide-react";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
 
 export interface AdminUserSuiteSpecialRolesCardProps {
   activeUser: any;

@@ -126,7 +126,7 @@ export default function CookiesPage() {
             </li>
             <li className={styles.listItem}>
               <strong>Web Browsers (Desktop &amp; Mobile Website):</strong>
-              <ul className={styles.list} style={{ marginTop: "0.5rem", paddingLeft: "1.25rem" }}>
+              <ul className={`${styles.list} ${styles.nestedList}`}>
                 <li className={styles.listItem}><strong>Google Chrome:</strong> Settings &gt; Privacy and Security &gt; Third-party cookies &amp; Site data.</li>
                 <li className={styles.listItem}><strong>Apple Safari:</strong> Preferences / Settings &gt; Privacy &gt; Manage Website Data.</li>
                 <li className={styles.listItem}><strong>Mozilla Firefox:</strong> Settings &gt; Privacy &amp; Security &gt; Cookies and Site Data.</li>

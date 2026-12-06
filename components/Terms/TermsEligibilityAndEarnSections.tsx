@@ -232,7 +232,7 @@ export default function TermsEligibilityAndEarnSections() {
             <strong>fifty one percent (51%) up to eighty five percent (85%)</strong> of the campaign cost per
             impression (CPI), leaving as little as a <strong>fifteen percent (15%) charge on value created</strong> (booked for) at
             maximum verified focus. Attention duration is measured using a transparent two stage countdown system:
-            <ul className={styles.list} style={{ marginTop: "0.5rem" }}>
+            <ul className={`${styles.list} ${styles.nestedList}`}>
               <li className={styles.listItem}>
                 <strong>The First Countdown (Baseline 51% Qualification):</strong> An initial 16 second human
                 verification focus timer must first be completed. When this timer expires and the human verification
@@ -437,6 +437,35 @@ export default function TermsEligibilityAndEarnSections() {
               <strong>Followers</strong>, <strong>Following</strong>, and <strong>Mutuals (X/50)</strong> using public
               handles only. All Agent earnings remain subject to Section 3.5 inactivity rules, ATW caps (Section 3.3),
               anti fraud rules (Section 6), and permanent deletion balance purge (Section 7).
+            </li>
+          </ul>
+        </section>
+
+        {/* BOOKMARKS, 8-HOUR CAPS & RETARGET SPACING */}
+        <section id="bookmarks-and-8h-caps" className={styles.inactivitySection}>
+          <h3 className={`${styles.subheading} ${styles.inactivitySubheading}`}>
+            3.7 Bookmarks, 8-Hour Anti-Farming Caps &amp; Spaced Retargeting
+          </h3>
+          <ul className={styles.list}>
+            <li className={styles.listItem}>
+              <strong>No View Farming in Bookmarks:</strong> Ads opened inside the Bookmarks section omit Earn+, Seen,
+              Mutual+, and Proof-of-Human verification and never record view impressions, preventing users from
+              bookmarking campaigns to farm views or rewards. Interactive polls and unique CTA/contact button clicks
+              remain enabled.
+            </li>
+            <li className={styles.listItem}>
+              <strong>8-Hour Unique Click &amp; Seen Window Cap:</strong> For standard delivery (default 1x), each
+              viewer&apos;s CTA/contact button channel and seen impression is capped at two (2) recorded events per 8-hour
+              window. Any repeated click on a CTA/contact button within a single bookmark session or beyond the 8-hour
+              cap is ignored and will not increment Promoter campaign metrics at <code>/myAds</code> or Ad Manager, nor
+              Listener monetization counters at <code>/monetize</code> or Monetization Hub.
+            </li>
+            <li className={styles.listItem}>
+              <strong>Retargeting Multipliers &amp; 24h Earn+ Spacing:</strong> When a campaign retargets a viewer{" "}
+              <code>X</code> times per day (for example, <code>3x/day</code>), Earn+ appearances are evenly spaced across
+              24 hours (<code>24h / X</code>, such as every 8 hours for <code>3x/day</code>) so eligible Listeners can
+              earn on each retargeted view, and the 8-hour window cap rises proportionally to <code>2 * X</code> (for
+              example, 6 per CTA channel and 6 seen impressions per 8-hour window for <code>3x/day</code>).
             </li>
           </ul>
         </section>

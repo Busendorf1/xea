@@ -1,0 +1,419 @@
+import crypto from "crypto";
+import { NextResponse } from "next/server";
+import redisConnection, { isRedisReady } from "@/lib/redis";
+import supabaseAdmin from "@/lib/utils/dbAdmin";
+import { invalidateCachedProfile } from "@/lib/utils/cache";
+import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
+
+const l1WithdrawalMutex = new Map<string, number>();
+const l1WithdrawalIdempotency = new Map<string, number>();
+
+export function isTerminalBankAccountError(msg: string): boolean {
+  const m = (msg || "").toLowerCase();
+  return (
+    m.includes("invalid account") ||
+    (m.includes("account number") && m.includes("invalid")) ||
+    m.includes("could not resolve account") ||
+    m.includes("account closed") ||
+    m.includes("no such account") ||
+    m.includes("invalid bank") ||
+    m.includes("unknown bank") ||
+    m.includes("bvn") ||
+    (m.includes("beneficiary") && m.includes("invalid"))
+  );
+}
+
+export function isExplicitPreDispatchQueueableError(msg: string): boolean {
+  const m = (msg || "").toLowerCase();
+  return (
+    m.includes("insufficient float") ||
+    m.includes("insufficient payout") ||
+    m.includes("insufficient funds on merchant") ||
+    m.includes("rate limit") ||
+    m.includes("too many requests") ||
+    m.includes("429")
+  );
+}
+
+export function isAmbiguousProviderError(err: any): boolean {
+  const status = Number(err?.status || err?.statusCode || err?.response?.status || 0);
+  if (status >= 500) return true;
+  const m = String(err?.message || "").toLowerCase();
+  return (
+    m.includes("timeout") ||
+    m.includes("timed out") ||
+    m.includes("etimedout") ||
+    m.includes("econnreset") ||
+    m.includes("econnrefused") ||
+    m.includes("enotfound") ||
+    m.includes("epipe") ||
+    m.includes("socket hang up") ||
+    m.includes("aborted") ||
+    m.includes("fetch failed") ||
+    m.includes("network") ||
+    m.includes("bad gateway") ||
+    m.includes("service unavailable") ||
+    m.includes("gateway timeout") ||
+    m.includes("internal server error") ||
+    /\b50[0-4]\b/.test(m)
+  );
+}
+
+export async function invalidateWithdrawalSyncCaches(emailLower: string): Promise<void> {
+  const ops: Promise<unknown>[] = [
+    invalidateCachedProfile(emailLower).catch(() => {}),
+    invalidateUserNotificationCaches(emailLower).catch(() => {}),
+  ];
+  if (typeof (redisConnection as any).incr === "function") {
+    ops.push(redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}));
+  }
+  if (typeof (redisConnection as any).del === "function") {
+    ops.push(
+      redisConnection
+        .del(`statement:withdrawals:${emailLower}`, `statement:all:${emailLower}`)
+        .catch(() => {})
+    );
+  }
+  await Promise.all(ops);
+}
+
+export async function checkWithdrawalSecurityGuards(
+  emailClean: string
+): Promise<NextResponse | null> {
+  try {
+    if (isRedisReady()) {
+      const pausedFlag =
+        typeof (redisConnection as any).get === "function"
+          ? await redisConnection.get("system:transfers_paused").catch(() => null)
+          : null;
+      if (pausedFlag === "true" || pausedFlag === "1") {
+        return NextResponse.json(
+          { error: "Withdrawals are temporarily paused for security reconciliation." },
+          { status: 503 }
+        );
+      }
+      const securityHold =
+        typeof (redisConnection as any).get === "function"
+          ? await redisConnection.get(`security:hold:${emailClean}`).catch(() => null)
+          : null;
+      if (securityHold) {
+        return NextResponse.json(
+          {
+            error:
+              "Your account is on a temporary 24-hour security hold following a Wallet PIN reset. Withdrawals are restricted until the hold expires.",
+          },
+          { status: 403 }
+        );
+      }
+    }
+    const auditorMod = await import("@/lib/security/discrepancyAuditor").catch(() => null);
+    if (auditorMod && typeof auditorMod.isUserAccountFrozen === "function") {
+      const frozen = await auditorMod.isUserAccountFrozen(emailClean);
+      if (frozen?.frozen) {
+        return NextResponse.json(
+          { error: frozen.reason || "Your account is temporarily restricted from withdrawals." },
+          { status: 403 }
+        );
+      }
+    }
+  } catch {}
+  return null;
+}
+
+export async function acquireWithdrawalMutex(
+  emailClean: string,
+  nowMs: number
+): Promise<{ l1Acquired: boolean; redisMutexKey: string; errorResponse?: NextResponse }> {
+  const existingL1Lock = l1WithdrawalMutex.get(emailClean);
+  if (existingL1Lock && existingL1Lock > nowMs) {
+    return {
+      l1Acquired: false,
+      redisMutexKey: "",
+      errorResponse: NextResponse.json(
+        {
+          error:
+            "A withdrawal request is already processing for this account. Please wait a moment.",
+        },
+        { status: 429 }
+      ),
+    };
+  }
+  l1WithdrawalMutex.set(emailClean, nowMs + 15_000);
+  if (l1WithdrawalMutex.size > 2000) {
+    for (const [k, exp] of l1WithdrawalMutex) {
+      if (exp <= nowMs) l1WithdrawalMutex.delete(k);
+    }
+  }
+
+  let redisMutexKey = "";
+  if (isRedisReady()) {
+    const lockKey = `withdrawal:mutex:${emailClean}`;
+    try {
+      const res = await redisConnection.set(lockKey, "LOCKED", "EX", 15, "NX");
+      if (!res) {
+        return {
+          l1Acquired: true,
+          redisMutexKey: "",
+          errorResponse: NextResponse.json(
+            {
+              error:
+                "A withdrawal request is already processing for this account. Please wait a moment.",
+            },
+            { status: 429 }
+          ),
+        };
+      }
+      redisMutexKey = lockKey;
+    } catch (lockErr) {
+      console.error("❌ Failed to acquire Redis withdrawal mutex:", lockErr);
+      if (process.env.NODE_ENV === "production") {
+        return {
+          l1Acquired: true,
+          redisMutexKey: "",
+          errorResponse: NextResponse.json(
+            { error: "Unable to acquire secure withdrawal lock. Please try again shortly." },
+            { status: 503 }
+          ),
+        };
+      }
+    }
+  }
+
+  return { l1Acquired: true, redisMutexKey };
+}
+
+export async function releaseWithdrawalMutex(
+  email: string | null,
+  l1MutexAcquired: boolean,
+  redisMutexKey: string
+): Promise<void> {
+  if (l1MutexAcquired && email) {
+    l1WithdrawalMutex.delete(email.toLowerCase().trim());
+  }
+  if (redisMutexKey && typeof (redisConnection as any).del === "function") {
+    await redisConnection.del(redisMutexKey).catch(() => {});
+  }
+}
+
+export async function acquireWithdrawalIdempotency(params: {
+  emailClean: string;
+  bankCode: string;
+  accountNumber: string;
+  withdrawAmount: number;
+  nowMs: number;
+  rawHeaderKey: string | null;
+  rawBodyKey: string | null;
+}): Promise<{
+  suppliedIdempotencyKey: string;
+  effectiveIdemToken: string;
+  l1IdempotencyKey: string;
+  redisIdempotencyKey: string;
+  errorResponse?: NextResponse;
+}> {
+  const { emailClean, bankCode, accountNumber, withdrawAmount, nowMs, rawHeaderKey, rawBodyKey } =
+    params;
+  const suppliedIdempotencyKey = (rawHeaderKey || rawBodyKey || "").trim();
+
+  if ((rawHeaderKey !== null || rawBodyKey !== null) && suppliedIdempotencyKey.length < 8) {
+    return {
+      suppliedIdempotencyKey,
+      effectiveIdemToken: "",
+      l1IdempotencyKey: "",
+      redisIdempotencyKey: "",
+      errorResponse: NextResponse.json(
+        {
+          error:
+            "Invalid 'x-idempotency-key'. Withdrawal submissions require a unique idempotency key (min 8 chars).",
+        },
+        { status: 400 }
+      ),
+    };
+  }
+
+  const effectiveIdemToken = suppliedIdempotencyKey
+    ? suppliedIdempotencyKey
+    : `auto_${crypto
+        .createHash("sha256")
+        .update(
+          `${emailClean}|${bankCode}|${accountNumber}|${withdrawAmount}|${Math.floor(nowMs / 15_000)}`
+        )
+        .digest("hex")
+        .slice(0, 24)}`;
+
+  const idemTtlSeconds = suppliedIdempotencyKey ? 86400 : 15;
+  const l1IdempotencyKey = `${emailClean}:${effectiveIdemToken}`;
+  const existingL1Idem = l1WithdrawalIdempotency.get(l1IdempotencyKey);
+  if (existingL1Idem && existingL1Idem > nowMs) {
+    return {
+      suppliedIdempotencyKey,
+      effectiveIdemToken,
+      l1IdempotencyKey,
+      redisIdempotencyKey: "",
+      errorResponse: NextResponse.json(
+        {
+          error:
+            "Duplicate withdrawal submission detected. This request is already being processed.",
+        },
+        { status: 409 }
+      ),
+    };
+  }
+  l1WithdrawalIdempotency.set(l1IdempotencyKey, nowMs + idemTtlSeconds * 1000);
+  if (l1WithdrawalIdempotency.size > 4000) {
+    for (const [k, exp] of l1WithdrawalIdempotency) {
+      if (exp <= nowMs) l1WithdrawalIdempotency.delete(k);
+    }
+  }
+
+  let redisIdempotencyKey = "";
+  if (isRedisReady()) {
+    const idemKey = `idempotency:withdrawal:${emailClean}:${effectiveIdemToken}`;
+    try {
+      const acquiredIdem = await redisConnection.set(idemKey, "LOCKED", "EX", idemTtlSeconds, "NX");
+      if (!acquiredIdem) {
+        return {
+          suppliedIdempotencyKey,
+          effectiveIdemToken,
+          l1IdempotencyKey,
+          redisIdempotencyKey: "",
+          errorResponse: NextResponse.json(
+            {
+              error:
+                "Duplicate withdrawal submission detected. This request has already been submitted.",
+            },
+            { status: 409 }
+          ),
+        };
+      }
+      redisIdempotencyKey = idemKey;
+    } catch (idemErr) {
+      console.error("❌ Redis withdrawal idempotency check failed:", idemErr);
+      if (process.env.NODE_ENV === "production") {
+        return {
+          suppliedIdempotencyKey,
+          effectiveIdemToken,
+          l1IdempotencyKey,
+          redisIdempotencyKey: "",
+          errorResponse: NextResponse.json(
+            {
+              error: "Unable to verify withdrawal idempotency safely. Please try again shortly.",
+            },
+            { status: 503 }
+          ),
+        };
+      }
+    }
+  }
+
+  return {
+    suppliedIdempotencyKey,
+    effectiveIdemToken,
+    l1IdempotencyKey,
+    redisIdempotencyKey,
+  };
+}
+
+export async function releaseWithdrawalIdempotency(
+  l1IdempotencyKey: string,
+  redisIdempotencyKey: string
+): Promise<void> {
+  if (l1IdempotencyKey) {
+    l1WithdrawalIdempotency.delete(l1IdempotencyKey);
+  }
+  if (redisIdempotencyKey && typeof (redisConnection as any).del === "function") {
+    await redisConnection.del(redisIdempotencyKey).catch(() => {});
+  }
+}
+
+export async function fetchAndFlushWithdrawalUser(emailLower: string): Promise<{
+  user: Record<string, any> | null;
+  flushedAgentCredit: number;
+  isExemptFromBarriers: (email: string, user?: any) => boolean;
+  errorResponse?: NextResponse;
+}> {
+  const { isExemptFromBarriersAndInactivity } = await import("@/lib/adminHelper");
+  const { flushPendingAffiliateYield } = await import("@/lib/affiliateEngine");
+  const isExemptPre = isExemptFromBarriersAndInactivity(emailLower);
+  if (isExemptPre) {
+    await flushPendingAffiliateYield(emailLower).catch(() => {});
+  }
+
+  let { data: user, error: userFetchErr } = await supabaseAdmin
+    .from("users")
+    .select(
+      "balance, withdrawal, phone, country, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, is_agent, agent_invites_count, wallet_pin_hash, passphrase, ad_account_status, suspended_until, security_hold_until"
+    )
+    .eq("email", emailLower)
+    .maybeSingle();
+
+  if (
+    userFetchErr &&
+    (userFetchErr.code === "42703" ||
+      String(userFetchErr.message || "").includes("wallet_pin_hash") ||
+      String(userFetchErr.message || "").includes("security_hold_until") ||
+      String(userFetchErr.message || "").includes("agent_invites_count"))
+  ) {
+    const fb = await supabaseAdmin
+      .from("users")
+      .select(
+        "balance, withdrawal, phone, country, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, passphrase, ad_account_status, suspended_until"
+      )
+      .eq("email", emailLower)
+      .maybeSingle();
+    user = fb.data as any;
+    userFetchErr = fb.error;
+  }
+
+  if (userFetchErr || !user) {
+    console.error("❌ Error fetching user for withdrawal:", userFetchErr);
+    return {
+      user: null,
+      flushedAgentCredit: 0,
+      isExemptFromBarriers: isExemptFromBarriersAndInactivity,
+      errorResponse: NextResponse.json(
+        { error: "Failed to verify account balance" },
+        { status: 500 }
+      ),
+    };
+  }
+
+  // Flush pending sharded agent commissions & DB-flagged affiliate yield before balance check
+  let flushedAgentCredit = 0;
+  const shouldFlushAgentShards =
+    Boolean((user as any).is_agent) || Number((user as any).agent_invites_count || 0) > 0;
+  const shouldFlushDbAffiliate =
+    !isExemptPre && isExemptFromBarriersAndInactivity(emailLower, user as any);
+
+  if (shouldFlushAgentShards || shouldFlushDbAffiliate) {
+    const [agentFlushRes] = await Promise.all([
+      shouldFlushAgentShards && typeof (supabaseAdmin as any)?.rpc === "function"
+        ? Promise.resolve(
+            supabaseAdmin.rpc("flush_agent_commission_shards_atomic", {
+              p_target_email: emailLower,
+            })
+          ).catch(() => null)
+        : Promise.resolve(null),
+      shouldFlushDbAffiliate
+        ? flushPendingAffiliateYield(emailLower).catch(() => {})
+        : Promise.resolve(),
+    ]);
+    flushedAgentCredit = Number((agentFlushRes as any)?.data?.credited || 0);
+    if (shouldFlushDbAffiliate) {
+      const { data: refreshedBalRow } = await supabaseAdmin
+        .from("users")
+        .select("balance")
+        .eq("email", emailLower)
+        .maybeSingle();
+      if (refreshedBalRow && refreshedBalRow.balance !== undefined) {
+        user.balance = refreshedBalRow.balance;
+        flushedAgentCredit = 0; // already included in refreshed DB balance
+      }
+    }
+  }
+
+  return {
+    user,
+    flushedAgentCredit,
+    isExemptFromBarriers: isExemptFromBarriersAndInactivity,
+  };
+}

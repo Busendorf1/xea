@@ -1,0 +1,465 @@
+/* components/AdminDashboardClient/styles/adminDirectAndPolls.module.css */
+
+@keyframes modalPopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.edRatioFill {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--foreground);
+  transition: width 0.3s ease;
+}
+
+.edInfoWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  margin-left: 5px;
+  color: var(--text-muted);
+  cursor: help;
+}
+
+.edInfoIcon {
+  opacity: 0.72;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.edInfoWrap:hover .edInfoIcon,
+.edInfoWrap:focus-visible .edInfoIcon {
+  opacity: 1;
+  color: var(--primary);
+}
+
+.edInfoTooltip {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 280px;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  background-color: var(--foreground);
+  color: var(--background);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  line-height: 1.42;
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.14s ease;
+  z-index: 60;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.edInfoWrap:hover .edInfoTooltip,
+.edInfoWrap:focus-visible .edInfoTooltip {
+  opacity: 1;
+  visibility: visible;
+}
+
+.edMonetizedBadge {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  padding: 0.16rem 0.48rem;
+  border-radius: 999px;
+  background-color: rgba(4, 120, 87, 0.12);
+  color: var(--ed-positive, #047857);
+}
+
+.edUnmonetizedBadge {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  padding: 0.16rem 0.48rem;
+  border-radius: 999px;
+  background-color: rgba(180, 83, 9, 0.12);
+  color: var(--ed-warn, #b45309);
+}
+
+.edToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  margin-bottom: 1.35rem;
+}
+
+.edToolbarGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.edSegmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--divider-hairline);
+  background: transparent;
+  gap: 2px;
+}
+
+.edSegBtn {
+  height: 30px;
+  padding: 0 0.8rem;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.edSegBtn:hover {
+  color: var(--foreground);
+}
+
+.edSegBtnActive {
+  background-color: var(--foreground);
+  color: var(--background);
+}
+
+.edSegBtnActive:hover {
+  color: var(--background);
+}
+
+.edSearchWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 240px;
+  flex: 0 1 320px;
+}
+
+.edSearchWrap svg {
+  position: absolute;
+  left: 0.75rem;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.edSearchInput {
+  width: 100%;
+  height: 38px;
+  padding: 0 0.85rem 0 2.2rem;
+  border-radius: 8px;
+  border: 1px solid var(--divider-hairline);
+  background-color: transparent;
+  color: var(--foreground);
+  font-size: var(--font-size-sm);
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.edSearchInput:focus {
+  border-color: var(--foreground);
+}
+
+.edFilterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 32px;
+  padding: 0 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--divider-hairline);
+  background-color: var(--primary-glow);
+  color: var(--foreground);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.edFilterChip:hover {
+  border-color: var(--foreground);
+}
+
+.edTableWrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.edTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+  text-align: left;
+}
+
+.edTh {
+  padding: 0.8rem 1rem;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--divider-hairline);
+  white-space: nowrap;
+}
+
+.edTh:first-child {
+  padding-left: 0.25rem;
+}
+
+.edTh:last-child {
+  padding-right: 0.25rem;
+}
+
+.edThRight {
+  text-align: right;
+}
+
+.edTd {
+  padding: 1.05rem 1rem;
+  border-bottom: 1px solid var(--divider-hairline);
+  vertical-align: middle;
+  color: var(--foreground);
+}
+
+.edTd:first-child {
+  padding-left: 0.25rem;
+}
+
+.edTd:last-child {
+  padding-right: 0.25rem;
+}
+
+.edTdRight {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.edTrClickable {
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.edTrClickable:hover td,
+.edTrClickable:focus-visible td {
+  background-color: var(--primary-glow);
+}
+
+.edTrClickable:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: -2px;
+}
+
+.edTrSelected td {
+  background-color: var(--primary-glow);
+}
+
+.edCellPrimary {
+  font-weight: 600;
+  color: var(--foreground);
+  line-height: 1.35;
+}
+
+.edCellSub {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  margin-top: 0.18rem;
+  line-height: 1.35;
+}
+
+.edNumStrong {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.edNumPositive {
+  font-weight: 700;
+  color: var(--ed-positive, #047857);
+  font-variant-numeric: tabular-nums;
+}
+
+.edLinkBtn {
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  padding: 0;
+  color: var(--foreground);
+  font-weight: 600;
+  font-size: inherit;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: none;
+}
+
+.edLinkBtn:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.edStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.edStatusMuted {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.edStatusDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background-color: var(--text-muted);
+}
+
+.edStatusDotLive {
+  background-color: var(--ed-positive, #047857);
+}
+
+.edStatusDotPaused {
+  background-color: var(--ed-warn, #b45309);
+}
+
+.edInlineBarWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.55rem;
+  min-width: 112px;
+}
+
+.edInlineBarTrack {
+  width: 64px;
+  height: 5px;
+  border-radius: 999px;
+  background-color: var(--divider-hairline);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.edInlineBarFill {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--foreground);
+}
+
+.edThinProgress {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background-color: var(--divider-hairline);
+  overflow: hidden;
+}
+
+.edThinProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--foreground);
+  transition: width 0.25s ease;
+}
+
+.edExpandedCell {
+  padding: 0.25rem 0 1.25rem 2.5rem !important;
+  border-bottom: 1px solid var(--divider-hairline);
+  background-color: transparent !important;
+}
+
+.edSubListHeader {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  padding: 0.65rem 0 0.45rem;
+}
+
+.edSubListMain {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.edSubListMetrics {
+  display: grid;
+  grid-template-columns: 105px 125px 125px 130px 18px;
+  align-items: center;
+  gap: 0.9rem;
+  flex-shrink: 0;
+}
+
+.edSubListMetricCol {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@media (max-width: 960px) {
+  .edSubListMetrics {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.65rem 1.25rem;
+      width: 100%;
+    }
+
+  .edSubListMetricCol {
+      text-align: left;
+    }
+}
+
+.edPaginationBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding-top: 1.15rem;
+  margin-top: 0.25rem;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edPaginationControls {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.edModal {
+  background-color: var(--background);
+  border: 1px solid var(--divider-hairline);
+  border-radius: 16px;
+  width: min(1060px, 94vw);
+  max-width: 1060px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  animation: modalPopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}

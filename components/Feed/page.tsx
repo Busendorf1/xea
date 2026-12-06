@@ -2,7 +2,6 @@
 
 import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import styles from "../Feed/page.module.css";
-import adCardStyles from "../ui/AdCard.module.css";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Ad } from "../ui/AdCard";
 import type { AdReportType } from "../ui/AdOptionsMenu";
@@ -16,7 +15,6 @@ import {
   FeedSharedAdBanner,
   FeedSharedAdUnavailableState,
 } from "./FeedStateViews";
-import { getFirstFeedSeenStorageKey } from "@/lib/utils/welcomeMessage";
 import { useFeedPullToRefresh } from "./useFeedPullToRefresh";
 import FeedSkeleton from "../ui/FeedSkeleton";
 import NewPostsPill from "../ui/NewPostsPill";
@@ -27,7 +25,6 @@ import {
   writeFeedClientCache,
   pruneFeedClientCache,
   recordFeedAdInteractionForRefresh,
-  updateFeedClientCacheAd,
 } from "./feedClientCache";
 import {
   mergeFeedAdsList,
@@ -40,12 +37,24 @@ import {
 import { useFeedToastAndLocation } from "./useFeedToastAndLocation";
 import { useFeedSharedAd } from "./useFeedSharedAd";
 import { useFeedScrollTop } from "./useFeedScrollTop";
+import { useFeedEvents } from "./useFeedEvents";
 import { useViewerProfile } from "@/lib/hooks/useViewerProfile";
 import { useFeedHighlights } from "@/lib/hooks/useFeedHighlights";
 import { useFeedActions } from "@/lib/hooks/useFeedActions";
 import { useLiveFeedUpdates } from "@/lib/hooks/useLiveFeedUpdates";
 import { AD_UNAVAILABLE_DISMISS_MS, AD_UNAVAILABLE_MESSAGE, decodeSharedAdParam } from "@/lib/utils/adShare";
 import { toClientFriendlyError } from "@/lib/utils/clientError";
+
+function parseInterestsList(rawInterest: unknown): string[] {
+  if (Array.isArray(rawInterest)) return rawInterest;
+  if (typeof rawInterest === "string") {
+    return rawInterest
+      .split(",")
+      .map((v: string) => v.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
 
 const Feed = ({
   userEmail,
@@ -174,12 +183,7 @@ const Feed = ({
 
   useEffect(() => {
     if (!isSharedAdMode && userEmail && !highlightsFetched && highlights.length === 0) {
-      const rawInterest = viewerProfile?.interest || initialProfile?.interest;
-      const parsed = Array.isArray(rawInterest)
-        ? rawInterest
-        : typeof rawInterest === "string"
-        ? rawInterest.split(",").map((v: string) => v.trim())
-        : [];
+      const parsed = parseInterestsList(viewerProfile?.interest || initialProfile?.interest);
       if (parsed.length > 0) fetchHighlights(parsed);
     }
   }, [isSharedAdMode, userEmail, highlightsFetched, highlights.length, viewerProfile?.interest, initialProfile?.interest, fetchHighlights]);
@@ -226,7 +230,6 @@ const Feed = ({
         const fetchUrl = `/api/feed?offset=${offset}&limit=${LIMIT}${refreshParam}${sharedAdParam}`;
         let response = await fetch(fetchUrl, { headers, credentials: "same-origin" });
 
-        // Resilient progressive retry ONLY for transient 5xx / timeout responses (fail fast on 4xx)
         if (!response.ok && pageNum === 0 && !isLoadMore && (response.status >= 500 || response.status === 408 || response.status === 429)) {
           response = await retryTransientFeedFetch(fetchUrl, headers, response);
         }
@@ -293,56 +296,6 @@ const Feed = ({
     [userEmail, setSeenAds, setEarnedAds, showTimedToast, activeSharedAdIdRef, setActiveSharedAdId, setSharedAdUnavailable]
   );
   fetchRelevantAdsRef.current = fetchRelevantAds;
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const onAdPollVoted = (e: Event) => {
-      const detail = (
-        e as CustomEvent<{
-          adId?: string;
-          optionIndex?: number;
-          counts?: number[];
-          totalVotes?: number;
-        }>
-      ).detail;
-      if (!detail?.adId || typeof detail.optionIndex !== "number") return;
-      const targetId = String(detail.adId);
-      const applyPollState = (item: Ad): Ad => ({
-        ...item,
-        user_poll_vote: detail.optionIndex,
-        poll_vote_counts: Array.isArray(detail.counts) ? detail.counts : item.poll_vote_counts,
-        poll_total_votes:
-          typeof detail.totalVotes === "number" ? detail.totalVotes : item.poll_total_votes,
-        clicks_poll: Math.max(1, Number(item.clicks_poll || 0) + 1),
-      });
-      setAds((prev) =>
-        prev.map((item) => (String(item.id) === targetId ? applyPollState(item) : item))
-      );
-      updateFeedClientCacheAd(userEmail, targetId, applyPollState);
-    };
-    window.addEventListener("xea:ad-poll-voted", onAdPollVoted);
-    return () => window.removeEventListener("xea:ad-poll-voted", onAdPollVoted);
-  }, [userEmail]);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const onAdMetricsUpdated = (e: Event) => {
-      const detail = (e as CustomEvent<{ adId?: string; impressionCount?: number }>).detail;
-      if (!detail?.adId || typeof detail.impressionCount !== "number") return;
-      const targetId = String(detail.adId);
-      const nextImp = detail.impressionCount;
-      setAds((prev) =>
-        prev.map((item) => {
-          if (String(item.id) !== targetId) return item;
-          const currentImp = Number(item.impression_count || 0);
-          if (nextImp <= currentImp) return item;
-          return { ...item, impression_count: nextImp };
-        })
-      );
-    };
-    window.addEventListener("xea:ad-metrics-updated", onAdMetricsUpdated);
-    return () => window.removeEventListener("xea:ad-metrics-updated", onAdMetricsUpdated);
-  }, []);
 
   useEffect(() => {
     if (!isSharedAdMode && initialAds && initialAds.length > 0) {
@@ -427,33 +380,6 @@ const Feed = ({
     });
   }, [ads, activeSharedAdId, sharedAdUnavailable, buildDisplayFeed, locationSkipped]);
 
-  const [hasSeenFirstFeedItem, setHasSeenFirstFeedItem] = useState<boolean>(() => {
-    if (initialAds && initialAds.length > 0) return true;
-    return false;
-  });
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const key = getFirstFeedSeenStorageKey(userEmail);
-      if (window.localStorage.getItem(key) === "1") {
-        setHasSeenFirstFeedItem(true);
-      }
-    } catch {}
-  }, [userEmail]);
-
-  useEffect(() => {
-    if (!activeSharedAdId && !sharedAdUnavailable && !locationSkipped && displayFeed.length > 0) {
-      recordFeedExposure(displayFeed);
-      if (!hasSeenFirstFeedItem) {
-        setHasSeenFirstFeedItem(true);
-        try {
-          window.localStorage.setItem(getFirstFeedSeenStorageKey(userEmail), "1");
-        } catch {}
-      }
-    }
-  }, [displayFeed, activeSharedAdId, sharedAdUnavailable, locationSkipped, recordFeedExposure, hasSeenFirstFeedItem, userEmail]);
-
   const handleStartCampaign = useCallback(() => {
     if (typeof window !== "undefined") {
       window.location.assign("/logged-in?view=adPage");
@@ -473,6 +399,17 @@ const Feed = ({
   const virtualItems = virtualizer.getVirtualItems();
   const visibleStartIndex = virtualItems[0]?.index ?? -1;
   const visibleEndIndex = virtualItems[virtualItems.length - 1]?.index ?? -1;
+
+  const { hasSeenFirstFeedItem } = useFeedEvents({
+    userEmail,
+    initialAds,
+    displayFeed,
+    activeSharedAdId,
+    sharedAdUnavailable,
+    locationSkipped,
+    recordFeedExposure,
+    setAds,
+  });
 
   useEffect(() => {
     if (typeof window === "undefined" || displayFeed.length === 0 || visibleStartIndex < 0 || visibleEndIndex < 0) return;
@@ -517,6 +454,13 @@ const Feed = ({
     }
   }, [visibleEndIndex, hasMore, loadingMore, loading, displayFeed.length, loadMore]);
 
+  const triggerForceRefresh = useCallback(() => {
+    if (typeof window !== "undefined") (window as any).__xea_force_refresh = true;
+    const parsedInterests = parseInterestsList(viewerProfile?.interest || initialProfile?.interest);
+    void fetchHighlights(parsedInterests.length > 0 ? parsedInterests : undefined, true);
+    return fetchRelevantAds(0, false, true);
+  }, [fetchRelevantAds, fetchHighlights, viewerProfile?.interest, initialProfile?.interest]);
+
   const handlePillClick = useCallback(() => {
     const { ads: droppedAds, profiles: droppedProfiles } = consumePendingAds();
     clearPending();
@@ -530,41 +474,14 @@ const Feed = ({
         return [...(droppedAds.filter((a) => !existingIds.has(a.id)) as unknown as Ad[]), ...prev];
       });
       if (droppedAds.some((a) => !a.verification_token && !(a as any)._token)) {
-        if (typeof window !== "undefined") (window as any).__xea_force_refresh = true;
-        const rawInterest = viewerProfile?.interest || initialProfile?.interest;
-        const parsedInterests = Array.isArray(rawInterest)
-          ? rawInterest
-          : typeof rawInterest === "string"
-          ? rawInterest.split(",").map((v: string) => v.trim()).filter(Boolean)
-          : [];
-        void fetchHighlights(parsedInterests.length > 0 ? parsedInterests : undefined, true);
-        fetchRelevantAds(0, false, true);
+        void triggerForceRefresh();
       }
       return;
     }
-    if (typeof window !== "undefined") (window as any).__xea_force_refresh = true;
-    const rawInterest = viewerProfile?.interest || initialProfile?.interest;
-    const parsedInterests = Array.isArray(rawInterest)
-      ? rawInterest
-      : typeof rawInterest === "string"
-      ? rawInterest.split(",").map((v: string) => v.trim()).filter(Boolean)
-      : [];
-    void fetchHighlights(parsedInterests.length > 0 ? parsedInterests : undefined, true);
-    fetchRelevantAds(0, false, true);
-  }, [consumePendingAds, clearPending, fetchRelevantAds, fetchHighlights, viewerProfile?.interest, initialProfile?.interest]);
+    void triggerForceRefresh();
+  }, [consumePendingAds, clearPending, triggerForceRefresh]);
 
-  const handlePullRefresh = useCallback(() => {
-    if (typeof window !== "undefined") (window as any).__xea_force_refresh = true;
-    const rawInterest = viewerProfile?.interest || initialProfile?.interest;
-    const parsedInterests = Array.isArray(rawInterest)
-      ? rawInterest
-      : typeof rawInterest === "string"
-      ? rawInterest.split(",").map((v: string) => v.trim()).filter(Boolean)
-      : [];
-    void fetchHighlights(parsedInterests.length > 0 ? parsedInterests : undefined, true);
-    return fetchRelevantAds(0, false, true);
-  }, [fetchRelevantAds, fetchHighlights, viewerProfile?.interest, initialProfile?.interest]);
-  const { pullDistance, isPullRefreshing, isActivelyPulling } = useFeedPullToRefresh(parentRef, handlePullRefresh);
+  const { pullDistance, isPullRefreshing, isActivelyPulling } = useFeedPullToRefresh(parentRef, triggerForceRefresh);
 
   return (
     <div ref={parentRef} className={styles.feedContainer}>
@@ -611,7 +528,7 @@ const Feed = ({
       )}
 
       {toastMessage && (
-        <div className={adCardStyles.toastHud} role="status" aria-live="polite">
+        <div className={styles.toastHud} role="status" aria-live="polite">
           {toastMessage}
         </div>
       )}

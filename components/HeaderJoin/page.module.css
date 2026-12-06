@@ -210,3 +210,24 @@
 
 
 
+
+.signInBtn {
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.bookmarkLinkMobile {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bookmarkLinkDesktop {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

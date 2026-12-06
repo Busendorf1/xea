@@ -282,6 +282,7 @@ export async function handleSubmitAd(
         : [],
     poll_total_votes: 0,
     display_mutual_button: Boolean(src?.display_mutual_button ?? src?.displayMutualButton),
+    allow_bookmark: (src?.allow_bookmark ?? src?.allowBookmark) !== false,
     targeting_all: Boolean(src?.targeting_all ?? src?.targetingAll),
     is_ai_content: Boolean(src?.is_ai_content ?? src?.isAiContent),
     gender: cleanGender,
@@ -368,6 +369,7 @@ export async function handleSubmitAd(
       delete fallbackPayload.custom_brand_name;
       delete fallbackPayload.custom_logo_url;
     }
+    delete fallbackPayload.allow_bookmark;
     const retry = await writeAd(fallbackPayload);
     inserted = retry.data;
     error = retry.error;

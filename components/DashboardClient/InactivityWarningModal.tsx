@@ -4,7 +4,7 @@ import React from "react";
 import { Clock } from "lucide-react";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import type { UserProfile } from "./types";
-import styles from "./page.module.css";
+import styles from "./DashboardModals.module.css";
 
 interface InactivityWarningModalProps {
   user: UserProfile;

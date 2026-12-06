@@ -228,6 +228,17 @@ export default function AdvertiserGuidelinesPage() {
               <strong>Continue</strong>, while campaigns performing at &le;25% include improvement guidance and an{" "}
               <strong>Adjust</strong> action before automatic archival into outcome learning tables.
             </li>
+            <li className={styles.listItem}>
+              <strong>Bookmarks, 8-Hour Click &amp; Seen Caps &amp; Spaced Retargeting:</strong> Bookmarks are enabled
+              by default across all ad categories (advertisers may uncheck this in Create Ad). Ads viewed inside
+              Bookmarks remove Earn+, Seen, Mutual+, and verification timers so viewers cannot farm impressions, while
+              allowing 1 free 180-character plain-text reminder every 24 hours from /myAds or Ad Manager. To protect
+              attention budgets, unique CTA/contact button clicks and seen impressions are capped at 2 per channel in
+              any 8-hour window by default; when retargeting viewers <code>X</code> times per day (e.g., 3x/day),
+              Earn+ is evenly spaced across 24 hours (<code>24h / X</code>) and the 8-hour cap scales to{" "}
+              <code>2 * X</code> (e.g., 6 per CTA channel and seen impression). Excess clicks or views beyond the cap
+              are ignored.
+            </li>
           </ul>
         </section>
 

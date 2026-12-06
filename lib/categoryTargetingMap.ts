@@ -57,7 +57,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── BUSINESS ── ₦33/view ─────────────────────────────────────────────────
+  // ── BUSINESS ── ₦37/view ─────────────────────────────────────────────────
   // Professional audience targeting: industry + career + B2B behavior signals.
   business: {
     industry: [
@@ -118,7 +118,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── PRODUCT SALES ── ₦48/view ─────────────────────────────────────────────
+  // ── PRODUCT SALES ── ₦49/view ─────────────────────────────────────────────
   // Consumer targeting: the richest dimension on the platform.
   // Every meaningful purchase-intent and consumer-lifestyle signal.
   product_sales: {
@@ -252,7 +252,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── CREATORS AND ARTIST ── ₦20/view ──────────────────────────────────────
+  // ── CREATORS AND ARTIST ── ₦25/view ──────────────────────────────────────
   // Creator, arts, music, podcasting, and independent creative audience targeting.
   creators_and_artist: {
     industry: [

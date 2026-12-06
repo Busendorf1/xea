@@ -10,10 +10,11 @@ import {
   AlertTriangle,
   Star,
   Pencil,
+  Bookmark,
 } from "lucide-react";
 import { Ad } from "./types";
 import { formatAdTimestamp, getActionHref, getBoostUnavailableReason } from "./adUtils";
-import styles from "./page.module.css";
+import styles from "./MyAdCardFooter.module.css";
 
 function getActionIcon(type: string): React.ReactNode {
   switch (type) {
@@ -53,6 +54,7 @@ interface MyAdCardFooterProps {
   onShowNotice: (title: string, message: string, adId?: string) => void;
   onPublish?: (ad: Ad) => void;
   onContinue?: (ad: Ad) => void;
+  onOpenBookmarkReminder?: (ad: Ad) => void;
   isUnsuccessful?: boolean;
 }
 
@@ -80,6 +82,7 @@ export default function MyAdCardFooter({
   onShowNotice,
   onPublish,
   onContinue,
+  onOpenBookmarkReminder,
   isUnsuccessful = false,
 }: MyAdCardFooterProps) {
   return (
@@ -147,22 +150,7 @@ export default function MyAdCardFooter({
               <button
                 type="button"
                 disabled={actionLoading}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  backgroundColor: "#10b981",
-                  color: "#ffffff",
-                  border: "none",
-                  borderRadius: "8px",
-                  padding: "0.42rem 0.95rem",
-                  fontSize: "0.82rem",
-                  fontWeight: 600,
-                  cursor: actionLoading ? "not-allowed" : "pointer",
-                  opacity: actionLoading ? 0.65 : 1,
-                  boxShadow: "0 2px 8px rgba(16, 185, 129, 0.35)",
-                  transition: "transform 0.15s ease",
-                }}
+                className={styles.publishPayBtn}
                 onClick={() => onPublish && onPublish(ad)}
                 title={
                   Number(ad.total_cost || 0) <= 0 || ad.is_admin_post
@@ -268,6 +256,17 @@ export default function MyAdCardFooter({
             >
               Share
             </button>
+            {onOpenBookmarkReminder && (
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => onOpenBookmarkReminder(ad)}
+                className={styles.shareAdBtn}
+                title="Remind users that saved to take action later"
+              >
+                <Bookmark size={12} /> Remind ({Math.max(0, Number(ad.bookmark_count ?? 0))})
+              </button>
+            )}
             <a
               href="/logged-in"
               className={`${styles.shareAdBtn} ${styles.editAdBtn}`}
@@ -305,21 +304,7 @@ export default function MyAdCardFooter({
                 type="button"
                 disabled={actionLoading}
                 onClick={() => onContinue(ad)}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  backgroundColor: "#10b981",
-                  color: "#ffffff",
-                  border: "none",
-                  borderRadius: "8px",
-                  padding: "0.42rem 0.95rem",
-                  fontSize: "0.82rem",
-                  fontWeight: 600,
-                  cursor: actionLoading ? "not-allowed" : "pointer",
-                  opacity: actionLoading ? 0.65 : 1,
-                  boxShadow: "0 2px 8px rgba(16, 185, 129, 0.35)",
-                }}
+                className={styles.publishPayBtn}
                 title="Campaign already approved — make payment to continue and relaunch"
               >
                 {Number(ad.total_cost || 0) <= 0 || ad.is_admin_post ? "Continue" : "Continue & Pay"}
@@ -354,6 +339,26 @@ export default function MyAdCardFooter({
               title="Copy campaign share link"
             >
               Share
+            </button>
+            {onOpenBookmarkReminder && (
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => onOpenBookmarkReminder(ad)}
+                className={styles.shareAdBtn}
+                title="Remind users that saved to take action later"
+              >
+                <Bookmark size={12} /> Remind ({Math.max(0, Number(ad.bookmark_count ?? 0))})
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={actionLoading}
+              onClick={() => onCancel(ad.id)}
+              className={`${styles.cancelBtn} ${styles.cancelBtnStyling}`}
+              title="Delete completed campaign and clear its bookmarks"
+            >
+              Delete
             </button>
           </>
         )}

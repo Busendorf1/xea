@@ -1,0 +1,529 @@
+/* AdInteractionHandler & EarningCooldownNotice Styles */
+
+.interactionContainer {
+  width: 100%;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.countdownContainer {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 30px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 9999px;
+  padding: 0.15rem 0.55rem 0.15rem 0.2rem;
+  align-self: center;
+  max-width: max-content;
+}
+
+.progressRingWrapper {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.progressRingSvg {
+  transform: rotate(-90deg);
+}
+
+.progressRingCircle {
+  stroke-dashoffset: var(--ring-dashoffset, 0);
+  transition: stroke-dashoffset 0.3s ease;
+}
+
+.lockIconOverlay {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lockIcon {
+  color: var(--text-muted);
+}
+
+.countdownText {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.challengeContainer {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 30px;
+  max-height: 32px;
+  width: 100%;
+  max-width: 215px;
+  margin-left: auto;
+}
+
+.challengeActionLink {
+  background: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  color: var(--text-muted);
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  padding: 0;
+  border-radius: 50%;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.challengeActionLink:hover {
+  color: var(--primary);
+  border-color: var(--primary);
+  background-color: var(--primary-glow);
+}
+
+.swipeTrack {
+  padding-left: 8px;
+  padding-right: 8px;
+  box-sizing: border-box;
+  position: relative;
+  height: 28px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  user-select: none;
+  width: 100%;
+}
+
+.swipeHandle {
+  position: absolute;
+  left: 2px;
+  width: 22px;
+  height: 22px;
+  transform: translateX(var(--swipe-x, 0px));
+  background-color: var(--primary);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--background);
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  cursor: grab;
+  transition: background-color 0.2s ease;
+  z-index: 5;
+}
+
+.swipeHandle:active {
+  cursor: grabbing;
+  background-color: var(--primary-hover);
+}
+
+.swipeText {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+  pointer-events: none;
+  letter-spacing: 0.01em;
+  animation: pulseSwipeText 2s infinite ease-in-out;
+  white-space: nowrap;
+}
+
+@keyframes pulseSwipeText {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 0.9; }
+}
+
+.holdBtn {
+  padding-left: 10px;
+  padding-right: 10px;
+  box-sizing: border-box;
+  position: relative;
+  width: 100%;
+  height: 28px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 9999px;
+  overflow: hidden;
+  cursor: pointer;
+  outline: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.holdProgressBar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: var(--hold-pct, 0%);
+  background-color: var(--primary-glow);
+  border-right: 2px solid var(--success);
+}
+
+.holdBtnText {
+  position: relative;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--foreground);
+  z-index: 2;
+  white-space: nowrap;
+}
+
+.tapBtn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 9999px;
+  padding: 0 0.65rem;
+  margin: 0;
+  cursor: pointer;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.tapBtn:hover {
+  background-color: var(--sidebar-bg);
+}
+
+.tapBtnText {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.tapIndicatorRow {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: auto;
+}
+
+.tapDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--card-border);
+  transition: background-color 0.2s ease, transform 0.2s ease;
+}
+
+.tapDotActive {
+  background-color: var(--primary);
+  transform: scale(1.2);
+}
+
+.unlockedRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+  box-sizing: border-box;
+}
+
+.unlockedRow > button,
+.unlockedRow > a {
+  flex: 0 0 auto;
+  min-width: 0;
+  justify-content: center;
+  text-align: center;
+}
+
+.earnBtn {
+  background-color: var(--success);
+  color: var(--background);
+  border: none;
+  border-radius: 9999px;
+  padding: 0 clamp(9px, 2vw, 13px);
+  font-size: clamp(0.76rem, 2.2vw, 0.81rem);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.2s ease, opacity 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: 30px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.earnBtn:hover {
+  opacity: 0.9;
+}
+
+.earnBtn:disabled,
+.mutualBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.mutualBtn {
+  background-color: transparent;
+  color: var(--foreground);
+  border: 1px solid var(--card-border);
+  border-radius: 9999px;
+  padding: 0 clamp(9px, 2vw, 13px);
+  font-size: clamp(0.76rem, 2.2vw, 0.81rem);
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: 30px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mutualBtn:hover {
+  background-color: var(--card-border);
+  color: var(--foreground);
+  transform: translateY(-1px);
+}
+
+.mutualBtnDisabled {
+  background-color: var(--card-border);
+  color: var(--text-muted);
+  border: none;
+  border-radius: 9999px;
+  padding: 0 clamp(9px, 2vw, 13px);
+  font-size: clamp(0.76rem, 2.2vw, 0.81rem);
+  font-weight: 700;
+  cursor: not-allowed;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: 30px;
+  line-height: 1;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+.seenBtn {
+  background-color: transparent;
+  color: var(--text-muted);
+  border: 1px solid var(--card-border);
+  border-radius: 9999px;
+  padding: 0 clamp(9px, 2vw, 13px);
+  font-size: clamp(0.76rem, 2.2vw, 0.81rem);
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: 30px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.seenBtn:hover {
+  background-color: var(--sidebar-bg);
+  color: var(--foreground);
+  border-color: var(--text-muted);
+}
+
+.seenBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.earnBtn:active,
+.mutualBtn:active,
+.seenBtn:active {
+  transform: scale(0.96) !important;
+}
+
+.successBtn {
+  background-color: var(--success) !important;
+  color: var(--background) !important;
+  border: none !important;
+  cursor: default !important;
+  pointer-events: none !important;
+  animation: tickPop 0.3s ease-out forwards;
+}
+
+@keyframes tickPop {
+  0% { transform: scale(0.9); opacity: 0.8; }
+  50% { transform: scale(1.1); }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.voteToEarnBtn {
+  background-color: var(--sidebar-bg);
+  color: var(--text-muted);
+  border: 1px dashed var(--card-border);
+  border-radius: 9999px;
+  padding: 0 clamp(10px, 2vw, 13px);
+  font-size: clamp(0.74rem, 2.1vw, 0.8rem);
+  font-weight: 700;
+  cursor: not-allowed;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.28rem;
+  height: 30px;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0.85;
+  user-select: none;
+}
+
+.bonusTimerPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0 6px;
+  height: 20px;
+  background: var(--primary-glow);
+  border: 1px solid var(--card-border);
+  border-radius: 9999px;
+  font-size: var(--font-size-2xs);
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  user-select: none;
+  line-height: 1;
+}
+
+.bonusTimerPulseDot {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  background-color: currentColor;
+  opacity: 0.55;
+}
+
+.bonusTimerText {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.bonusMaxPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  height: 20px;
+  background: var(--primary-glow);
+  border: 1px solid var(--card-border);
+  border-radius: 9999px;
+  font-size: var(--font-size-2xs);
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  user-select: none;
+  opacity: 0.8;
+  line-height: 1;
+}
+
+.cooldownNoticeBox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--card-border);
+  min-height: 28px;
+  max-width: 100%;
+}
+
+.cooldownNoticeText {
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  color: var(--text-muted);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.verificationErrorInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--danger);
+}
+
+.cooldownInlineHint {
+  margin-left: 4px;
+  font-size: var(--font-size-2xs);
+}
+
+.spinner {
+  animation: spin 1s linear infinite;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 768px) {
+  .challengeContainer {
+    padding-left: 8px;
+    padding-right: 8px;
+    box-sizing: border-box;
+  }
+  .swipeTrack {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .holdBtn {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .tapBtn {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}
+
+@media screen and (max-width: 480px) {
+  .cooldownNoticeText {
+    font-size: var(--font-size-xs);
+    white-space: normal;
+    text-align: right;
+    line-height: 1.25;
+  }
+}

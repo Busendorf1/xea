@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Building2, RefreshCw, Search, X, Zap } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
 
 export interface AdminReconciliationForfeituresQueueProps {
   reconciliationData: {

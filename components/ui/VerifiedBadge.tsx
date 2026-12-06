@@ -19,20 +19,14 @@ export default function VerifiedBadge({
   color = "#eab308",
   checkColor = "#f9f9f7",
   className = "",
-  style = {},
+  style,
   title = "Verified",
 }: VerifiedBadgeProps) {
   return (
     <span
       className={`${styles.badgeWrapper} ${className}`.trim()}
       title={title}
-      style={{
-        width: size,
-        height: size,
-        minWidth: size,
-        minHeight: size,
-        ...style,
-      }}
+      style={style}
     >
       <svg
         width={size}
@@ -41,6 +35,7 @@ export default function VerifiedBadge({
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         aria-label={title}
+        className={styles.badgeSvg}
       >
         <path
           d="M12 1.5L13.68 3.57L16.02 2.3L16.78 4.85L19.42 4.58L19.15 7.22L21.7 7.98L20.43 10.32L22.5 12L20.43 13.68L21.7 16.02L19.15 16.78L19.42 19.42L16.78 19.15L16.02 21.7L13.68 20.43L12 22.5L10.32 20.43L7.98 21.7L7.22 19.15L4.58 19.42L4.85 16.78L2.3 16.02L3.57 13.68L1.5 12L3.57 10.32L2.3 7.98L4.85 7.22L4.58 4.58L7.22 4.85L7.98 2.3L10.32 3.57Z"

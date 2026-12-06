@@ -11,7 +11,7 @@ import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/cli
 import { UserProfile } from "./types";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import WalletPinModal, { PinBoxMode } from "./WalletPinModal";
-import styles from "./page.module.css";
+import styles from "./DashboardWallet.module.css";
 
 interface DashboardWalletCardProps {
   user: UserProfile;

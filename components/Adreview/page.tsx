@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { FaPhone, FaWhatsapp, FaGlobe, FaEnvelope, FaVideo, FaApple, FaAndroid } from "react-icons/fa";
 import { Eye, Coins, UserPlus } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
@@ -127,6 +127,13 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
       : (mediaURLs[0] && /\.(mp4|webm|mov|avi|mkv|3gp|m3u8)$/i.test(mediaURLs[0]))
   );
   const [baseAspectRatio, setBaseAspectRatio] = useState<number>(() => (isFirstVideo ? 16 / 9 : 1.0));
+  const mediaContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (mediaContainerRef.current) {
+      mediaContainerRef.current.style.aspectRatio = `${baseAspectRatio}`;
+    }
+  }, [baseAspectRatio, mediaURLs.length]);
 
   const effectiveLogo = resolveUserLogoUrl(sponsorLogo, userProfile);
   const effectiveName = sponsorName || (userProfile ? resolvePublisherDisplayName({ profile: userProfile, email: sponsorEmail }) : undefined);
@@ -191,10 +198,8 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
       {/* Media Preview (only if there are media URLs) */}
       {mediaURLs.length > 0 && (
         <div
-          className={styles.mediaRowContainer}
-          style={{
-            aspectRatio: `${baseAspectRatio}`,
-          }}
+          ref={mediaContainerRef}
+          className={`${styles.mediaRowContainer} ${isFirstVideo ? styles.mediaRowVideoDefault : styles.mediaRowSquareDefault}`}
         >
           {mediaURLs.map((url, index) => {
             const file = mediaFiles[index];
@@ -255,15 +260,7 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
             <button
               type="button"
               onClick={() => setIsTextExpanded((prev) => !prev)}
-              style={{
-                background: "none",
-                border: "none",
-                color: "var(--primary)",
-                fontWeight: 600,
-                cursor: "pointer",
-                padding: "0 0 0 4px",
-                fontSize: "inherit",
-              }}
+              className={styles.readMoreBtn}
             >
               {isTextExpanded ? "Show less" : "Read more"}
             </button>

@@ -1,0 +1,320 @@
+/* components/AdminDashboardClient/AdminPayoutsTable.module.css */
+
+.tableScroll,
+.paginationFooter {
+  --payout-font-sans: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  --payout-positive: #047857;
+  --payout-positive-bg: rgba(16, 185, 129, 0.11);
+  --payout-positive-border: rgba(16, 185, 129, 0.28);
+  --payout-negative: #dc2626;
+  --payout-negative-bg: rgba(239, 68, 68, 0.11);
+  --payout-negative-border: rgba(239, 68, 68, 0.28);
+  --payout-warn: #b45309;
+  --payout-warn-bg: rgba(245, 158, 11, 0.12);
+  --payout-warn-border: rgba(245, 158, 11, 0.3);
+  --payout-pending: #a16207;
+  --payout-pending-bg: rgba(234, 179, 8, 0.12);
+  --payout-pending-border: rgba(234, 179, 8, 0.3);
+  --payout-info: #1d4ed8;
+  --payout-info-bg: rgba(59, 130, 246, 0.11);
+  --payout-info-border: rgba(59, 130, 246, 0.3);
+  --payout-secondary-bg: var(--sidebar-bg);
+  --payout-secondary-hover: var(--primary-glow);
+  font-family: var(--payout-font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+:global([data-theme='dark']) .tableScroll,
+:global([data-theme='dark']) .paginationFooter {
+  --payout-positive: #34d399;
+  --payout-positive-bg: rgba(16, 185, 129, 0.16);
+  --payout-positive-border: rgba(52, 211, 153, 0.32);
+  --payout-negative: #f87171;
+  --payout-negative-bg: rgba(239, 68, 68, 0.16);
+  --payout-negative-border: rgba(248, 113, 113, 0.34);
+  --payout-warn: #fbbf24;
+  --payout-warn-bg: rgba(245, 158, 11, 0.16);
+  --payout-warn-border: rgba(251, 191, 36, 0.34);
+  --payout-pending: #facc15;
+  --payout-pending-bg: rgba(234, 179, 8, 0.16);
+  --payout-pending-border: rgba(250, 204, 21, 0.34);
+  --payout-info: #60a5fa;
+  --payout-info-bg: rgba(59, 130, 246, 0.16);
+  --payout-info-border: rgba(96, 165, 250, 0.36);
+  --payout-secondary-bg: rgba(255, 255, 255, 0.06);
+  --payout-secondary-hover: rgba(255, 255, 255, 0.11);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .tableScroll,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .paginationFooter {
+    --payout-positive: #34d399;
+    --payout-positive-bg: rgba(16, 185, 129, 0.16);
+    --payout-positive-border: rgba(52, 211, 153, 0.32);
+    --payout-negative: #f87171;
+    --payout-negative-bg: rgba(239, 68, 68, 0.16);
+    --payout-negative-border: rgba(248, 113, 113, 0.34);
+    --payout-warn: #fbbf24;
+    --payout-warn-bg: rgba(245, 158, 11, 0.16);
+    --payout-warn-border: rgba(251, 191, 36, 0.34);
+    --payout-pending: #facc15;
+    --payout-pending-bg: rgba(234, 179, 8, 0.16);
+    --payout-pending-border: rgba(250, 204, 21, 0.34);
+    --payout-info: #60a5fa;
+    --payout-info-bg: rgba(59, 130, 246, 0.16);
+    --payout-info-border: rgba(96, 165, 250, 0.36);
+    --payout-secondary-bg: rgba(255, 255, 255, 0.06);
+    --payout-secondary-hover: rgba(255, 255, 255, 0.11);
+  }
+}
+
+.tableScroll {
+  scroll-behavior: smooth;
+}
+
+.checkboxCol {
+  width: 40px;
+}
+
+.actionsCol {
+  text-align: right;
+}
+
+.emptyCell {
+  text-align: center;
+  padding: 40px;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.loadingSpinner {
+  display: block;
+  margin: 0 auto 8px;
+}
+
+.refCode {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--foreground);
+  font-size: var(--font-size-sm);
+}
+
+.timestamp {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.userEmail {
+  font-weight: 500;
+  font-size: var(--font-size-sm);
+  color: var(--foreground);
+}
+
+.amountValue {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--foreground);
+  font-size: var(--font-size-sm);
+}
+
+.amountMeta {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-2xs);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.bankName {
+  font-weight: 600;
+  font-size: var(--font-size-sm);
+  color: var(--foreground);
+}
+
+.accountDetails {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.notesCell {
+  max-width: 240px;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+/* Badges */
+.badge {
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: var(--font-size-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.badgeSuccess {
+  background: var(--payout-positive-bg);
+  color: var(--payout-positive);
+  border: 1px solid var(--payout-positive-border);
+}
+
+.badgeQueued {
+  background: var(--payout-warn-bg);
+  color: var(--payout-warn);
+  border: 1px solid var(--payout-warn-border);
+}
+
+.badgeProcessing {
+  background: var(--payout-info-bg);
+  color: var(--payout-info);
+  border: 1px solid var(--payout-info-border);
+}
+
+.badgePending {
+  background: var(--payout-pending-bg);
+  color: var(--payout-pending);
+  border: 1px solid var(--payout-pending-border);
+}
+
+.badgeFailed {
+  background: var(--payout-negative-bg);
+  color: var(--payout-negative);
+  border: 1px solid var(--payout-negative-border);
+}
+
+.badgeDefault {
+  background: var(--payout-secondary-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--card-border);
+  font-weight: 500;
+}
+
+/* Row Actions */
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.receiptBtn {
+  background: var(--payout-secondary-bg);
+  color: var(--foreground);
+  border: 1px solid var(--card-border);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-family: var(--payout-font-sans);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.receiptBtn:hover {
+  background: var(--payout-secondary-hover);
+  border-color: var(--card-border-hover);
+}
+
+.retryBtn {
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-family: var(--payout-font-sans);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: opacity 0.15s ease;
+}
+
+.retryBtnFailed {
+  background: var(--payout-negative-bg);
+  color: var(--payout-negative);
+  border: 1px solid var(--payout-negative-border);
+}
+
+.retryBtnQueued {
+  background: var(--payout-warn-bg);
+  color: var(--payout-warn);
+  border: 1px solid var(--payout-warn-border);
+}
+
+.retryBtn:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.retryBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+/* Pagination */
+.paginationFooter {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 4px;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.paginationInfo {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+}
+
+.paginationControls {
+  display: flex;
+  gap: 8px;
+}
+
+.pageBtn {
+  background: var(--payout-secondary-bg);
+  color: var(--foreground);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 6px 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--payout-font-sans);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.pageBtn:hover:not(:disabled) {
+  background: var(--payout-secondary-hover);
+  border-color: var(--card-border-hover);
+}
+
+.pageBtn:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.spin {
+  animation: payoutTableSpin 0.8s linear infinite;
+}
+
+@keyframes payoutTableSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}

@@ -3,7 +3,10 @@
 import React from "react";
 import { getAdCategoryLabel, getLocalizedAdFloorRate } from "@/lib/utils/currency";
 import { adRates } from "./types";
-import styles from "./page.module.css";
+import baseStyles from "./page.module.css";
+import step01Styles from "./AdSteps0And1AndBanners.module.css";
+
+const styles = { ...baseStyles, ...step01Styles };
 
 interface Step0CategoryProps {
   adType: string;
@@ -61,17 +64,7 @@ export default function Step0Category({
                     <div className={styles.adTypeCardSubtitle}>{meta.subtitle}</div>
                   </div>
                   <span className={`${styles.adTypeRadio} ${isSelected ? styles.adTypeRadioActive : ""}`}>
-                    {isSelected ? (
-                      <span
-                        style={{
-                          width: 7,
-                          height: 7,
-                          borderRadius: 9999,
-                          backgroundColor: "var(--background)",
-                          display: "block",
-                        }}
-                      />
-                    ) : null}
+                    {isSelected ? <span className={styles.adTypeRadioDot} /> : null}
                   </span>
                 </div>
                 <div className={styles.adTypeCardFooter}>

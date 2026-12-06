@@ -1,7 +1,7 @@
 .selectContainer {
   position: relative;
   width: 100%;
-  font-family: inherit;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
   user-select: none;
 }
 
@@ -22,7 +22,7 @@
   border: 1px solid var(--input-border);
   border-radius: var(--radius-inner, 12px);
   color: var(--foreground);
-  font-size: 0.95rem;
+  font-size: var(--font-size-base, 0.9375rem);
   font-weight: 500;
   cursor: pointer;
   outline: none;
@@ -136,7 +136,7 @@
   padding: 0.65rem 0.85rem;
   border-radius: 8px;
   color: var(--foreground);
-  font-size: 0.92rem;
+  font-size: var(--font-size-base, 0.9375rem);
   font-weight: 500;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease;
@@ -192,7 +192,7 @@
 }
 
 .optionDescription {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs, 0.75rem);
   color: var(--text-muted);
   font-weight: 400;
   white-space: nowrap;
@@ -208,7 +208,7 @@
 }
 
 .optionBadge {
-  font-size: 0.72rem;
+  font-size: var(--font-size-2xs, 0.6875rem);
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 9999px;
@@ -265,6 +265,28 @@
   background-color: rgba(248, 250, 252, 0.08);
 }
 
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .trigger {
+    background-color: #0e0f12;
+    border-color: #202227;
+    color: #f8fafc;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .dropdownMenu {
+    background-color: #111215;
+    border-color: #23252a;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .optionItem:hover,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .optionItemFocused {
+    background-color: rgba(248, 250, 252, 0.08);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .optionItemSelected {
+    background-color: rgba(248, 250, 252, 0.14);
+  }
+}
+
 :global([data-theme="dark"]) .optionItemSelected {
   background-color: rgba(248, 250, 252, 0.14);
 }
@@ -289,7 +311,8 @@
   border: none;
   background: transparent;
   width: 100%;
-  font-size: 0.88rem;
+  font-family: inherit;
+  font-size: var(--font-size-sm, 0.8125rem);
   color: var(--foreground);
   outline: none;
   padding: 0;
@@ -301,7 +324,7 @@
 
 .noResults {
   padding: 12px;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm, 0.8125rem);
   color: var(--text-muted);
   text-align: center;
 }

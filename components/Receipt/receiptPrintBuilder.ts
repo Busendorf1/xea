@@ -53,7 +53,7 @@ const PRINT_STYLES = `
   @page { size: 100mm auto; margin: 6mm auto; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-family: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     background: #ffffff;
     color: #000000;
     margin: 0;
@@ -94,7 +94,7 @@ const PRINT_STYLES = `
   .grid td { padding: 8px 2px; font-size: 12px; }
   .grid td.label { color: #64748b; width: 42%; font-weight: 500; }
   .grid td.value { color: #000000; font-weight: 600; text-align: right; word-break: break-word; }
-  .grid td.mono { font-family: monospace; }
+  .grid td.mono { font-family: "Geist", -apple-system, BlinkMacSystemFont, sans-serif; font-variant-numeric: tabular-nums; }
   .grid tr.highlight-row td.label { color: #000000; font-weight: 700; }
   .grid tr.highlight-row td.value { color: #000000; font-size: 13px; }
   .badge {

@@ -4,7 +4,7 @@ import React, { useId, useMemo, useState } from "react";
 import { BarChart3, ChevronDown, ChevronUp } from "lucide-react";
 import { Ad, AnalyticsSeriesPoint } from "./types";
 import { buildFallbackAnalyticsSeries } from "./adUtils";
-import styles from "./page.module.css";
+import styles from "./MyAdsAnalytics.module.css";
 
 interface AdPerformanceChartProps {
   ad: Ad;
@@ -290,7 +290,7 @@ export default function AdPerformanceChart({ ad, series, timeNow }: AdPerformanc
                       width={Math.max(16, sliceWidth)}
                       height={chartGeometry.plotH + 12}
                       fill="transparent"
-                      style={{ cursor: "pointer" }}
+                      className={styles.chartHitArea}
                       onMouseEnter={() => setHoveredIdx(idx)}
                       onFocus={() => setHoveredIdx(idx)}
                       tabIndex={0}

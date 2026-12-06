@@ -11,6 +11,7 @@ import Footer from "../Footers/page";
 import type { TransferSuccessData } from "@/components/ui/TransferSuccessModal";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import Feed from "@/components/Feed/page";
+import BookmarksFeed from "@/components/Feed/BookmarksFeed";
 
 import { UserProfile, DashboardClientProps, parseToArray } from "./types";
 import { useDashboardSync } from "./useDashboardSync";
@@ -37,6 +38,7 @@ export default function DashboardClient({
   initialSharedAdUnavailable,
   initialSharedAd,
   initialSharedAdProfiles,
+  centerView = "feed",
 }: DashboardClientProps) {
   const { theme, setTheme } = useTheme();
   const {
@@ -45,6 +47,7 @@ export default function DashboardClient({
     notifications,
     showEarnFeedback,
     showMutualFeedback,
+    bookmarkUnreadCount,
     refreshProfileQuietly,
     fetchNotifications,
     handleEarnSuccess,
@@ -169,6 +172,15 @@ export default function DashboardClient({
     setShowHighlightsMobile(false);
   };
 
+  const selectCenterView = (nextView: "feed" | "bookmarks") => {
+    closeAllToggles();
+    sessionStorage.setItem("paayh_active_tab", nextView);
+    document.cookie = `paayh_active_tab=${nextView}; path=/; max-age=604800; SameSite=Lax`;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: nextView } }));
+    }
+  };
+
   const selectTab = (tab: string) => {
     closeAllToggles();
     sessionStorage.setItem("paayh_active_tab", tab);
@@ -210,6 +222,9 @@ export default function DashboardClient({
         onDeleteAllNotifs={handleDeleteAllNotifs}
         showEarnFeedback={showEarnFeedback}
         showMutualFeedback={showMutualFeedback}
+        centerView={centerView}
+        onSelectCenterView={selectCenterView}
+        bookmarkUnreadCount={bookmarkUnreadCount}
       />
 
       <div className={`${styles.dashboardContainer} ${showHeader ? "" : styles.dashboardContainerHeaderHidden}`}>
@@ -253,7 +268,11 @@ export default function DashboardClient({
               />
             </div>
             <Collapsible isOpen={showAccountMenuLeft}>
-              <AccountNavLinks onSelectTab={selectTab} />
+              <AccountNavLinks
+                onSelectTab={selectTab}
+                activeCenterView={centerView}
+                bookmarkUnreadCount={bookmarkUnreadCount}
+              />
             </Collapsible>
             <div ref={highlightsRef} className={styles.highlightsWrap}>
               <p className={styles.offerArea}>Daily Business Highlights:</p>
@@ -273,22 +292,32 @@ export default function DashboardClient({
             isMobile && (showProfileMobile || showHighlightsMobile) ? styles.feedAreaLocked : ""
           }`}
         >
-          <Suspense fallback={<FeedSkeleton count={3} />}>
-            <Feed
+          {centerView === "bookmarks" ? (
+            <BookmarksFeed
               userEmail={email}
               initialProfile={user}
-              initialAds={initialAds}
-              initialProfiles={initialProfiles}
-              initialHighlights={initialHighlights}
-              initialHighlightProfiles={initialHighlightProfiles}
-              initialSharedAdId={initialSharedAdId}
-              initialSharedAdUnavailable={initialSharedAdUnavailable}
-              initialSharedAd={initialSharedAd}
-              initialSharedAdProfiles={initialSharedAdProfiles}
+              onBackToFeed={() => selectCenterView("feed")}
               onEarnSuccess={handleEarnSuccess}
               onMutualSuccess={handleMutualSuccess}
             />
-          </Suspense>
+          ) : (
+            <Suspense fallback={<FeedSkeleton count={3} />}>
+              <Feed
+                userEmail={email}
+                initialProfile={user}
+                initialAds={initialAds}
+                initialProfiles={initialProfiles}
+                initialHighlights={initialHighlights}
+                initialHighlightProfiles={initialHighlightProfiles}
+                initialSharedAdId={initialSharedAdId}
+                initialSharedAdUnavailable={initialSharedAdUnavailable}
+                initialSharedAd={initialSharedAd}
+                initialSharedAdProfiles={initialSharedAdProfiles}
+                onEarnSuccess={handleEarnSuccess}
+                onMutualSuccess={handleMutualSuccess}
+              />
+            </Suspense>
+          )}
           <Footer />
         </main>
 
@@ -326,7 +355,11 @@ export default function DashboardClient({
             {isMobile && (
               <div className={styles.mobileAccountLinksContainer}>
                 <h4 className={styles.mobileAccountLinksHeader}>Account Menu</h4>
-                <AccountNavLinks onSelectTab={selectTab} />
+                <AccountNavLinks
+                  onSelectTab={selectTab}
+                  activeCenterView={centerView}
+                  bookmarkUnreadCount={bookmarkUnreadCount}
+                />
               </div>
             )}
           </div>

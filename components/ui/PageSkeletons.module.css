@@ -1,0 +1,349 @@
+/* ============================================================
+   PAGE SKELETONS
+   Semantic token surfaces with light & dark mode parity
+   ============================================================ */
+
+.container860 {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 1.5rem 1rem;
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.container760 {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 1.5rem 1rem;
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.container960 {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 1.5rem 1rem;
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.container960Wide {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 2rem 1rem;
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+/* Cards & Surfaces */
+.heroCard {
+  border-radius: 16px;
+  padding: 1.5rem;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+  margin-bottom: 1.25rem;
+}
+
+.policyCard {
+  border-radius: 16px;
+  padding: 1.25rem;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+}
+
+.publicationCard {
+  border-radius: 14px;
+  padding: 1.25rem;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.statCard {
+  border-radius: 14px;
+  padding: 1.1rem;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+}
+
+.statementRowCard {
+  border-radius: 12px;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+
+/* Layout Helpers */
+.headerBlock {
+  margin-bottom: 1.5rem;
+}
+
+.heroRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.heroLead {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+
+.rowBetweenCenter {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.rowBetweenCenterMb16 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.rowBetweenCenterMb24 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+}
+
+.rowBetweenCenterWrapMb24 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.rowBetween {
+  display: flex;
+  justify-content: space-between;
+}
+
+.rowBetweenMt12 {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.mt20 {
+  margin-top: 20px;
+}
+
+.stack20 {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.stack16 {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.stack12 {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.formActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.tabsRow {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.metaRow {
+  display: flex;
+  gap: 16px;
+  margin-top: 4px;
+}
+
+.statsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+  margin-bottom: 24px;
+}
+
+.filterTabsScroll {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 20px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.statementRowLead {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.statementRowTrail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.profileAvatarWrap {
+  padding-left: 1.5rem;
+  margin-bottom: 20px;
+}
+
+.profileFieldsRow {
+  display: flex;
+  gap: 16px;
+}
+
+.feedCardHeader {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.feedCardHeaderMeta {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.feedCardActionsLead {
+  display: flex;
+  gap: 10px;
+}
+
+/* Skeleton Shape & Spacing Modifiers */
+.mt6 {
+  margin-top: 6px !important;
+}
+
+.mt8 {
+  margin-top: 8px !important;
+}
+
+.mt8Mb24 {
+  margin-top: 8px !important;
+  margin-bottom: 24px !important;
+}
+
+.mb6 {
+  margin-bottom: 6px !important;
+}
+
+.mb8 {
+  margin-bottom: 8px !important;
+}
+
+.mb12 {
+  margin-bottom: 12px !important;
+}
+
+.mb16 {
+  margin-bottom: 16px !important;
+}
+
+.mb24 {
+  margin-bottom: 24px !important;
+}
+
+.mb28 {
+  margin-bottom: 28px !important;
+}
+
+.radiusCircle {
+  border-radius: 50% !important;
+}
+
+.radiusPill {
+  border-radius: 9999px !important;
+}
+
+.radius6 {
+  border-radius: 6px !important;
+}
+
+.radius8 {
+  border-radius: 8px !important;
+}
+
+.radius8Mb12 {
+  border-radius: 8px !important;
+  margin-bottom: 12px !important;
+}
+
+.radius8Shrink0 {
+  border-radius: 8px !important;
+  flex-shrink: 0;
+}
+
+.radius10 {
+  border-radius: 10px !important;
+}
+
+.radius12 {
+  border-radius: 12px !important;
+}
+
+.radius12Mb12 {
+  border-radius: 12px !important;
+  margin-bottom: 12px !important;
+}
+
+.profileBanner {
+  border-radius: 14px !important;
+  margin-bottom: -40px !important;
+}
+
+.profileAvatar {
+  border-radius: 50% !important;
+  border: 4px solid var(--background);
+}
+
+/* Explicit Dark Theme & System Dark Parity */
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .heroCard,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .policyCard,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .publicationCard,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .statCard,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .statementRowCard {
+    background-color: var(--surface-elevated);
+    border-color: var(--card-border);
+  }
+}
+
+:global([data-theme='dark']) .heroCard,
+:global([data-theme='dark']) .policyCard,
+:global([data-theme='dark']) .publicationCard,
+:global([data-theme='dark']) .statCard,
+:global([data-theme='dark']) .statementRowCard {
+  background-color: var(--surface-elevated);
+  border-color: var(--card-border);
+}

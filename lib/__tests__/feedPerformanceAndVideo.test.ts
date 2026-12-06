@@ -1019,6 +1019,7 @@ describe("Feed Smoothness, Video Startup & Fetch Performance (Web)", () => {
         }),
         smembers: vi.fn().mockResolvedValue([]),
         smismember: vi.fn().mockResolvedValue([0]),
+        hgetall: vi.fn().mockResolvedValue({}),
       },
       isRedisReady: vi.fn().mockReturnValue(true),
     }));
@@ -1036,6 +1037,13 @@ describe("Feed Smoothness, Video Startup & Fetch Performance (Web)", () => {
     vi.doMock("@/lib/targetingEngine", () => ({
       evaluateAdTargeting: vi.fn().mockReturnValue({ matches: true }),
       signAdImpressionToken: vi.fn().mockReturnValue("ssr-tok"),
+      computeCampaignBroadeningPlan: vi.fn().mockReturnValue({
+        isScheduledFuture: false,
+        isExpiredPlatformPost: false,
+        effectiveUserCap: 1,
+        dailyUserCap: 1,
+        broadeningStage: 1,
+      }),
     }));
     vi.doMock("@/lib/highlights/highlightLifecycle", () => ({
       isHighlightCurrentlyActive: vi.fn().mockReturnValue(true),

@@ -16,8 +16,13 @@ import {
   Wallet,
   ShieldAlert,
   CheckCircle2,
+  Bookmark,
+  Rss,
 } from "lucide-react";
-import styles from "./page.module.css";
+import headerStyles from "./DashboardHeader.module.css";
+import notifStyles from "./DashboardNotifications.module.css";
+
+const styles = { ...headerStyles, ...notifStyles };
 
 interface DashboardHeaderProps {
   theme: string;
@@ -40,6 +45,9 @@ interface DashboardHeaderProps {
   onDeleteAllNotifs: () => Promise<void>;
   showEarnFeedback: boolean;
   showMutualFeedback: boolean;
+  centerView?: "feed" | "bookmarks";
+  onSelectCenterView?: (view: "feed" | "bookmarks") => void;
+  bookmarkUnreadCount?: number;
 }
 
 const stripEmoji = (str: string) => {
@@ -94,6 +102,9 @@ export default function DashboardHeader({
   onDeleteAllNotifs,
   showEarnFeedback,
   showMutualFeedback,
+  centerView = "feed",
+  onSelectCenterView,
+  bookmarkUnreadCount = 0,
 }: DashboardHeaderProps) {
   const [showNotifications, setShowNotifications] = useState(false);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
@@ -350,6 +361,26 @@ export default function DashboardHeader({
               <Compass size={22} strokeWidth={2} />
             </button>
             <button
+              onClick={() => {
+                onCloseAllToggles();
+                onSelectCenterView?.(centerView === "bookmarks" ? "feed" : "bookmarks");
+              }}
+              className={`${styles.controlBtn} ${styles.controlBtnRelative} ${centerView === "bookmarks" ? styles.controlBtnActive : ""}`}
+              title={centerView === "bookmarks" ? "Back to Feed" : "Bookmarks"}
+              aria-label={centerView === "bookmarks" ? "Back to Feed" : "Bookmarks"}
+            >
+              {centerView === "bookmarks" ? (
+                <Rss size={21} strokeWidth={2} />
+              ) : (
+                <Bookmark size={21} strokeWidth={2} />
+              )}
+              {centerView !== "bookmarks" && bookmarkUnreadCount > 0 && (
+                <span className={styles.mobileBookmarkBadge}>
+                  {bookmarkUnreadCount > 99 ? "99+" : bookmarkUnreadCount}
+                </span>
+              )}
+            </button>
+            <button
               onClick={onToggleProfileMobile}
               className={`${styles.controlBtn} ${showProfileMobile ? styles.controlBtnActive : ""}`}
               title="My Profile"
@@ -373,15 +404,48 @@ export default function DashboardHeader({
             <div className={styles.desktopNav}>
               <Link
                 href="/logged-in?view=feed"
-                onClick={() => {
+                onClick={(e) => {
                   if (typeof window !== "undefined") {
+                    if (onSelectCenterView) e.preventDefault();
                     sessionStorage.setItem("paayh_active_tab", "feed");
                     document.cookie = "paayh_active_tab=feed; path=/; max-age=604800; SameSite=Lax";
+                    onSelectCenterView?.("feed");
                     window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "feed" } }));
                   }
                 }}
               >
                 Home
+              </Link>
+              <Link
+                href={centerView === "bookmarks" ? "/logged-in?view=feed" : "/logged-in?view=bookmarks"}
+                onClick={(e) => {
+                  if (typeof window !== "undefined") {
+                    const nextView = centerView === "bookmarks" ? "feed" : "bookmarks";
+                    if (onSelectCenterView) e.preventDefault();
+                    sessionStorage.setItem("paayh_active_tab", nextView);
+                    document.cookie = `paayh_active_tab=${nextView}; path=/; max-age=604800; SameSite=Lax`;
+                    onSelectCenterView?.(nextView);
+                    window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: nextView } }));
+                  }
+                }}
+                className={`${styles.desktopBookmarkLink} ${centerView === "bookmarks" ? styles.desktopBookmarkLinkActive : ""}`}
+              >
+                {centerView === "bookmarks" ? (
+                  <>
+                    <Rss size={15} strokeWidth={2} />
+                    <span>Feed</span>
+                  </>
+                ) : (
+                  <>
+                    <Bookmark size={15} strokeWidth={2} />
+                    <span>Bookmark</span>
+                    {bookmarkUnreadCount > 0 && (
+                      <span className={styles.desktopBookmarkBadge}>
+                        {bookmarkUnreadCount > 99 ? "99+" : bookmarkUnreadCount}
+                      </span>
+                    )}
+                  </>
+                )}
               </Link>
               <Link href="/terms">Terms</Link>
               <Link href="/privacy">Privacy</Link>

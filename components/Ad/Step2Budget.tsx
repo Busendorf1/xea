@@ -3,21 +3,13 @@
 import React, { useEffect, useState } from "react";
 import { Info, AlertCircle, CheckCircle2 } from "lucide-react";
 import LocationSelector from "../LocationSelector";
-import CustomSelect from "@/components/ui/CustomSelect";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
-import {
-  FREQUENCY_CAP_PRESETS,
-  FREQUENCY_CAP_SLIDER_MAX_POS,
-  MAX_FREQUENCY_CAP,
-  MIN_FREQUENCY_CAP,
-  SLIDER_MAX_FREQUENCY_CAP,
-  clampFrequencyCap,
-  computeAudienceDailyViewSummary,
-  freqCapToSliderPos,
-  sliderPosToFreqCap,
-} from "@/lib/ads/frequencyCap";
+import { clampFrequencyCap } from "@/lib/ads/frequencyCap";
 import { AdFormSelections, normalizePrivacySafeCapacity } from "./types";
+import Step2DemographicsCard from "./Step2DemographicsCard";
+import Step2ScheduleAndFrequency from "./Step2ScheduleAndFrequency";
 import styles from "./page.module.css";
+import step2Styles from "./Step2Budget.module.css";
 
 interface Step2BudgetProps {
   formSelections: AdFormSelections;
@@ -58,23 +50,24 @@ export default function Step2Budget({
     const normalized = clampFrequencyCap(formSelections.userFrequencyCap, 1);
     setFreqInputText((prev) => {
       const parsed = parseInt(prev, 10);
-      return Number.isFinite(parsed) && parsed === normalized ? prev : String(normalized);
+      return Number.isFinite(parsed) && parsed === normalized
+        ? prev
+        : String(normalized);
     });
   }, [formSelections.userFrequencyCap]);
 
   useEffect(() => {
-    const normalized = Math.min(90, Math.max(1, Number(formSelections.campaignDays) || 1));
+    const normalized = Math.min(
+      90,
+      Math.max(1, Number(formSelections.campaignDays) || 1)
+    );
     setDaysInputText((prev) => {
       const parsed = parseInt(prev, 10);
-      return Number.isFinite(parsed) && parsed === normalized ? prev : String(normalized);
+      return Number.isFinite(parsed) && parsed === normalized
+        ? prev
+        : String(normalized);
     });
   }, [formSelections.campaignDays]);
-
-  const dailySummary = computeAudienceDailyViewSummary(
-    formSelections.impressions,
-    formSelections.campaignDays,
-    formSelections.userFrequencyCap
-  );
 
   const handleSetFrequencyCap = (nextCap: number) => {
     const normalized = clampFrequencyCap(nextCap, 1);
@@ -85,149 +78,61 @@ export default function Step2Budget({
     }));
   };
 
+  const safeCap = hasSetAttentions ? normalizePrivacySafeCapacity(capacity) : null;
+  const isTelemetryOffline = Boolean(safeCap && !safeCap.telemetryAvailable);
+  const boxVariant =
+    !safeCap || isTelemetryOffline
+      ? ""
+      : safeCap.availability === "unavailable"
+      ? styles.capacityStatusUnavailable
+      : safeCap.availability === "tight"
+      ? styles.capacityStatusTight
+      : styles.capacityStatusAvailable;
+  const badgeVariant =
+    safeCap?.availability === "unavailable"
+      ? styles.capacityBadgeUnavailable
+      : safeCap?.availability === "tight"
+      ? styles.capacityBadgeTight
+      : styles.capacityBadgeAvailable;
+
   return (
     <>
-      {/* Audience Demographics */}
-      <div className={styles.modernSectionCard}>
-        <div className={styles.modernSectionHeader}>
-          <span className={styles.modernSectionTitle}>Demographics</span>
-          <span className={styles.modernSectionBadge}>
-            {formSelections.ageRange[0]}–{formSelections.ageRange[1]} yrs ·{" "}
-            {formSelections.gender
-              ? formSelections.gender.charAt(0).toUpperCase() + formSelections.gender.slice(1)
-              : "All genders"}
-          </span>
-        </div>
-        <div className={styles.modernSectionBody}>
-          <div className={styles.compactFormGrid2}>
-            <div className={styles.formGroup}>
-              <label className={styles.fieldLabelBold}>Gender</label>
-              <div className={styles.genderSegmentGroup}>
-                {[
-                  { value: "", label: "All" },
-                  { value: "male", label: "Male" },
-                  { value: "female", label: "Female" },
-                ].map((g) => {
-                  const isSelected = formSelections.gender === g.value;
-                  return (
-                    <button
-                      key={g.value}
-                      type="button"
-                      onClick={() =>
-                        setFormSelections((prev) => ({
-                          ...prev,
-                          gender: g.value,
-                        }))
-                      }
-                      className={`${styles.genderSegmentBtn} ${isSelected ? styles.genderSegmentBtnActive : ""}`}
-                    >
-                      <span>{g.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className={styles.ageRangeRow}>
-              <div className={styles.ageRangeField}>
-                <label className={`${styles.ageRangeLabel} ${styles.fieldLabelBold}`}>Min Age</label>
-                <CustomSelect
-                  value={String(formSelections.ageRange[0])}
-                  onChange={(val) => {
-                    const min = parseInt(val, 10);
-                    setFormSelections((prev) => {
-                      const max = Math.max(min, prev.ageRange[1]);
-                      return {
-                        ...prev,
-                        ageRange: [min, max],
-                      };
-                    });
-                  }}
-                  options={Array.from({ length: 83 }, (_, i) => ({
-                    value: String(i + 18),
-                    label: `${i + 18}`,
-                  }))}
-                  placeholder="Min Age"
-                />
-              </div>
-              <div className={styles.ageRangeField}>
-                <label className={`${styles.ageRangeLabel} ${styles.fieldLabelBold}`}>Max Age</label>
-                <CustomSelect
-                  value={String(formSelections.ageRange[1])}
-                  onChange={(val) => {
-                    const max = parseInt(val, 10);
-                    setFormSelections((prev) => {
-                      const min = Math.min(max, prev.ageRange[0]);
-                      return {
-                        ...prev,
-                        ageRange: [min, max],
-                      };
-                    });
-                  }}
-                  options={Array.from({ length: 83 }, (_, i) => ({
-                    value: String(i + 18),
-                    label: `${i + 18}`,
-                  }))}
-                  placeholder="Max Age"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className={styles.formGroup}>
-            <label className={styles.fieldLabelBold}>Employment Status (max 4)</label>
-            <div className={styles.checkboxGroup}>
-              {[
-                { value: "employed", label: "Employed" },
-                { value: "unemployed", label: "Unemployed" },
-                { value: "student", label: "Student" },
-                { value: "entrepreneur", label: "Entrepreneur" },
-                { value: "freelancer", label: "Freelancer" },
-                { value: "retired", label: "Retired" },
-              ].map((option) => {
-                const currentList = Array.isArray(formSelections.employmentStatus)
-                  ? formSelections.employmentStatus
-                  : formSelections.employmentStatus
-                  ? (formSelections.employmentStatus as string).split(",").map((s) => s.trim())
-                  : [];
-                const isChecked = currentList.includes(option.value);
-                return (
-                  <label key={option.value} className={styles.checkboxLabel}>
-                    <input
-                      type="checkbox"
-                      checked={isChecked}
-                      onChange={() => toggleEmploymentStatus(option.value)}
-                    />
-                    <span>{option.label}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      </div>
+      <Step2DemographicsCard
+        formSelections={formSelections}
+        setFormSelections={setFormSelections}
+        toggleEmploymentStatus={toggleEmploymentStatus}
+      />
 
       {/* Budget & Delivery */}
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>
-          <span className={styles.modernSectionTitle}>Budget &amp; Delivery</span>
+          <span className={styles.modernSectionTitle}>
+            Budget &amp; Delivery
+          </span>
           <span className={styles.modernSectionBadge}>
-            {formSelections.impressions.toLocaleString()} attentions · {formSelections.campaignDays}d
+            {formSelections.impressions.toLocaleString()} attentions ·{" "}
+            {formSelections.campaignDays}d
           </span>
         </div>
         <div className={styles.modernSectionBody}>
           <div className={styles.formGroup}>
-            <label htmlFor="impression-input" className={`${styles.labelBlock} ${styles.fieldLabelBold}`}>
+            <label
+              htmlFor="impression-input"
+              className={`${step2Styles.labelBlock} ${styles.fieldLabelBold}`}
+            >
               Target Attentions
             </label>
-            <div className={styles.impressionStack}>
+            <div className={step2Styles.impressionStack}>
               <input
                 type="range"
                 id="impression"
                 min={100}
                 max={10000}
                 step={1}
-                value={Math.max(100, Math.min(10000, formSelections.impressions || 100))}
+                value={Math.max(
+                  100,
+                  Math.min(10000, formSelections.impressions || 100)
+                )}
                 onChange={(e) => {
                   onAttentionsTouched?.();
                   setFormSelections((prev) => ({
@@ -235,9 +140,9 @@ export default function Step2Budget({
                     impressions: parseInt(e.target.value, 10) || 100,
                   }));
                 }}
-                className={styles.impressionSliderFull}
+                className={step2Styles.impressionSliderFull}
               />
-              <div className={styles.impressionInputRow}>
+              <div className={step2Styles.impressionInputRow}>
                 <input
                   type="number"
                   id="impression-input"
@@ -248,7 +153,10 @@ export default function Step2Budget({
                     onAttentionsTouched?.();
                     const raw = e.target.value;
                     if (raw === "") {
-                      setFormSelections((prev) => ({ ...prev, impressions: 0 }));
+                      setFormSelections((prev) => ({
+                        ...prev,
+                        impressions: 0,
+                      }));
                       return;
                     }
                     let val = parseInt(raw, 10);
@@ -259,113 +167,80 @@ export default function Step2Budget({
                       impressions: val,
                     }));
                   }}
-                  className={styles.impressionInput}
+                  className={step2Styles.impressionInput}
                 />
               </div>
-              <p className={styles.hintText}>
-                Minimum 100 attentions.
-              </p>
+              <p className={step2Styles.hintText}>Minimum 100 attentions.</p>
+
               {hasSetAttentions && checkingCapacity && !capacity && (
-                <div
-                  style={{
-                    marginTop: 8,
-                    display: "inline-flex",
-                    width: "fit-content",
-                    maxWidth: "100%",
-                    alignSelf: "flex-start",
-                    alignItems: "center",
-                    gap: 6,
-                    fontSize: "0.78rem",
-                    color: "var(--text-muted)",
-                  }}
-                >
+                <div className={step2Styles.capacityCheckingPill}>
                   <Info size={14} />
                   <span>Checking audience availability...</span>
                 </div>
               )}
-              {hasSetAttentions && (() => {
-                const safeCap = normalizePrivacySafeCapacity(capacity);
-                if (!safeCap) return null;
-                const isTelemetryOffline = !safeCap.telemetryAvailable;
-                const boxVariant = isTelemetryOffline
-                  ? ""
-                  : safeCap.availability === "unavailable"
-                  ? styles.capacityStatusUnavailable
-                  : safeCap.availability === "tight"
-                  ? styles.capacityStatusTight
-                  : styles.capacityStatusAvailable;
-                const badgeVariant =
-                  safeCap.availability === "unavailable"
-                    ? styles.capacityBadgeUnavailable
-                    : safeCap.availability === "tight"
-                    ? styles.capacityBadgeTight
-                    : styles.capacityBadgeAvailable;
 
-                return (
-                  <div
-                    className={`${styles.capacityStatusBox} ${boxVariant}`}
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <div className={styles.capacityStatusHeaderRow}>
-                      {!isTelemetryOffline ? (
-                        <span className={`${styles.capacityBadgePill} ${badgeVariant}`}>
-                          {safeCap.availability === "unavailable" ? (
-                            <AlertCircle size={12} />
-                          ) : safeCap.availability === "tight" ? (
-                            <Info size={12} />
-                          ) : (
-                            <CheckCircle2 size={12} />
-                          )}
-                          <span>{safeCap.badgeLabel}</span>
-                        </span>
-                      ) : (
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--text-muted)", fontWeight: 600 }}>
-                          <Info size={14} />
-                          <span>Availability Check</span>
+              {safeCap && (
+                <div
+                  className={`${styles.capacityStatusBox} ${boxVariant}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <div className={styles.capacityStatusHeaderRow}>
+                    {!isTelemetryOffline ? (
+                      <span
+                        className={`${styles.capacityBadgePill} ${badgeVariant}`}
+                      >
+                        {safeCap.availability === "unavailable" ? (
+                          <AlertCircle size={12} />
+                        ) : safeCap.availability === "tight" ? (
+                          <Info size={12} />
+                        ) : (
+                          <CheckCircle2 size={12} />
+                        )}
+                        <span>{safeCap.badgeLabel}</span>
+                      </span>
+                    ) : (
+                      <span className={styles.capacityOfflineLabel}>
+                        <Info size={14} />
+                        <span>Availability Check</span>
+                      </span>
+                    )}
+
+                    <div className={styles.capacityHeaderActions}>
+                      {checkingCapacity && (
+                        <span className={styles.capacityUpdatingText}>
+                          Updating...
                         </span>
                       )}
-
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        {checkingCapacity && (
-                          <span style={{ fontSize: "0.72rem", color: "var(--text-muted)", fontWeight: 500 }}>
-                            Updating...
-                          </span>
-                        )}
-                        {isTelemetryOffline && onRetryCapacity && !checkingCapacity && (
+                      {isTelemetryOffline &&
+                        onRetryCapacity &&
+                        !checkingCapacity && (
                           <button
                             type="button"
                             onClick={onRetryCapacity}
-                            style={{
-                              padding: "4px 10px",
-                              borderRadius: 6,
-                              border: "1px solid var(--card-border)",
-                              background: "var(--card-bg)",
-                              color: "var(--foreground)",
-                              fontSize: "0.75rem",
-                              fontWeight: 600,
-                              cursor: "pointer",
-                              whiteSpace: "nowrap",
-                            }}
+                            className={styles.capacityRetryBtn}
                           >
                             Retry
                           </button>
                         )}
-                      </div>
                     </div>
-
-                    <span>{safeCap.message}</span>
-                    {safeCap.actionableGuidance && (
-                      <p className={styles.capacityGuidanceText}>{safeCap.actionableGuidance}</p>
-                    )}
                   </div>
-                );
-              })()}
+
+                  <span>{safeCap.message}</span>
+                  {safeCap.actionableGuidance && (
+                    <p className={styles.capacityGuidanceText}>
+                      {safeCap.actionableGuidance}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
           <div className={styles.formGroup}>
-            <label className={`${styles.labelBlock} ${styles.fieldLabelBold}`}>
+            <label
+              className={`${step2Styles.labelBlock} ${styles.fieldLabelBold}`}
+            >
               Duration (Days)
             </label>
             <input
@@ -390,7 +265,9 @@ export default function Step2Budget({
               }}
               onBlur={() => {
                 const val = parseInt(daysInputText, 10);
-                const normalized = Number.isFinite(val) ? Math.min(90, Math.max(1, val)) : 1;
+                const normalized = Number.isFinite(val)
+                  ? Math.min(90, Math.max(1, val))
+                  : 1;
                 setDaysInputText(String(normalized));
                 setFormSelections((prev) => ({
                   ...prev,
@@ -400,208 +277,22 @@ export default function Step2Budget({
               className={styles.inputBox}
               placeholder="e.g. 5"
             />
-            <p className={styles.hintText}>
-              Daily pace: ~{Math.ceil((formSelections.impressions || 0) / formSelections.campaignDays).toLocaleString()} attentions/day
+            <p className={step2Styles.hintText}>
+              Daily pace: ~
+              {Math.ceil(
+                (formSelections.impressions || 0) / formSelections.campaignDays
+              ).toLocaleString()}{" "}
+              attentions/day
             </p>
           </div>
 
-          <div className={styles.formGroup}>
-            <label className={`${styles.labelBlock} ${styles.fieldLabelBold}`}>
-              When Ad Should Start
-            </label>
-            <div className={styles.genderSegmentGroup} style={{ marginBottom: formSelections.scheduledStartAt ? 10 : 0 }}>
-              <button
-                type="button"
-                onClick={() =>
-                  setFormSelections((prev) => ({
-                    ...prev,
-                    scheduledStartAt: "",
-                  }))
-                }
-                className={`${styles.genderSegmentBtn} ${!formSelections.scheduledStartAt ? styles.genderSegmentBtnActive : ""}`}
-              >
-                <span>Start Upon Approval</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const defaultStart = new Date().toISOString().slice(0, 10);
-                  setFormSelections((prev) => ({
-                    ...prev,
-                    scheduledStartAt: prev.scheduledStartAt ? prev.scheduledStartAt.slice(0, 10) : defaultStart,
-                  }));
-                }}
-                className={`${styles.genderSegmentBtn} ${Boolean(formSelections.scheduledStartAt) ? styles.genderSegmentBtnActive : ""}`}
-              >
-                <span>Pick Start Date (Calendar)</span>
-              </button>
-            </div>
-            {formSelections.scheduledStartAt && (
-              <div style={{ marginTop: 8 }}>
-                <label className={`${styles.ageRangeLabel} ${styles.fieldLabelBold}`} style={{ display: "block", marginBottom: 4 }}>
-                  Start Day
-                </label>
-                <input
-                  type="date"
-                  value={formSelections.scheduledStartAt.slice(0, 10)}
-                  min={new Date().toISOString().slice(0, 10)}
-                  onChange={(e) =>
-                    setFormSelections((prev) => ({
-                      ...prev,
-                      scheduledStartAt: e.target.value,
-                    }))
-                  }
-                  className={styles.inputBox}
-                />
-              </div>
-            )}
-            {(() => {
-              const daysCount = Math.max(1, Number(formSelections.campaignDays) || 1);
-              const startBase = formSelections.scheduledStartAt
-                ? new Date(`${formSelections.scheduledStartAt.slice(0, 10)}T00:00:00`)
-                : new Date();
-              const validStart = isNaN(startBase.getTime()) ? new Date() : startBase;
-              const endDate = new Date(validStart.getTime() + daysCount * 86_400_000);
-              const fmt = (d: Date) =>
-                d.toLocaleDateString("en-US", {
-                  weekday: "short",
-                  month: "short",
-                  day: "numeric",
-                  year: "numeric",
-                });
-              return (
-                <div
-                  style={{
-                    marginTop: 10,
-                    padding: "10px 12px",
-                    borderRadius: 10,
-                    background: "var(--card-bg)",
-                    border: "1px solid var(--card-border)",
-                    fontSize: "0.82rem",
-                    color: "var(--foreground)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 4,
-                  }}
-                >
-                  <div>
-                    <strong>Start Day:</strong>{" "}
-                    {formSelections.scheduledStartAt ? fmt(validStart) : `${fmt(validStart)} (Upon Approval)`}
-                  </div>
-                  <div>
-                    <strong>Ends On:</strong>{" "}
-                    <span style={{ color: "var(--primary)", fontWeight: 700 }}>{fmt(endDate)}</span>{" "}
-                    <span style={{ color: "var(--text-muted)" }}>
-                      ({daysCount} {daysCount === 1 ? "day" : "days"} duration)
-                    </span>
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
-
-          <div className={styles.formGroup}>
-            <div className={styles.freqHeaderRow}>
-              <label className={`${styles.labelBlock} ${styles.fieldLabelBold}`} style={{ marginBottom: 0 }}>
-                Frequency Cap
-              </label>
-              <span className={styles.freqValueBadge}>
-                {formSelections.userFrequencyCap.toLocaleString()}x / user
-              </span>
-            </div>
-
-            <div className={styles.impressionStack}>
-              <input
-                type="range"
-                min={0}
-                max={FREQUENCY_CAP_SLIDER_MAX_POS}
-                step={1}
-                value={freqCapToSliderPos(formSelections.userFrequencyCap)}
-                onChange={(e) => handleSetFrequencyCap(sliderPosToFreqCap(Number(e.target.value)))}
-                className={styles.impressionSliderFull}
-                aria-label="Frequency cap slider"
-              />
-
-              <div className={styles.freqPresetRow}>
-                {FREQUENCY_CAP_PRESETS.map((preset) => {
-                  const active = formSelections.userFrequencyCap === preset;
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => handleSetFrequencyCap(preset)}
-                      className={`${styles.freqPresetBtn} ${active ? styles.freqPresetBtnActive : ""}`}
-                    >
-                      {preset.toLocaleString()}x
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className={styles.impressionInputRow}>
-                <span className={styles.impressionInputLabel}>
-                  Or enter manually (up to {MAX_FREQUENCY_CAP.toLocaleString()}x)
-                </span>
-                <input
-                  type="number"
-                  min={MIN_FREQUENCY_CAP}
-                  max={MAX_FREQUENCY_CAP}
-                  value={freqInputText}
-                  onChange={(e) => {
-                    const raw = e.target.value.replace(/[^0-9]/g, "");
-                    setFreqInputText(raw);
-                    if (!raw) return;
-                    const parsed = parseInt(raw, 10);
-                    if (Number.isFinite(parsed) && parsed >= MIN_FREQUENCY_CAP) {
-                      setFormSelections((prev) => ({
-                        ...prev,
-                        userFrequencyCap: clampFrequencyCap(parsed, 1),
-                      }));
-                    }
-                  }}
-                  onBlur={() => {
-                    const parsed = parseInt(freqInputText, 10);
-                    handleSetFrequencyCap(Number.isFinite(parsed) ? parsed : formSelections.userFrequencyCap);
-                  }}
-                  className={styles.impressionInput}
-                  placeholder="e.g. 25"
-                />
-              </div>
-            </div>
-
-            <div className={styles.freqSummaryPanel}>
-              <div className={styles.freqSummaryHeader}>
-                <span className={styles.freqSummaryHeading}>Approximate Daily View</span>
-                <span className={styles.freqSummaryContext}>
-                  {dailySummary.targetAttentions.toLocaleString()} attentions · {dailySummary.campaignDays}d · {dailySummary.frequencyCap.toLocaleString()}x cap
-                </span>
-              </div>
-              <div className={styles.freqSummaryGrid}>
-                <div className={styles.freqSummaryItem}>
-                  <span className={styles.freqSummaryLabel}>Est. daily delivery</span>
-                  <span className={styles.freqSummaryValue}>
-                    ~{dailySummary.approxDailyAttentions.toLocaleString()}/day
-                  </span>
-                </div>
-                <div className={styles.freqSummaryItem}>
-                  <span className={styles.freqSummaryLabel}>Max per viewer</span>
-                  <span className={styles.freqSummaryValue}>
-                    ~{dailySummary.maxViewsPerViewerPerDay.toLocaleString()}/day
-                  </span>
-                </div>
-                <div className={styles.freqSummaryItem}>
-                  <span className={styles.freqSummaryLabel}>Min. unique audience</span>
-                  <span className={styles.freqSummaryValue}>
-                    ~{dailySummary.minUniqueAudience.toLocaleString()} viewers
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <p className={styles.hintText}>
-              Slide from 1x to {SLIDER_MAX_FREQUENCY_CAP.toLocaleString()}x or type higher manually; spaced across {formSelections.campaignDays}d (auto-broadens at 80% duration if needed).
-            </p>
-          </div>
+          <Step2ScheduleAndFrequency
+            formSelections={formSelections}
+            setFormSelections={setFormSelections}
+            freqInputText={freqInputText}
+            setFreqInputText={setFreqInputText}
+            handleSetFrequencyCap={handleSetFrequencyCap}
+          />
         </div>
       </div>
 
@@ -610,11 +301,13 @@ export default function Step2Budget({
         <div className={styles.modernSectionHeader}>
           <span className={styles.modernSectionTitle}>Mutual Network</span>
           <span className={styles.modernSectionBadge}>
-            {formSelections.displayMutualButton ? "Mutual+ Enabled" : "Optional"}
+            {formSelections.displayMutualButton
+              ? "Mutual+ Enabled"
+              : "Optional"}
           </span>
         </div>
         <div className={styles.modernSectionBody}>
-          <label className={styles.mutualLabel}>
+          <label className={step2Styles.mutualLabel}>
             <input
               type="checkbox"
               checked={formSelections.displayMutualButton}
@@ -625,20 +318,82 @@ export default function Step2Budget({
                 }))
               }
             />
-            <span>Enable &quot;Mutual+&quot; button on this ad (allow viewers to add you as mutual)</span>
+            <span>
+              Enable &quot;Mutual+&quot; button on this ad (allow viewers to add
+              you as mutual)
+            </span>
           </label>
 
-          {formSelections.displayMutualButton && userProfile && userProfile.mutual_count > 0 && (
-            <div className={styles.mutualActivatedBox}>
-              <strong className={styles.mutualActivatedTitle}>Free Mutuals Applied</strong>
-              <span className={styles.mutualActivatedHint}>
-                Includes <strong>{userProfile.mutual_count.toLocaleString()} mutuals</strong> free. Total target:{" "}
-                <strong>
-                  {(formSelections.impressions + userProfile.mutual_count).toLocaleString()} attentions
-                </strong>.
+          {formSelections.displayMutualButton &&
+            userProfile &&
+            userProfile.mutual_count > 0 && (
+              <div className={step2Styles.mutualActivatedBox}>
+                <strong className={step2Styles.mutualActivatedTitle}>
+                  Free Mutuals Applied
+                </strong>
+                <span className={step2Styles.mutualActivatedHint}>
+                  Includes{" "}
+                  <strong>
+                    {userProfile.mutual_count.toLocaleString()} mutuals
+                  </strong>{" "}
+                  free. Total target:{" "}
+                  <strong>
+                    {(
+                      formSelections.impressions + userProfile.mutual_count
+                    ).toLocaleString()}{" "}
+                    attentions
+                  </strong>
+                  .
+                </span>
+              </div>
+            )}
+        </div>
+      </div>
+
+      {/* Bookmarks & 24h Lead Follow-Up (Default On across all categories) */}
+      <div className={styles.modernSectionCard}>
+        <div className={styles.modernSectionHeader}>
+          <span className={styles.modernSectionTitle}>
+            Bookmarks &amp; 24h Reminders
+          </span>
+          <span className={styles.modernSectionBadge}>
+            {formSelections.allowBookmark !== false
+              ? "Bookmark On"
+              : "Disabled"}
+          </span>
+        </div>
+        <div className={styles.modernSectionBody}>
+          <label
+            className={`${step2Styles.mutualLabel} ${step2Styles.bookmarkCheckboxCard}`}
+          >
+            <input
+              type="checkbox"
+              aria-describedby="bookmark-allow-subtext"
+              checked={formSelections.allowBookmark !== false}
+              onChange={(e) =>
+                setFormSelections((prev) => ({
+                  ...prev,
+                  allowBookmark: e.target.checked,
+                }))
+              }
+            />
+            <span className={step2Styles.checkboxTextColumn}>
+              <span>
+                Allow viewers to bookmark this ad
               </span>
-            </div>
-          )}
+              <span
+                id="bookmark-allow-subtext"
+                className={step2Styles.inputFieldSubtext}
+              >
+                Turn ad saves into sales-closing opportunities. You can send
+                messages from your ad manager to anyone who bookmarks your ad,
+                connecting you directly with a high-intent audience to guide
+                them toward any action you desire. Best of all, your attention
+                budget stays completely safe from repeat views, spam clicks, and
+                reward payouts on saved cards.
+              </span>
+            </span>
+          </label>
         </div>
       </div>
 
@@ -647,9 +402,12 @@ export default function Step2Budget({
         <div className={styles.modernSectionHeader}>
           <span className={styles.modernSectionTitle}>Target Location</span>
           <span className={styles.modernSectionBadge}>
-            {formSelections.targetLocations && formSelections.targetLocations.length > 0
+            {formSelections.targetLocations &&
+            formSelections.targetLocations.length > 0
               ? `${formSelections.targetLocations.length} locations`
-              : formSelections.state || formSelections.country || "All locations"}
+              : formSelections.state ||
+                formSelections.country ||
+                "All locations"}
           </span>
         </div>
         <div className={styles.modernSectionBody}>

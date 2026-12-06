@@ -8,6 +8,7 @@ import Step3MediaSection from "./Step3MediaSection";
 import Step3OfferAndCopySection from "./Step3OfferAndCopySection";
 import Step3ContactButtonsSection from "./Step3ContactButtonsSection";
 import styles from "./page.module.css";
+import step3Styles from "./Step3Creative.module.css";
 
 interface Step3CreativeProps {
   formSelections: AdFormSelections;
@@ -33,23 +34,14 @@ export default function Step3Creative({
   return (
     <>
       {!isAdmin && checkingCapacity && !safeCap && (
-        <div
-          style={{
-            marginBottom: 12,
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            fontSize: "0.78rem",
-            color: "var(--text-muted)",
-          }}
-        >
+        <div className={styles.capacityCheckingPill}>
           <Info size={14} />
           <span>Checking audience availability...</span>
         </div>
       )}
       {safeCap && (
         <div
-          className={`${styles.capacityStatusBox} ${
+          className={`${styles.capacityStatusBox} ${styles.capacityBoxSpacedBottom} ${
             !safeCap.telemetryAvailable
               ? ""
               : safeCap.availability === "unavailable"
@@ -58,7 +50,6 @@ export default function Step3Creative({
               ? styles.capacityStatusTight
               : styles.capacityStatusAvailable
           }`}
-          style={{ marginBottom: 14 }}
           role="status"
           aria-live="polite"
         >
@@ -83,7 +74,7 @@ export default function Step3Creative({
                 <span>{safeCap.badgeLabel}</span>
               </span>
             ) : (
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--text-muted)", fontWeight: 600 }}>
+              <span className={styles.capacityOfflineLabel}>
                 <Info size={14} />
                 <span>Availability Check</span>
               </span>
@@ -106,7 +97,7 @@ export default function Step3Creative({
       />
 
       {/* Copy & Interactive Actions */}
-      <div className={styles.adCreativeSection}>
+      <div className={step3Styles.adCreativeSection}>
         <Step3OfferAndCopySection
           formSelections={formSelections}
           setFormSelections={setFormSelections}

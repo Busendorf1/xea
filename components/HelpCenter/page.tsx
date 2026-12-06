@@ -317,14 +317,14 @@ export default function HelpCenter({ session }: HelpCenterProps) {
           </div>
 
           {error && (
-            <div className={styles.errorBanner} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+            <div className={styles.errorBanner}>
+              <AlertTriangle size={15} className={styles.bannerIcon} />
               <span>{error}</span>
             </div>
           )}
           {success && (
-            <div className={styles.successBanner} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <CheckCircle2 size={15} style={{ flexShrink: 0 }} />
+            <div className={styles.successBanner}>
+              <CheckCircle2 size={15} className={styles.bannerIcon} />
               <span>Your request was submitted! We&apos;ll get back to you soon.</span>
             </div>
           )}
@@ -391,7 +391,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
 
               {ticket.admin_reply && (
                 <div className={styles.responseBox}>
-                  <div className={styles.responseLabel} style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                  <div className={styles.responseLabel}>
                     <ShieldCheck size={14} />
                     <span>Admin Response</span>
                   </div>

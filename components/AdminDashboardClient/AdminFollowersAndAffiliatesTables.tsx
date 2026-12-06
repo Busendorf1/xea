@@ -2,7 +2,8 @@
 
 import React from "react";
 import { User } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import miscStyles from "./AdminMiscExtras.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
 
@@ -312,7 +313,7 @@ export function AdminAffiliatesRegistryView({
                     )}
                   </td>
                   <td className={styles.td}>
-                    <div className={styles.fw800} style={{ color: "var(--primary)" }}>
+                    <div className={`${styles.fw800} ${miscStyles.affiliateYieldPrimary}`}>
                       {formatCurrency(aff.affiliate_earned_total || 0)}
                     </div>
                   </td>

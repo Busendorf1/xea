@@ -1,0 +1,271 @@
+"use client";
+
+import React from "react";
+import {
+  FREQUENCY_CAP_PRESETS,
+  FREQUENCY_CAP_SLIDER_MAX_POS,
+  MAX_FREQUENCY_CAP,
+  MIN_FREQUENCY_CAP,
+  SLIDER_MAX_FREQUENCY_CAP,
+  clampFrequencyCap,
+  computeAudienceDailyViewSummary,
+  freqCapToSliderPos,
+  sliderPosToFreqCap,
+} from "@/lib/ads/frequencyCap";
+import { AdFormSelections } from "./types";
+import styles from "./page.module.css";
+import step2Styles from "./Step2Budget.module.css";
+
+interface Step2ScheduleAndFrequencyProps {
+  formSelections: AdFormSelections;
+  setFormSelections: React.Dispatch<React.SetStateAction<AdFormSelections>>;
+  freqInputText: string;
+  setFreqInputText: React.Dispatch<React.SetStateAction<string>>;
+  handleSetFrequencyCap: (nextCap: number) => void;
+}
+
+export default function Step2ScheduleAndFrequency({
+  formSelections,
+  setFormSelections,
+  freqInputText,
+  setFreqInputText,
+  handleSetFrequencyCap,
+}: Step2ScheduleAndFrequencyProps) {
+  const dailySummary = computeAudienceDailyViewSummary(
+    formSelections.impressions,
+    formSelections.campaignDays,
+    formSelections.userFrequencyCap
+  );
+
+  const daysCount = Math.max(1, Number(formSelections.campaignDays) || 1);
+  const startBase = formSelections.scheduledStartAt
+    ? new Date(`${formSelections.scheduledStartAt.slice(0, 10)}T00:00:00`)
+    : new Date();
+  const validStart = isNaN(startBase.getTime()) ? new Date() : startBase;
+  const endDate = new Date(validStart.getTime() + daysCount * 86_400_000);
+  const fmt = (d: Date) =>
+    d.toLocaleDateString("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+
+  return (
+    <>
+      <div className={styles.formGroup}>
+        <label className={`${step2Styles.labelBlock} ${styles.fieldLabelBold}`}>
+          When Ad Should Start
+        </label>
+        <div
+          className={`${step2Styles.genderSegmentGroup} ${step2Styles.startModeGroup} ${
+            formSelections.scheduledStartAt
+              ? step2Styles.genderSegmentGroupSpaced
+              : ""
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() =>
+              setFormSelections((prev) => ({
+                ...prev,
+                scheduledStartAt: "",
+              }))
+            }
+            className={`${step2Styles.genderSegmentBtn} ${
+              !formSelections.scheduledStartAt
+                ? step2Styles.genderSegmentBtnActive
+                : ""
+            }`}
+          >
+            <span>Start Upon Approval</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const defaultStart = new Date().toISOString().slice(0, 10);
+              setFormSelections((prev) => ({
+                ...prev,
+                scheduledStartAt: prev.scheduledStartAt
+                  ? prev.scheduledStartAt.slice(0, 10)
+                  : defaultStart,
+              }));
+            }}
+            className={`${step2Styles.genderSegmentBtn} ${
+              Boolean(formSelections.scheduledStartAt)
+                ? step2Styles.genderSegmentBtnActive
+                : ""
+            }`}
+          >
+            <span>Pick Start Date (Calendar)</span>
+          </button>
+        </div>
+
+        {formSelections.scheduledStartAt && (
+          <div className={step2Styles.scheduleDateWrap}>
+            <label
+              className={`${step2Styles.scheduleDateLabel} ${styles.fieldLabelBold}`}
+            >
+              Start Day
+            </label>
+            <input
+              type="date"
+              value={formSelections.scheduledStartAt.slice(0, 10)}
+              min={new Date().toISOString().slice(0, 10)}
+              onChange={(e) =>
+                setFormSelections((prev) => ({
+                  ...prev,
+                  scheduledStartAt: e.target.value,
+                }))
+              }
+              className={styles.inputBox}
+            />
+          </div>
+        )}
+
+        <div className={step2Styles.scheduleSummaryCard}>
+          <div>
+            <strong>Start Day:</strong>{" "}
+            {formSelections.scheduledStartAt
+              ? fmt(validStart)
+              : `${fmt(validStart)} (Upon Approval)`}
+          </div>
+          <div>
+            <strong>Ends On:</strong>{" "}
+            <span className={step2Styles.scheduleEndDateAccent}>
+              {fmt(endDate)}
+            </span>{" "}
+            <span className={step2Styles.scheduleDurationMuted}>
+              ({daysCount} {daysCount === 1 ? "day" : "days"} duration)
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className={styles.formGroup}>
+        <div className={step2Styles.freqHeaderRow}>
+          <label
+            className={`${step2Styles.labelBlock} ${styles.fieldLabelBold} ${step2Styles.labelNoMargin}`}
+          >
+            Frequency Cap
+          </label>
+          <span className={step2Styles.freqValueBadge}>
+            {formSelections.userFrequencyCap.toLocaleString()}x / user
+          </span>
+        </div>
+
+        <div className={step2Styles.impressionStack}>
+          <input
+            type="range"
+            min={0}
+            max={FREQUENCY_CAP_SLIDER_MAX_POS}
+            step={1}
+            value={freqCapToSliderPos(formSelections.userFrequencyCap)}
+            onChange={(e) =>
+              handleSetFrequencyCap(sliderPosToFreqCap(Number(e.target.value)))
+            }
+            className={step2Styles.impressionSliderFull}
+            aria-label="Frequency cap slider"
+          />
+
+          <div className={step2Styles.freqPresetRow}>
+            {FREQUENCY_CAP_PRESETS.map((preset) => {
+              const active = formSelections.userFrequencyCap === preset;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handleSetFrequencyCap(preset)}
+                  className={`${step2Styles.freqPresetBtn} ${
+                    active ? step2Styles.freqPresetBtnActive : ""
+                  }`}
+                >
+                  {preset.toLocaleString()}x
+                </button>
+              );
+            })}
+          </div>
+
+          <div className={step2Styles.impressionInputRow}>
+            <span className={step2Styles.impressionInputLabel}>
+              Or enter manually (up to {MAX_FREQUENCY_CAP.toLocaleString()}x)
+            </span>
+            <input
+              type="number"
+              min={MIN_FREQUENCY_CAP}
+              max={MAX_FREQUENCY_CAP}
+              value={freqInputText}
+              onChange={(e) => {
+                const raw = e.target.value.replace(/[^0-9]/g, "");
+                setFreqInputText(raw);
+                if (!raw) return;
+                const parsed = parseInt(raw, 10);
+                if (Number.isFinite(parsed) && parsed >= MIN_FREQUENCY_CAP) {
+                  setFormSelections((prev) => ({
+                    ...prev,
+                    userFrequencyCap: clampFrequencyCap(parsed, 1),
+                  }));
+                }
+              }}
+              onBlur={() => {
+                const parsed = parseInt(freqInputText, 10);
+                handleSetFrequencyCap(
+                  Number.isFinite(parsed)
+                    ? parsed
+                    : formSelections.userFrequencyCap
+                );
+              }}
+              className={step2Styles.impressionInput}
+              placeholder="e.g. 25"
+            />
+          </div>
+        </div>
+
+        <div className={step2Styles.freqSummaryPanel}>
+          <div className={step2Styles.freqSummaryHeader}>
+            <span className={step2Styles.freqSummaryHeading}>
+              Approximate Daily View
+            </span>
+            <span className={step2Styles.freqSummaryContext}>
+              {dailySummary.targetAttentions.toLocaleString()} attentions ·{" "}
+              {dailySummary.campaignDays}d ·{" "}
+              {dailySummary.frequencyCap.toLocaleString()}x cap
+            </span>
+          </div>
+          <div className={step2Styles.freqSummaryGrid}>
+            <div className={step2Styles.freqSummaryItem}>
+              <span className={step2Styles.freqSummaryLabel}>
+                Est. daily delivery
+              </span>
+              <span className={step2Styles.freqSummaryValue}>
+                ~{dailySummary.approxDailyAttentions.toLocaleString()}/day
+              </span>
+            </div>
+            <div className={step2Styles.freqSummaryItem}>
+              <span className={step2Styles.freqSummaryLabel}>
+                Max per viewer
+              </span>
+              <span className={step2Styles.freqSummaryValue}>
+                ~{dailySummary.maxViewsPerViewerPerDay.toLocaleString()}/day
+              </span>
+            </div>
+            <div className={step2Styles.freqSummaryItem}>
+              <span className={step2Styles.freqSummaryLabel}>
+                Min. unique audience
+              </span>
+              <span className={step2Styles.freqSummaryValue}>
+                ~{dailySummary.minUniqueAudience.toLocaleString()} viewers
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <p className={step2Styles.hintText}>
+          Slide from 1x to {SLIDER_MAX_FREQUENCY_CAP.toLocaleString()}x or type
+          higher manually; spaced across {formSelections.campaignDays}d
+          (auto-broadens at 80% duration if needed).
+        </p>
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,310 @@
+/* Admin User Suite Modals, Header & Statement Extras — Geist Typography & Dark Mode Tokens */
+
+.inspectorOverlay {
+  z-index: 1100;
+}
+
+.inspectorModalContent {
+  max-width: 660px;
+  width: 100%;
+  max-height: 90vh;
+  overflow-y: auto;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.agencyBanOverlay {
+  z-index: 1200;
+}
+
+.agencyBanModalContent {
+  max-width: 560px;
+  width: 100%;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.modalBodyStack {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.highlightMediaFrame {
+  border-radius: 10px;
+  overflow: hidden;
+  max-height: 260px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.highlightMediaImage {
+  max-height: 260px;
+  width: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.sectionEyebrow {
+  font-size: var(--font-size-xs);
+  text-transform: uppercase;
+  font-weight: 700;
+  color: var(--text-muted);
+  letter-spacing: 0.03em;
+}
+
+.campaignTitle {
+  margin: 4px 0 0;
+  font-size: var(--font-size-md);
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.statusLive {
+  font-weight: 700;
+  color: #059669;
+}
+
+.statusPaused {
+  font-weight: 700;
+  color: var(--danger);
+}
+
+.fraudPositive {
+  color: #059669;
+}
+
+.copyPreLine {
+  white-space: pre-line;
+}
+
+.targetUrlBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+}
+
+.targetUrlLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.targetUrlLabel {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.targetUrlAnchor {
+  font-size: var(--font-size-sm);
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: underline;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.visitLinkBtn {
+  padding: 4px 10px;
+  font-size: var(--font-size-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.adminStatementBox {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background-color: rgba(217, 119, 6, 0.1);
+  border: 1px solid rgba(217, 119, 6, 0.3);
+  font-size: var(--font-size-sm);
+}
+
+.adminStatementHeading {
+  color: #b45309;
+}
+
+.adminStatementText {
+  margin: 4px 0 0;
+  color: var(--foreground);
+}
+
+.banWarningBanner {
+  background-color: rgba(220, 38, 38, 0.08);
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(220, 38, 38, 0.22);
+}
+
+.banTargetTitle {
+  font-size: var(--font-size-sm);
+  color: var(--foreground);
+}
+
+.banTargetHint {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.durationOptionsRow {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.durationChipBtn {
+  font-size: var(--font-size-xs);
+  padding: 6px 12px;
+}
+
+.detachFollowersLabel {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  cursor: pointer;
+  background-color: var(--card-bg);
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+}
+
+.detachCheckbox {
+  margin-top: 3px;
+  cursor: pointer;
+}
+
+.detachTitle {
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.detachDesc {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.avatarOverflowHidden {
+  overflow: hidden;
+}
+
+.avatarImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.headerMetaFlex {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.headerBadgesFlex {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.clickableBadge {
+  cursor: pointer;
+}
+
+.headerAgentActions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 4px;
+}
+
+.compactHeaderBtn {
+  padding: 2px 8px;
+  font-size: var(--font-size-2xs);
+}
+
+.statementTypeInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.statementSubMeta {
+  font-size: var(--font-size-2xs);
+  color: var(--text-muted);
+  margin-top: 2px;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+:global([data-theme="dark"]) .statusLive,
+:global([data-theme="dark"]) .fraudPositive {
+  color: #34d399;
+}
+
+:global([data-theme="dark"]) .statusPaused {
+  color: #f87171;
+}
+
+:global([data-theme="dark"]) .adminStatementBox {
+  background-color: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+:global([data-theme="dark"]) .adminStatementHeading {
+  color: #fbbf24;
+}
+
+:global([data-theme="dark"]) .banWarningBanner {
+  background-color: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
+:global([data-theme="dark"]) .targetUrlBox,
+:global([data-theme="dark"]) .detachFollowersLabel {
+  background-color: var(--surface-elevated);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .statusLive,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .fraudPositive {
+    color: #34d399;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .statusPaused {
+    color: #f87171;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .adminStatementBox {
+    background-color: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.35);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .adminStatementHeading {
+    color: #fbbf24;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .banWarningBanner {
+    background-color: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.3);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .targetUrlBox,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .detachFollowersLabel {
+    background-color: var(--surface-elevated);
+  }
+}

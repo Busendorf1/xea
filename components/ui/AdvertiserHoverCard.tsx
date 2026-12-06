@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useCallback, ReactNode } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import styles from "./AdvertiserHoverCard.module.css";
 import Avatar from "./Avatar";
@@ -259,13 +259,19 @@ export default function AdvertiserHoverCard({
       profile ? { ...profile, email: profile.email || userEmail } : userEmail ? { email: userEmail } : null
     );
 
+  useLayoutEffect(() => {
+    const el = popoverRef.current;
+    if (!el || !isOpen) return;
+    el.style.setProperty("--popover-top", `${coords.top}px`);
+    el.style.setProperty("--popover-left", `${coords.left}px`);
+  }, [coords.top, coords.left, isOpen]);
+
   const popoverNode =
     isOpen && typeof document !== "undefined"
       ? createPortal(
           <div
             ref={popoverRef}
             className={styles.hoverCardPopover}
-            style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
             onClick={(e) => e.stopPropagation()}
@@ -297,14 +303,6 @@ export default function AdvertiserHoverCard({
                   alt={displayName}
                   gender={profile?.gender}
                   shape="rounded-rect"
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    minWidth: "100%",
-                    minHeight: "100%",
-                    maxWidth: "100%",
-                    maxHeight: "100%",
-                  }}
                 />
               </div>
               <div className={styles.popoverNames}>

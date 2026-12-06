@@ -279,6 +279,12 @@ export default function FullscreenVideoPlayer({
 
   const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
 
+  useEffect(() => {
+    if (progressBarRef.current) {
+      progressBarRef.current.style.setProperty("--progress", `${progressPercent}%`);
+    }
+  }, [progressPercent]);
+
   return (
     <div
       ref={containerRef}
@@ -333,7 +339,7 @@ export default function FullscreenVideoPlayer({
       {hasFirstFrame && !isBuffering && !isPlaying && (
         <div className={styles.centerOverlay}>
           <div className={styles.centerPlayBtn}>
-            <Play size={28} fill="#ffffff" style={{ marginLeft: "4px" }} />
+            <Play size={28} fill="#ffffff" className={styles.centerPlayIcon} />
           </div>
         </div>
       )}
@@ -356,14 +362,8 @@ export default function FullscreenVideoPlayer({
             onClick={handleProgressBarClick}
             title="Click to seek"
           >
-            <div
-              className={styles.progressBarFill}
-              style={{ width: `${progressPercent}%` }}
-            />
-            <div
-              className={styles.progressScrubberHead}
-              style={{ left: `${progressPercent}%` }}
-            />
+            <div className={styles.progressBarFill} />
+            <div className={styles.progressScrubberHead} />
           </div>
         </div>
 

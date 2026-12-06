@@ -1,0 +1,492 @@
+/* components/AdminDashboardClient/styles/adminCampaignBadges.module.css */
+
+.pendingForfeituresTextActive {
+  color: #f59e0b;
+}
+
+.pendingForfeituresTextMuted {
+  color: var(--text-muted, #94a3b8);
+}
+
+.reconcileFilterBtn {
+  font-size: var(--font-size-sm);
+  padding: 4px 12px;
+  background-color: transparent;
+  color: var(--foreground);
+  border-color: var(--card-border);
+}
+
+.reconcileFilterBtnPending {
+  background-color: #f59e0b;
+  color: #fff;
+  border-color: #f59e0b;
+}
+
+.reconcileFilterBtnApproved {
+  background-color: #10b981;
+  color: #fff;
+  border-color: #10b981;
+}
+
+.reconcileFilterBtnRejected {
+  background-color: #ef4444;
+  color: #fff;
+  border-color: #ef4444;
+}
+
+.reconcileFilterBtnAll {
+  background-color: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
+
+.cardItemBorderPending {
+  border-left: 4px solid #f59e0b;
+}
+
+.cardItemBorderApproved {
+  border-left: 4px solid #10b981;
+}
+
+.cardItemBorderRejected {
+  border-left: 4px solid #ef4444;
+}
+
+.badgePending {
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background-color: rgba(245, 158, 11, 0.15);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.badgeApproved {
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background-color: rgba(16, 185, 129, 0.15);
+  color: #10b981;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.badgeHealthy {
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background-color: rgba(16, 185, 129, 0.15);
+  color: #10b981;
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.badgeFlagged {
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background-color: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+}
+
+.badgeResolvedLog {
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background-color: rgba(59, 130, 246, 0.15);
+  color: #3b82f6;
+  border: 1px solid rgba(59, 130, 246, 0.3);
+}
+
+.resolveBtnForfeiture {
+  background-color: #10b981;
+  color: #fff;
+  font-weight: 700;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+}
+
+.resolveBtnLog {
+  background-color: #3b82f6;
+  color: #fff;
+}
+
+.reverseModalSubmitBtn {
+  background-color: #6366f1;
+  color: #fff;
+  font-weight: 700;
+}
+
+.directPostPageStack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.directPostTopBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.15rem 1.35rem;
+  border-radius: 14px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+}
+
+.directPostNotifShortcutBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 1rem;
+  border-radius: 10px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--primary);
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.directPostNotifShortcutBtn:hover {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+
+.postStyleSelectorGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.75rem;
+}
+
+.postStyleCardBtn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  padding: 0.85rem 1rem;
+  border-radius: 12px;
+  background-color: var(--sidebar-bg);
+  border: 1.5px solid var(--card-border);
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.postStyleCardBtn:hover {
+  border-color: var(--primary);
+}
+
+.postStyleCardBtnActive {
+  border-color: var(--primary);
+  background-color: var(--card-bg);
+  box-shadow: 0 0 0 2px rgba(29, 155, 240, 0.16);
+}
+
+.postStyleCardTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--font-size-base);
+  color: var(--foreground);
+}
+
+.postStyleCardBtnActive .postStyleCardTitleRow {
+  color: var(--primary);
+}
+
+.postStyleCardDesc {
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.directStyleNoticeBanner {
+  padding: 0.75rem 0.95rem;
+  border-radius: 10px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.directStyleNoticeBanner strong {
+  color: var(--foreground);
+}
+
+.directBrandSectionBox {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1rem 1.1rem;
+  border-radius: 12px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+}
+
+.directSubSectionHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: var(--font-size-sm);
+  color: var(--foreground);
+}
+
+.directSubSectionHeader > span {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.logoUploadTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.62rem 0.85rem;
+  border-radius: 10px;
+  background-color: var(--card-bg);
+  border: 1px dashed var(--card-border);
+  color: var(--foreground);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  cursor: pointer;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logoUploadTrigger:hover {
+  border-color: var(--primary);
+}
+
+.clearInlineBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-top: 0.3rem;
+  padding: 2px 6px;
+  background: transparent;
+  border: none;
+  color: var(--danger);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.brandPreviewRow,
+.adminBrandIdentityRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.4rem 0.7rem;
+  border-radius: 999px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.adminBrandLogoThumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--card-border);
+  flex-shrink: 0;
+}
+
+.adminBrandNameText {
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adminDirectStyleBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  background-color: rgba(29, 155, 240, 0.12);
+  color: var(--primary);
+  border: 1px solid rgba(29, 155, 240, 0.28);
+}
+
+.pollToggleLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  color: var(--foreground);
+}
+
+.pollBuilderFields {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding-top: 0.35rem;
+}
+
+.labelWithCounter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.labelWithCounter > span {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.pollAddOptionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.65rem;
+  border-radius: 8px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--primary);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pollAddOptionBtn:hover {
+  border-color: var(--primary);
+}
+
+.pollMaxReachedTag {
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.pollOptionsEditStack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.pollOptionInputRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.pollRemoveOptionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--danger);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.adminPollResultsBox {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.85rem 1rem;
+  border-radius: 12px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  margin: 0.5rem 0;
+}
+
+.adminPollResultsBoxCompact {
+  padding: 0.7rem 0.85rem;
+}
+
+.adminPollHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.adminPollTitleWrap {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.adminPollIcon {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.adminPollQuestion {
+  font-size: var(--font-size-base);
+  font-weight: 700;
+  color: var(--foreground);
+  word-break: break-word;
+}
+
+.adminPollTotalBadge {
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.adminPollOptionsList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.adminPollOptionRow {
+  position: relative;
+  border-radius: 8px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  overflow: hidden;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+}
+
+.adminPollOptionFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background-color: rgba(29, 155, 240, 0.14);
+  transition: width 0.3s ease;
+  pointer-events: none;
+}
+
+.adminPollOptionFillLeading {
+  background-color: rgba(29, 155, 240, 0.24);
+}

@@ -22,7 +22,10 @@ import {
   MAX_POLL_QUESTION_LENGTH,
   MAX_POLL_OPTION_LENGTH,
 } from "@/lib/ads/ctaRestrictions";
-import styles from "./page.module.css";
+import baseStyles from "./page.module.css";
+import creativeStyles from "./Step3Creative.module.css";
+
+const styles = { ...baseStyles, ...creativeStyles };
 
 interface Step3ContactButtonsSectionProps {
   formSelections: AdFormSelections;
@@ -311,10 +314,9 @@ export default function Step3ContactButtonsSection({
                     <motion.span
                       layout
                       transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                      className={styles.actionToggleThumb}
-                      style={{
-                        marginLeft: isSelected ? "auto" : "0",
-                      }}
+                      className={`${styles.actionToggleThumb} ${
+                        isSelected ? styles.actionToggleThumbActive : ""
+                      }`}
                     />
                   </div>
                 </div>
@@ -364,8 +366,9 @@ export default function Step3ContactButtonsSection({
 
         {/* Interactive Poll CTA (Available across ALL Ad Categories, 2–5 options max) */}
         <div
-          className={`${styles.actionCard} ${isPollEnabled ? styles.actionCardActive : ""}`}
-          style={{ marginTop: "1rem" }}
+          className={`${styles.actionCard} ${styles.actionCardSpacedTop} ${
+            isPollEnabled ? styles.actionCardActive : ""
+          }`}
         >
           <div
             role="button"
@@ -402,17 +405,16 @@ export default function Step3ContactButtonsSection({
               <motion.span
                 layout
                 transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                className={styles.actionToggleThumb}
-                style={{
-                  marginLeft: isPollEnabled ? "auto" : "0",
-                }}
+                className={`${styles.actionToggleThumb} ${
+                  isPollEnabled ? styles.actionToggleThumbActive : ""
+                }`}
               />
             </div>
           </div>
 
           {isPollEnabled && (
             <div className={styles.actionConfigDrawer}>
-              <div className={styles.formGroup} style={{ marginBottom: "0.75rem" }}>
+              <div className={`${styles.formGroup} ${styles.pollFormGroupSpaced}`}>
                 <label className={styles.fieldLabelBold}>
                   Poll Question{" "}
                   <span className={styles.charCount}>
@@ -439,11 +441,11 @@ export default function Step3ContactButtonsSection({
                 )}
               </div>
 
-              <div className={styles.formGroup} style={{ marginBottom: "0.5rem" }}>
+              <div className={`${styles.formGroup} ${styles.pollFormGroupCompact}`}>
                 <label className={styles.fieldLabelBold}>
                   Poll Options ({pollOptions.length}/{MAX_POLL_OPTIONS} max)
                 </label>
-                <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                <div className={styles.pollOptionsStack}>
                   {pollOptions.map((optVal, idx) => {
                     const hasOptLink = containsLink(optVal);
                     return (
@@ -472,16 +474,7 @@ export default function Step3ContactButtonsSection({
                   })}
                 </div>
 
-                <div
-                  style={{
-                    marginTop: "0.6rem",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    gap: "0.5rem",
-                  }}
-                >
+                <div className={styles.pollActionsRow}>
                   <button
                     type="button"
                     className={styles.pollAddOptionBtn}
@@ -501,18 +494,9 @@ export default function Step3ContactButtonsSection({
                 </div>
                 <div
                   data-testid="poll-frequency-guidance"
-                  style={{
-                    marginTop: "0.75rem",
-                    paddingTop: "0.65rem",
-                    borderTop: "1px solid var(--divider-hairline, var(--card-border))",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    gap: "0.5rem",
-                  }}
+                  className={styles.pollFrequencyGuidance}
                 >
-                  <span className={styles.inputHelperText} style={{ flex: "1 1 220px", lineHeight: 1.45 }}>
+                  <span className={`${styles.inputHelperText} ${styles.pollFrequencyGuidanceText}`}>
                     Each person votes once. Keep frequency at 1x to reach more unique voters, unless you want repeat reminders.
                   </span>
                   {Number(formSelections.userFrequencyCap || 1) > 1 && (
@@ -524,18 +508,7 @@ export default function Step3ContactButtonsSection({
                           userFrequencyCap: 1,
                         }))
                       }
-                      style={{
-                        appearance: "none",
-                        border: "1px solid var(--foreground)",
-                        background: "transparent",
-                        color: "var(--foreground)",
-                        borderRadius: "9999px",
-                        padding: "0.28rem 0.75rem",
-                        fontSize: "0.75rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        whiteSpace: "nowrap",
-                      }}
+                      className={styles.pollUseOneXBtn}
                     >
                       Use 1x
                     </button>

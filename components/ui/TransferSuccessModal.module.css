@@ -21,15 +21,15 @@
   position: relative;
   width: 100%;
   max-width: 440px;
-  background-color: var(--card-bg, var(--background, #ffffff));
-  color: var(--foreground, #0f172a);
-  border: 1px solid var(--card-border, #e2e8f0);
+  background-color: var(--surface-elevated, var(--card-bg));
+  color: var(--foreground);
+  border: 1px solid var(--card-border);
   border-radius: 24px;
   padding: 2.25rem 1.75rem 1.75rem;
   display: flex;
   flex-direction: column;
   align-items: center;
-  box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.4), 0 0 40px -10px var(--primary-glow, rgba(37, 99, 235, 0.1));
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
   animation: modalPop 0.35s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) forwards;
   overflow: hidden;
   box-sizing: border-box;
@@ -61,7 +61,7 @@
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(22, 163, 74, 0.35) 0%, rgba(22, 163, 74, 0) 70%);
+  background: radial-gradient(circle, var(--primary-glow) 0%, transparent 70%);
   animation: pulseExpand 2s infinite ease-out;
 }
 
@@ -85,11 +85,10 @@
   width: 72px;
   height: 72px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--success, #16a34a) 0%, #15803d 100%);
+  background-color: var(--primary);
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 8px 24px rgba(22, 163, 74, 0.35);
   animation: circlePop 0.45s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) 0.1s both;
 }
 
@@ -108,7 +107,7 @@
   stroke-dasharray: 48;
   stroke-dashoffset: 48;
   stroke-width: 3.5;
-  stroke: #ffffff;
+  stroke: var(--background);
   fill: none;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -122,18 +121,18 @@
 }
 
 .title {
-  font-size: 1.35rem;
+  font-size: var(--font-size-lg, 1.375rem);
   font-weight: 800;
-  color: var(--foreground, #0f172a);
+  color: var(--foreground);
   margin: 0 0 0.5rem 0;
   text-align: center;
 }
 
 .amountText {
-  font-size: 2.25rem;
+  font-size: var(--font-size-3xl, 2.25rem);
   font-weight: 900;
   letter-spacing: -0.03em;
-  color: var(--success, #16a34a);
+  color: var(--success);
   margin: 0 0 1.5rem 0;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -157,7 +156,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 0.88rem;
+  font-size: var(--font-size-sm, 0.8125rem);
 }
 
 .receiptLabel {
@@ -183,13 +182,14 @@
 
 
 .refTag {
-  font-family: monospace;
-  font-size: 0.78rem;
-  background: var(--card-bg, #f1f5f9);
-  color: var(--foreground, #0f172a);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-xs, 0.75rem);
+  background: var(--card-bg);
+  color: var(--foreground);
   padding: 2px 8px;
   border-radius: 6px;
-  border: 1px solid var(--card-border, #e2e8f0);
+  border: 1px solid var(--card-border);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -198,17 +198,18 @@
 }
 
 .refTag:hover {
-  background: var(--input-bg, #e2e8f0);
-  border-color: var(--card-border-hover, #cbd5e1);
+  background: var(--input-bg);
+  border-color: var(--card-border-hover);
 }
 
 .doneBtn {
   width: 100%;
   padding: 0.85rem;
-  border-radius: var(--radius-btn, 10px);
+  border-radius: var(--radius-btn, 9999px);
   background-color: var(--primary);
   color: var(--background);
-  font-size: 1rem;
+  font-family: inherit;
+  font-size: var(--font-size-base, 0.9375rem);
   font-weight: 700;
   border: none;
   cursor: pointer;

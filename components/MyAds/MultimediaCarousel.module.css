@@ -1,0 +1,379 @@
+/* MultimediaCarousel & Fullscreen Lightbox Styles */
+
+.textOnlyBadge {
+  width: 100%;
+  height: 100%;
+  background: var(--primary-glow);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  color: var(--primary);
+  font-family: var(--font-geist-sans), "Geist", sans-serif;
+  font-weight: var(--font-weight-bold, 700);
+  font-size: var(--font-size-sm, 0.8125rem);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  box-sizing: border-box;
+}
+
+.textCampaignLabel {
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-bold, 700);
+  letter-spacing: 0.04em;
+}
+
+.carouselContainer {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.carouselWrapper {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+  border-radius: 0;
+}
+
+.carouselTrack {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
+  gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  touch-action: pan-x pan-y pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+.carouselTrack:active {
+  cursor: grabbing;
+}
+
+.carouselTrack::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.carouselSlide {
+  height: 100%;
+  flex-shrink: 0;
+  border-radius: 14px;
+  border: 1px solid var(--card-border);
+  background-color: var(--sidebar-bg);
+  overflow: hidden;
+  position: relative;
+  box-sizing: border-box;
+  scroll-snap-align: start;
+}
+
+.carouselSlideSingle {
+  flex: 0 0 100%;
+  width: 100%;
+  min-width: 100%;
+  max-width: 100%;
+  scroll-snap-align: start;
+  cursor: zoom-in;
+}
+
+.videoSlideTrigger {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  cursor: zoom-in;
+}
+
+.adImgElement {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  cursor: zoom-in;
+  user-select: none;
+  transition: transform 0.2s ease;
+}
+
+.adImgElement:hover {
+  transform: scale(1.02);
+}
+
+.mediaVideo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background-color: #000000;
+  pointer-events: none;
+}
+
+/* Lightbox Modal */
+.lightboxOverlay {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  background-color: rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  z-index: 9999999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+  overflow: hidden;
+  animation: myAdsFadeIn 0.28s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) forwards;
+}
+
+.lightboxOverlayExiting {
+  animation: myAdsFadeOut 0.22s cubic-bezier(0.2, 0, 0, 1) forwards !important;
+  pointer-events: none;
+}
+
+.lightboxDialog {
+  position: relative;
+  width: min(92vw, 820px);
+  height: min(86dvh, 740px);
+  max-width: 820px;
+  max-height: 86dvh;
+  background-color: #0b0e14;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  box-sizing: border-box;
+  animation: myAdsDialogZoomIn 0.28s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) forwards;
+}
+
+.lightboxDialogExiting {
+  animation: myAdsDialogZoomOut 0.22s cubic-bezier(0.2, 0, 0, 1) forwards !important;
+}
+
+@media (max-width: 768px) {
+  .lightboxOverlay {
+    padding: 12px;
+    background-color: rgba(0, 0, 0, 0.82);
+  }
+
+  .lightboxDialog {
+    width: calc(100vw - 24px);
+    height: min(82dvh, 660px);
+    max-width: calc(100vw - 24px);
+    max-height: 82dvh;
+    border-radius: 18px;
+    border: none !important;
+  }
+
+  .lightboxTopBar,
+  .lightboxBackBtn {
+    border: none !important;
+  }
+}
+
+.lightboxTopBar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  width: 100%;
+  box-sizing: border-box;
+  z-index: 20;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(11, 14, 20, 0.96);
+}
+
+.lightboxTopLeftGroup {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.lightboxBackBtn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.2s ease, transform 0.15s ease;
+}
+
+.lightboxBackBtn:hover {
+  background-color: rgba(255, 255, 255, 0.2);
+  transform: scale(1.06);
+}
+
+.lightboxLineIndicators {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+}
+
+.topLineSegment {
+  appearance: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  width: clamp(16px, 4.2vw, 24px);
+  height: 2.5px;
+  border-radius: 999px;
+  background-color: rgba(248, 250, 252, 0.24);
+  cursor: pointer;
+  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.topLineSegment:hover {
+  background-color: rgba(248, 250, 252, 0.52);
+}
+
+.topLineSegmentActive {
+  width: clamp(24px, 6.2vw, 34px);
+  height: 2.5px;
+  background-color: rgba(248, 250, 252, 0.72);
+}
+
+.lightboxStage {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  background-color: #05070a;
+  touch-action: none;
+  user-select: none;
+  transform: translate3d(0, var(--swipe-y, 0px), 0) scale(var(--swipe-scale, 1));
+  opacity: var(--swipe-opacity, 1);
+  transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.32s ease;
+}
+
+.lightboxStageDragging {
+  transition: none;
+}
+
+.lightboxTrack {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  will-change: transform;
+  transform: translate3d(var(--track-x, 0%), 0, 0);
+  transition: transform 0.44s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lightboxTrackDragging {
+  transition: none;
+}
+
+.lightboxSlide {
+  flex: 0 0 100%;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 10px;
+  box-sizing: border-box;
+  transition: transform 0.44s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.38s ease;
+}
+
+.lightboxSlideActive {
+  transform: scale(1);
+  opacity: 1;
+}
+
+.lightboxSlideInactive {
+  transform: scale(0.93);
+  opacity: 0.52;
+}
+
+@media (max-width: 768px) {
+  .lightboxSlide {
+    padding: 6px;
+  }
+}
+
+.lightboxMediaImage {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain !important;
+  object-position: center center !important;
+  display: block;
+  margin: auto;
+  border-radius: 8px;
+  user-select: none;
+  animation: myAdsMediaIn 0.28s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) forwards;
+}
+
+.lightboxVideoPlayerWrap {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@keyframes myAdsFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes myAdsFadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes myAdsDialogZoomIn {
+  from { opacity: 0; transform: scale(0.92) translateY(10px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes myAdsDialogZoomOut {
+  from { opacity: 1; transform: scale(1) translateY(0); }
+  to { opacity: 0; transform: scale(0.94) translateY(6px); }
+}
+
+@keyframes myAdsMediaIn {
+  from { opacity: 0; transform: scale(0.94); }
+  to { opacity: 1; transform: scale(1); }
+}

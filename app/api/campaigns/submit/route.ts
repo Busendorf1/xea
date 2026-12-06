@@ -375,6 +375,7 @@ export async function POST(req: NextRequest) {
       user_email: resolvedOwnerEmail,
       ad_media: adData.adMedia || adData.ad_media || null,
       display_mutual_button: adData.displayMutualButton ?? adData.display_mutual_button ?? true,
+      allow_bookmark: (adData.allowBookmark ?? adData.allow_bookmark) !== false,
       product_price: adData.productPrice ?? adData.product_price ?? null,
       product_name: adData.productName ?? adData.product_name ?? null,
       product_cta_type: (() => {
@@ -455,8 +456,9 @@ export async function POST(req: NextRequest) {
     });
 
     if (upsertErr) {
+      const { allow_bookmark: _omitAllowBookmark, ...safeBaseAdRow } = baseAdRow;
       const { error: fallbackErr } = await supabaseAdmin.from("adds").upsert({
-        ...baseAdRow,
+        ...safeBaseAdRow,
         ...(pollValidation.hasPoll ? pollDbFields : {}),
         ...(wasCompleted
           ? {

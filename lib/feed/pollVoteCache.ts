@@ -155,7 +155,16 @@ export async function hydrateFeedPollAndStyleMetadata<T extends Record<string, a
   const missingMetaIds: string[] = [];
   for (const ad of ads) {
     if (!ad || !ad.id) continue;
-    if (ad.poll_options === undefined || ad.poll_question === undefined || ad.post_style === undefined) {
+    const hasPollButton =
+      Array.isArray(ad.ad_action_buttons) && ad.ad_action_buttons.includes("poll");
+    if (
+      ad.poll_options === undefined ||
+      ad.poll_options === null ||
+      ad.poll_question === undefined ||
+      ad.post_style === undefined ||
+      ad.allow_bookmark === undefined ||
+      (hasPollButton && normalizePollOptionsArray(ad.poll_options).length < 2)
+    ) {
       missingMetaIds.push(String(ad.id));
     }
   }
@@ -172,7 +181,7 @@ export async function hydrateFeedPollAndStyleMetadata<T extends Record<string, a
         return typeof metaQuery?.limit === "function" ? await metaQuery.limit(200) : await metaQuery;
       };
       let { data: metaRows, error: metaErr } = await runMetaSelect(
-        "id, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, post_style, custom_brand_name, custom_logo_url"
+        "id, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, post_style, custom_brand_name, custom_logo_url, allow_bookmark"
       );
       if (metaErr) {
         const fb = await runMetaSelect(
@@ -199,16 +208,26 @@ export async function hydrateFeedPollAndStyleMetadata<T extends Record<string, a
           if (!ad || !ad.id) return ad;
           const meta = enrichedMetaByAdId.get(String(ad.id));
           if (!meta) return ad;
+          const existingPollOpts = normalizePollOptionsArray(ad.poll_options);
+          const metaPollOpts = normalizePollOptionsArray(meta.poll_options);
           return {
             ...ad,
-            poll_question: ad.poll_question !== undefined ? ad.poll_question : meta.poll_question,
-            poll_options: ad.poll_options !== undefined ? ad.poll_options : meta.poll_options,
-            poll_vote_counts: ad.poll_vote_counts !== undefined ? ad.poll_vote_counts : meta.poll_vote_counts,
-            poll_total_votes: ad.poll_total_votes !== undefined ? ad.poll_total_votes : meta.poll_total_votes,
-            clicks_poll: ad.clicks_poll !== undefined ? ad.clicks_poll : meta.clicks_poll,
+            poll_question: ad.poll_question ?? meta.poll_question,
+            poll_options:
+              existingPollOpts.length >= 2
+                ? ad.poll_options
+                : metaPollOpts.length >= 2
+                ? meta.poll_options
+                : ad.poll_options !== undefined && ad.poll_options !== null
+                ? ad.poll_options
+                : meta.poll_options,
+            poll_vote_counts: ad.poll_vote_counts ?? meta.poll_vote_counts,
+            poll_total_votes: ad.poll_total_votes ?? meta.poll_total_votes,
+            clicks_poll: ad.clicks_poll ?? meta.clicks_poll,
             post_style: ad.post_style !== undefined ? ad.post_style : meta.post_style,
             custom_brand_name: ad.custom_brand_name !== undefined ? ad.custom_brand_name : meta.custom_brand_name,
             custom_logo_url: ad.custom_logo_url !== undefined ? ad.custom_logo_url : meta.custom_logo_url,
+            allow_bookmark: ad.allow_bookmark !== undefined ? ad.allow_bookmark : meta.allow_bookmark,
           };
         })
       : ads;

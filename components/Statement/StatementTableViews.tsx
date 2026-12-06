@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Copy, Check, Download } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./StatementTable.module.css";
 import {
   StatementTransaction,
   extractEarningDetails,

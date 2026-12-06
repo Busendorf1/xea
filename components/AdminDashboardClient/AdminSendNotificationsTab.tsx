@@ -2,7 +2,8 @@
 
 import React from "react";
 import { ShieldCheck, Zap, UserCheck } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import miscStyles from "./AdminMiscExtras.module.css";
 import {
   ADMIN_BEHAVIORAL_SEGMENTS,
   type AdminNotificationTarget,
@@ -103,7 +104,7 @@ export default function AdminSendNotificationsTab({
               </optgroup>
             </select>
             {selectedSegmentMeta && (
-              <p style={{ marginTop: 6, fontSize: "0.78rem", color: "var(--muted-text)" }}>
+              <p className={miscStyles.segmentRuleHint}>
                 Segment rule: {selectedSegmentMeta.description}
               </p>
             )}
@@ -175,7 +176,7 @@ export default function AdminSendNotificationsTab({
 
           {notificationSuccessMsg && (
             <div className={styles.adminCls_89}>
-              <ShieldCheck size={15} style={{ display: "inline", verticalAlign: "text-bottom", marginRight: 6 }} />
+              <ShieldCheck size={15} className={miscStyles.inlineStatusIcon} />
               {notificationSuccessMsg}
             </div>
           )}

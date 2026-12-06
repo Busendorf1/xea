@@ -389,9 +389,8 @@ export default function ProfileSetup() {
                 exit={{ opacity: 0, y: -8, scale: 0.98 }}
                 transition={{ duration: 0.4, ease: "easeOut" }}
                 className={styles.errorAlert}
-                style={{ display: "flex", alignItems: "center", gap: "8px" }}
               >
-                <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                <AlertCircle size={16} className={styles.errorAlertIcon} />
                 <span>{errorMessage}</span>
               </motion.div>
             )}

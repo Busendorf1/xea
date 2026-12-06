@@ -1,0 +1,343 @@
+/* MyAdCardFooter & MyHighlightCard Footer Actions */
+
+.rowFooter {
+  background: var(--sidebar-bg);
+  border-top: 1px solid var(--card-border);
+  padding: 0.85rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  font-family: var(--font-geist-sans), "Geist", sans-serif;
+}
+
+.footerLeftGroup {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 1;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.footerLeftGroupInner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.footerRightGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.badgeCompleted {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-bold, 700);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  min-height: 26px;
+  line-height: var(--line-height-snug, 1.3);
+  word-break: break-word;
+  background-color: var(--primary-glow);
+  color: var(--primary);
+  border: 1px solid var(--primary);
+  white-space: normal;
+}
+
+.postedTime {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  font-weight: var(--font-weight-medium, 500);
+  white-space: normal;
+  word-break: break-word;
+}
+
+.actionButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.actionButtonsGroup {
+  margin-right: 4px;
+}
+
+.iconButton {
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  font-size: var(--font-size-xs, 0.75rem);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  transition: all 0.15s ease;
+  color: var(--text-muted);
+  font-weight: var(--font-weight-medium, 500);
+}
+
+.iconButton:hover {
+  background: var(--card-border);
+  border-color: var(--card-border-hover);
+  color: var(--foreground);
+}
+
+/* Standardized Footer Action Buttons */
+.toggleSpecsBtn,
+.pauseBtn,
+.resumeBtn,
+.boostBtn,
+.shareAdBtn,
+.cancelBtn,
+.publishPayBtn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill, 9999px);
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-semibold, 600);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+  font-family: inherit;
+}
+
+.toggleSpecsBtn {
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+}
+
+.toggleSpecsBtn:hover {
+  background-color: var(--sidebar-bg);
+  border-color: var(--card-border-hover);
+}
+
+.specsBtnInner {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.publishPayBtn {
+  background-color: #10b981;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 0.42rem 0.95rem;
+  height: auto;
+  font-size: var(--font-size-sm, 0.8125rem);
+}
+
+.publishPayBtn:hover:not(:disabled) {
+  background-color: #059669;
+  transform: translateY(-1px);
+}
+
+.publishPayBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.pauseBtn {
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+  border-radius: 8px;
+}
+
+.pauseBtn:hover:not(:disabled) {
+  background-color: var(--card-border);
+  color: var(--foreground);
+}
+
+.resumeBtn {
+  background-color: var(--primary-glow);
+  border: 1px solid var(--primary);
+  color: var(--primary);
+  border-radius: 8px;
+}
+
+.resumeBtn:hover:not(:disabled) {
+  background-color: var(--primary);
+  color: var(--background);
+}
+
+.boostBtn {
+  background-color: var(--primary);
+  border: 1px solid var(--primary);
+  color: var(--background);
+  padding: 0 13px;
+  border-radius: 8px;
+  font-weight: var(--font-weight-bold, 700);
+}
+
+.boostBtn:hover:not(:disabled) {
+  background-color: var(--primary-hover);
+}
+
+.boostBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.boostUnavailableBtn {
+  opacity: 0.85;
+  cursor: pointer;
+  background-color: var(--sidebar-bg);
+  border-color: var(--card-border);
+  color: var(--text-muted);
+  font-weight: var(--font-weight-bold, 700);
+  gap: 6px;
+}
+
+.boostTooltipWrapper {
+  position: relative;
+  display: inline-block;
+}
+
+.boostTooltipContent {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  width: 270px;
+  max-width: calc(100vw - 32px);
+  padding: 0.75rem 0.85rem;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  color: var(--foreground);
+  font-size: var(--font-size-xs, 0.75rem);
+  font-family: inherit;
+  line-height: var(--line-height-normal, 1.5);
+  z-index: 100;
+  box-sizing: border-box;
+  word-wrap: break-word;
+  white-space: normal;
+  pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .boostTooltipWrapper:hover .boostTooltipContent {
+    display: block;
+  }
+}
+
+.boostTooltipRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-weight: var(--font-weight-bold, 700);
+  margin-bottom: 4px;
+}
+
+.shareAdBtn {
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+  padding: 0 0.75rem;
+  border-radius: 8px;
+}
+
+.shareAdBtn:hover:not(:disabled) {
+  background-color: var(--sidebar-bg);
+  border-color: var(--card-border-hover);
+}
+
+.editAdBtn {
+  text-decoration: none;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+}
+
+.editAdBtn:hover {
+  background-color: var(--card-border);
+  border-color: var(--card-border-hover);
+  color: var(--primary);
+}
+
+.cancelBtn {
+  border-radius: 8px;
+}
+
+.cancelBtnStyling {
+  background-color: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  color: var(--danger, #ef4444);
+}
+
+.cancelBtnStyling:hover:not(:disabled) {
+  background-color: var(--danger, #ef4444);
+  color: #ffffff;
+  border-color: var(--danger, #ef4444);
+}
+
+/* Rate Audience Button */
+.rateBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0.25rem 0.65rem;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--primary);
+  background: var(--primary-glow);
+  color: var(--primary);
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-bold, 700);
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.1s ease;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.rateBtn:hover {
+  background: var(--primary);
+  color: var(--background);
+  transform: scale(1.04);
+}
+
+.rateBtnGlow {
+  border-color: var(--primary);
+}
+
+.rateBtnGlow:hover {
+  background: var(--primary);
+  color: var(--background);
+  transform: scale(1.05);
+}
+
+.rateBtnDone {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0.25rem 0.65rem;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--primary);
+  background: var(--primary-glow);
+  color: var(--primary);
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-bold, 700);
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}

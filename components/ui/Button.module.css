@@ -4,6 +4,7 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-btn, 9999px);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
   font-weight: 700;
   cursor: pointer;
   border: 1px solid transparent;
@@ -19,7 +20,8 @@
 }
 
 .button:focus-visible {
-  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px rgba(16, 185, 129, 0.4);
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
 }
 
 .button:disabled {
@@ -154,18 +156,18 @@
 /* Sizes */
 .sm {
   padding: 0.35rem 0.85rem;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs, 0.75rem);
   height: 30px;
 }
 
 .md {
   padding: 0.55rem 1.25rem;
-  font-size: 0.88rem;
+  font-size: var(--font-size-sm, 0.8125rem);
   height: 40px;
 }
 
 .lg {
   padding: 0.75rem 1.75rem;
-  font-size: 1rem;
+  font-size: var(--font-size-base, 0.9375rem);
   height: 48px;
 }

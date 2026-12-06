@@ -1,0 +1,332 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import type { Ad } from "../AdCard";
+import type { AdvertiserProfileData } from "../AdvertiserHoverCard";
+import {
+  isEmailLikeString,
+  resolvePublisherDisplayName,
+  resolvePublisherHandle,
+} from "@/lib/utils/profileDisplay";
+import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
+import {
+  getHref,
+  getSharedPlayObserver,
+  getSharedPreloadObserver,
+  playCallbacks,
+  preloadCallbacks,
+} from "../adCardUtils";
+
+interface UseAdCardDerivedMetaParams {
+  ad: Ad;
+  userEmail: string;
+  advertiserProfiles: Record<string, AdvertiserProfileData>;
+  viewerProfile: {
+    mutuals: string[];
+    suspended_until?: string | null;
+  } | null;
+  isPlainPost: boolean;
+  isBrandedAdminPost: boolean;
+  isPlatformPost: boolean;
+  isLongTextAd: boolean;
+}
+
+export function useAdCardDerivedMeta({
+  ad,
+  userEmail,
+  advertiserProfiles,
+  viewerProfile,
+  isPlainPost,
+  isBrandedAdminPost,
+  isPlatformPost,
+  isLongTextAd,
+}: UseAdCardDerivedMetaParams) {
+  const advertiserProfile = useMemo(() => {
+    if (ad.publisher_key && advertiserProfiles[ad.publisher_key]) {
+      return advertiserProfiles[ad.publisher_key];
+    }
+    return ad.user_email ? advertiserProfiles[ad.user_email.toLowerCase()] : null;
+  }, [ad.publisher_key, ad.user_email, advertiserProfiles]);
+
+  const effectiveCustomLogo = useMemo(
+    () => ad.custom_logo_url || ad.custom_sponsor_logo || undefined,
+    [ad.custom_logo_url, ad.custom_sponsor_logo]
+  );
+
+  const effectiveCustomBrandName = useMemo(() => {
+    const raw = ad.custom_brand_name || ad.custom_sponsor_name || "";
+    const cleaned = raw.replace(/^@+/, "").trim();
+    return cleaned && !isEmailLikeString(cleaned) ? cleaned : undefined;
+  }, [ad.custom_brand_name, ad.custom_sponsor_name]);
+
+  const brandName = useMemo(() => {
+    if (effectiveCustomBrandName) return effectiveCustomBrandName;
+    const resolved = resolvePublisherDisplayName({
+      customName: effectiveCustomBrandName,
+      profile: advertiserProfile,
+      fallbackName:
+        (ad.custom_sponsor_handle && !isEmailLikeString(ad.custom_sponsor_handle)
+          ? ad.custom_sponsor_handle
+          : null) ||
+        ((ad as any).publisher_name && !isEmailLikeString((ad as any).publisher_name)
+          ? (ad as any).publisher_name
+          : null) ||
+        ((ad as any).publisher_handle && !isEmailLikeString((ad as any).publisher_handle)
+          ? (ad as any).publisher_handle
+          : null) ||
+        (ad.product_name && !isEmailLikeString(ad.product_name) ? ad.product_name : null) ||
+        (ad.title && !isEmailLikeString(ad.title) ? ad.title : null) ||
+        (isPlatformPost || ad.ad_type === "admin_broadcast" ? "Paayh" : "Advertiser"),
+    });
+    return resolved.replace(/^@+/, "").trim() || resolved;
+  }, [ad, advertiserProfile, isPlatformPost, effectiveCustomBrandName]);
+
+  const guardedAd = useMemo(() => {
+    if (ad.is_admin_post || isBrandedAdminPost) return ad;
+    const cat = ad.ad_type;
+    const allowWebsite = isCtaButtonAllowedForCategory(cat, "website");
+    const allowEmail = isCtaButtonAllowedForCategory(cat, "email");
+    const allowIos = isCtaButtonAllowedForCategory(cat, "ios");
+    const allowAndroid = isCtaButtonAllowedForCategory(cat, "android");
+    const allowWatchNow = isCtaButtonAllowedForCategory(cat, "watch_now");
+    const allowReadMore = isCtaButtonAllowedForCategory(cat, "read_more");
+    const allowProductCta = isCtaButtonAllowedForCategory(cat, "product_cta");
+
+    if (
+      allowWebsite &&
+      allowEmail &&
+      allowIos &&
+      allowAndroid &&
+      allowWatchNow &&
+      allowReadMore &&
+      allowProductCta
+    ) {
+      return ad;
+    }
+
+    return {
+      ...ad,
+      action_phone: isCtaButtonAllowedForCategory(cat, "phone") ? ad.action_phone : undefined,
+      action_whatsapp: isCtaButtonAllowedForCategory(cat, "whatsapp") ? ad.action_whatsapp : undefined,
+      action_website: allowWebsite ? ad.action_website : undefined,
+      action_email: allowEmail ? ad.action_email : undefined,
+      action_ios: allowIos ? ad.action_ios : undefined,
+      action_android: allowAndroid ? ad.action_android : undefined,
+      action_watch_now: allowWatchNow ? ad.action_watch_now : undefined,
+      product_cta_link: allowProductCta ? ad.product_cta_link : null,
+      product_cta_type: allowProductCta ? ad.product_cta_type : null,
+      ad_action_buttons: Array.isArray(ad.ad_action_buttons)
+        ? ad.ad_action_buttons.filter((btn) => isCtaButtonAllowedForCategory(cat, btn))
+        : ad.ad_action_buttons,
+    };
+  }, [ad, isBrandedAdminPost]);
+
+  const targetLink = useMemo(() => {
+    if (guardedAd.action_website) return getHref("action_website", guardedAd.action_website, guardedAd);
+    if (guardedAd.action_whatsapp) return getHref("action_whatsapp", guardedAd.action_whatsapp, guardedAd);
+    if (guardedAd.action_phone) return getHref("action_phone", guardedAd.action_phone, guardedAd);
+    if (guardedAd.action_email) return getHref("action_email", guardedAd.action_email, guardedAd);
+    if (guardedAd.product_cta_link) {
+      return guardedAd.product_cta_link.startsWith("http")
+        ? guardedAd.product_cta_link
+        : `https://${guardedAd.product_cta_link}`;
+    }
+    if (guardedAd.action_ios) return getHref("action_ios", guardedAd.action_ios, guardedAd);
+    if (guardedAd.action_android) return getHref("action_android", guardedAd.action_android, guardedAd);
+    if (guardedAd.action_watch_now) return getHref("action_watch_now", guardedAd.action_watch_now, guardedAd);
+    return "#";
+  }, [guardedAd]);
+
+  const brandHandle = useMemo(() => {
+    if (isPlainPost) return "";
+    if (isBrandedAdminPost && !ad.custom_sponsor_handle) return "";
+    const resolved =
+      resolvePublisherHandle(ad.custom_sponsor_handle, advertiserProfile) ||
+      resolvePublisherHandle((ad as any).publisher_handle, null);
+    const cleaned = resolved.replace(/^@+/, "").trim();
+    if (!cleaned || isEmailLikeString(cleaned)) return "";
+    if (cleaned.toLowerCase() === brandName.replace(/^@+/, "").trim().toLowerCase()) return "";
+    return `@${cleaned}`;
+  }, [ad, advertiserProfile, brandName, isPlainPost, isBrandedAdminPost]);
+
+  const actionButtons = useMemo(() => {
+    if (isPlainPost) return [];
+    const allowAllAdminBranded = Boolean(ad.is_admin_post || isBrandedAdminPost);
+    return [
+      "action_phone",
+      "action_whatsapp",
+      "action_email",
+      "action_website",
+      "action_ios",
+      "action_android",
+      "action_watch_now",
+      ...(guardedAd.ad_action_buttons?.includes("read_more") ||
+      (isLongTextAd && (allowAllAdminBranded || isCtaButtonAllowedForCategory(guardedAd.ad_type, "read_more")))
+        ? ["action_read_more"]
+        : []),
+    ].filter((key) => {
+      const btn = key.replace("action_", "");
+      if (!allowAllAdminBranded && !isCtaButtonAllowedForCategory(guardedAd.ad_type, btn)) return false;
+      return key === "action_read_more" || guardedAd[key as keyof Ad];
+    }) as string[];
+  }, [guardedAd, isLongTextAd, isPlainPost, ad.is_admin_post, isBrandedAdminPost]);
+
+  const isMutualTarget = useMemo(() => {
+    if (ad.is_mutual_target === true) return true;
+    return (ad.mutual_targets ?? [])
+      .map((e: string) => e.toLowerCase())
+      .includes(userEmail.toLowerCase());
+  }, [ad.is_mutual_target, ad.mutual_targets, userEmail]);
+
+  const [mutualEventMatched, setMutualEventMatched] = useState(false);
+
+  useEffect(() => {
+    setMutualEventMatched(false);
+  }, [ad.id]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onMutualAdded = (evt: Event) => {
+      const d = (
+        evt as CustomEvent<{
+          adId?: string;
+          publisherKey?: string | null;
+          publisherEmail?: string | null;
+        }>
+      ).detail;
+      if (!d) return;
+      const adPubKey = String((ad as any).publisher_key || "").trim();
+      const adEmail = String(ad.user_email || "").toLowerCase().trim();
+      if (
+        (d.adId && d.adId === ad.id) ||
+        (d.publisherKey && adPubKey && d.publisherKey === adPubKey) ||
+        (d.publisherEmail && adEmail && d.publisherEmail.toLowerCase().trim() === adEmail)
+      ) {
+        setMutualEventMatched(true);
+      }
+    };
+    window.addEventListener("xea:mutual-added", onMutualAdded);
+    return () => window.removeEventListener("xea:mutual-added", onMutualAdded);
+  }, [ad.id, (ad as any).publisher_key, ad.user_email]);
+
+  const isAlreadyMutual = useMemo(() => {
+    if (mutualEventMatched || ad.is_mutual === true) return true;
+    const rawMutuals = viewerProfile?.mutuals as unknown;
+    const mutualList = Array.isArray(rawMutuals)
+      ? rawMutuals
+      : typeof rawMutuals === "string"
+      ? rawMutuals.split(",")
+      : [];
+    const targetEmail = (ad.user_email ?? "").toLowerCase().trim();
+    if (!targetEmail) return false;
+    return mutualList.some((m) => String(m || "").toLowerCase().trim() === targetEmail);
+  }, [mutualEventMatched, ad.is_mutual, viewerProfile?.mutuals, ad.user_email]);
+
+  const isSuspended = useMemo(() => {
+    return viewerProfile?.suspended_until
+      ? new Date(viewerProfile.suspended_until).getTime() > Date.now()
+      : false;
+  }, [viewerProfile?.suspended_until]);
+
+  return {
+    advertiserProfile,
+    effectiveCustomLogo,
+    effectiveCustomBrandName,
+    brandName,
+    guardedAd,
+    targetLink,
+    brandHandle,
+    actionButtons,
+    isMutualTarget,
+    isAlreadyMutual,
+    isSuspended,
+  };
+}
+
+export function useAdCardViewportObservers({
+  cardRef,
+  adId,
+  isPlatformPost,
+  isAdSeen,
+  setIsPreloadWarm,
+  setIsCardVisible,
+  setIsPlatformViewable,
+  setIsMuted,
+}: {
+  cardRef: React.RefObject<HTMLDivElement | null>;
+  adId: string;
+  isPlatformPost: boolean;
+  isAdSeen: boolean;
+  setIsPreloadWarm: (v: boolean) => void;
+  setIsCardVisible: (v: boolean) => void;
+  setIsPlatformViewable: (v: boolean) => void;
+  setIsMuted: (v: boolean) => void;
+}) {
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    const candidateRoot = el.closest("main") || null;
+    const isScrollable = Boolean(
+      candidateRoot &&
+        typeof window !== "undefined" &&
+        window.getComputedStyle(candidateRoot).overflowY.match(/(auto|scroll)/i) &&
+        candidateRoot.scrollHeight > candidateRoot.clientHeight
+    );
+    const scrollRoot = isScrollable ? candidateRoot : null;
+    const preloadObs = getSharedPreloadObserver(scrollRoot);
+    const playObs = getSharedPlayObserver(scrollRoot);
+
+    preloadCallbacks.set(el, setIsPreloadWarm);
+    playCallbacks.set(el, setIsCardVisible);
+    preloadObs?.observe(el);
+    playObs?.observe(el);
+
+    return () => {
+      preloadObs?.unobserve(el);
+      playObs?.unobserve(el);
+      preloadCallbacks.delete(el);
+      playCallbacks.delete(el);
+    };
+  }, [cardRef, setIsCardVisible, setIsPreloadWarm]);
+
+  useEffect(() => {
+    const onOtherVideoUnmute = (e: Event) => {
+      const customEvent = e as CustomEvent<{ adId: string }>;
+      if (customEvent.detail?.adId && customEvent.detail.adId !== adId) {
+        setIsMuted(true);
+      }
+    };
+    window.addEventListener("xea:feed-video-unmute", onOtherVideoUnmute);
+    return () => window.removeEventListener("xea:feed-video-unmute", onOtherVideoUnmute);
+  }, [adId, setIsMuted]);
+
+  useEffect(() => {
+    if (!isPlatformPost || isAdSeen) return;
+    const el = cardRef.current;
+    if (!el || typeof window === "undefined" || typeof IntersectionObserver === "undefined") {
+      setIsPlatformViewable(true);
+      return;
+    }
+    const candidateRoot = el.closest("main") || null;
+    const isScrollable = Boolean(
+      candidateRoot &&
+        window.getComputedStyle(candidateRoot).overflowY.match(/(auto|scroll)/i) &&
+        candidateRoot.scrollHeight > candidateRoot.clientHeight
+    );
+    const obs = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const viewable =
+            entry.isIntersecting &&
+            (entry.intersectionRatio >= 0.2 ||
+              entry.intersectionRect.height >=
+                Math.min(entry.boundingClientRect.height * 0.5, 160));
+          setIsPlatformViewable(viewable);
+        }
+      },
+      { root: isScrollable ? candidateRoot : null, threshold: [0, 0.1, 0.2, 0.45] }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [cardRef, isPlatformPost, isAdSeen, adId, setIsPlatformViewable]);
+}

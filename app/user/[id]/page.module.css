@@ -512,7 +512,7 @@ padding: "2rem"
   margin-top: 0.9rem;
   margin-bottom: 0;
   font-weight: 700;
-  /* font-family: var(--font-geist-sans), "Inter", sans-serif; */
+  /* font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif; */
   /* letter-spacing: 2px; */
 }
 

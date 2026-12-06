@@ -1,0 +1,497 @@
+/* components/AdminDashboardClient/styles/adminSharedControlsB.module.css */
+
+.adminCls_90 {
+  color: #f87171;
+  font-size: var(--font-size-base);
+  background: rgba(248,113,113,0.1);
+  padding: 0.75rem;
+  border-radius: 8px;
+  border: 1px solid rgba(248,113,113,0.2);
+}
+
+.adminCls_91 {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.adminCls_92 {
+  font-size: var(--font-size-sm);
+  color: var(--foreground);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.adminCls_93 {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.adminCls_94 {
+  font-size: var(--font-size-sm);
+}
+
+.adminCls_95 {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-top: 0.75rem;
+  align-items: center;
+}
+
+.adminCls_96 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.adminCls_97 {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.adminCls_98 {
+  background-color: #10b981;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.adminCls_99 {
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  color: var(--primary);
+  margin-bottom: 1rem;
+  font-size: var(--font-size-sm);
+}
+
+.adminCls_100 {
+  font-size: var(--font-size-xs);
+  padding: 0.2rem 0.6rem;
+  border-radius: 4px;
+  background-color: #ef444422;
+  color: #ef4444;
+  font-weight: 700;
+}
+
+.adminCls_101 {
+  font-size: var(--font-size-sm);
+  color: #f87171;
+  margin-bottom: 0.5rem;
+}
+
+.adminCls_102 {
+  font-size: var(--font-size-xs);
+  background-color: var(--input-bg);
+  border: 1px solid var(--card-border);
+  padding: 0.75rem;
+  border-radius: 6px;
+  overflow-x: auto;
+  color: var(--text-muted);
+}
+
+.adminCls_103 {
+  background-color: #3b82f6;
+  color: #fff;
+}
+
+.textDanger {
+  color: #ef4444;
+}
+
+.textSuccess {
+  color: #10b981;
+}
+
+.adminCls_104 {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  margin: 4px 0 0 0;
+}
+
+.adminCls_105 {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.adminCls_106 {
+  color: #34d399;
+  font-size: var(--font-size-base);
+  background: rgba(52,211,153,0.1);
+  padding: 0.75rem;
+  border-radius: 8px;
+  border: 1px solid rgba(52,211,153,0.2);
+  margin-bottom: 1.5rem;
+}
+
+.adminCls_107 {
+  margin-bottom: 2rem;
+}
+
+.adminCls_108 {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted, #94a3b8);
+  margin-top: 4px;
+}
+
+.adminCls_109 {
+  margin-bottom: 2.5rem;
+}
+
+.adminCls_110 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.adminCls_111 {
+  margin: 0px;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.adminCls_112 {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted, #94a3b8);
+}
+
+.adminCls_113 {
+  font-size: var(--font-size-sm);
+  padding: 0.35rem 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.adminCls_114 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 1rem;
+}
+
+.adminCls_115 {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.adminCls_116 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+  min-width: 220px;
+}
+
+.adminCls_117 {
+  position: absolute;
+  left: 10px;
+  color: var(--text-muted);
+}
+
+.adminCls_118 {
+  padding-left: 30px;
+  padding-right: 10px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  font-size: var(--font-size-sm);
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  color: var(--foreground);
+  outline: none;
+  width: 100%;
+}
+
+.adminCls_119 {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  padding: 2px 4px;
+}
+
+.adminCls_120 {
+  padding: 1.2rem;
+  background: rgba(99,102,241,0.04);
+  border: 1px dashed rgba(99,102,241,0.2);
+}
+
+.capitalize {
+  text-transform: capitalize;
+}
+
+.adminCls_121 {
+  margin-top: 0.5rem;
+  font-size: var(--font-size-base);
+}
+
+.adminCls_122 {
+  margin-top: 0.5rem;
+}
+
+.adminCls_123 {
+  font-size: var(--font-size-sm);
+  color: #10b981;
+  margin-top: 0.4rem;
+}
+
+.adminCls_124 {
+  font-size: var(--font-size-sm);
+  color: #ef4444;
+  margin-top: 0.4rem;
+}
+
+.adminCls_125 {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.adminCls_126 {
+  flex: 1;
+  padding: 0.5rem 0.8rem;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+}
+
+.adminCls_127 {
+  padding: 1.2rem;
+  background: rgba(16,185,129,0.04);
+  border: 1px dashed rgba(16,185,129,0.2);
+}
+
+.adminCls_128 {
+  font-size: var(--font-size-base);
+}
+
+.adminCls_129 {
+  font-size: var(--font-size-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.adminCls_130 {
+  color: #10b981;
+  font-weight: 800;
+  font-size: var(--font-size-base);
+}
+
+.textMuted {
+  color: var(--text-muted);
+}
+
+.adminCls_131 {
+  margin-top: 0.5rem;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background-color: rgba(16,185,129,0.08);
+  border: 1px solid rgba(16,185,129,0.2);
+  font-size: var(--font-size-sm);
+}
+
+.adminCls_132 {
+  margin-bottom: 1rem;
+}
+
+.textWarning {
+  color: #f59e0b;
+}
+
+.adminCls_133 {
+  color: #60a5fa;
+}
+
+.adminCls_134 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 1.5rem 0 1rem 0;
+}
+
+.adminCls_135 {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adminCls_136 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.adminCls_137 {
+  min-width: 260px;
+  padding: 6px 12px;
+  font-size: var(--font-size-sm);
+}
+
+.adminCls_138 {
+  padding: 6px 12px;
+  font-size: var(--font-size-sm);
+}
+
+.adminCls_139 {
+  padding: 6px 12px;
+  font-size: var(--font-size-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.adminCls_140 {
+  font-size: var(--font-size-md);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.adminCls_141 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.adminCls_142 {
+  color: var(--primary, #3b82f6);
+  font-size: var(--font-size-base);
+}
+
+.adminCls_143 {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.adminCls_144 {
+  font-size: var(--font-size-2xs);
+  color: var(--text-muted, #94a3b8);
+}
+
+.adminCls_145 {
+  font-size: var(--font-size-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.adminCls_146 {
+  color: #10b981;
+  font-weight: 700;
+}
+
+.adminCls_147 {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted, #94a3b8);
+  margin-left: 6px;
+}
+
+.adminCls_148 {
+  color: var(--text-muted, #94a3b8);
+}
+
+.adminCls_149 {
+  color: #ef4444;
+  background-color: rgba(239,68,68,0.08);
+  padding: 6px 8px;
+  border-radius: 6px;
+  margin-top: 4px;
+}
+
+.adminCls_150 {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--card-border, rgba(255,255,255,0.08));
+}
+
+.adminCls_151 {
+  flex: 1;
+  background-color: #10b981;
+  color: #fff;
+  padding: 8px 12px;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.adminCls_152 {
+  padding: 8px 14px;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.adminCls_153 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+
+.adminCls_154 {
+  font-size: var(--font-size-sm);
+  color: #60a5fa;
+}
+
+.adminCls_155 {
+  padding: 5px 10px;
+  font-size: var(--font-size-xs);
+}
+
+.adminCls_156 {
+  font-size: var(--font-size-sm);
+  color: #10b981;
+  font-weight: 600;
+}
+
+.adminCls_157 {
+  font-size: var(--font-size-sm);
+  color: #ef4444;
+}
+
+.adminCls_158 {
+  background-color: #10b981;
+  color: #fff;
+  padding: 5px 10px;
+  font-size: var(--font-size-xs);
+}
+
+.adminCls_159 {
+  max-width: 680px;
+}
+
+.adminCls_160 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}

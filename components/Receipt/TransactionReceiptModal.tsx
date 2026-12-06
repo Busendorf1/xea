@@ -11,32 +11,18 @@ import {
   AlertCircle,
   RotateCcw,
   Building2,
-  User,
-  CreditCard,
-  Calendar,
-  Tag,
-  ArrowDown
+  ArrowDown,
 } from "lucide-react";
 import styles from "./TransactionReceiptModal.module.css";
-import { formatCurrency, getAdCategoryLabel } from "@/lib/utils/currency";
+import { formatCurrency } from "@/lib/utils/currency";
+import { openPrintableReceiptWindow } from "./receiptPrintBuilder";
 import {
-  openPrintableReceiptWindow,
-  PrintableReceiptRow,
-  resolveWithdrawalCharge,
-} from "./receiptPrintBuilder";
+  buildPrintableReceiptPayload,
+  ReceiptTransaction,
+  resolveReceiptData,
+} from "./receiptFormatters";
 
-export interface ReceiptTransaction {
-  id?: string;
-  reference: string;
-  amount: number | string;
-  status: string;
-  type: string;
-  description?: string;
-  metadata?: Record<string, any>;
-  created_at: string;
-  user_email?: string;
-  user_name?: string;
-}
+export type { ReceiptTransaction };
 
 interface TransactionReceiptModalProps {
   transaction: ReceiptTransaction | null;
@@ -65,127 +51,33 @@ export default function TransactionReceiptModal({
 
   if (!transaction) return null;
 
-  const rawAmount = typeof transaction.amount === "number"
-    ? transaction.amount
-    : parseFloat(transaction.amount || "0");
-
-  const meta = transaction.metadata || {};
   const txTypeLower = String(transaction.type || "").toLowerCase().trim();
   const isEarning =
     txTypeLower === "earning" ||
     txTypeLower === "earn" ||
     txTypeLower === "ad_earning" ||
     txTypeLower === "poll_earning";
-  const isCredit =
-    isEarning ||
-    txTypeLower === "transfer_received" ||
-    txTypeLower === "funding" ||
-    txTypeLower === "deposit" ||
-    txTypeLower === "refund" ||
-    txTypeLower === "campaign_refund" ||
-    txTypeLower === "wallet_credit";
-  const isWithdrawal = txTypeLower === "withdrawal";
 
-  const earningBrandName =
-    typeof meta.brand_name === "string" && !/^enc:v[12]:/.test(meta.brand_name)
-      ? meta.brand_name.trim()
-      : "";
-  const earningAdId = typeof meta.ad_id === "string" ? meta.ad_id.trim() : "";
-  const earningCategoryLabel =
-    (typeof meta.ad_category_label === "string" && meta.ad_category_label.trim()) ||
-    (typeof meta.ad_category === "string" && meta.ad_category.trim()
-      ? getAdCategoryLabel(meta.ad_category)
-      : "");
-  const earningIsBidded = Boolean(
-    meta.is_bidded === true ||
-      meta.earning_source === "bidded_ad" ||
-      meta.earning_source === "bidded_poll"
+  const data = resolveReceiptData(
+    transaction,
+    currentUserEmail,
+    currentUserName,
+    currentUserCountry
   );
-  const earningIsPoll = Boolean(
-    meta.is_poll === true ||
-      meta.earning_source === "poll" ||
-      meta.earning_source === "bidded_poll" ||
-      txTypeLower === "poll_earning"
-  );
-  const earningSourceLabel = isEarning
-    ? (typeof meta.earning_source_label === "string" && meta.earning_source_label.trim()) ||
-      (earningIsBidded && earningIsPoll
-        ? "Bidded Ad • From Poll"
-        : earningIsBidded
-        ? "Bidded Ad"
-        : earningIsPoll
-        ? "From Poll"
-        : "Ad View")
-    : "";
-
-  // Fee / Charge & Discount extraction (dynamic gateway-aware resolution, no hardcoded ₦35)
-  const charge = resolveWithdrawalCharge(rawAmount, meta, isWithdrawal);
-
-  const discount = typeof meta.discount === "number"
-    ? meta.discount
-    : (meta.discount ? parseFloat(meta.discount) : 0);
-
-  const netAmount = meta.net_amount
-    ? parseFloat(meta.net_amount)
-    : (isWithdrawal ? Math.max(0, rawAmount - charge) : (rawAmount - discount));
-
-  const formatNaira = (val: number) => {
-    return formatCurrency(val, currentUserCountry, { convertFromNgn: true });
-  };
-
-  const formattedDateTime = (() => {
-    try {
-      const d = new Date(transaction.created_at);
-      if (isNaN(d.getTime())) return transaction.created_at || "—";
-      return new Intl.DateTimeFormat("en-US", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: true,
-      }).format(d);
-    } catch {
-      return transaction.created_at || "—";
-    }
-  })();
+  const earningSourceLabel = data.earningSourceLabel;
+  const formatNaira = (val: number) =>
+    formatCurrency(val, currentUserCountry, { convertFromNgn: true });
+  const typeLabel = isEarning
+    ? earningSourceLabel
+      ? `Earnings (${earningSourceLabel})`
+      : "Earnings"
+    : data.typeLabel;
 
   const handleCopyRef = () => {
     if (!transaction.reference) return;
     navigator.clipboard.writeText(transaction.reference);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-  };
-
-  // Human friendly type label
-  const getTypeLabel = (type: string) => {
-    switch ((type || "").toLowerCase().trim()) {
-      case "earning":
-      case "earn":
-      case "ad_earning":
-      case "poll_earning":
-        return earningSourceLabel ? `Earnings (${earningSourceLabel})` : "Earnings";
-      case "transfer_received":
-        return "In-App Transfer (Credit)";
-      case "transfer_sent":
-        return "In-App Transfer (Debit)";
-      case "funding":
-      case "deposit":
-        return "Wallet Funding";
-      case "withdrawal":
-        return "Bank Withdrawal / Payout";
-      case "ad":
-      case "ad_payment":
-        return "Ad Campaign Budget";
-      case "highlight":
-      case "highlight_payment":
-        return "Daily Highlight Promotion";
-      case "monetization":
-        return "Monetization";
-      default:
-        return type.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-    }
   };
 
   const getStatusBadge = (status: string) => {
@@ -220,86 +112,11 @@ export default function TransactionReceiptModal({
     }
     return (
       <span className={`${styles.statusBadge} ${styles.statusFailed}`}>
-        <AlertCircle size={13} /> {isWithdrawal ? "Failed (Balance Refunded)" : "Failed"}
+        <AlertCircle size={13} />{" "}
+        {data.isWithdrawal ? "Failed (Balance Refunded)" : "Failed"}
       </span>
     );
   };
-
-  // Mask middle digits of bank account numbers on receipts (e.g. 0123456789 -> 012****789)
-  const maskAccountNumber = (acct?: string | null): string => {
-    if (!acct) return "";
-    const trimmed = String(acct).trim();
-    if (trimmed.length <= 6) return trimmed;
-    const prefix = trimmed.slice(0, 3);
-    const suffix = trimmed.slice(-3);
-    const stars = "*".repeat(Math.max(4, trimmed.length - 6));
-    return `${prefix}${stars}${suffix}`;
-  };
-
-  const maskAccountNumbersInText = (text?: string | null): string => {
-    if (!text) return "";
-    return String(text).replace(/\b(\d{3})\d{4,6}(\d{3})\b/g, "$1****$2");
-  };
-
-  // Destination / Recipient info
-  const destinationBank = meta.bankName || meta.bank_name;
-  const rawDestinationAccount = meta.accountNumber || meta.account_number;
-  const destinationAccount = maskAccountNumber(rawDestinationAccount);
-  const destinationName = meta.accountName || meta.account_name || meta.recipientName;
-  const isTransferReceived = transaction.type === "transfer_received";
-  const isTransferSent = transaction.type === "transfer_sent";
-  const isPeerTransfer = isTransferReceived || isTransferSent || transaction.type === "transfer";
-
-  const formatPrivacyUsername = (val?: string): string => {
-    if (!val) return "";
-    const trimmed = String(val).trim();
-    if (trimmed.toLowerCase() === "recipient") return "";
-    if (trimmed.includes("@")) {
-      const handle = trimmed.split("@")[0]?.trim();
-      return handle ? `@${handle}` : "";
-    }
-    return trimmed.startsWith("@") ? trimmed : `@${trimmed}`;
-  };
-
-  const extractHandleFromText = (text?: string): string => {
-    if (!text) return "";
-    const atMatch = text.match(/@([a-zA-Z0-9_.-]+)/);
-    if (atMatch && atMatch[1]) return `@${atMatch[1]}`;
-    const toEmailMatch = text.match(/to\s+([a-zA-Z0-9_.-]+@[a-zA-Z0-9_.-]+)/i);
-    if (toEmailMatch && toEmailMatch[1]) return formatPrivacyUsername(toEmailMatch[1]);
-    const toUserMatch = text.match(/to\s+([a-zA-Z0-9_.-]+)/i);
-    if (toUserMatch && toUserMatch[1] && !["the", "our", "bank", "wallet", "recipient"].includes(toUserMatch[1].toLowerCase())) {
-      return formatPrivacyUsername(toUserMatch[1]);
-    }
-    return "";
-  };
-
-  const recipientUsernameRaw = isTransferReceived
-    ? (formatPrivacyUsername((transaction as any).user_username || currentUserName || transaction.user_email || currentUserEmail))
-    : (formatPrivacyUsername(
-        meta.recipient_username ||
-        meta.recipientUsername ||
-        meta.counterparty_username ||
-        (transaction as any).recipient_username ||
-        (transaction as any).recipientUsername ||
-        extractHandleFromText(transaction.description) ||
-        meta.recipientEmail ||
-        meta.recipient_email ||
-        meta.counterparty_email ||
-        (transaction as any).recipientEmail
-      ) || (destinationName && !isWithdrawal ? destinationName : ""));
-
-  const recipientUsername = (recipientUsernameRaw && recipientUsernameRaw.toLowerCase() !== "recipient")
-    ? recipientUsernameRaw
-    : (isPeerTransfer ? "Paayh User" : "");
-
-  const payerUsername = isTransferReceived
-    ? (formatPrivacyUsername(meta.sender_username || meta.senderUsername || meta.counterparty_username || extractHandleFromText(transaction.description) || meta.sender_email || meta.senderEmail || meta.counterparty_email) || "Paayh User")
-    : (formatPrivacyUsername((transaction as any).user_username || currentUserName || transaction.user_email || currentUserEmail) || "Account Holder");
-
-  // Payment purpose / narration (with any embedded bank account number masked)
-  const rawPurpose = transaction.description || meta.purpose || getTypeLabel(transaction.type);
-  const purpose = isWithdrawal ? maskAccountNumbersInText(rawPurpose) : rawPurpose;
 
   const handlePrint = () => {
     const printContent = document.getElementById("paayh-receipt-voucher");
@@ -308,54 +125,16 @@ export default function TransactionReceiptModal({
       return;
     }
 
-    const s = (transaction.status || "").toLowerCase();
-    const statusTone =
-      s === "success" || s === "completed"
-        ? "success"
-        : s === "pending" || s === "processing" || s === "queued"
-          ? "pending"
-          : s === "reversed"
-            ? "reversed"
-            : "failed";
-
-    const rows: PrintableReceiptRow[] = [
-      { label: "Payment For", value: purpose },
-      { label: "Transaction Type", value: getTypeLabel(transaction.type) },
-      { label: "Reference", value: transaction.reference, monospace: true },
-      { label: "Timestamp", value: formattedDateTime },
-      { label: isEarning ? "Credited To" : "Paid By", value: payerUsername },
-    ];
-
-    if (isEarning && earningBrandName) rows.push({ label: "Earned From (Brand)", value: earningBrandName });
-    if (isEarning && earningCategoryLabel) rows.push({ label: "Ad Category", value: earningCategoryLabel });
-    if (isEarning && earningSourceLabel) rows.push({ label: "Earning Source", value: earningSourceLabel });
-    if (isEarning && earningAdId) rows.push({ label: "Ad ID", value: earningAdId, monospace: true });
-
-    if (destinationBank) rows.push({ label: "Destination Bank", value: String(destinationBank) });
-    if (destinationAccount) rows.push({ label: "Account Number", value: destinationAccount });
-    if (destinationName) rows.push({ label: "Beneficiary Name", value: String(destinationName) });
-    if (recipientUsername && recipientUsername !== destinationName) {
-      rows.push({ label: "Recipient", value: recipientUsername });
-    }
-    if (charge > 0) rows.push({ label: "Withdrawal Charge", value: formatNaira(charge) });
-    if (discount > 0) rows.push({ label: "Discount", value: `-${formatNaira(discount)}` });
-    if (charge > 0 || discount > 0) {
-      rows.push({ label: "Net Amount", value: formatNaira(netAmount), highlight: true });
-    }
-
-    const opened = openPrintableReceiptWindow({
-      reference: transaction.reference || "tx",
-      isCredit,
-      formattedAmount: formatNaira(rawAmount),
-      statusText: transaction.status || "Unknown",
-      statusTone,
-      rows,
-    });
+    const opened = openPrintableReceiptWindow(
+      buildPrintableReceiptPayload(transaction, data)
+    );
 
     if (!opened) {
       window.print();
     }
   };
+
+  const statusLower = transaction.status?.toLowerCase();
 
   return (
     <div className={styles.overlay} onClick={onClose} role="presentation">
@@ -366,7 +145,6 @@ export default function TransactionReceiptModal({
         aria-label="Transaction Receipt"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Close Button */}
         <button
           onClick={onClose}
           className={styles.closeBtn}
@@ -376,79 +154,76 @@ export default function TransactionReceiptModal({
           <X size={18} />
         </button>
 
-        {/* Printable Receipt Card Body */}
         <div id="paayh-receipt-voucher" className={styles.receiptCard}>
-          {/* Top Brand Header */}
           <div className={styles.receiptHeader}>
             <div className={styles.brandBox}>
               <span className={styles.brandLogo}>Paayh</span>
-              {/* <span className={styles.brandSub}>Payment Receipt</span> */}
             </div>
             <div className={styles.headerRight}>
-              {/* <div className={styles.disclaimerText}>To whom it may please.</div> */}
               <div className={styles.receiptLabel}>Transaction Receipt</div>
             </div>
           </div>
 
-          {/* Amount Display */}
           <div className={styles.amountBox}>
             <span className={styles.amountLabel}>
-              {isCredit ? "Amount Credited" : "Amount Paid / Transferred"}
+              {data.isCredit ? "Amount Credited" : "Amount Paid / Transferred"}
             </span>
             <div className={styles.amountFigure}>
-              {isEarning && (
+              {data.isEarning && (
                 <ArrowDown
                   size={18}
                   color="#10b981"
                   strokeWidth={2.5}
-                  style={{ marginRight: "6px", flexShrink: 0 }}
+                  className={styles.earningArrowIcon}
                   aria-hidden="true"
                 />
               )}
-              <span className={isCredit ? styles.creditSign : styles.debitSign}>
-                {isCredit ? "+ " : "- "}
+              <span className={data.isCredit ? styles.creditSign : styles.debitSign}>
+                {data.isCredit ? "+ " : "- "}
               </span>
-              {formatNaira(rawAmount)}
+              {formatNaira(data.rawAmount)}
             </div>
           </div>
 
-          {/* Status Badge Line */}
           <div className={styles.statusRow}>
             <span className={styles.statusRowLabel}>Transaction Status</span>
             {getStatusBadge(transaction.status)}
           </div>
 
-          {/* Key-Value Details */}
           <div className={styles.detailsList}>
-            {/* What payment was made for */}
             <div className={styles.detailRow}>
               <span className={styles.detailLabel}>Payment For</span>
-              <span className={styles.detailValue} title={purpose}>
-                {purpose}
+              <span className={styles.detailValue} title={data.purpose}>
+                {data.purpose}
               </span>
             </div>
 
-            {/* Type */}
             <div className={styles.detailRow}>
               <span className={styles.detailLabel}>Transaction Type</span>
               <span
-                className={styles.detailValue}
-                style={isEarning ? { display: "inline-flex", alignItems: "center", gap: "5px" } : undefined}
+                className={
+                  data.isEarning
+                    ? `${styles.detailValue} ${styles.detailValueEarning}`
+                    : styles.detailValue
+                }
               >
-                {isEarning && <ArrowDown size={13} color="#10b981" strokeWidth={2.5} aria-hidden="true" />}
-                {getTypeLabel(transaction.type)}
+                {data.isEarning && (
+                  <ArrowDown
+                    size={13}
+                    color="#10b981"
+                    strokeWidth={2.5}
+                    aria-hidden="true"
+                  />
+                )}
+                {typeLabel}
               </span>
             </div>
 
-            {/* Timestamp */}
             <div className={styles.detailRow}>
               <span className={styles.detailLabel}>Timestamp</span>
-              <span className={styles.detailValue}>
-                {formattedDateTime}
-              </span>
+              <span className={styles.detailValue}>{data.formattedDateTime}</span>
             </div>
 
-            {/* Reference */}
             <div className={styles.detailRow}>
               <span className={styles.detailLabel}>Reference</span>
               <div className={styles.refValBox}>
@@ -464,139 +239,135 @@ export default function TransactionReceiptModal({
               </div>
             </div>
 
-            {/* Payer / Earner Account */}
             <div className={styles.detailRow}>
-              <span className={styles.detailLabel}>{isEarning ? "Credited To" : "Paid By"}</span>
-              <span className={styles.detailValue}>{payerUsername}</span>
+              <span className={styles.detailLabel}>
+                {data.isEarning ? "Credited To" : "Paid By"}
+              </span>
+              <span className={styles.detailValue}>{data.payerUsername}</span>
             </div>
 
-            {isEarning && earningBrandName && (
+            {data.isEarning && data.earningBrandName && (
               <div className={styles.detailRow}>
                 <span className={styles.detailLabel}>Earned From (Brand)</span>
-                <span className={styles.detailValue}>{earningBrandName}</span>
+                <span className={styles.detailValue}>{data.earningBrandName}</span>
               </div>
             )}
 
-            {isEarning && earningCategoryLabel && (
+            {data.isEarning && data.earningCategoryLabel && (
               <div className={styles.detailRow}>
                 <span className={styles.detailLabel}>Ad Category</span>
-                <span className={styles.detailValue}>{earningCategoryLabel}</span>
+                <span className={styles.detailValue}>{data.earningCategoryLabel}</span>
               </div>
             )}
 
-            {isEarning && earningSourceLabel && (
+            {data.isEarning && data.earningSourceLabel && (
               <div className={styles.detailRow}>
                 <span className={styles.detailLabel}>Earning Source</span>
-                <span className={styles.detailValue}>{earningSourceLabel}</span>
+                <span className={styles.detailValue}>{data.earningSourceLabel}</span>
               </div>
             )}
 
-            {isEarning && earningAdId && (
+            {data.isEarning && data.earningAdId && (
               <div className={styles.detailRow}>
                 <span className={styles.detailLabel}>Ad ID</span>
-                <span className={styles.detailValue} style={{ fontFamily: "monospace" }}>
-                  {earningAdId}
+                <span className={`${styles.detailValue} ${styles.monoValue}`}>
+                  {data.earningAdId}
                 </span>
               </div>
             )}
 
-            {/* Destination Bank / Account (if withdrawal) */}
-            {destinationBank && (
+            {data.destinationBank && (
               <div className={styles.detailRow}>
                 <span className={styles.detailLabel}>Destination Bank</span>
                 <span className={styles.detailValue}>
                   <Building2 size={13} className={styles.inlineIcon} />
-                  {destinationBank}
+                  {data.destinationBank}
                 </span>
               </div>
             )}
 
-            {destinationAccount && (
+            {data.destinationAccount && (
               <div className={styles.detailRow}>
                 <span className={styles.detailLabel}>Account Number</span>
-                <span className={styles.detailValue}>{destinationAccount}</span>
+                <span className={styles.detailValue}>{data.destinationAccount}</span>
               </div>
             )}
 
-            {destinationName && (
+            {data.destinationName && (
               <div className={styles.detailRow}>
                 <span className={styles.detailLabel}>Beneficiary Name</span>
-                <span className={styles.detailValue}>{destinationName}</span>
+                <span className={styles.detailValue}>{data.destinationName}</span>
               </div>
             )}
 
-            {recipientUsername && recipientUsername !== destinationName && (
-              <div className={styles.detailRow}>
-                <span className={styles.detailLabel}>Recipient</span>
-                <span className={styles.detailValue}>{recipientUsername}</span>
-              </div>
-            )}
+            {data.recipientUsername &&
+              data.recipientUsername !== data.destinationName && (
+                <div className={styles.detailRow}>
+                  <span className={styles.detailLabel}>Recipient</span>
+                  <span className={styles.detailValue}>{data.recipientUsername}</span>
+                </div>
+              )}
 
-            {/* Withdrawal Charge */}
-            {charge > 0 && (
+            {data.charge > 0 && (
               <div className={styles.detailRow}>
                 <span className={styles.detailLabel}>Withdrawal Charge</span>
                 <span className={`${styles.detailValue} ${styles.chargeValue}`}>
-                  {formatNaira(charge)}
+                  {data.formatNaira(data.charge)}
                 </span>
               </div>
             )}
 
-            {/* Discount */}
-            {discount > 0 && (
+            {data.discount > 0 && (
               <div className={styles.detailRow}>
                 <span className={styles.detailLabel}>Discount</span>
                 <span className={`${styles.detailValue} ${styles.discountValue}`}>
-                  -{formatNaira(discount)}
+                  -{data.formatNaira(data.discount)}
                 </span>
               </div>
             )}
 
-            {/* Net Settled Amount if fee or discount present */}
-            {(charge > 0 || discount > 0) && (
+            {(data.charge > 0 || data.discount > 0) && (
               <div className={`${styles.detailRow} ${styles.netRow}`}>
                 <span className={styles.netLabel}>Net Settled Amount</span>
-                <span className={styles.netValue}>{formatNaira(netAmount)}</span>
-              </div>
-            )}
-
-            {/* Gateway / Batch Reference for Audit Tracking */}
-            {(meta.gateway_reference || meta.batchReference || meta.transfer_code) && (
-              <div className={styles.detailRow}>
-                <span className={styles.detailLabel}>Gateway Ref</span>
-                <span className={styles.detailValue}>
-                  {meta.gateway_reference || meta.batchReference || meta.transfer_code}
+                <span className={styles.netValue}>
+                  {data.formatNaira(data.netAmount)}
                 </span>
               </div>
             )}
 
-            {/* Queue Window / Refund Protection Note */}
-            {transaction.status?.toLowerCase() === "queued" && (
+            {data.gatewayRef && (
+              <div className={styles.detailRow}>
+                <span className={styles.detailLabel}>Gateway Ref</span>
+                <span className={styles.detailValue}>{data.gatewayRef}</span>
+              </div>
+            )}
+
+            {statusLower === "queued" && (
               <div className={styles.detailRow}>
                 <span className={styles.detailLabel}>Queue Status</span>
                 <span className={styles.detailValue}>
-                  {meta.queued_reason || "Queued for next scheduled batch disbursement"}
+                  {data.meta.queued_reason ||
+                    "Queued for next scheduled batch disbursement"}
                 </span>
               </div>
             )}
 
-            {isWithdrawal && (transaction.status?.toLowerCase() === "failed" || transaction.status?.toLowerCase() === "reversed") && (
-              <div className={styles.detailRow}>
-                <span className={styles.detailLabel}>Refund Protection</span>
-                <span className={styles.detailValue} style={{ color: "#10b981", fontWeight: 600 }}>
-                  {formatNaira(rawAmount)} Restored to Wallet
-                </span>
-              </div>
-            )}
+            {data.isWithdrawal &&
+              (statusLower === "failed" || statusLower === "reversed") && (
+                <div className={styles.detailRow}>
+                  <span className={styles.detailLabel}>Refund Protection</span>
+                  <span className={`${styles.detailValue} ${styles.refundRestoredValue}`}>
+                    {formatNaira(data.rawAmount)} Restored to Wallet
+                  </span>
+                </div>
+              )}
           </div>
 
-          {/* Footer note */}
           <div className={styles.receiptFooter}>
             <span className={styles.footerRef}>Paayh</span>
           </div>
         </div>
 
-        {/* Modal Actions */}
         <div className={styles.actionRow}>
           <button
             type="button"

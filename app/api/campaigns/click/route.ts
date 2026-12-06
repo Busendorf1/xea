@@ -17,6 +17,16 @@ import { env } from "@/lib/env";
 import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
 import { evaluateKinematics } from "@/lib/security/kinematicsEvaluator";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
+import {
+  consumeEightHourWindowQuota,
+  resolveDailyRetargetMultiplier,
+} from "@/lib/ads/eightHourWindowCap";
+
+const FALLBACK_CLICK_AD_SELECT_FIELDS =
+  "id, ad_type, user_email, is_paused, completed_at, is_admin_post, impressions, impression_count, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, allow_bookmark";
+const FALLBACK_CLICK_AD_SELECT_FIELDS_MIN =
+  "id, ad_type, user_email, is_paused, completed_at, is_admin_post, impressions, impression_count, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at";
+const l1BookmarkUniqueClicks = new Map<string, number>();
 import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgress";
 import { bufferAdCtaClick } from "@/lib/admin/marketTelemetryBuffer";
 
@@ -159,12 +169,18 @@ export async function POST(request: NextRequest) {
     // 3. Resolve ad metadata from L1 l1AdDetailsCache -> Redis ad:detail -> Postgres fallback
     let targetAd: any = null;
     let isRecentlyCompleted = false;
-    let feedCachesRef: { l1AdDetailsCache?: Map<string, { ad: any; expiresAt: number }> } | null = null;
+    let feedCachesRef: {
+      l1AdDetailsCache?: Map<string, { ad: any; expiresAt: number }>;
+      AD_SELECT_FIELDS?: string;
+      AD_SELECT_FIELDS_FALLBACK?: string;
+    } | null = null;
     try {
       feedCachesRef = await import("@/lib/feed/feedCaches");
     } catch {
       feedCachesRef = null;
     }
+    const selectFieldsPrimary = feedCachesRef?.AD_SELECT_FIELDS || FALLBACK_CLICK_AD_SELECT_FIELDS;
+    const selectFieldsFallback = feedCachesRef?.AD_SELECT_FIELDS_FALLBACK || FALLBACK_CLICK_AD_SELECT_FIELDS_MIN;
 
     const l1Entry = feedCachesRef?.l1AdDetailsCache?.get(String(adId));
     if (l1Entry && l1Entry.expiresAt > now && l1Entry.ad) {
@@ -188,11 +204,23 @@ export async function POST(request: NextRequest) {
     }
 
     if (!targetAd) {
-      const { data: activeAdRow } = await supabaseAdmin
+      let activeAdRow: Record<string, any> | null = null;
+      const { data: fullActiveAd, error: fullActiveErr } = await supabaseAdmin
         .from("addsactive")
-        .select("id, ad_type, user_email, is_paused, completed_at, is_admin_post, impressions, impression_count, user_frequency_cap")
+        .select(selectFieldsPrimary)
         .eq("id", adId)
         .maybeSingle();
+
+      if (!fullActiveErr && fullActiveAd) {
+        activeAdRow = fullActiveAd;
+      } else if (fullActiveErr) {
+        const { data: fallbackActiveAd } = await supabaseAdmin
+          .from("addsactive")
+          .select(selectFieldsFallback)
+          .eq("id", adId)
+          .maybeSingle();
+        activeAdRow = fallbackActiveAd || null;
+      }
 
       if (activeAdRow) {
         targetAd = activeAdRow;
@@ -242,7 +270,7 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    if (!isCtaButtonAllowedForCategory((activeAd as any).ad_type, canonicalClickType)) {
+    if (rawClickType !== "share" && !isCtaButtonAllowedForCategory((activeAd as any).ad_type, canonicalClickType)) {
       await recordFraudIntercepted(String(adId)).catch(() => {});
       return NextResponse.json(
         { error: "Disallowed CTA click for this ad category.", code: "FRAUD_INTERCEPTED", intercepted: true },
@@ -250,13 +278,128 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 4. Burn unified `used:feed_progress:<tokenHash>` so at most ONE progression/seen credit
+    const isBookmarkSource =
+      String((body as any)?.source || "").toLowerCase().trim() === "bookmark" ||
+      Boolean((body as any)?.isBookmarkView);
+    const bmUniqueKey = `ad:bm_click:${emailLower}:${adId}:${canonicalClickType}`;
+    let acquiredBmRedisLock = false;
+    let acquiredBmDbLock = false;
+
+    // 4a. In Bookmarks, each CTA/contact button click per (user, ad, channel) is unique:
+    //     registered once and never registered again, without awarding views/seen or monetization credit.
+    //     If the 8h window quota (Step 4b) rejects this request, we roll back the lock acquired here so
+    //     hitting the 8h feed cap never permanently burns the user's unique bookmark slot.
+    if (isBookmarkSource) {
+      let alreadyRecordedInBookmark = false;
+      const l1BmExp = l1BookmarkUniqueClicks.get(bmUniqueKey);
+      if (l1BmExp && l1BmExp > now) {
+        alreadyRecordedInBookmark = true;
+      } else {
+        let usedRedisDedup = false;
+        if (isRedisReady()) {
+          let redisFailed = false;
+          const nx = await redisConnection
+            .set(bmUniqueKey, "1", "EX", 86400 * 90, "NX")
+            .catch(() => {
+              redisFailed = true;
+              return null;
+            });
+          if (!redisFailed) {
+            usedRedisDedup = true;
+            if (!nx) {
+              alreadyRecordedInBookmark = true;
+            } else {
+              acquiredBmRedisLock = true;
+            }
+          }
+        }
+        if (!usedRedisDedup) {
+          const { data: bmRpcData } = await supabaseAdmin.rpc("consume_ad_8h_window_quota", {
+            p_ad_id: adId,
+            p_user_email: emailLower,
+            p_channel: `bm:${canonicalClickType}`,
+            p_limit: 1,
+            p_window_seconds: 86400 * 90,
+          });
+          if (bmRpcData && bmRpcData.allowed === false) {
+            alreadyRecordedInBookmark = true;
+          } else {
+            acquiredBmDbLock = true;
+          }
+        }
+        if (!alreadyRecordedInBookmark) {
+          l1BookmarkUniqueClicks.set(bmUniqueKey, now + 86_400_000 * 30);
+          if (l1BookmarkUniqueClicks.size > 10000) {
+            for (const [k, exp] of l1BookmarkUniqueClicks) {
+              if (exp <= now) l1BookmarkUniqueClicks.delete(k);
+            }
+          }
+        }
+      }
+      if (alreadyRecordedInBookmark) {
+        return NextResponse.json(
+          {
+            success: true,
+            duplicate: true,
+            bookmarkUniqueRecorded: true,
+            windowCapped: true,
+            clickType: canonicalClickType,
+          },
+          { headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
+      }
+    }
+
+    // 4b. Enforce 8-hour anti-farming cap per (user, ad, CTA channel):
+    //     default X = 1 -> max 2 clicks per channel per 8h; if retargeted Xx/day -> max 2 * X per channel per 8h.
+    //     When exceeded, do NOT record the click for the advertiser (/myAds & Ad Manager) or user (/monetization).
+    const dailyRetargetMultiplier = resolveDailyRetargetMultiplier(activeAd as Record<string, any>);
+    const clickWindowQuota = await consumeEightHourWindowQuota({
+      adId,
+      userEmail: emailLower,
+      channel: canonicalClickType,
+      dailyRetargetMultiplier,
+      supabaseAdmin,
+    });
+
+    if (!clickWindowQuota.allowed) {
+      if (isBookmarkSource && (acquiredBmRedisLock || acquiredBmDbLock)) {
+        l1BookmarkUniqueClicks.delete(bmUniqueKey);
+        if (acquiredBmRedisLock && isRedisReady() && typeof redisConnection.del === "function") {
+          await redisConnection.del(bmUniqueKey).catch(() => {});
+        }
+        if (acquiredBmDbLock) {
+          try {
+            await supabaseAdmin
+              .from("ad_8h_engagement_windows")
+              .delete()
+              .eq("user_email", emailLower)
+              .eq("ad_id", adId)
+              .eq("channel", `bm:${canonicalClickType}`);
+          } catch {}
+        }
+      }
+      return NextResponse.json(
+        {
+          success: true,
+          duplicate: true,
+          windowCapped: true,
+          clickType: canonicalClickType,
+          windowCap: clickWindowQuota.limit,
+          windowCount: clickWindowQuota.count,
+          resetInSeconds: clickWindowQuota.resetInSeconds,
+        },
+        { headers: { "Cache-Control": "no-store, max-age=0" } }
+      );
+    }
+
+    // 5. Burn unified `used:feed_progress:<tokenHash>` so at most ONE progression/seen credit
     //    is ever awarded per ad view across /earn, /seen, /monetize, and all CTA click types
     const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
     const progressBurnKey = `used:feed_progress:${tokenHash}`;
     let canCreditProgress = false;
     const l1BurnExp = l1ProgressBurn.get(progressBurnKey);
-    if (!isRecentlyCompleted && (!l1BurnExp || l1BurnExp <= now)) {
+    if (!isBookmarkSource && !isRecentlyCompleted && (!l1BurnExp || l1BurnExp <= now)) {
       l1ProgressBurn.set(progressBurnKey, now + 1_800_000);
       if (l1ProgressBurn.size > 5000) {
         for (const [k, exp] of l1ProgressBurn) {
@@ -277,6 +420,18 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    let canRecordSeenProgress = false;
+    if (canCreditProgress && !isBookmarkSource) {
+      const seenWindowQuota = await consumeEightHourWindowQuota({
+        adId,
+        userEmail: emailLower,
+        channel: "seen",
+        dailyRetargetMultiplier,
+        supabaseAdmin,
+      });
+      canRecordSeenProgress = seenWindowQuota.allowed;
+    }
+
     const ua = request.headers.get("user-agent") || "";
     const deviceType = /Mobile|Android|iP(hone|od|ad)/i.test(ua) ? "mobile" : "desktop";
     const geoCountry =
@@ -284,7 +439,7 @@ export async function POST(request: NextRequest) {
       request.headers.get("cf-ipcountry") ||
       "Global";
 
-    // 5. Buffer CTA click in Redis when ready; ONLY credit seen impression & monetization click once per ad view
+    // 6. Buffer CTA click in Redis when ready; ONLY credit seen impression & monetization click once per ad view within 8h cap
     let clicksCount: number | undefined;
     let isMonetized: boolean | undefined;
     let impressionCount: number | undefined;
@@ -299,7 +454,7 @@ export async function POST(request: NextRequest) {
     await Promise.all([
       recordCoalescedAdClick(adId, canonicalClickType as CanonicalClickType, adOwnerEmail),
       bufferAdCtaClick(adId, emailLower, canonicalClickType).catch(() => {}),
-      ...(canCreditProgress
+      ...(canRecordSeenProgress
         ? [
             (async () => {
               try {

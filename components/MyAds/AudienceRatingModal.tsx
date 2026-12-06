@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Star, XCircle } from "lucide-react";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
-import styles from "./page.module.css";
+import styles from "./CampaignDialogs.module.css";
 
 interface AudienceRatingModalProps {
   ratingAdId: string | null;

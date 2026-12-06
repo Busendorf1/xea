@@ -1,0 +1,264 @@
+"use client";
+
+import React from "react";
+import { motion } from "framer-motion";
+import {
+  Activity,
+  Award,
+  Clock,
+  Megaphone,
+  MousePointerClick,
+  TrendingUp,
+  UserCheck,
+} from "lucide-react";
+import styles from "./ClientAnalyticsTabs.module.css";
+import ClientAnalyticsChart from "./ClientAnalyticsChart";
+import {
+  type ClientAdvertiserAnalytics,
+  type ClientListenerAnalytics,
+  type ClientTimeframe,
+} from "@/lib/analytics/clientAnalyticsDefs";
+
+interface ClientAnalyticsPersonalTabProps {
+  listener: ClientListenerAnalytics | null;
+  advertiser: ClientAdvertiserAnalytics | null;
+  range: ClientTimeframe;
+  onSelectRange: (range: ClientTimeframe) => void;
+  userCountry: string | null;
+  loadingPersonal: boolean;
+  formatMoney: (ngnVal: number | null | undefined) => string;
+}
+
+function formatAttentionDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.round(totalSeconds || 0));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  if (mins > 0) return `${mins}m ${secs}s`;
+  return `${secs}s`;
+}
+
+export default function ClientAnalyticsPersonalTab({
+  listener,
+  advertiser,
+  range,
+  onSelectRange,
+  userCountry,
+  loadingPersonal,
+  formatMoney,
+}: ClientAnalyticsPersonalTabProps) {
+  return (
+    <div>
+      {/* Listener Stats */}
+      <motion.section
+        initial={{ opacity: 0, y: 12 }}
+        whileInView={{ opacity: 1, y: 0 }}
+        viewport={{ once: true, amount: 0.08 }}
+        transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
+        className={`${styles.sectionBlock} ${styles.sectionBlockFirst}`}
+      >
+        <div className={styles.sectionHead}>
+          <div>
+            <div className={styles.sectionEyebrow}>Listener Telemetry</div>
+            <h2 className={styles.sectionTitle}>Your Attention &amp; Earnings</h2>
+            <p className={styles.sectionSub}>
+              Verified attention time, engagement clicks, ATW tier payout share, and estimated
+              earning rates.
+            </p>
+          </div>
+        </div>
+
+        <div className={styles.kpiGrid4}>
+          <div className={styles.kpiCard}>
+            <span className={styles.kpiLabel}>
+              <Award size={13} />
+              <span>ATW Tier &amp; Payout</span>
+            </span>
+            <strong className={styles.kpiValue}>
+              {listener ? `${listener.atwTier} · ${listener.payoutMultiplierPct}%` : "—"}
+            </strong>
+            <span className={styles.kpiSub}>
+              {listener
+                ? `${listener.isMonetized ? "Monetized" : "Pending Unlock"} · ${
+                    listener.isMaxTier ? "Max Tier" : `Level ${listener.atwLevel}`
+                  } (${listener.payoutShareRangePct.base16s}%–${
+                    listener.payoutShareRangePct.max32s
+                  }% share)`
+                : "Loading tier..."}
+            </span>
+          </div>
+
+          <div className={styles.kpiCard}>
+            <span className={styles.kpiLabel}>
+              <Clock size={13} />
+              <span>Verified Attention</span>
+            </span>
+            <strong className={styles.kpiValue}>
+              {listener ? formatAttentionDuration(listener.verifiedAttentionSeconds) : "—"}
+            </strong>
+            <span className={styles.kpiSub}>
+              {listener
+                ? `${listener.verifiedViews.toLocaleString()} verified views · ${listener.verifiedEngagementClicks.toLocaleString()} engagement clicks`
+                : "Loading attention..."}
+            </span>
+          </div>
+
+          <div className={styles.kpiCard}>
+            <span className={styles.kpiLabel}>
+              <UserCheck size={13} />
+              <span>Est. Rate (Your Tier)</span>
+            </span>
+            <strong className={styles.kpiValue}>
+              {listener ? `${formatMoney(listener.estimated1hNgn)} / hr` : "—"}
+            </strong>
+            <span className={styles.kpiSub}>
+              {listener
+                ? `Estimated 24h pace: ${formatMoney(listener.estimated1dNgn)} / day`
+                : "Loading estimate..."}
+            </span>
+          </div>
+
+          <div className={styles.kpiCard}>
+            <span className={styles.kpiLabel}>
+              <TrendingUp size={13} />
+              <span>Earnings ({range})</span>
+            </span>
+            <strong className={styles.kpiValue}>
+              {listener ? formatMoney(listener.totalEarnedInPeriodNgn) : "—"}
+            </strong>
+            <span className={styles.kpiSub}>
+              {listener
+                ? `All-time credited: ${formatMoney(listener.allTimeEarnedNgn)}`
+                : "Loading earnings..."}
+            </span>
+          </div>
+        </div>
+
+        <ClientAnalyticsChart
+          series={listener?.earningsSeries ?? null}
+          range={range}
+          onSelectRange={onSelectRange}
+          userCountry={userCountry}
+          loading={loadingPersonal}
+          eyebrow="Personal Earnings Trend"
+        />
+      </motion.section>
+
+      {/* Advertiser Stats — ONLY rendered if advertiser.hasCampaigns is true */}
+      {advertiser?.hasCampaigns === true && (
+        <motion.section
+          initial={{ opacity: 0, y: 14 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 0.08 }}
+          transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
+          className={styles.sectionBlock}
+        >
+          <div className={styles.sectionHead}>
+            <div>
+              <div className={styles.sectionEyebrow}>Campaign Telemetry</div>
+              <h2 className={styles.sectionTitle}>Advertiser Performance</h2>
+              <p className={styles.sectionSub}>
+                Your personal campaign spend, delivered human views, click-through rate, and CPI
+                benchmark.
+              </p>
+            </div>
+          </div>
+
+          <div className={styles.kpiGrid4}>
+            <div className={styles.kpiCard}>
+              <span className={styles.kpiLabel}>
+                <Megaphone size={13} />
+                <span>Campaigns</span>
+              </span>
+              <strong className={styles.kpiValue}>
+                {advertiser.activeCampaignsCount.toLocaleString()} active
+              </strong>
+              <span className={styles.kpiSub}>
+                {advertiser.totalCampaignsCount.toLocaleString()} total campaigns created
+              </span>
+            </div>
+
+            <div className={styles.kpiCard}>
+              <span className={styles.kpiLabel}>
+                <TrendingUp size={13} />
+                <span>Spend ({range})</span>
+              </span>
+              <strong className={styles.kpiValue}>
+                {formatMoney(advertiser.totalSpendInPeriodNgn)}
+              </strong>
+              <span className={styles.kpiSub}>
+                All-time spend: {formatMoney(advertiser.totalSpendAllTimeNgn)}
+              </span>
+            </div>
+
+            <div className={styles.kpiCard}>
+              <span className={styles.kpiLabel}>
+                <Activity size={13} />
+                <span>Views Delivered</span>
+              </span>
+              <strong className={styles.kpiValue}>
+                {advertiser.totalViews.toLocaleString()}
+              </strong>
+              <span className={styles.kpiSub}>Verified human impressions</span>
+            </div>
+
+            <div className={styles.kpiCard}>
+              <span className={styles.kpiLabel}>
+                <MousePointerClick size={13} />
+                <span>CTA Engagement</span>
+              </span>
+              <strong className={styles.kpiValue}>{advertiser.ctrPct.toFixed(2)}% CTR</strong>
+              <span className={styles.kpiSub}>
+                {advertiser.totalCtaClicks.toLocaleString()} CTA clicks recorded
+              </span>
+            </div>
+          </div>
+
+          {/* Personal Avg CPI vs Platform Average Attention Rate */}
+          <div className={styles.benchmarkBarCard}>
+            <div className={styles.benchmarkCol}>
+              <span className={styles.benchmarkCaption}>Personal Avg CPI</span>
+              <strong className={styles.benchmarkVal}>
+                {formatMoney(advertiser.personalAvgCpiNgn)}
+              </strong>
+            </div>
+            <div className={styles.benchmarkCol}>
+              <span className={styles.benchmarkCaption}>Platform Avg Attention Rate</span>
+              <strong className={styles.benchmarkVal}>
+                {formatMoney(advertiser.platformAvgAttentionRateNgn)}
+              </strong>
+            </div>
+            <div className={styles.benchmarkCol}>
+              <span className={styles.benchmarkCaption}>Benchmark Variance</span>
+              <strong className={styles.benchmarkVal}>
+                {advertiser.cpiBenchmarkDeltaPct >= 0 ? "+" : ""}
+                {advertiser.cpiBenchmarkDeltaPct.toFixed(2)}% vs platform avg
+              </strong>
+            </div>
+          </div>
+
+          <div className={styles.chartStack}>
+            <ClientAnalyticsChart
+              series={advertiser.spendSeries}
+              range={range}
+              onSelectRange={onSelectRange}
+              userCountry={userCountry}
+              loading={loadingPersonal}
+              eyebrow="Personal Campaign Spend"
+            />
+
+            <ClientAnalyticsChart
+              series={advertiser.viewsSeries}
+              range={range}
+              onSelectRange={onSelectRange}
+              userCountry={userCountry}
+              loading={loadingPersonal}
+              eyebrow="Personal Views Delivered"
+            />
+          </div>
+        </motion.section>
+      )}
+    </div>
+  );
+}

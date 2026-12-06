@@ -3,8 +3,8 @@
 import React, { useEffect, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Smartphone, X } from "lucide-react";
+import styles from "./AppDeepLinkBanner.module.css";
 
-const INTER_FONT_STACK = "'Inter', var(--font-inter), -apple-system, BlinkMacSystemFont, sans-serif";
 const STORAGE_DISMISS_KEY = "paayh_app_banner_dismissed";
 const DEFAULT_CANONICAL_ORIGIN = "https://paayh.com";
 const ANDROID_PACKAGE = "com.paayh.app";
@@ -120,63 +120,16 @@ export default function AppDeepLinkBanner() {
     <div
       role="dialog"
       aria-label="Open in Paayh"
-      style={{
-        position: "fixed",
-        bottom: 16,
-        left: 16,
-        right: 16,
-        zIndex: 9000,
-        maxWidth: 420,
-        margin: "0 auto",
-        backgroundColor: "var(--card-bg, #ffffff)",
-        color: "var(--foreground, #000000)",
-        fontFamily: INTER_FONT_STACK,
-        borderRadius: 20,
-        padding: "16px",
-        display: "flex",
-        flexDirection: "column",
-        gap: 14,
-        border: "1px solid var(--card-border, #e5e5e5)",
-        boxShadow: "0 16px 40px rgba(0, 0, 0, 0.16)",
-      }}
+      className={styles.banner}
     >
-      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
-          <div
-            style={{
-              width: 40,
-              height: 40,
-              borderRadius: 12,
-              backgroundColor: "var(--foreground, #000000)",
-              color: "var(--card-bg, #ffffff)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-            }}
-          >
+      <div className={styles.headerRow}>
+        <div className={styles.brandGroup}>
+          <div className={styles.appIcon}>
             <Smartphone size={18} strokeWidth={2} />
           </div>
-          <div style={{ minWidth: 0 }}>
-            <div
-              style={{
-                fontSize: 15,
-                fontWeight: 600,
-                lineHeight: 1.3,
-                letterSpacing: "-0.015em",
-                color: "var(--foreground, #000000)",
-              }}
-            >
-              Open in Paayh
-            </div>
-            <div
-              style={{
-                fontSize: 13,
-                lineHeight: 1.35,
-                color: "var(--text-muted, #525252)",
-                marginTop: 2,
-              }}
-            >
+          <div className={styles.textGroup}>
+            <div className={styles.title}>Open in Paayh</div>
+            <div className={styles.subtitle}>
               Continue in the Paayh app for a smoother experience.
             </div>
           </div>
@@ -186,60 +139,20 @@ export default function AppDeepLinkBanner() {
           type="button"
           aria-label="Dismiss open in app modal"
           onClick={dismiss}
-          style={{
-            background: "transparent",
-            border: "none",
-            color: "var(--text-muted, #525252)",
-            cursor: "pointer",
-            padding: 4,
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            flexShrink: 0,
-          }}
+          className={styles.dismissIconBtn}
         >
           <X size={16} />
         </button>
       </div>
 
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <a
-          href={appUrl}
-          style={{
-            flex: 1,
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: "var(--foreground, #000000)",
-            color: "var(--card-bg, #ffffff)",
-            fontFamily: INTER_FONT_STACK,
-            fontSize: 14,
-            fontWeight: 600,
-            padding: "11px 16px",
-            borderRadius: 9999,
-            textDecoration: "none",
-            letterSpacing: "-0.01em",
-          }}
-        >
+      <div className={styles.actionsRow}>
+        <a href={appUrl} className={styles.primaryAction}>
           Open App
         </a>
         <button
           type="button"
           onClick={dismiss}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: "transparent",
-            color: "var(--foreground, #000000)",
-            fontFamily: INTER_FONT_STACK,
-            fontSize: 14,
-            fontWeight: 500,
-            padding: "11px 16px",
-            borderRadius: 9999,
-            border: "1px solid var(--card-border, #e5e5e5)",
-            cursor: "pointer",
-          }}
+          className={styles.secondaryAction}
         >
           Not now
         </button>

@@ -201,6 +201,7 @@ export async function POST(request: NextRequest) {
         ad_media: adMedia || null,
         hls_url: hlsUrl || null,
         title: title || null,
+        allow_bookmark: (body?.allow_bookmark ?? body?.allowBookmark) !== false,
         created_at: new Date().toISOString()
       },
     ]).select();

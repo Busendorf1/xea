@@ -1,5 +1,6 @@
 import { auth0 } from "@/lib/auth0";
 import { redirect } from "next/navigation";
+import supabaseAdmin from "@/lib/utils/dbAdmin";
 import LoggedInClientContainer, { TabKey } from "@/app/user/logged-in/LoggedInClientContainer";
 import AccountBlockedNotice from "@/components/ui/AccountBlockedNotice";
 import { getUserProfileForDashboard } from "@/lib/getUserProfileForDashboard";
@@ -7,6 +8,7 @@ import { isAdminEmail } from "@/lib/authHelper";
 import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
 import { resolveSharedAdForFeed } from "@/lib/feed/sharedAdResolver";
 import { sanitizePublicFeedItems } from "@/lib/feed/publisherProfiles";
+import { hydrateFeedPollAndStyleMetadata } from "@/lib/feed/pollVoteCache";
 import { signAdImpressionToken } from "@/lib/targetingEngine";
 import { transformMediaUrlsToCdn } from "@/lib/utils/cdnUrl";
 
@@ -133,7 +135,12 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
         verification_token: token,
         served_at: servedAt,
       };
-      const sanitizedShared = sanitizePublicFeedItems([signedSharedAd], sharedResult.profilesMap || {}, {
+      const hydratedSharedAds = await hydrateFeedPollAndStyleMetadata(
+        supabaseAdmin,
+        [signedSharedAd],
+        email
+      );
+      const sanitizedShared = sanitizePublicFeedItems(hydratedSharedAds, sharedResult.profilesMap || {}, {
         viewerEmail: email,
         viewerMutuals: Array.isArray((profileResult.user as any)?.mutuals)
           ? ((profileResult.user as any).mutuals as string[])

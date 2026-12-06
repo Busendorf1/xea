@@ -1,0 +1,60 @@
+/* Dedicated styles extracted from AdminDirectPostTab (Geist Typography + Dark Mode) */
+
+.directPostRoot {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.bannerTitle {
+  margin-bottom: 0.25rem;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.bannerSubtitle {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+}
+
+.subHint {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.segmentsGrid {
+  max-height: 220px;
+  margin-top: 8px;
+}
+
+.emailsGroup {
+  margin-top: 10px;
+  margin-bottom: 0;
+}
+
+.hiddenFileInput {
+  display: none;
+}
+
+.readMoreGroup {
+  justify-content: flex-end;
+}
+
+.readMoreLabel {
+  padding: 0.65rem 0.85rem;
+}
+
+.highlightTitleIcon {
+  color: var(--ed-warn, #b45309);
+  flex-shrink: 0;
+}
+
+:global([data-theme="dark"]) .highlightTitleIcon {
+  color: var(--ed-warn, #fbbf24);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .highlightTitleIcon {
+    color: var(--ed-warn, #fbbf24);
+  }
+}

@@ -1,0 +1,93 @@
+/* Dedicated styles for AdminStockChart — Geist typography & semantic dark-mode tokens */
+
+.headlineCol {
+  min-width: 0;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.skeletonDynamicHeight {
+  height: auto;
+  overflow: hidden;
+}
+
+.skeletonSpacer {
+  display: block;
+  width: 100%;
+}
+
+.loadingCaption {
+  padding: 1rem 0;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+}
+
+.floatingTooltipPositioned {
+  left: var(--tooltip-left, 50%);
+}
+
+.emptyWindowCompactRight {
+  right: 68px;
+}
+
+.emptyWindowWideRight {
+  right: 88px;
+}
+
+.xAxisPadLeftArea {
+  padding-left: 10px;
+}
+
+.xAxisPadLeftBar {
+  padding-left: 16px;
+}
+
+.xAxisPadRightCompact {
+  padding-right: 68px;
+}
+
+.xAxisPadRightWide {
+  padding-right: 88px;
+}
+
+.rangeColEnd {
+  align-items: flex-end;
+  text-align: right;
+}
+
+.rangeSvg {
+  display: block;
+  width: 100%;
+  height: 18px;
+  overflow: visible;
+}
+
+.rangeTrackBg {
+  fill: var(--divider-hairline);
+}
+
+.rangeFillUp {
+  fill: var(--ed-positive, #10b981);
+  opacity: 0.85;
+  transition: width 0.35s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.rangeFillDown {
+  fill: var(--ed-negative, #ef4444);
+  opacity: 0.85;
+  transition: width 0.35s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.rangeThumbUp {
+  fill: var(--card-bg);
+  stroke: var(--ed-positive, #10b981);
+  stroke-width: 3;
+  transition: cx 0.35s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.rangeThumbDown {
+  fill: var(--card-bg);
+  stroke: var(--ed-negative, #ef4444);
+  stroke-width: 3;
+  transition: cx 0.35s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
+}

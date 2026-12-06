@@ -332,7 +332,8 @@
 }
 
 .refCode {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
   font-size: 0.78rem;
   background-color: var(--sidebar-bg);
   padding: 2px 6px;
@@ -496,105 +497,4 @@
   border-top-color: var(--primary);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
-}
-
-@media (max-width: 1024px) {
-  .statsGrid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 768px) {
-  .statsGrid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.65rem;
-  }
-
-  .statCard {
-    padding: 0.8rem 0.85rem;
-  }
-
-  .statValue {
-    font-size: clamp(0.95rem, 3.8vw, 1.15rem);
-    white-space: normal;
-    word-break: break-word;
-    overflow: visible;
-    text-overflow: clip;
-    line-height: 1.25;
-  }
-
-  .statLabel {
-    white-space: normal;
-    word-break: break-word;
-    overflow: visible;
-  }
-
-  .header {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 1rem;
-  }
-  
-  .headerActions {
-    width: 100%;
-    flex-wrap: wrap;
-  }
-
-  .downloadBtn,
-  .refreshBtn,
-  .backBtn {
-    flex: 1;
-    justify-content: center;
-  }
-
-  .controlsBar {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .filterControls {
-    flex-direction: column;
-    align-items: stretch;
-    width: 100%;
-  }
-
-  .searchWrapper,
-  .selectWrapper {
-    width: 100%;
-  }
-
-  .searchInput,
-  .statusSelect {
-    width: 100%;
-  }
-
-  .tableWrapper {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-}
-
-@media (max-width: 480px) {
-  .statsGrid {
-    grid-template-columns: 1fr;
-    gap: 0.65rem;
-  }
-
-  .statCard {
-    padding: 0.85rem 1rem;
-  }
-
-  .statValue {
-    font-size: 1.25rem;
-  }
-
-  .tabsContainer {
-    width: 100%;
-  }
-
-  .tabBtn {
-    flex: 1;
-    text-align: center;
-    padding: 0.55rem 0.5rem;
-  }
 }

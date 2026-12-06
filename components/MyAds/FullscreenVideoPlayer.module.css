@@ -11,6 +11,7 @@
   border-radius: 0;
   overflow: hidden;
   user-select: none;
+  font-family: var(--font-geist-sans), "Geist", sans-serif;
 }
 
 .videoElement {
@@ -69,6 +70,10 @@
   transition: transform 0.15s ease, opacity 0.2s ease;
 }
 
+.centerPlayIcon {
+  margin-left: 4px;
+}
+
 /* Controls Bar Overlay */
 .controlsOverlay {
   position: absolute;
@@ -122,6 +127,7 @@
   top: 0;
   left: 0;
   bottom: 0;
+  width: var(--progress, 0%);
   background: #1d9bf0;
   border-radius: 3px;
   pointer-events: none;
@@ -130,12 +136,12 @@
 .progressScrubberHead {
   position: absolute;
   top: 50%;
+  left: var(--progress, 0%);
   transform: translate(-50%, -50%);
   width: 14px;
   height: 14px;
   border-radius: 50%;
   background: #ffffff;
-  box-shadow: 0 0 6px rgba(0, 0, 0, 0.5);
   pointer-events: none;
   transition: transform 0.1s ease;
 }

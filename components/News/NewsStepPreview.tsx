@@ -3,6 +3,7 @@
 import React from "react";
 import { motion } from "framer-motion";
 import styles from "./page.module.css";
+import previewStyles from "./NewsStepPreview.module.css";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
 import Avatar from "@/components/ui/Avatar";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
@@ -94,7 +95,11 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
   });
   const resolvedHandle = resolvePublisherHandle(customSponsorHandle, userProfile, resolvedEmail);
   const isVerified = isProfileMonetizedBadgeEligible(
-    userProfile ? { ...userProfile, email: resolvedEmail } : resolvedEmail ? { email: resolvedEmail } : null
+    userProfile
+      ? { ...userProfile, email: resolvedEmail }
+      : resolvedEmail
+      ? { email: resolvedEmail }
+      : null
   );
 
   const pricingCountry = billingCountry || country;
@@ -116,8 +121,8 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
       transition={{ duration: 0.22 }}
       className={styles.formGroup}
     >
-      <div className={styles.previewCard}>
-        <div className={styles.previewAuthorHeader}>
+      <div className={previewStyles.previewCard}>
+        <div className={previewStyles.previewAuthorHeader}>
           <Avatar
             src={resolvedLogo}
             name={resolvedName}
@@ -126,13 +131,13 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
             gender={userProfile?.gender}
             alt={resolvedName}
           />
-          <div className={styles.previewAuthorInfo}>
-            <div className={styles.previewAuthorNameRow}>
-              <span className={styles.previewAuthorName}>{resolvedName}</span>
+          <div className={previewStyles.previewAuthorInfo}>
+            <div className={previewStyles.previewAuthorNameRow}>
+              <span className={previewStyles.previewAuthorName}>{resolvedName}</span>
               {isVerified && <VerifiedBadge size={14} title="Verified Account" />}
             </div>
             {resolvedHandle && (
-              <span className={styles.previewAuthorHandle}>{resolvedHandle}</span>
+              <span className={previewStyles.previewAuthorHandle}>{resolvedHandle}</span>
             )}
           </div>
         </div>
@@ -140,128 +145,96 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
           <img
             src={mediaPreview}
             alt="Preview"
-            className={styles.previewImage}
+            className={previewStyles.previewImage}
             onError={() => setMediaPreview(null)}
           />
         ) : (
-          <div className={styles.previewImageFallback}>
+          <div className={previewStyles.previewImageFallback}>
             <span>{interest ? `${interest} Highlight` : "Cover Image Preview"}</span>
           </div>
         )}
-        <div className={styles.previewContent}>
-          <h3 className={styles.previewTitle}>{capitalizeFirst(title)}</h3>
-          <p className={styles.previewText}>{content}</p>
-          <div className={styles.previewTargeting}>
+        <div className={previewStyles.previewContent}>
+          <h3 className={previewStyles.previewTitle}>{capitalizeFirst(title)}</h3>
+          <p className={previewStyles.previewText}>{content}</p>
+          <div className={previewStyles.previewTargeting}>
             {highlightType === "feed"
               ? `Feed Highlight (${dailyRetargetCap}x/day)`
               : "Flash Highlights (Tray)"}{" "}
             · {country} {state ? `· ${state}` : ""} · {safeDays}{" "}
             {safeDays === 1 ? "Day" : "Days"} ·{" "}
-            {`${formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}/day${isBiddingEnabled ? " (Priority)" : ""}`}
+            {`${formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}/day${
+              isBiddingEnabled ? " (Priority)" : ""
+            }`}
           </div>
         </div>
       </div>
 
       {/* Flush Apple Cost Breakdown on Review & Submit */}
-      <div
-        data-testid="highlight-review-cost"
-        style={{
-          padding: "14px 0",
-          borderTop: "1px solid var(--divider-hairline)",
-          borderBottom: "1px solid var(--divider-hairline)",
-          display: "flex",
-          flexDirection: "column",
-          gap: "8px",
-          fontSize: "0.875rem",
-        }}
-      >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span style={{ color: "var(--text-muted)" }}>Placement</span>
-          <strong style={{ color: "var(--foreground)", fontWeight: 600 }}>
+      <div data-testid="highlight-review-cost" className={previewStyles.reviewCostSummary}>
+        <div className={previewStyles.reviewCostRow}>
+          <span className={previewStyles.reviewCostLabel}>Placement</span>
+          <strong className={previewStyles.reviewCostValue}>
             {highlightType === "feed" ? `Feed (${dailyRetargetCap}x/day)` : "Flash Highlights (Tray)"}
           </strong>
         </div>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span style={{ color: "var(--text-muted)" }}>Daily Rate</span>
-          <strong style={{ color: "var(--foreground)", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+        <div className={previewStyles.reviewCostRow}>
+          <span className={previewStyles.reviewCostLabel}>Daily Rate</span>
+          <strong className={previewStyles.reviewCostValueNumeric}>
             {formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}/day
           </strong>
         </div>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span style={{ color: "var(--text-muted)" }}>Duration</span>
-          <strong style={{ color: "var(--foreground)", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+        <div className={previewStyles.reviewCostRow}>
+          <span className={previewStyles.reviewCostLabel}>Duration</span>
+          <strong className={previewStyles.reviewCostValueNumeric}>
             {safeDays} {safeDays === 1 ? "day" : "days"}
           </strong>
         </div>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            paddingTop: "10px",
-            marginTop: "2px",
-            borderTop: "1px solid var(--divider-hairline)",
-          }}
-        >
-          <span style={{ color: "var(--foreground)", fontWeight: 600 }}>
+        <div className={previewStyles.reviewCostTotalRow}>
+          <span className={previewStyles.reviewCostTotalLabel}>
             {isAdmin ? "Total (Admin Free)" : "Total (Pay on Approval)"}
           </span>
-          <strong
-            style={{
-              color: "var(--foreground)",
-              fontSize: "1.125rem",
-              fontWeight: 700,
-              fontVariantNumeric: "tabular-nums",
-            }}
-          >
-            {isAdmin ? formatCurrency(0, pricingCountry) : formatCurrency(totalCostNgn, pricingCountry, { convertFromNgn: true })}
+          <strong className={previewStyles.reviewCostTotalAmount}>
+            {isAdmin
+              ? formatCurrency(0, pricingCountry)
+              : formatCurrency(totalCostNgn, pricingCountry, { convertFromNgn: true })}
           </strong>
         </div>
       </div>
 
       {isAdmin ? (
-        <div className={styles.adminPrivilegeBox}>
-          <h4 className={styles.adminPrivilegeHeading}>Admin Publishing</h4>
-          <p className={styles.adminPrivilegeSubtext}>No payment required.</p>
+        <div className={previewStyles.adminPrivilegeBox}>
+          <h4 className={previewStyles.adminPrivilegeHeading}>Admin Publishing</h4>
+          <p className={previewStyles.adminPrivilegeSubtext}>No payment required.</p>
         </div>
       ) : (
-        <div style={{ margin: "0.75rem 0", textAlign: "left" }}>
-          <h4
-            style={{
-              margin: "0 0 0.25rem",
-              fontSize: "0.9375rem",
-              fontWeight: 600,
-              color: "var(--foreground)",
-            }}
-          >
-            Pay on Approval
-          </h4>
-          <p style={{ margin: 0, fontSize: "0.8125rem", color: "var(--text-muted)", lineHeight: 1.45 }}>
+        <div className={previewStyles.payOnApprovalBox}>
+          <h4 className={previewStyles.payOnApprovalHeading}>Pay on Approval</h4>
+          <p className={previewStyles.payOnApprovalDesc}>
             No charge now. Pay from My Ads after approval.
           </p>
         </div>
       )}
 
-      <div className={styles.aiDisclosureBox}>
-        <div className={styles.aiDisclosureTextContainer}>
-          <span className={styles.aiDisclosureTitle}>AI-generated content</span>
-          <span className={styles.aiDisclosureDesc}>Toggle if AI-assisted.</span>
+      <div className={previewStyles.aiDisclosureBox}>
+        <div className={previewStyles.aiDisclosureTextContainer}>
+          <span className={previewStyles.aiDisclosureTitle}>AI-generated content</span>
+          <span className={previewStyles.aiDisclosureDesc}>Toggle if AI-assisted.</span>
         </div>
-        <label className={styles.aiSwitch}>
+        <label className={previewStyles.aiSwitch}>
           <input
             type="checkbox"
             checked={isAiContent}
             onChange={(e) => setIsAiContent(e.target.checked)}
-            className={styles.aiSwitchInput}
+            className={previewStyles.aiSwitchInput}
           />
           <span
-            className={`${styles.aiSwitchSlider} ${
-              isAiContent ? styles.aiSwitchSliderActive : ""
+            className={`${previewStyles.aiSwitchSlider} ${
+              isAiContent ? previewStyles.aiSwitchSliderActive : ""
             }`}
           >
             <span
-              className={`${styles.aiSwitchThumb} ${
-                isAiContent ? styles.aiSwitchThumbActive : ""
+              className={`${previewStyles.aiSwitchThumb} ${
+                isAiContent ? previewStyles.aiSwitchThumbActive : ""
               }`}
             />
           </span>
@@ -284,7 +257,12 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
       />
 
       <div className={styles.stepActionsBetween}>
-        <button type="button" disabled={isSubmitting} onClick={() => setStep(3)} className={styles.secondaryNavBtn}>
+        <button
+          type="button"
+          disabled={isSubmitting}
+          onClick={() => setStep(3)}
+          className={styles.secondaryNavBtn}
+        >
           Back
         </button>
         <button
@@ -294,7 +272,7 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
           className={styles.primaryNavBtn}
         >
           {isSubmitting ? (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <span className={previewStyles.submitLoadingContent}>
               <span className="btnSpinner" aria-hidden="true" />
               <span>Submitting for Review...</span>
             </span>

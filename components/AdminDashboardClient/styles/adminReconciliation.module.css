@@ -1,0 +1,498 @@
+/* components/AdminDashboardClient/styles/adminReconciliation.module.css */
+
+.adminPollOptionContent {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.4rem 0.75rem;
+  font-size: var(--font-size-sm);
+}
+
+.adminPollOptionLabel {
+  font-weight: 600;
+  color: var(--foreground);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.adminPollOptionStats {
+  font-weight: 700;
+  color: var(--foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.notifScaleArchitectureCard {
+  padding: 0.9rem 1.15rem;
+  border-radius: 12px;
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  margin-bottom: 1rem;
+}
+
+.notifScaleArchitectureRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.notifScaleArchitectureRow strong {
+  color: var(--foreground);
+}
+
+.edPage {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 1440px;
+}
+
+.edPageHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.25rem;
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid var(--divider-hairline);
+}
+
+.edPageHeaderNoBorder {
+  border-bottom: none;
+  padding-bottom: 1rem;
+}
+
+.edHeaderText {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.edHeaderTitleRow {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.edHeaderMeta {
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edHeaderActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.edGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 36px;
+  padding: 0 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--divider-hairline);
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+}
+
+.edGhostBtn:hover:not(:disabled) {
+  background-color: var(--primary-glow);
+  border-color: var(--card-border-hover);
+}
+
+.edGhostBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.edPrimaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 36px;
+  padding: 0 1rem;
+  border-radius: 8px;
+  border: 1px solid var(--primary);
+  background-color: var(--primary);
+  color: var(--background);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+  white-space: nowrap;
+}
+
+.edPrimaryBtn:hover:not(:disabled) {
+  background-color: var(--primary-hover);
+}
+
+.edPrimaryBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.edTabItemActive {
+  color: var(--foreground);
+  border-bottom-color: var(--foreground);
+}
+
+.edTabCount {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edTabItemActive .edTabCount {
+  color: var(--foreground);
+  opacity: 0.72;
+}
+
+.edSection {
+  padding: 2.15rem 0;
+  border-bottom: 1px solid var(--divider-hairline);
+}
+
+.edSection:last-child {
+  border-bottom: none;
+  padding-bottom: 0.5rem;
+}
+
+.edSectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.85rem;
+  margin-bottom: 1.5rem;
+}
+
+.edSectionEyebrow {
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin: 0 0 0.3rem 0;
+}
+
+.edSectionTitle {
+  font-size: var(--font-size-md);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+  margin: 0;
+}
+
+.edSectionDesc {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  margin: 0.25rem 0 0;
+  line-height: 1.45;
+}
+
+.edTextLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  padding: 0;
+  color: var(--foreground);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  cursor: pointer;
+  opacity: 0.75;
+  transition: opacity 0.15s ease;
+}
+
+.edTextLink:hover {
+  opacity: 1;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.edMetricGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.75rem 1.75rem;
+}
+
+.edMetricGrid3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.edMetricGrid5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 1.5rem 1.5rem;
+}
+
+.edMetricCell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+  padding-left: 1.25rem;
+  border-left: 1px solid var(--divider-hairline);
+}
+
+.edMetricCell:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+
+.edMetricCellFlat {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--divider-hairline);
+}
+
+.edMetricLabelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.edMetricLabel {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.edMetricValue {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(1.12rem, 1.38vw, 1.6rem);
+  font-weight: 700;
+  letter-spacing: -0.028em;
+  line-height: 1.18;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.edMetricValueMd {
+  font-size: clamp(1.04rem, 1.22vw, 1.35rem);
+}
+
+.edMetricValuePositive {
+  color: var(--ed-positive, #047857);
+}
+
+.edMetricNote {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1280px) {
+  .edMetricGrid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+  .edMetricGrid5 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+  .edMetricCell:nth-child(odd) {
+      padding-left: 0;
+      border-left: none;
+    }
+}
+
+@media (max-width: 768px) {
+  .edMetricGrid5 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 600px) {
+  .edMetricGrid,
+    .edMetricGrid3,
+    .edMetricGrid5 {
+      grid-template-columns: 1fr;
+      gap: 1.4rem;
+    }
+
+  .edMetricCell {
+      padding-left: 0;
+      border-left: none;
+      padding-top: 1.1rem;
+      border-top: 1px solid var(--divider-hairline);
+    }
+
+  .edMetricCell:first-child {
+      padding-top: 0;
+      border-top: none;
+    }
+}
+
+.edSplitGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2.5rem 3.5rem;
+}
+
+.edLedgerCol {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.edLedgerHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
+.edLedgerTitle {
+  font-size: var(--font-size-base);
+  font-weight: 700;
+  color: var(--foreground);
+  margin: 0;
+}
+
+.edLedgerSub {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.edLedgerList {
+  display: flex;
+  flex-direction: column;
+}
+
+.edLedgerRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.72rem 0;
+  border-bottom: 1px solid var(--divider-hairline);
+  font-size: var(--font-size-sm);
+}
+
+.edLedgerRow:last-child {
+  border-bottom: none;
+}
+
+.edLedgerRowIndent {
+  padding-left: 1.1rem;
+  font-size: var(--font-size-sm);
+}
+
+.edLedgerKey {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.edLedgerKeyStrong {
+  color: var(--foreground);
+  font-weight: 700;
+}
+
+.edLedgerVal {
+  color: var(--foreground);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.edLedgerValStrong {
+  font-weight: 700;
+  font-size: var(--font-size-base);
+}
+
+.edLedgerValPositive {
+  color: var(--ed-positive, #047857);
+}
+
+.edRunRateBlock {
+  padding: 0.78rem 0;
+  border-bottom: 1px solid var(--divider-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.edRunRateItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  padding-left: 0.75rem;
+  border-left: 1px solid var(--divider-hairline);
+}
+
+.edRunRateItem:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+
+.edRatioBlock {
+  margin-bottom: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.edRatioLegend {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edRatioLegend strong {
+  color: var(--foreground);
+}
+
+.edRatioTrack {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background-color: var(--divider-hairline);
+  overflow: hidden;
+}
+
+@media (max-width: 900px) {
+  .edSplitGrid {
+      grid-template-columns: 1fr;
+      gap: 2.25rem;
+    }
+}

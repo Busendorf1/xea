@@ -19,7 +19,7 @@ import {
 import { formatCurrency } from "@/lib/utils/currency";
 import { Ad, parseTargetingList, formatAgeRange, parseMyAdPollBreakdown } from "./types";
 import { getCampaignSpend, getTotalAdClicks } from "./adUtils";
-import styles from "./page.module.css";
+import styles from "./CampaignSpecsDrawer.module.css";
 
 interface CampaignSpecsDrawerProps {
   ad: Ad;
@@ -332,64 +332,45 @@ export default function CampaignSpecsDrawer({
             </div>
           </div>
 
-          {clicksCount > 0 && (
-            <div className={styles.clickBreakdownBox}>
-              <span className={styles.clickBreakdownTitle}>Detailed Click Type Breakdown</span>
-              <div className={styles.clickBreakdownRow}>
-                {productCtaClicks > 0 ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                    <ShoppingCart size={13} /> Product CTA: <strong>{productCtaClicks}</strong>
-                  </span>
-                ) : null}
-                {phoneClicks > 0 ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                    <Phone size={13} /> Calls: <strong>{phoneClicks}</strong>
-                  </span>
-                ) : null}
-                {whatsappClicks > 0 ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                    <MessageSquare size={13} /> WhatsApp: <strong>{whatsappClicks}</strong>
-                  </span>
-                ) : null}
-                {websiteClicks > 0 ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                    <Globe size={13} /> Website: <strong>{websiteClicks}</strong>
-                  </span>
-                ) : null}
-                {emailClicks > 0 ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                    <Mail size={13} /> Email: <strong>{emailClicks}</strong>
-                  </span>
-                ) : null}
-                {iosClicks > 0 ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                    <Globe size={13} /> iOS App: <strong>{iosClicks}</strong>
-                  </span>
-                ) : null}
-                {androidClicks > 0 ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                    <Globe size={13} /> Android App: <strong>{androidClicks}</strong>
-                  </span>
-                ) : null}
-                {watchNowClicks > 0 ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                    <Globe size={13} /> Watch Now: <strong>{watchNowClicks}</strong>
-                  </span>
-                ) : null}
-                {readMoreClicks > 0 ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                    <Globe size={13} /> Read More: <strong>{readMoreClicks}</strong>
-                  </span>
-                ) : null}
-                {pollClicks > 0 || (pollBreakdown && pollBreakdown.totalVotes > 0) ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                    <BarChart2 size={13} /> Poll Votes:{" "}
-                    <strong>{Math.max(pollClicks, pollBreakdown?.totalVotes ?? 0)}</strong>
-                  </span>
-                ) : null}
-              </div>
+          <div className={styles.clickBreakdownBox}>
+            <span className={styles.clickBreakdownTitle}>Detailed Click Type Breakdown</span>
+            <div className={styles.clickBreakdownRow}>
+              <span className={styles.clickBreakdownItem}>
+                <ShoppingCart size={13} /> Product CTA: <strong>{productCtaClicks.toLocaleString()}</strong>
+              </span>
+              <span className={styles.clickBreakdownItem}>
+                <Phone size={13} /> Calls: <strong>{phoneClicks.toLocaleString()}</strong>
+              </span>
+              <span className={styles.clickBreakdownItem}>
+                <MessageSquare size={13} /> WhatsApp: <strong>{whatsappClicks.toLocaleString()}</strong>
+              </span>
+              <span className={styles.clickBreakdownItem}>
+                <Globe size={13} /> Website: <strong>{websiteClicks.toLocaleString()}</strong>
+              </span>
+              <span className={styles.clickBreakdownItem}>
+                <Mail size={13} /> Email: <strong>{emailClicks.toLocaleString()}</strong>
+              </span>
+              <span className={styles.clickBreakdownItem}>
+                <Globe size={13} /> iOS App: <strong>{iosClicks.toLocaleString()}</strong>
+              </span>
+              <span className={styles.clickBreakdownItem}>
+                <Globe size={13} /> Android App: <strong>{androidClicks.toLocaleString()}</strong>
+              </span>
+              <span className={styles.clickBreakdownItem}>
+                <Globe size={13} /> Watch Now: <strong>{watchNowClicks.toLocaleString()}</strong>
+              </span>
+              <span className={styles.clickBreakdownItem}>
+                <Globe size={13} /> Read More: <strong>{readMoreClicks.toLocaleString()}</strong>
+              </span>
+              <span className={styles.clickBreakdownItem}>
+                <BarChart2 size={13} /> Poll Votes:{" "}
+                <strong>{Math.max(pollClicks, pollBreakdown?.totalVotes ?? 0).toLocaleString()}</strong>
+              </span>
             </div>
-          )}
+            <p className={styles.clickBreakdownNote}>
+              Bookmarks disable Earn+, Seen, Mutual+, and view verification. Each button channel &amp; seen impression caps at 2 in an 8h window by default (2x daily retarget X, e.g. 6 at 3x/day with evenly spaced 24h Earn+).
+            </p>
+          </div>
 
           {pollBreakdown && (
             <div className={styles.pollResultsBox}>
@@ -406,10 +387,20 @@ export default function CampaignSpecsDrawer({
               <div className={styles.pollResultsList}>
                 {pollBreakdown.options.map((opt, idx) => (
                   <div key={`specs-poll-${ad.id}-${idx}`} className={styles.pollResultsRow}>
-                    <div
-                      className={styles.pollResultsFill}
-                      style={{ width: `${opt.percent}%` }}
-                    />
+                    <svg
+                      className={styles.pollResultsFillSvg}
+                      viewBox="0 0 100 100"
+                      preserveAspectRatio="none"
+                      aria-hidden="true"
+                    >
+                      <rect
+                        x={0}
+                        y={0}
+                        width={Math.max(0, Math.min(100, opt.percent))}
+                        height={100}
+                        className={styles.pollResultsFillRect}
+                      />
+                    </svg>
                     <div className={styles.pollResultsRowContent}>
                       <span className={styles.pollResultsOptionLabel}>
                         Option {idx + 1}: {opt.label}

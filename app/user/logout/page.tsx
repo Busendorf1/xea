@@ -5,6 +5,7 @@ import supabase from "@/lib/utils/db";
 import AppleSpinner from "@/components/ui/AppleSpinner";
 import { motion } from "framer-motion";
 import { clearClientAuthCaches } from "@/lib/utils/clientLogout";
+import styles from "./page.module.css";
 
 export default function LogoutPage() {
   useEffect(() => {
@@ -26,41 +27,17 @@ export default function LogoutPage() {
   }, []);
 
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: "var(--background)",
-        padding: "20px",
-      }}
-    >
+    <div className={styles.container}>
       <motion.div
         initial={{ opacity: 0, scale: 0.96 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          gap: "16px",
-          padding: "32px 36px",
-          borderRadius: "var(--radius-card, 22px)",
-          backgroundColor: "var(--card-bg)",
-          border: "1px solid var(--card-border)",
-          boxShadow: "var(--shadow-surface)",
-          textAlign: "center",
-          maxWidth: "380px",
-          width: "100%",
-        }}
+        className={styles.card}
       >
         <AppleSpinner size={36} color="var(--primary)" />
-        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-          <h3 style={{ fontSize: "1rem", fontWeight: 700, color: "var(--foreground)", margin: 0 }}>
-            Signing out securely...
-          </h3>
-          <p style={{ fontSize: "0.82rem", color: "var(--text-muted)", margin: 0 }}>
+        <div className={styles.textGroup}>
+          <h3 className={styles.title}>Signing out securely...</h3>
+          <p className={styles.subtitle}>
             Clearing local session and returning to sign in.
           </p>
         </div>

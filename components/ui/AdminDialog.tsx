@@ -1,7 +1,8 @@
 "use client";
 
 import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
-import { AlertCircle, CheckCircle2, HelpCircle, X, AlertTriangle } from "lucide-react";
+import { CheckCircle2, HelpCircle, X, AlertTriangle } from "lucide-react";
+import styles from "./AdminDialog.module.css";
 
 export type DialogType = "alert" | "confirm" | "prompt" | "warning";
 
@@ -108,13 +109,13 @@ export function AdminDialogProvider({ children }: { children: React.ReactNode })
   const getIcon = () => {
     switch (options.type) {
       case "warning":
-        return <AlertTriangle size={24} color="#ef4444" />;
+        return <AlertTriangle size={24} className={styles.iconWarning} />;
       case "confirm":
-        return <HelpCircle size={24} color="#3b82f6" />;
+        return <HelpCircle size={24} className={styles.iconInfo} />;
       case "prompt":
-        return <HelpCircle size={24} color="#3b82f6" />;
+        return <HelpCircle size={24} className={styles.iconInfo} />;
       default:
-        return <CheckCircle2 size={24} color="#10b981" />;
+        return <CheckCircle2 size={24} className={styles.iconSuccess} />;
     }
   };
 
@@ -122,34 +123,9 @@ export function AdminDialogProvider({ children }: { children: React.ReactNode })
     <DialogContext.Provider value={{ openDialog, alertDialog, confirmDialog, promptDialog }}>
       {children}
       {isOpen && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 99999,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: "1rem",
-            background: "rgba(0, 0, 0, 0.65)",
-            backdropFilter: "blur(6px)",
-            WebkitBackdropFilter: "blur(6px)",
-            animation: "fadeIn 0.15s ease-out",
-          }}
-          onClick={handleCancel}
-        >
+        <div className={styles.overlay} onClick={handleCancel}>
           <div
-            style={{
-              width: "100%",
-              maxWidth: "460px",
-              background: "var(--card-bg, #ffffff)",
-              color: "var(--foreground, #000000)",
-              border: "1px solid var(--card-border, #e6e5e1)",
-              borderRadius: "16px",
-              boxShadow: "0 20px 40px rgba(0, 0, 0, 0.3)",
-              overflow: "hidden",
-              animation: "scaleIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)",
-            }}
+            className={styles.dialog}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               if (e.key === "Escape") handleCancel();
@@ -157,56 +133,33 @@ export function AdminDialogProvider({ children }: { children: React.ReactNode })
             }}
           >
             {/* Header */}
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                padding: "16px 20px",
-                borderBottom: "1px solid var(--card-border, #e6e5e1)",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <div className={styles.header}>
+              <div className={styles.headerLead}>
+                <div className={styles.iconWrap}>
                   {getIcon()}
                 </div>
-                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "var(--foreground, #000000)" }}>
+                <h3 className={styles.title}>
                   {options.title || "Notice"}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={handleCancel}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  cursor: "pointer",
-                  color: "var(--text-muted, #7a7975)",
-                  padding: "4px",
-                  display: "flex",
-                  borderRadius: "6px",
-                }}
+                className={styles.closeBtn}
+                aria-label="Close"
               >
                 <X size={18} />
               </button>
             </div>
 
             {/* Body */}
-            <div style={{ padding: "20px" }}>
-              <p
-                style={{
-                  margin: 0,
-                  fontSize: "14px",
-                  lineHeight: 1.5,
-                  color: "var(--foreground, #000000)",
-                  whiteSpace: "pre-line",
-                }}
-              >
+            <div className={styles.body}>
+              <p className={styles.message}>
                 {options.message}
               </p>
 
               {options.type === "prompt" && (
-                <div style={{ marginTop: "16px" }}>
+                <div className={styles.promptWrap}>
                   <input
                     type="text"
                     autoFocus
@@ -219,47 +172,19 @@ export function AdminDialogProvider({ children }: { children: React.ReactNode })
                         handleConfirm();
                       }
                     }}
-                    style={{
-                      width: "100%",
-                      padding: "10px 14px",
-                      borderRadius: "8px",
-                      border: "1px solid var(--input-border, #e6e5e1)",
-                      background: "var(--input-bg, #ffffff)",
-                      color: "var(--foreground, #000000)",
-                      fontSize: "14px",
-                      outline: "none",
-                      boxSizing: "border-box",
-                    }}
+                    className={styles.promptInput}
                   />
                 </div>
               )}
             </div>
 
             {/* Footer Actions */}
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "flex-end",
-                gap: "10px",
-                padding: "14px 20px",
-                background: "var(--sidebar-bg, #f4f4f2)",
-                borderTop: "1px solid var(--card-border, #e6e5e1)",
-              }}
-            >
+            <div className={styles.footer}>
               {(options.type === "confirm" || options.type === "warning" || options.type === "prompt") && (
                 <button
                   type="button"
                   onClick={handleCancel}
-                  style={{
-                    padding: "8px 16px",
-                    borderRadius: "8px",
-                    background: "var(--card-bg, #ffffff)",
-                    border: "1px solid var(--card-border, #e6e5e1)",
-                    color: "var(--foreground, #000000)",
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
+                  className={styles.cancelBtn}
                 >
                   {options.cancelText || "Cancel"}
                 </button>
@@ -269,21 +194,7 @@ export function AdminDialogProvider({ children }: { children: React.ReactNode })
                 type="button"
                 autoFocus={options.type !== "prompt"}
                 onClick={handleConfirm}
-                style={{
-                  padding: "8px 18px",
-                  borderRadius: "8px",
-                  background: options.isDangerous
-                    ? "#ef4444"
-                    : "linear-gradient(135deg, #10b981, #059669)",
-                  border: "none",
-                  color: "#ffffff",
-                  fontSize: "13px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                  boxShadow: options.isDangerous
-                    ? "0 2px 8px rgba(239, 68, 68, 0.3)"
-                    : "0 2px 8px rgba(16, 185, 129, 0.3)",
-                }}
+                className={`${styles.confirmBtn} ${options.isDangerous ? styles.confirmBtnDanger : ""}`.trim()}
               >
                 {options.confirmText || "OK"}
               </button>

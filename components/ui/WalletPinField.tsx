@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Lock } from "lucide-react";
+import styles from "./WalletPinField.module.css";
 
 const PIN_ERROR_CODES = new Set([
   "PIN_REQUIRED",
@@ -171,25 +172,15 @@ export default function WalletPinField({
 
   if (!hasPin) {
     return (
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: "8px",
-          padding: "0.75rem 0.85rem",
-          borderRadius: "12px",
-          border: "1px solid var(--primary, #10b981)",
-          backgroundColor: "var(--input-bg, rgba(255, 255, 255, 0.03))",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.82rem", fontWeight: 700, color: "var(--foreground)" }}>
+      <div className={styles.setupCard}>
+        <div className={styles.setupHeader}>
           <Lock size={14} strokeWidth={2.2} />
           <span>Create 4-Digit Wallet PIN</span>
         </div>
-        <span style={{ fontSize: "0.74rem", color: "var(--text-muted, #94a3b8)", lineHeight: 1.4 }}>
+        <span className={styles.setupSubtitle}>
           Set a 4-digit Wallet PIN once to authorize wallet payments.
         </span>
-        <div style={{ display: "flex", gap: "8px" }}>
+        <div className={styles.setupInputsRow}>
           <input
             type="password"
             inputMode="numeric"
@@ -198,20 +189,7 @@ export default function WalletPinField({
             value={setupPin}
             disabled={disabled || setupBusy}
             onChange={(e) => setSetupPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              boxSizing: "border-box",
-              padding: "0.5rem 0.65rem",
-              borderRadius: "8px",
-              border: "1px solid var(--card-border, #333330)",
-              backgroundColor: "var(--card-bg, var(--background))",
-              color: "var(--foreground)",
-              fontSize: "0.95rem",
-              fontWeight: 700,
-              letterSpacing: "0.25em",
-              textAlign: "center",
-            }}
+            className={styles.setupPinInput}
           />
           <input
             type="password"
@@ -221,24 +199,11 @@ export default function WalletPinField({
             value={confirmSetupPin}
             disabled={disabled || setupBusy}
             onChange={(e) => setConfirmSetupPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              boxSizing: "border-box",
-              padding: "0.5rem 0.65rem",
-              borderRadius: "8px",
-              border: "1px solid var(--card-border, #333330)",
-              backgroundColor: "var(--card-bg, var(--background))",
-              color: "var(--foreground)",
-              fontSize: "0.95rem",
-              fontWeight: 700,
-              letterSpacing: "0.25em",
-              textAlign: "center",
-            }}
+            className={styles.setupPinInput}
           />
         </div>
         {setupMsg && (
-          <span style={{ fontSize: "0.74rem", color: setupMsg.type === "ok" ? "#10b981" : "#ef4444" }}>
+          <span className={setupMsg.type === "ok" ? styles.setupMsgOk : styles.setupMsgErr}>
             {setupMsg.text}
           </span>
         )}
@@ -246,16 +211,7 @@ export default function WalletPinField({
           type="button"
           onClick={handleSetupSubmit}
           disabled={disabled || setupBusy}
-          style={{
-            padding: "0.5rem 0.75rem",
-            borderRadius: "8px",
-            border: "none",
-            backgroundColor: "var(--primary, #10b981)",
-            color: "#ffffff",
-            fontSize: "0.8rem",
-            fontWeight: 700,
-            cursor: disabled || setupBusy ? "not-allowed" : "pointer",
-          }}
+          className={styles.primaryBtn}
         >
           {setupBusy ? "Saving PIN..." : "Save Wallet PIN"}
         </button>
@@ -264,36 +220,9 @@ export default function WalletPinField({
   }
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: "6px",
-        padding: "0.75rem 0.85rem",
-        borderRadius: "12px",
-        border: `1px solid ${error ? "rgba(239, 68, 68, 0.45)" : "var(--card-border, #262624)"}`,
-        backgroundColor: "var(--input-bg, rgba(255, 255, 255, 0.03))",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "8px",
-        }}
-      >
-        <label
-          htmlFor={id}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "6px",
-            fontSize: "0.82rem",
-            fontWeight: 600,
-            color: "var(--foreground)",
-          }}
-        >
+    <div className={`${styles.fieldCard} ${error ? styles.fieldCardError : ""}`.trim()}>
+      <div className={styles.headerRow}>
+        <label htmlFor={id} className={styles.label}>
           <Lock size={14} strokeWidth={2.2} />
           <span>{label}</span>
         </label>
@@ -304,16 +233,7 @@ export default function WalletPinField({
             setShowReset((prev) => !prev);
             setResetMsg(null);
           }}
-          style={{
-            background: "transparent",
-            border: "none",
-            padding: 0,
-            fontSize: "0.74rem",
-            fontWeight: 600,
-            color: "var(--primary, #10b981)",
-            cursor: disabled ? "not-allowed" : "pointer",
-            textDecoration: "underline",
-          }}
+          className={styles.resetToggleBtn}
         >
           {showReset ? "Back to PIN" : "Forgot / Reset PIN?"}
         </button>
@@ -330,36 +250,12 @@ export default function WalletPinField({
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value.replace(/\D/g, "").slice(0, 4))}
-        style={{
-          width: "100%",
-          boxSizing: "border-box",
-          padding: "0.6rem 0.85rem",
-          borderRadius: "10px",
-          border: `1px solid ${error ? "rgba(239, 68, 68, 0.55)" : "var(--card-border, #333330)"}`,
-          backgroundColor: "var(--card-bg, var(--background))",
-          color: "var(--foreground)",
-          fontSize: "1.1rem",
-          fontWeight: 700,
-          letterSpacing: "0.45em",
-          textAlign: "center",
-          outline: "none",
-        }}
+        className={`${styles.pinInput} ${error ? styles.pinInputError : ""}`.trim()}
       />
 
       {showReset && (
-        <div
-          style={{
-            marginTop: "6px",
-            padding: "0.7rem",
-            borderRadius: "10px",
-            border: "1px solid var(--card-border, #333330)",
-            backgroundColor: "var(--card-bg, var(--background))",
-            display: "flex",
-            flexDirection: "column",
-            gap: "6px",
-          }}
-        >
-          <span style={{ fontSize: "0.74rem", fontWeight: 600, color: "var(--foreground)" }}>
+        <div className={styles.resetPanel}>
+          <span className={styles.resetTitle}>
             Reset Forgotten Wallet PIN
           </span>
           <input
@@ -368,16 +264,7 @@ export default function WalletPinField({
             value={resetEmail}
             onChange={(e) => setResetEmail(e.target.value)}
             disabled={resetBusy}
-            style={{
-              width: "100%",
-              boxSizing: "border-box",
-              padding: "0.45rem 0.65rem",
-              borderRadius: "8px",
-              border: "1px solid var(--card-border, #333330)",
-              backgroundColor: "var(--input-bg, transparent)",
-              color: "var(--foreground)",
-              fontSize: "0.78rem",
-            }}
+            className={styles.resetEmailInput}
           />
           <input
             type="password"
@@ -387,32 +274,13 @@ export default function WalletPinField({
             value={resetNewPin}
             onChange={(e) => setResetNewPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
             disabled={resetBusy}
-            style={{
-              width: "100%",
-              boxSizing: "border-box",
-              padding: "0.45rem 0.65rem",
-              borderRadius: "8px",
-              border: "1px solid var(--card-border, #333330)",
-              backgroundColor: "var(--input-bg, transparent)",
-              color: "var(--foreground)",
-              fontSize: "0.78rem",
-              letterSpacing: "0.2em",
-            }}
+            className={styles.resetPinInput}
           />
           <button
             type="button"
             onClick={handleResetSubmit}
             disabled={resetBusy}
-            style={{
-              padding: "0.45rem 0.75rem",
-              borderRadius: "8px",
-              border: "none",
-              backgroundColor: "var(--primary, #10b981)",
-              color: "#fff",
-              fontSize: "0.78rem",
-              fontWeight: 600,
-              cursor: resetBusy ? "not-allowed" : "pointer",
-            }}
+            className={styles.resetSubmitBtn}
           >
             {resetBusy ? "Resetting PIN..." : "Set New PIN"}
           </button>
@@ -420,45 +288,17 @@ export default function WalletPinField({
       )}
 
       {resetMsg && (
-        <div
-          style={{
-            marginTop: "2px",
-            background: resetMsg.type === "ok" ? "rgba(16, 185, 129, 0.1)" : "rgba(239, 68, 68, 0.1)",
-            border: `1px solid ${resetMsg.type === "ok" ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.25)"}`,
-            color: resetMsg.type === "ok" ? "#10b981" : "#ef4444",
-            fontSize: "0.76rem",
-            padding: "0.4rem 0.6rem",
-            borderRadius: "8px",
-          }}
-        >
+        <div className={resetMsg.type === "ok" ? styles.statusBannerOk : styles.statusBannerErr}>
           {resetMsg.text}
         </div>
       )}
 
-      <span
-        style={{
-          fontSize: "0.75rem",
-          lineHeight: 1.4,
-          color: "var(--text-muted, #94a3b8)",
-        }}
-      >
+      <span className={styles.hintText}>
         {hint}
       </span>
 
       {error && (
-        <div
-          role="alert"
-          style={{
-            marginTop: "2px",
-            background: "rgba(239, 68, 68, 0.1)",
-            border: "1px solid rgba(239, 68, 68, 0.25)",
-            color: "#ef4444",
-            fontSize: "0.78rem",
-            padding: "0.45rem 0.65rem",
-            borderRadius: "8px",
-            lineHeight: 1.4,
-          }}
-        >
+        <div role="alert" className={styles.errorAlert}>
           {error}
         </div>
       )}

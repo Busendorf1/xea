@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Clock } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./updateStyles";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
 import { hasManualAvatar } from "@/lib/utils/avatar";
 

@@ -1,0 +1,521 @@
+/* components/DashboardClient/DashboardWallet.module.css */
+
+/* Wallet Card */
+.walletCard {
+  background: transparent;
+  padding: 1.25rem 1.15rem;
+  border-radius: 0;
+  border: none;
+  border-bottom: 1px solid var(--card-border);
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.walletTopRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.25rem;
+}
+
+.walletHeaderWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.walletHeader {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  margin: 0 0 0.15rem 0;
+}
+
+.walletLockedPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 9999px;
+  padding: 1px 7px;
+}
+
+.walletHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.walletChangePinLink {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.walletChangePinLink:hover {
+  color: var(--foreground);
+  background-color: var(--sidebar-bg);
+}
+
+.walletEyeBtn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.walletEyeBtn:hover {
+  color: var(--foreground);
+  background-color: var(--sidebar-bg);
+}
+
+/* 4-Digit Wallet PIN Drawer & Keyboard-Safe Elevated Overlay */
+.pinModalOverlay {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 100dvh;
+  z-index: 1000050;
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(14px, env(safe-area-inset-top)) 14px 16px;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+.pinModalOverlayTop {
+  align-items: center;
+  justify-content: center;
+  padding: max(12px, env(safe-area-inset-top)) 14px 12px;
+}
+
+@media (max-width: 768px) {
+  .pinModalOverlay {
+    align-items: center;
+    justify-content: center;
+    padding: max(12px, env(safe-area-inset-top)) 14px 12px;
+  }
+}
+
+.pinModalSheet {
+  width: 100%;
+  max-width: 380px;
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
+  margin: auto;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.55);
+  border-radius: 16px;
+}
+
+.pinDrawerWrap {
+  overflow: hidden;
+  margin-bottom: 0.75rem;
+}
+
+.pinDrawerBox {
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  padding: 0.75rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.pinDragZone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 0 6px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.pinDragZone:active {
+  cursor: grabbing;
+}
+
+.pinDragHandleBar {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background-color: var(--card-border);
+  opacity: 0.85;
+}
+
+.pinDrawerHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.pinDrawerHeader:active {
+  cursor: grabbing;
+}
+
+.pinDrawerTitleRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.pinCloseBtn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+
+.pinCloseBtn:hover {
+  color: var(--foreground);
+}
+
+.pinFormSection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.pinSubText {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+  margin: 0;
+}
+
+.pinFieldLabel {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.pinBoxesRow {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.pinDigitBox {
+  width: 100%;
+  height: 42px;
+  text-align: center;
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: var(--foreground);
+  background-color: var(--card-bg);
+  border: 1.5px solid var(--card-border);
+  border-radius: 10px;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.pinDigitBox:focus {
+  border-color: var(--foreground);
+}
+
+.pinDigitBoxFilled {
+  border-color: var(--primary);
+}
+
+.pinRecoveryInput {
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 0.76rem;
+  color: var(--foreground);
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.pinRecoveryInput:focus {
+  border-color: var(--foreground);
+}
+
+.pinErrorText {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #ef4444;
+  margin: 0;
+}
+
+.pinSuccessText {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #10b981;
+  margin: 0;
+}
+
+.pinFooterRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 0.15rem;
+}
+
+.pinTextLink {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pinTextLink:hover {
+  color: var(--foreground);
+}
+
+.pinSubmitBtn {
+  background-color: var(--foreground);
+  color: var(--background);
+  border: none;
+  border-radius: 9999px;
+  padding: 5px 14px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.pinSubmitBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pinPrimaryFullBtn {
+  width: 100%;
+  background-color: var(--foreground);
+  color: var(--background);
+  border: none;
+  border-radius: 9999px;
+  padding: 7px 14px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  margin-top: 0.2rem;
+  transition: opacity 0.15s ease;
+}
+
+.pinPrimaryFullBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.walletBalance {
+  font-size: 1.5rem;
+  font-weight: 800;
+  margin: 0 0 0.75rem 0;
+  letter-spacing: -0.02em;
+}
+
+.walletBtnGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.withdrawBtn {
+  width: 100%;
+  padding: 8px 14px;
+  background-color: var(--foreground);
+  color: var(--background);
+  border: 1px solid var(--foreground);
+  border-radius: var(--radius-pill, 9999px);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.withdrawBtn:hover {
+  background-color: var(--card-border);
+  color: var(--foreground);
+  border-color: var(--card-border);
+  transform: translateY(-1px);
+}
+
+.withdrawBtn:active {
+  transform: scale(0.98);
+}
+
+.withdrawBtn:disabled {
+  background-color: var(--card-border);
+  color: var(--text-muted);
+  border-color: var(--card-border);
+  cursor: not-allowed;
+  opacity: 0.45;
+  pointer-events: none;
+  box-shadow: none;
+}
+
+.sendMoneyBtn {
+  width: 100%;
+  padding: 8px 14px;
+  background-color: transparent;
+  color: var(--foreground);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-pill, 9999px);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  box-shadow: none !important;
+}
+
+.sendMoneyBtn:hover {
+  background-color: var(--card-border);
+  color: var(--foreground);
+  transform: translateY(-1px);
+}
+
+.sendMoneyBtn:active {
+  transform: scale(0.98);
+}
+
+.statementLink {
+  margin-top: 0.65rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-decoration: none;
+  text-align: center;
+  transition: color 0.15s ease;
+}
+
+.statementLink:hover {
+  color: var(--foreground);
+}
+
+.balanceRowSub {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 0.75rem;
+  padding: 4px 8px;
+  background-color: var(--card-bg);
+  border-radius: var(--radius-inner, 8px);
+  border: 1px solid var(--card-border);
+}
+
+.maxAllowedValue {
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.statementLink {
+  font-size: 0.78rem;
+  color: var(--primary);
+  text-align: center;
+  margin-top: 0.5rem;
+  text-transform: none;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+
+.statementLink:hover {
+  color: var(--primary-hover);
+  text-decoration: underline;
+}
+
+/* ── Pending withdrawal note ── */
+.pendingWithdrawal {
+  font-size: 0.75rem;
+  color: var(--primary);
+  margin-bottom: 0.5rem;
+}
+
+/* Wallet Card Clean Classes */
+.walletHeaderMarginZero {
+  margin: 0;
+}
+
+.pinCodePlaceholder {
+  letter-spacing: 2px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pinRecoveryField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+@media screen and (min-width: 1440px) {
+  .walletBalance {
+    font-size: 1.75rem;
+  }
+  .withdrawBtn,
+  .sendMoneyBtn {
+    font-size: 0.88rem;
+    padding: 10px;
+  }
+}
+
+@media screen and (min-width: 1800px) {
+  .walletBalance {
+    font-size: 2rem;
+  }
+  .withdrawBtn,
+  .sendMoneyBtn {
+    font-size: 0.95rem;
+    padding: 12px;
+  }
+}

@@ -3,6 +3,10 @@ import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.t
 import { evaluateKinematics } from "../_shared/kinematics.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+import {
+  consumeEightHourWindowQuotaEdge,
+  resolveDailyRetargetMultiplierEdge,
+} from "../_shared/eightHourWindowCap.ts";
 
 async function tryBurnEdgeFeedProgress(token: string): Promise<boolean> {
   try {
@@ -176,7 +180,7 @@ export async function handleVotePoll(
   const { data: activeAdRow } = await supabase
     .from("addsactive")
     .select(
-      "id, ad_type, user_email, is_paused, completed_at, is_admin_post, impressions, impression_count, user_frequency_cap, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll",
+      "id, ad_type, user_email, is_paused, completed_at, is_admin_post, impressions, impression_count, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll",
     )
     .eq("id", adId)
     .maybeSingle();
@@ -304,9 +308,22 @@ export async function handleVotePoll(
   let isMonetized: boolean | undefined;
   let atwTier: string | undefined;
 
-  if (!alreadyVoted && validSignedToken && token && !isRecentlyCompleted) {
+  const isBookmarkSource =
+    String(body?.source || "").toLowerCase().trim() === "bookmark" ||
+    Boolean(body?.isBookmarkView);
+
+  if (!alreadyVoted && !isBookmarkSource && validSignedToken && token && !isRecentlyCompleted) {
     const progressAllowed = await tryBurnEdgeFeedProgress(token);
-    if (progressAllowed) {
+    const seenQuota = progressAllowed
+      ? await consumeEightHourWindowQuotaEdge({
+          supabase,
+          adId,
+          userEmail: cleanEmail,
+          channel: "seen",
+          dailyRetargetMultiplier: resolveDailyRetargetMultiplierEdge(activeAd),
+        })
+      : { allowed: false };
+    if (progressAllowed && seenQuota.allowed) {
       const [{ data: user }, { data: clickProgress }] = await Promise.all([
         supabase
           .from("users")

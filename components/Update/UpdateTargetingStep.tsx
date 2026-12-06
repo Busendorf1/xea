@@ -2,7 +2,7 @@
 
 import React from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import styles from "./page.module.css";
+import styles from "./updateStyles";
 import {
   ALL_INDUSTRIES as industries,
   ALL_INTERESTS as interests,

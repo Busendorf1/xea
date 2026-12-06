@@ -13,6 +13,9 @@ import {
   getPendingClickDeltas,
   CanonicalClickType,
 } from "@/lib/impressionBuffer";
+import {
+  overlayCampaignBookmarkCounts,
+} from "@/lib/bookmarks/bookmarkService";
 import { buildCampaignAnalyticsPayload } from "@/lib/ads/campaignAnalytics";
 
 export const dynamic = "force-dynamic";
@@ -89,9 +92,17 @@ async function applyLiveOverlaysAndAnalytics(base: {
     pendingClickDeltas,
   });
 
+    const [
+      finalAdsQueue,
+      finalAdsActive,
+    ] = await Promise.all([
+      overlayCampaignBookmarkCounts(stripInternalFlags(overlaidAdsQueue)),
+      overlayCampaignBookmarkCounts(stripInternalFlags(overlaidAdsActive)),
+    ]);
+
   return {
-    adsQueue: stripInternalFlags(overlaidAdsQueue),
-    adsActive: stripInternalFlags(overlaidAdsActive),
+    adsQueue: finalAdsQueue,
+    adsActive: finalAdsActive,
     highlightsQueue: overlaidHighlightsQueue,
     highlightsActive: overlaidHighlightsActive,
     ratedAdIds: base.ratedAdIds,

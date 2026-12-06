@@ -1,0 +1,487 @@
+/* components/AdminDashboardClient/styles/adminMarketExplorer.module.css */
+
+@keyframes edLivePulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+}
+
+.edEmptyWindowPill {
+  pointer-events: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  padding: 0.55rem 0.95rem;
+  border-radius: 9999px;
+  border: 1px solid var(--divider-hairline);
+  background: var(--ed-pill-bg, rgba(255, 255, 255, 0.9));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--ed-tooltip-shadow, 0 6px 20px rgba(0, 0, 0, 0.06));
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.edEmptyWindowPill strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.edEmptyWindowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.edEmptyWindowBtn {
+  padding: 3px 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--divider-hairline);
+  background: rgba(120, 120, 128, 0.08);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.edEmptyWindowBtn:hover {
+  background: var(--foreground);
+  color: var(--background, #ffffff);
+  border-color: var(--foreground);
+}
+
+.edStockSvg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.edSvgAxisText {
+  fill: var(--text-muted);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.edSvgSpotTagText {
+  fill: #ffffff;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.edStockXAxis {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.65rem 0.25rem 0;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-2xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edStockMetaBlock {
+  margin-top: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.edRangeSection {
+  margin-bottom: 1.15rem;
+}
+
+.edRangeLabels {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  margin-bottom: 0.6rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.edRangeLabels strong {
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, sans-serif;
+}
+
+.edRangeTrack {
+  position: relative;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(120, 120, 128, 0.14);
+}
+
+.edRangeFill {
+  height: 100%;
+  border-radius: 9999px;
+  opacity: 0.8;
+  transition: width 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.edRangeThumb {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  border: 3px solid #10b981;
+  background: var(--card-bg, #ffffff);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+  transform: translate(-50%, -50%);
+  transition: left 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.edGranularityBar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 9999px;
+  border: 1px solid var(--divider-hairline);
+  background: rgba(120, 120, 128, 0.07);
+}
+
+.edGranularityBtn {
+  position: relative;
+  padding: 7px 14px;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.edGranularityBtn:hover {
+  color: var(--foreground);
+}
+
+.edGranularityBtnActive {
+  color: var(--background, #ffffff);
+}
+
+.edGranularityActiveBg {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: var(--foreground);
+  z-index: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+
+.edGranularityLabel {
+  position: relative;
+  z-index: 1;
+}
+
+.edMetricQuickPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.edMetricQuickPill {
+  padding: 7px 14px;
+  border-radius: 9999px;
+  border: 1px solid var(--divider-hairline);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.edMetricQuickPill:hover {
+  color: var(--foreground);
+  border-color: var(--foreground);
+}
+
+.edMetricQuickPillActive {
+  background: var(--foreground);
+  color: var(--background, #ffffff);
+  border-color: var(--foreground);
+}
+
+.edLivePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 8px 14px;
+  border-radius: 9999px;
+  border: 1px solid var(--divider-hairline);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+
+.edLivePillActive {
+  border-color: rgba(16, 185, 129, 0.45);
+  color: var(--ed-positive, #047857);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.edLiveDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: currentColor;
+}
+
+.edLiveDotPulse {
+  animation: edLivePulse 1.8s ease-in-out infinite;
+}
+
+.edAttentionUnitGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 1.25rem 1.75rem;
+  padding: 0.75rem 0;
+}
+
+.edStockStatStrip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+@media (max-width: 820px) {
+  .edStockStatStrip {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 480px) {
+  .edStockStatStrip {
+      grid-template-columns: 1fr;
+    }
+}
+
+.edStatItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  padding: 0.95rem 1.05rem;
+  border-radius: 14px;
+  border: 1px solid var(--divider-hairline);
+  background: var(--ed-card-tint, rgba(255, 255, 255, 0.56));
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+
+.edStatItem:hover {
+  background: var(--ed-card-tint-hover, rgba(255, 255, 255, 0.86));
+  border-color: var(--card-border-hover, var(--divider-hairline));
+  transform: translateY(-1px);
+}
+
+.edSubMetricLabel {
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.edSubMetricVal {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-md);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.edRangeCard {
+  padding: 0.95rem 1.15rem;
+  border-radius: 14px;
+  border: 1px solid var(--divider-hairline);
+  background: var(--ed-card-tint, rgba(255, 255, 255, 0.56));
+}
+
+.edRangeCol {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.edRangeCaption {
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.edRangeVal {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-base);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.edTradingScreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: var(--background, #f9f9f7);
+  color: var(--foreground, #000000);
+  overflow-y: auto;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.edTradingTopBar {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  border-bottom: 1px solid var(--divider-hairline);
+  background: var(--ed-topbar-bg, rgba(249, 249, 247, 0.84));
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+.edTradingTopBarInner {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0.85rem clamp(1.25rem, 3vw, 2.5rem);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.edTradingTopBarInnerFocused {
+  max-width: 1080px;
+}
+
+.edTradingNavLeft {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.edBackDashboardBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 8px 14px;
+  border-radius: 9999px;
+  border: 1px solid var(--divider-hairline);
+  background: rgba(120, 120, 128, 0.04);
+  color: var(--foreground);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.edBackDashboardBtn:hover {
+  background: rgba(120, 120, 128, 0.1);
+}
+
+.edTopDivider {
+  width: 1px;
+  height: 18px;
+  background: var(--divider-hairline);
+}
+
+.edTopCrumb {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.edScopeDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+.edTopCrumbMuted {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.edTradingBody {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: clamp(1.25rem, 2.5vw, 2rem) clamp(1.25rem, 3vw, 2.5rem) 3rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: clamp(1.75rem, 3vw, 3rem);
+  align-items: start;
+}
+
+.edTradingBodyFocused {
+  max-width: 1080px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 1120px) {
+  .edTradingBody {
+      grid-template-columns: 1fr;
+      gap: 2.5rem;
+    }
+}
+
+.edTradingMain {
+  min-width: 0;
+}
+
+.edTradingHeroTitle {
+  margin: 0;
+  font-size: clamp(1.4rem, 2.5vw, 1.95rem);
+  font-weight: 700;
+  letter-spacing: -0.032em;
+  line-height: 1.15;
+  color: var(--foreground);
+}
+
+@media (max-width: 600px) {
+  .edTopDivider,
+    .edTopCrumbMuted {
+      display: none;
+    }
+
+  .edGranularityBar {
+      border-radius: 14px;
+    }
+
+  .edGranularityBtn {
+      padding: 6px 10px;
+    }
+}

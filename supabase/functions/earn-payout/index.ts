@@ -90,6 +90,31 @@ serve(async (req: Request) => {
       }
     }
 
+    const isBookmarkSource =
+      String(body?.source || "").toLowerCase().trim() === "bookmark" ||
+      Boolean(body?.isBookmarkView);
+    if (isBookmarkSource) {
+      if (actionType === "seen") {
+        return withCors(
+          jsonResponse({
+            success: true,
+            duplicate: true,
+            bookmarkViewsDisabled: true,
+            windowCapped: true,
+          }),
+          req,
+        );
+      }
+      return withCors(
+        errorResponse(
+          "Bookmarked ads do not support Earn+, Mutual+, or view verification.",
+          403,
+          { code: "BOOKMARK_NOT_EARNABLE" },
+        ),
+        req,
+      );
+    }
+
     if (actionType === "mutual") {
       return withCors(
         await handleMutualAction(supabase, adId, cleanEmail, requestedEmail, body),

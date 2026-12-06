@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { MapPin, Clock } from "lucide-react";
@@ -13,7 +13,10 @@ import { isExemptFromBarriersAndInactivity, isAdminEmail } from "@/lib/adminHelp
 import { getProfileEditCooldownState } from "@/lib/utils/profileCooldown";
 import { UserProfile } from "./types";
 import Skeleton from "@/components/ui/Skeleton";
-import styles from "./page.module.css";
+import profileStyles from "./DashboardProfile.module.css";
+import atwStyles from "./DashboardProfileAtw.module.css";
+
+const styles = { ...profileStyles, ...atwStyles };
 
 export function ProfileCardSkeleton() {
   return (
@@ -23,31 +26,31 @@ export function ProfileCardSkeleton() {
       </div>
       <div className={styles.avatarRow}>
         <div className={styles.profileImgContainer}>
-          <Skeleton variant="avatar" width={70} height={70} style={{ borderRadius: "50%" }} />
+          <Skeleton variant="avatar" width={70} height={70} className={styles.skeletonCircle} />
         </div>
-        <Skeleton variant="rect" width={90} height={32} style={{ borderRadius: 9999 }} />
+        <Skeleton variant="rect" width={90} height={32} className={styles.skeletonPill} />
       </div>
 
       <div className={styles.profileInfo}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div className={styles.skeletonNameRow}>
           <Skeleton variant="title" width={140} height={20} />
-          <Skeleton variant="rect" width={18} height={18} style={{ borderRadius: "50%" }} />
+          <Skeleton variant="rect" width={18} height={18} className={styles.skeletonCircle} />
         </div>
-        <div style={{ marginTop: 6 }}>
+        <div className={styles.skeletonMt6}>
           <Skeleton variant="text" width={90} height={14} />
         </div>
 
-        <div style={{ marginTop: 12 }}>
+        <div className={styles.skeletonMt12}>
           <Skeleton variant="text" width="90%" height={13} />
-          <Skeleton variant="text" width="60%" height={13} style={{ marginTop: 4 }} />
+          <Skeleton variant="text" width="60%" height={13} className={styles.skeletonMt4} />
         </div>
 
-        <div className={styles.profileMetaRow} style={{ marginTop: 14 }}>
+        <div className={`${styles.profileMetaRow} ${styles.skeletonMt14}`}>
           <Skeleton variant="text" width={110} height={14} />
           <Skeleton variant="text" width={90} height={14} />
         </div>
 
-        <div className={styles.profileStatsRow} style={{ marginTop: 14 }}>
+        <div className={`${styles.profileStatsRow} ${styles.skeletonMt14}`}>
           <Skeleton variant="text" width={60} height={16} />
           <span className={styles.profileStatDot}>·</span>
           <Skeleton variant="text" width={60} height={16} />
@@ -57,15 +60,15 @@ export function ProfileCardSkeleton() {
           <Skeleton variant="text" width={70} height={16} />
         </div>
 
-        <div className={styles.renewalSection} style={{ marginTop: 16 }}>
+        <div className={`${styles.renewalSection} ${styles.skeletonMt16}`}>
           <div className={styles.monetizeProgressHeader}>
             <Skeleton variant="text" width={130} height={13} />
             <Skeleton variant="text" width={80} height={13} />
           </div>
-          <div className={styles.monetizeProgressTrack} style={{ marginTop: 8 }}>
-            <Skeleton variant="rect" width="100%" height={6} style={{ borderRadius: 9999 }} />
+          <div className={`${styles.monetizeProgressTrack} ${styles.skeletonMt8}`}>
+            <Skeleton variant="rect" width="100%" height={6} className={styles.skeletonPill} />
           </div>
-          <div style={{ marginTop: 8 }}>
+          <div className={styles.skeletonMt8}>
             <Skeleton variant="text" width="70%" height={12} />
           </div>
         </div>
@@ -93,6 +96,15 @@ export default function DashboardProfileCard({
   isLoading = false,
 }: DashboardProfileCardProps) {
   const [showAtwTooltip, setShowAtwTooltip] = useState(false);
+  const progressFillRef = useRef<HTMLDivElement>(null);
+  const clicksCountEarly = Number(user?.monetization_clicks ?? 0);
+  const progressPctEarly = Math.min(100, Math.round((clicksCountEarly / 500) * 100));
+
+  useEffect(() => {
+    if (progressFillRef.current) {
+      progressFillRef.current.style.width = `${progressPctEarly}%`;
+    }
+  }, [progressPctEarly]);
   // Keep initial SSR/hydration render deterministic; set live clock on mount.
   const [cooldownNowMs, setCooldownNowMs] = useState<number | null>(null);
   const [liveLastUpdated, setLiveLastUpdated] = useState<string | null | undefined>(user?.lastUpdated);
@@ -419,8 +431,8 @@ export default function DashboardProfileCard({
               <Skeleton variant="text" width={130} height={13} />
               <Skeleton variant="text" width={75} height={13} />
             </div>
-            <div className={styles.monetizeProgressTrack} style={{ marginTop: 8 }}>
-              <Skeleton variant="rect" width="100%" height={6} style={{ borderRadius: 9999 }} />
+            <div className={`${styles.monetizeProgressTrack} ${styles.skeletonMt8}`}>
+              <Skeleton variant="rect" width="100%" height={6} className={styles.skeletonPill} />
             </div>
           </div>
         ) : user.has_cancelled_monetization ? (
@@ -443,7 +455,7 @@ export default function DashboardProfileCard({
               <span className={styles.monetizeProgressValue}>{clicksCount} / 500 clicks</span>
             </div>
             <div className={styles.monetizeProgressTrack}>
-              <div className={styles.monetizeProgressFill} style={{ width: `${progressPct}%` }} />
+              <div ref={progressFillRef} className={styles.monetizeProgressFill} />
             </div>
             <p className={styles.monetizeProgressNote}>
               {Math.max(0, 500 - clicksCount)} clicks remaining to unlock monetization.

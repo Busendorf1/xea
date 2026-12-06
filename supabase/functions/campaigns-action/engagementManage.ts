@@ -48,6 +48,24 @@ export async function handlePauseOrCancel(
       .maybeSingle();
 
     if (activeAd) {
+      const isAlreadyCompleted =
+        Boolean(activeAd.completed_at) ||
+        (Number(activeAd.impressions || 0) > 0 &&
+          Number(activeAd.impression_count || 0) >= Number(activeAd.impressions || 0)) ||
+        body?.permanent === true;
+
+      if (isAlreadyCompleted) {
+        await Promise.allSettled([
+          supabase.from("addsactive").delete().eq("id", adId).eq("user_email", cleanEmail),
+          supabase.from("adds").delete().eq("id", adId).eq("user_email", cleanEmail),
+          supabase.from("completed_ads").delete().eq("id", adId).eq("user_email", cleanEmail),
+          supabase.from("addscompleted").delete().eq("id", adId).eq("user_email", cleanEmail),
+          supabase.from("bidded_ads").delete().eq("ad_id", adId),
+          supabase.rpc("clear_ad_bookmarks_atomic", { p_ad_id: adId }),
+        ]);
+        return jsonResponse({ success: true, refunded: 0, message: "Campaign removed." });
+      }
+
       const { error: archErr } = await supabase.rpc("archive_completed_ad", {
         p_ad_id: adId,
       });
@@ -94,6 +112,14 @@ export async function handlePauseOrCancel(
           clicks_android: Number(activeAd.clicks_android ?? 0),
           clicks_watch_now: Number(activeAd.clicks_watch_now ?? 0),
           clicks_read_more: Number(activeAd.clicks_read_more ?? 0),
+          clicks_poll: Number(activeAd.clicks_poll ?? 0),
+          user_frequency_cap: Number(activeAd.user_frequency_cap ?? 1),
+          allow_bookmark: activeAd.allow_bookmark !== false,
+          bookmark_count: Number(activeAd.bookmark_count ?? 0),
+          poll_question: activeAd.poll_question ?? null,
+          poll_options: activeAd.poll_options ?? [],
+          poll_vote_counts: activeAd.poll_vote_counts ?? [],
+          poll_total_votes: Number(activeAd.poll_total_votes ?? 0),
         };
         const addsCompletedRow = {
           ...activeAd,
@@ -119,6 +145,7 @@ export async function handlePauseOrCancel(
       supabase.from("adds").delete().eq("id", adId).eq("user_email", cleanEmail),
       supabase.from("completed_ads").delete().eq("id", adId).eq("user_email", cleanEmail),
       supabase.from("addscompleted").delete().eq("id", adId).eq("user_email", cleanEmail),
+      supabase.rpc("clear_ad_bookmarks_atomic", { p_ad_id: adId }),
     ]);
     return jsonResponse({ success: true, refunded: 0, message: "Campaign removed." });
   }

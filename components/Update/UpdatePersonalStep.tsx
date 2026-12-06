@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Info } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./updateStyles";
 import LocationSelector from "../LocationSelector";
 
 export interface UpdatePersonalStepProps {

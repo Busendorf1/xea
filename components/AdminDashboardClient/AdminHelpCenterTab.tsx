@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Search, Reply, CheckCircle, Trash2 } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
 
 export interface AdminHelpCenterTabProps {
   loading: boolean;

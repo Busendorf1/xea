@@ -11,6 +11,7 @@ import {
   EyeOff,
   X,
 } from "lucide-react";
+import stmtStyles from "./AdminMasterStatement.module.css";
 
 export interface StatementMetrics {
   totalInflows: number;
@@ -47,17 +48,6 @@ interface AdminMasterStatementFiltersProps {
   onRefresh: () => void;
 }
 
-const inputStyle: React.CSSProperties = {
-  width: "100%",
-  background: "var(--input-bg)",
-  border: "1px solid var(--input-border)",
-  color: "var(--foreground)",
-  padding: "8px 12px",
-  borderRadius: "8px",
-  fontSize: "13px",
-  outline: "none",
-};
-
 export function AdminMasterStatementFilters({
   metrics,
   showBalance,
@@ -88,226 +78,112 @@ export function AdminMasterStatementFilters({
   return (
     <>
       {/* Financial Overview Cards */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-          gap: "16px",
-        }}
-      >
-        <div
-          style={{
-            background: "var(--card-bg)",
-            border: "1px solid var(--card-border)",
-            boxShadow: "0 2px 10px rgba(0, 0, 0, 0.03)",
-            borderRadius: "16px",
-            padding: "20px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "8px",
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontSize: "13px", color: "var(--text-muted)", fontWeight: 500 }}>
-              Total Platform Inflows
-            </span>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+      <div className={stmtStyles.metricsGrid}>
+        <div className={stmtStyles.metricCard}>
+          <div className={stmtStyles.metricHeader}>
+            <span className={stmtStyles.metricLabel}>Total Platform Inflows</span>
+            <div className={stmtStyles.metricHeaderActions}>
               <button
                 type="button"
                 onClick={toggleShowBalance}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  color: "var(--text-muted)",
-                  cursor: "pointer",
-                  padding: "4px",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderRadius: "6px",
-                }}
+                className={stmtStyles.iconToggleBtn}
                 title={showBalance ? "Hide balance figures" : "Show balance figures"}
                 aria-label={showBalance ? "Hide balance figures" : "Show balance figures"}
               >
                 {showBalance ? <EyeOff size={15} /> : <Eye size={15} />}
               </button>
-              <div
-                style={{
-                  width: "28px",
-                  height: "28px",
-                  borderRadius: "8px",
-                  background: "rgba(16, 185, 129, 0.12)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <ArrowDownLeft size={16} color="#10b981" />
+              <div className={`${stmtStyles.metricIconBadge} ${stmtStyles.metricIconInflow}`}>
+                <ArrowDownLeft size={16} />
               </div>
             </div>
           </div>
-          <span style={{ fontSize: "24px", fontWeight: 800, color: "#10b981" }}>
+          <span className={`${stmtStyles.metricValue} ${stmtStyles.metricValueInflow}`}>
             {showBalance
               ? `₦${metrics.totalInflows.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`
               : "₦••••••••"}
           </span>
-          <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+          <span className={stmtStyles.metricCaption}>
             Ads, Highlights, Monetization & Fees
           </span>
         </div>
 
-        <div
-          style={{
-            background: "var(--card-bg)",
-            border: "1px solid var(--card-border)",
-            boxShadow: "0 2px 10px rgba(0, 0, 0, 0.03)",
-            borderRadius: "16px",
-            padding: "20px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "8px",
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontSize: "13px", color: "var(--text-muted)", fontWeight: 500 }}>
-              Total Platform Outflows
-            </span>
-            <div
-              style={{
-                width: "28px",
-                height: "28px",
-                borderRadius: "8px",
-                background: "rgba(239, 68, 68, 0.12)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <ArrowUpRight size={16} color="#ef4444" />
+        <div className={stmtStyles.metricCard}>
+          <div className={stmtStyles.metricHeader}>
+            <span className={stmtStyles.metricLabel}>Total Platform Outflows</span>
+            <div className={`${stmtStyles.metricIconBadge} ${stmtStyles.metricIconOutflow}`}>
+              <ArrowUpRight size={16} />
             </div>
           </div>
-          <span style={{ fontSize: "24px", fontWeight: 800, color: "#ef4444" }}>
+          <span className={`${stmtStyles.metricValue} ${stmtStyles.metricValueOutflow}`}>
             {showBalance
               ? `₦${metrics.totalOutflows.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`
               : "₦••••••••"}
           </span>
-          <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+          <span className={stmtStyles.metricCaption}>
             Total User Withdrawals Disbursed
           </span>
         </div>
 
-        <div
-          style={{
-            background: "var(--card-bg)",
-            border: "1px solid var(--card-border)",
-            boxShadow: "0 2px 10px rgba(0, 0, 0, 0.03)",
-            borderRadius: "16px",
-            padding: "20px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "8px",
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontSize: "13px", color: "var(--text-muted)", fontWeight: 500 }}>
-              Net Platform Balance
-            </span>
+        <div className={stmtStyles.metricCard}>
+          <div className={stmtStyles.metricHeader}>
+            <span className={stmtStyles.metricLabel}>Net Platform Balance</span>
           </div>
           <span
-            style={{
-              fontSize: "24px",
-              fontWeight: 800,
-              color: metrics.netPlatformFlow >= 0 ? "var(--foreground)" : "#ef4444",
-            }}
+            className={`${stmtStyles.metricValue} ${
+              metrics.netPlatformFlow >= 0
+                ? stmtStyles.metricValueNeutral
+                : stmtStyles.metricValueOutflow
+            }`}
           >
             {showBalance
               ? `₦${metrics.netPlatformFlow.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`
               : "₦••••••••"}
           </span>
-          <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+          <span className={stmtStyles.metricCaption}>
             Inflows minus completed outflows
           </span>
         </div>
 
-        <div
-          style={{
-            background: "var(--card-bg)",
-            border: "1px solid var(--card-border)",
-            boxShadow: "0 2px 10px rgba(0, 0, 0, 0.03)",
-            borderRadius: "16px",
-            padding: "20px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "8px",
-          }}
-        >
-          <span style={{ fontSize: "13px", color: "var(--text-muted)", fontWeight: 500 }}>
-            Settled Transactions
-          </span>
-          <span style={{ fontSize: "24px", fontWeight: 800, color: "var(--foreground)" }}>
+        <div className={stmtStyles.metricCard}>
+          <span className={stmtStyles.metricLabel}>Settled Transactions</span>
+          <span className={`${stmtStyles.metricValue} ${stmtStyles.metricValueNeutral}`}>
             {metrics.totalSuccessfulCount.toLocaleString()}
           </span>
-          <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-            Master payments record count
-          </span>
+          <span className={stmtStyles.metricCaption}>Master payments record count</span>
         </div>
       </div>
 
       {/* Advanced Filter Panel */}
-      <form
-        onSubmit={onApplyFilter}
-        style={{
-          background: "var(--card-bg)",
-          border: "1px solid var(--card-border)",
-          boxShadow: "0 2px 10px rgba(0, 0, 0, 0.03)",
-          borderRadius: "16px",
-          padding: "20px",
-          display: "flex",
-          flexDirection: "column",
-          gap: "16px",
-        }}
-      >
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-            gap: "12px",
-          }}
-        >
+      <form onSubmit={onApplyFilter} className={stmtStyles.filterForm}>
+        <div className={stmtStyles.filterGrid}>
           <div>
-            <label style={{ fontSize: "12px", color: "var(--text-muted)", marginBottom: "4px", display: "block" }}>
-              Account Email
-            </label>
+            <label className={stmtStyles.filterLabel}>Account Email</label>
             <input
               type="text"
               placeholder="e.g. user@example.com"
               value={emailFilter}
               onChange={(e) => setEmailFilter(e.target.value)}
-              style={inputStyle}
+              className={stmtStyles.filterInput}
             />
           </div>
 
           <div>
-            <label style={{ fontSize: "12px", color: "var(--text-muted)", marginBottom: "4px", display: "block" }}>
-              Transaction Reference ID
-            </label>
+            <label className={stmtStyles.filterLabel}>Transaction Reference ID</label>
             <input
               type="text"
               placeholder="e.g. trsf_... or kora_..."
               value={referenceFilter}
               onChange={(e) => setReferenceFilter(e.target.value)}
-              style={inputStyle}
+              className={stmtStyles.filterInput}
             />
           </div>
 
           <div>
-            <label style={{ fontSize: "12px", color: "var(--text-muted)", marginBottom: "4px", display: "block" }}>
-              Transaction Type
-            </label>
+            <label className={stmtStyles.filterLabel}>Transaction Type</label>
             <select
               value={typeFilter}
               onChange={(e) => onTypeFilterChange(e.target.value)}
-              style={inputStyle}
+              className={stmtStyles.filterInput}
             >
               <option value="all">All Types</option>
               <option value="earning">Earnings</option>
@@ -319,13 +195,11 @@ export function AdminMasterStatementFilters({
           </div>
 
           <div>
-            <label style={{ fontSize: "12px", color: "var(--text-muted)", marginBottom: "4px", display: "block" }}>
-              Status
-            </label>
+            <label className={stmtStyles.filterLabel}>Status</label>
             <select
               value={statusFilter}
               onChange={(e) => onStatusFilterChange(e.target.value)}
-              style={inputStyle}
+              className={stmtStyles.filterInput}
             >
               <option value="all">All Statuses</option>
               <option value="success">Completed (Success)</option>
@@ -337,13 +211,11 @@ export function AdminMasterStatementFilters({
           </div>
 
           <div>
-            <label style={{ fontSize: "12px", color: "var(--text-muted)", marginBottom: "4px", display: "block" }}>
-              Year
-            </label>
+            <label className={stmtStyles.filterLabel}>Year</label>
             <select
               value={yearFilter}
               onChange={(e) => setYearFilter(e.target.value)}
-              style={inputStyle}
+              className={stmtStyles.filterInput}
             >
               <option value="">Any Year</option>
               <option value="2026">2026</option>
@@ -353,58 +225,29 @@ export function AdminMasterStatementFilters({
           </div>
 
           <div>
-            <label style={{ fontSize: "12px", color: "var(--text-muted)", marginBottom: "4px", display: "block" }}>
-              From Date
-            </label>
+            <label className={stmtStyles.filterLabel}>From Date</label>
             <input
               type="date"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
-              style={inputStyle}
+              className={stmtStyles.filterInput}
             />
           </div>
 
           <div>
-            <label style={{ fontSize: "12px", color: "var(--text-muted)", marginBottom: "4px", display: "block" }}>
-              To Date
-            </label>
+            <label className={stmtStyles.filterLabel}>To Date</label>
             <input
               type="date"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              style={inputStyle}
+              className={stmtStyles.filterInput}
             />
           </div>
         </div>
 
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "10px",
-          }}
-        >
-          <div style={{ display: "flex", gap: "10px" }}>
-            <button
-              type="submit"
-              disabled={loading}
-              style={{
-                background: "#3b82f6",
-                color: "#ffffff",
-                border: "none",
-                borderRadius: "8px",
-                padding: "8px 18px",
-                fontSize: "13px",
-                fontWeight: 600,
-                cursor: loading ? "not-allowed" : "pointer",
-                opacity: loading ? 0.65 : 1,
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-              }}
-            >
+        <div className={stmtStyles.filterActionsBar}>
+          <div className={stmtStyles.buttonGroup}>
+            <button type="submit" disabled={loading} className={stmtStyles.btnPrimary}>
               <Filter size={14} />
               <span>Apply Filters</span>
             </button>
@@ -413,40 +256,18 @@ export function AdminMasterStatementFilters({
               type="button"
               disabled={loading}
               onClick={onResetFilters}
-              style={{
-                background: "var(--sidebar-bg)",
-                color: "var(--foreground)",
-                border: "1px solid var(--card-border)",
-                borderRadius: "8px",
-                padding: "8px 14px",
-                fontSize: "13px",
-                cursor: loading ? "not-allowed" : "pointer",
-                opacity: loading ? 0.65 : 1,
-              }}
+              className={stmtStyles.btnSecondary}
             >
               Reset
             </button>
           </div>
 
-          <div style={{ display: "flex", gap: "10px" }}>
+          <div className={stmtStyles.buttonGroup}>
             <button
               type="button"
               onClick={onExportCsv}
               disabled={exporting || loading}
-              style={{
-                background: "linear-gradient(135deg, #10b981, #059669)",
-                color: "#ffffff",
-                border: "none",
-                borderRadius: "8px",
-                padding: "8px 16px",
-                fontSize: "13px",
-                fontWeight: 600,
-                cursor: exporting || loading ? "not-allowed" : "pointer",
-                opacity: exporting || loading ? 0.65 : 1,
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-              }}
+              className={stmtStyles.btnExport}
             >
               <Download size={14} />
               <span>{exporting ? "Generating CSV..." : "Export Statement (CSV)"}</span>
@@ -456,21 +277,9 @@ export function AdminMasterStatementFilters({
               type="button"
               onClick={onRefresh}
               disabled={loading}
-              style={{
-                background: "var(--sidebar-bg)",
-                color: "var(--foreground)",
-                border: "1px solid var(--card-border)",
-                borderRadius: "8px",
-                padding: "8px 14px",
-                fontSize: "13px",
-                cursor: loading ? "not-allowed" : "pointer",
-                opacity: loading ? 0.65 : 1,
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-              }}
+              className={stmtStyles.btnSecondary}
             >
-              <RotateCw size={14} className={loading ? "spin" : ""} />
+              <RotateCw size={14} className={loading ? stmtStyles.spin : undefined} />
               <span>Refresh</span>
             </button>
           </div>
@@ -478,33 +287,12 @@ export function AdminMasterStatementFilters({
       </form>
 
       {errorMessage && (
-        <div
-          role="alert"
-          style={{
-            padding: "12px 18px",
-            borderRadius: "10px",
-            fontSize: "14px",
-            fontWeight: 500,
-            background: "rgba(239, 68, 68, 0.12)",
-            color: "#ef4444",
-            border: "1px solid rgba(239, 68, 68, 0.3)",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-          }}
-        >
+        <div role="alert" className={stmtStyles.errorBanner}>
           <span>{errorMessage}</span>
           <button
             type="button"
             onClick={() => setErrorMessage(null)}
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "inherit",
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-            }}
+            className={stmtStyles.dismissBtn}
             aria-label="Dismiss error"
           >
             <X size={15} />

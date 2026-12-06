@@ -3,45 +3,28 @@
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
-import styles from "./modal.module.css";
+import modalStyles from "./modal.module.css";
+import chromeStyles from "./landingChrome.module.css";
+
+const styles = { ...modalStyles, ...chromeStyles };
 import { flowNodes, initialNodeId, FlowNode, FlowChoice } from "./flowData";
 import { useTheme } from "@/components/ThemeProvider";
-import { Sun, Moon, ArrowRight, RotateCcw, X, Check } from "lucide-react";
+import { Sun, Moon, ArrowRight, RotateCcw } from "lucide-react";
 import DotMatrixBackground from "./backgrounds/DotMatrixBackground";
 import FloatingBadgesBackground from "./backgrounds/FloatingBadgesBackground";
+import ConciergeModal from "./ConciergeModal";
+import {
+  BackgroundVariant,
+  DialogueMessage,
+  PendingAuth,
+  StoredConciergeSession,
+  MODAL_STORAGE_KEY,
+} from "./conciergeTypes";
 import {
   AD_UNAVAILABLE_DISMISS_MS,
   AD_UNAVAILABLE_MESSAGE,
   extractSharedAdIdFromSearchParams,
 } from "@/lib/utils/adShare";
-
-type BackgroundVariant = "dots" | "badges" | "both" | "none";
-
-interface DialogueMessage {
-  id: string;
-  sender: "ai" | "user";
-  text: string;
-  referralLink?: {
-    label: string;
-    url: string;
-  };
-}
-
-interface PendingAuth {
-  type: "google" | "apple" | "general";
-  href: string;
-}
-
-interface StoredConciergeSession {
-  v: number;
-  currentNodeId: string;
-  history: DialogueMessage[];
-  visitedNodeIds: string[];
-  stepCount: number;
-  updatedAt: number;
-}
-
-const MODAL_STORAGE_KEY = "paayh_modal_concierge_session_v1";
 
 export default function ModalLandingPage() {
   const { theme, setTheme } = useTheme();
@@ -61,6 +44,8 @@ export default function ModalLandingPage() {
   const [adNotice, setAdNotice] = useState<string | null>(null);
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const timeoutRef = useRef<number | null>(null);
+  const closeTimeoutRef = useRef<number | null>(null);
 
   useEffect(() => {
     let noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -95,8 +80,6 @@ export default function ModalLandingPage() {
       if (noticeTimer) clearTimeout(noticeTimer);
     };
   }, []);
-  const timeoutRef = useRef<number | null>(null);
-  const closeTimeoutRef = useRef<number | null>(null);
 
   // Prevent authenticated users from reaching the initial login screen via browser Back button / BFCache
   // Note: app/page.tsx (force-dynamic) already redirects authenticated sessions on the server.
@@ -289,8 +272,12 @@ export default function ModalLandingPage() {
   const currentChoices = React.useMemo(() => {
     const actions = rawChoices.filter((c) => c.action);
     const navChoices = rawChoices.filter((c) => !c.action);
-    const unvisitedNav = navChoices.filter((c) => !c.nextNodeId || !visitedNodeIds.includes(c.nextNodeId));
-    const visitedNav = navChoices.filter((c) => c.nextNodeId && visitedNodeIds.includes(c.nextNodeId));
+    const unvisitedNav = navChoices.filter(
+      (c) => !c.nextNodeId || !visitedNodeIds.includes(c.nextNodeId)
+    );
+    const visitedNav = navChoices.filter(
+      (c) => c.nextNodeId && visitedNodeIds.includes(c.nextNodeId)
+    );
     return [...unvisitedNav, ...visitedNav, ...actions];
   }, [rawChoices, visitedNodeIds]);
 
@@ -329,7 +316,9 @@ export default function ModalLandingPage() {
 
     if (choice.nextNodeId) {
       const targetNodeId = choice.nextNodeId;
-      setVisitedNodeIds((prev) => (prev.includes(targetNodeId) ? prev : [...prev, targetNodeId]));
+      setVisitedNodeIds((prev) =>
+        prev.includes(targetNodeId) ? prev : [...prev, targetNodeId]
+      );
       setStepCount((prev) => prev + 1);
 
       const targetNode = flowNodes[targetNodeId];
@@ -362,6 +351,20 @@ export default function ModalLandingPage() {
     }
   };
 
+  const handleTermsBack = () => {
+    if (!isRedirecting) {
+      setPendingAuth(null);
+      setIsRedirecting(false);
+    }
+  };
+
+  const handleTermsSubmit = () => {
+    if (termsAgreed && pendingAuth?.href && !isRedirecting) {
+      setIsRedirecting(true);
+      window.location.replace(pendingAuth.href);
+    }
+  };
+
   return (
     <div className={styles.root}>
       {/* Dynamic Interactive Backgrounds: Dot Matrix & Floating Badges */}
@@ -374,11 +377,7 @@ export default function ModalLandingPage() {
           <h1 className={styles.landingTitle}>Paayh</h1>
 
           <div className={styles.landingDesc}>
-            {/* <p>Get paid for what AI can't do:</p>
-            <p>giving your attention to who needs it.</p> */}
-            <p>Monetize Your Attention</p>{/* <p>Get paid for genuinely paying attention to advert</p> */}
-
-      
+            <p>Monetize Your Attention</p>
           </div>
 
           {savedSession && savedSession.stepCount >= 1 ? (
@@ -423,7 +422,6 @@ export default function ModalLandingPage() {
           )}
 
           <div className={styles.legalLinksRow}>
-            
             <Link href="/terms" className={styles.linkBtn}>
               Terms of Service
             </Link>
@@ -438,15 +436,7 @@ export default function ModalLandingPage() {
             </Link>
           </div>
 
-          <p style={{
-            fontSize: "0.72rem",
-            color: "var(--modal-muted, #7a7975)",
-            textAlign: "center",
-            marginTop: "0.85rem",
-            letterSpacing: "-0.01em",
-            opacity: 0.85,
-            lineHeight: 1.4,
-          }}>
+          <p className={styles.copyrightNotice}>
             &copy; {new Date().getFullYear()} Paayh by East Sixties Limited. All Rights Reserved.
           </p>
         </div>
@@ -467,272 +457,37 @@ export default function ModalLandingPage() {
         <div
           className={`${styles.bottomRightQuote} ${isModalOpen ? styles.quoteHidden : ""}`}
           aria-hidden={isModalOpen}
-        >
-          {/* &ldquo;AI will take jobs, AI will replace us, AI poses a tremendous level of risk. but AI will not attend your book launch.&rdquo; */}
-          {/* &ldquo;We believe viewers deserve a share of the advertising revenue <br /> their attention generates. It&apos;s a fair, human-centered economic model.&rdquo; */}
-        </div>
+        />
       </div>
 
       {adNotice && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            position: "fixed",
-            top: "max(16px, env(safe-area-inset-top))",
-            left: "50%",
-            transform: "translateX(-50%)",
-            zIndex: 1000080,
-            background: "rgba(15, 23, 42, 0.94)",
-            color: "#f8fafc",
-            border: "1px solid rgba(255, 255, 255, 0.16)",
-            borderRadius: "9999px",
-            padding: "10px 18px",
-            fontSize: "0.85rem",
-            fontWeight: 600,
-            boxShadow: "0 12px 32px rgba(0, 0, 0, 0.35)",
-            backdropFilter: "blur(10px)",
-            pointerEvents: "auto",
-            maxWidth: "calc(100vw - 32px)",
-            textAlign: "center",
-          }}
-        >
+        <div role="status" aria-live="polite" className={styles.adNoticeToast}>
           {adNotice}
         </div>
       )}
 
       {/* Interactive Dialogue Modal */}
       {isModalOpen && (
-        <div
-          className={`${styles.modalBackdrop} ${isClosing ? styles.closing : ""}`}
-          onClick={handleCloseModal}
-        >
-          <div
-            className={`${styles.modalDialog} ${isClosing ? styles.closing : ""}`}
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Paayh Dialogue Concierge"
-          >
-            {/* Modal Header */}
-            <header className={styles.modalHeader}>
-              <div className={styles.modalHeaderLeft}>
-                {/* <span className={styles.statusDot} aria-hidden="true" /> */}
-                <div className={styles.headerTitles}>
-                  <h2 className={styles.modalTitle}>Paayh Concierge</h2>
-                  <span className={styles.stepBadge}>
-                    Step {stepCount} · {visitedNodeIds.length} explored
-                  </span>
-                </div>
-              </div>
-              <div className={styles.modalHeaderActions}>
-                <button
-                  type="button"
-                  onClick={handleResetConversation}
-                  className={styles.iconBtn}
-                  title="Restart conversation"
-                  aria-label="Restart conversation"
-                >
-                  <RotateCcw size={14} />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCloseModal}
-                  className={styles.iconBtn}
-                  title="Close modal"
-                  aria-label="Close modal"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            </header>
-
-            {/* Chat Body */}
-            <div ref={chatScrollRef} className={styles.chatScroll}>
-              {history.map((msg) => (
-                <React.Fragment key={msg.id}>
-                  {msg.sender === "user" ? (
-                    <motion.div
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                      className={styles.userMessageWrap}
-                    >
-                      <div className={styles.userBubble}>{msg.text}</div>
-                    </motion.div>
-                  ) : (
-                    <motion.div
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                      className={styles.aiMessageWrap}
-                    >
-                      <span className={styles.aiSender}>Paayh Guide</span>
-                      <div className={styles.aiBubble}>
-                        <p>{msg.text}</p>
-                        {msg.referralLink && (
-                          <Link
-                            href={msg.referralLink.url}
-                            className={styles.referralCard}
-                          >
-                            <span>{msg.referralLink.label}</span>
-                          </Link>
-                        )}
-                      </div>
-                    </motion.div>
-                  )}
-                </React.Fragment>
-              ))}
-
-              {isAiThinking && (
-                <div className={styles.thinkingIndicator}>
-                  <div className={styles.dots}>
-                    <span className={styles.dot} />
-                    <span className={styles.dot} />
-                    <span className={styles.dot} />
-                  </div>
-                  <span>Checking Paayh handbook...</span>
-                </div>
-              )}
-            </div>
-
-            {/* Modal Choice Dock (50% Split) */}
-            <footer className={styles.modalDock}>
-              {pendingAuth ? (
-                /* Terms Agreement & Age Verification Step Before Sign In */
-                <div className={styles.termsBox}>
-                  <div className={styles.termsNotice}>
-                    <strong>Age Requirement &amp; Terms Agreement</strong>
-                    <span>
-                      Paayh is strictly for individuals aged 18 and older. If you continue to sign in and use our service, you confirm that you have read and agree to our terms, or else you should not use Paayh.
-                    </span>
-                    <div className={styles.termsLegalLinks}>
-                      <Link href="/terms" target="_blank" className={styles.termsLegalLink}>
-                        Terms of Service
-                      </Link>
-                      <Link href="/privacy" target="_blank" className={styles.termsLegalLink}>
-                        Privacy Policy
-                      </Link>
-                      <Link href="/cookies" target="_blank" className={styles.termsLegalLink}>
-                        Cookie Policy
-                      </Link>
-                    </div>
-                  </div>
-
-                  <label className={`${styles.termsCheckboxRow} ${isRedirecting ? styles.disabled : ""}`}>
-                    <input
-                      type="checkbox"
-                      disabled={isRedirecting}
-                      checked={termsAgreed}
-                      onChange={(e) => setTermsAgreed(e.target.checked)}
-                      className={styles.termsCheckboxHidden}
-                    />
-                    <span
-                      className={`${styles.termsCustomCheckbox} ${termsAgreed ? styles.termsCheckboxChecked : ""}`}
-                      aria-hidden="true"
-                    >
-                      {termsAgreed && <Check size={11} strokeWidth={3.2} className={styles.termsCheckIcon} />}
-                    </span>
-                    <span className={styles.termsCheckboxText}>
-                      I confirm that I am at least 18 years old and I agree to the Terms of Service, Privacy Policy, and Cookie Policy.
-                    </span>
-                  </label>
-
-                  <div className={styles.termsActionRow}>
-                    <button
-                      type="button"
-                      disabled={isRedirecting}
-                      onClick={() => {
-                        if (!isRedirecting) {
-                          setPendingAuth(null);
-                          setIsRedirecting(false);
-                        }
-                      }}
-                      className={`${styles.termsBackBtn} ${isRedirecting ? styles.termsBackBtnDisabled : ""}`}
-                    >
-                      Back
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={!termsAgreed || isRedirecting}
-                      onClick={() => {
-                        if (termsAgreed && pendingAuth?.href && !isRedirecting) {
-                          setIsRedirecting(true);
-                          window.location.replace(pendingAuth.href);
-                        }
-                      }}
-                      className={`${styles.termsSubmitBtn} ${isRedirecting ? styles.termsSubmitBtnLoading : ""}`}
-                    >
-                      {isRedirecting ? (
-                        <>
-                          <span className={styles.btnSpinner} aria-hidden="true" />
-                          <span>Connecting...</span>
-                        </>
-                      ) : pendingAuth.type === "google" ? (
-                        "Continue with Google"
-                      ) : pendingAuth.type === "apple" ? (
-                        "Continue with Apple"
-                      ) : (
-                        "Continue to Sign In"
-                      )}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                /* Standard Choice Selection */
-                <>
-                  <p className={styles.choicePrompt}>Select your option:</p>
-
-                  <div className={styles.choiceList}>
-                    {currentChoices.map((choice) => {
-                      const isSelected = selectedChoiceId === choice.id;
-                      return (
-                        <motion.button
-                          key={choice.id}
-                          type="button"
-                          whileTap={{ scale: 0.98 }}
-                          disabled={isAiThinking}
-                          onClick={() => setSelectedChoiceId(choice.id)}
-                          onDoubleClick={() => handleSendChoice(choice)}
-                          className={`${styles.choiceBtn} ${isSelected ? styles.selected : ""}`}
-                        >
-                          <span>{choice.text}</span>
-                          <span className={styles.choiceIndicator}>
-                            {isSelected && <span className={styles.choiceIndicatorDot} />}
-                          </span>
-                        </motion.button>
-                      );
-                    })}
-                  </div>
-
-                  <div className={styles.replyActionRow}>
-                    <button
-                      type="button"
-                      onClick={handleResetConversation}
-                      className={styles.resetTextBtn}
-                    >
-                      Start over
-                    </button>
-
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.96 }}
-                      disabled={!selectedChoiceId || isAiThinking}
-                      onClick={() => {
-                        const choice = currentChoices.find((c) => c.id === selectedChoiceId);
-                        if (choice) handleSendChoice(choice);
-                      }}
-                      className={styles.sendReplyBtn}
-                    >
-                      Send
-                    </motion.button>
-                  </div>
-                </>
-              )}
-            </footer>
-          </div>
-        </div>
+        <ConciergeModal
+          isClosing={isClosing}
+          stepCount={stepCount}
+          visitedCount={visitedNodeIds.length}
+          history={history}
+          isAiThinking={isAiThinking}
+          pendingAuth={pendingAuth}
+          termsAgreed={termsAgreed}
+          isRedirecting={isRedirecting}
+          currentChoices={currentChoices}
+          selectedChoiceId={selectedChoiceId}
+          chatScrollRef={chatScrollRef}
+          onClose={handleCloseModal}
+          onReset={handleResetConversation}
+          onSelectChoice={setSelectedChoiceId}
+          onSendChoice={handleSendChoice}
+          onTermsAgreedChange={setTermsAgreed}
+          onTermsBack={handleTermsBack}
+          onTermsSubmit={handleTermsSubmit}
+        />
       )}
     </div>
   );

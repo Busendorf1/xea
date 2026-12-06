@@ -1,6 +1,7 @@
 .counterWrapper {
   display: inline-flex;
   align-items: baseline;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
 }

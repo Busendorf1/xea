@@ -47,6 +47,8 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Failed to delete campaign" }, { status: 500 });
       }
 
+      const { clearAdBookmarks } = await import("@/lib/bookmarks/bookmarkService");
+      await clearAdBookmarks(adId);
       const { invalidateCachedUserCampaigns } = await import("@/lib/utils/cache");
       await invalidateCachedUserCampaigns(emailLower);
 
@@ -65,18 +67,42 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Forbidden: You do not own this campaign" }, { status: 403 });
       }
 
-      const nowTimestamp = new Date().toISOString();
+      const isAlreadyCompleted =
+        Boolean(activeAd.completed_at) ||
+        (Number(activeAd.impressions || 0) > 0 &&
+          Number(activeAd.impression_count || 0) >= Number(activeAd.impressions || 0)) ||
+        body?.permanent === true;
 
-      // Archive to completed_ads
-      try {
-        await supabaseAdmin.from("completed_ads").insert([{
-          ...activeAd,
-          completed_at: nowTimestamp,
-        }]);
-      } catch {}
+      if (isAlreadyCompleted) {
+        if (activeAd.ad_media) {
+          await purgeStorageMedia(activeAd.ad_media, "adds").catch(() => {});
+        }
+        await Promise.allSettled([
+          supabaseAdmin.from("addsactive").delete().eq("id", adId).eq("user_email", emailLower),
+          supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", emailLower),
+          supabaseAdmin.from("completed_ads").delete().eq("id", adId).eq("user_email", emailLower),
+          supabaseAdmin.from("addscompleted").delete().eq("id", adId).eq("user_email", emailLower),
+          supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId),
+        ]);
+        const { clearAdBookmarks } = await import("@/lib/bookmarks/bookmarkService");
+        await clearAdBookmarks(adId);
+      } else {
+        const nowTimestamp = new Date().toISOString();
 
-      // Delete from active delivery
-      await supabaseAdmin.from("addsactive").delete().eq("id", adId);
+        // Archive to completed_ads (preserving bookmarks for 72h reporting & Continue & Pay)
+        try {
+          await supabaseAdmin.from("completed_ads").insert([{
+            ...activeAd,
+            completed_at: nowTimestamp,
+          }]);
+        } catch {}
+
+        // Delete from active delivery
+        await Promise.allSettled([
+          supabaseAdmin.from("addsactive").delete().eq("id", adId),
+          supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId),
+        ]);
+      }
 
       const { evictAdFromL1FeedCaches, invalidateCachedUserCampaigns } = await import("@/lib/utils/cache");
       evictAdFromL1FeedCaches(adId);
@@ -90,21 +116,39 @@ export async function POST(request: NextRequest) {
       } catch {}
       await invalidateCachedUserCampaigns(emailLower);
 
-      return NextResponse.json({ success: true, message: "Campaign stopped successfully." });
+      return NextResponse.json({
+        success: true,
+        message: isAlreadyCompleted ? "Campaign removed." : "Campaign stopped successfully.",
+      });
     }
 
-    // 3. Check in 'completed_ads' table
-    const { data: completedAd } = await supabaseAdmin
-      .from("completed_ads")
-      .select("id, user_email")
-      .eq("id", adId)
-      .maybeSingle();
+    // 3. Check in 'completed_ads' or 'addscompleted' tables
+    const [{ data: completedAd }, { data: addsCompletedAd }] = await Promise.all([
+      supabaseAdmin.from("completed_ads").select("id, user_email").eq("id", adId).maybeSingle(),
+      supabaseAdmin.from("addscompleted").select("id, user_email").eq("id", adId).maybeSingle(),
+    ]);
 
-    if (completedAd) {
-      if (completedAd.user_email?.toLowerCase() === emailLower) {
-        await supabaseAdmin.from("completed_ads").delete().eq("id", adId);
+    const ownedCompleted = completedAd || addsCompletedAd;
+    if (ownedCompleted) {
+      if (ownedCompleted.user_email?.toLowerCase() === emailLower) {
+        await Promise.allSettled([
+          supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", emailLower),
+          supabaseAdmin.from("completed_ads").delete().eq("id", adId).eq("user_email", emailLower),
+          supabaseAdmin.from("addscompleted").delete().eq("id", adId).eq("user_email", emailLower),
+          supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId),
+        ]);
+        const { clearAdBookmarks } = await import("@/lib/bookmarks/bookmarkService");
+        await clearAdBookmarks(adId);
         const { evictAdFromL1FeedCaches, invalidateCachedUserCampaigns } = await import("@/lib/utils/cache");
         evictAdFromL1FeedCaches(adId);
+        try {
+          const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
+          if (isRedisReady()) {
+            await redisConnection
+              .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1", "bids:zset:global")
+              .catch(() => {});
+          }
+        } catch {}
         await invalidateCachedUserCampaigns(emailLower);
         return NextResponse.json({ success: true, message: "Campaign removed." });
       }

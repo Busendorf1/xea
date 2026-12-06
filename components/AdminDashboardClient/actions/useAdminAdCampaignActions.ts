@@ -285,7 +285,12 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
 
   const handleDeleteAd = async (ad: any) => {
     if (campaignActionLoading) return;
-    const confirmed = await confirmDialog("Are you sure you want to PERMANENTLY delete this Ad?", "Delete Ad Campaign", true);
+    const bmCount = Math.max(0, Number(ad?.bookmark_count ?? 0));
+    const confirmed = await confirmDialog(
+      `Are you sure you want to PERMANENTLY delete this Ad? All ${bmCount} bookmarked user save(s) for this ad will be cleared.`,
+      "Delete Ad Campaign",
+      true
+    );
     if (!confirmed) {
       return;
     }

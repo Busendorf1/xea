@@ -1,0 +1,469 @@
+/* components/AdminDashboardClient/styles/adminSharedControlsC.module.css */
+
+.adminCls_161 {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background-color: var(--primary);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: var(--font-size-base);
+}
+
+.adminCls_162 {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+}
+
+.adminCls_163 {
+  margin-bottom: 0.5rem;
+}
+
+.textInfo {
+  color: #3b82f6;
+}
+
+.adminCls_164 {
+  border-color: rgba(239, 68, 68, 0.2);
+}
+
+.adminCls_165 {
+  color: #f85149;
+}
+
+.adminCls_166 {
+  margin-right: auto;
+}
+
+.adminCls_167 {
+  max-width: 550px;
+}
+
+.adminCls_168 {
+  max-width: 500px;
+}
+
+.adminCls_169 {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  margin-bottom: 0.5rem;
+}
+
+.adminCls_170 {
+  font-size: var(--font-size-base);
+  color: var(--text-muted);
+  margin-bottom: 1rem;
+  line-height: 1.5px;
+  background: var(--sidebar-bg);
+  padding: 0.75rem;
+  border-radius: 8px;
+}
+
+.adminCls_171 {
+  width: 100%;
+  resize: vertical;
+  min-height: 120px;
+}
+
+.adminCls_172 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.adminCls_173 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+  background-color: var(--sidebar-bg);
+  padding: 1.1rem;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  font-size: var(--font-size-sm);
+}
+
+.breakAll {
+  word-break: break-all;
+}
+
+.adminCls_174 {
+  text-transform: capitalize;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.adminCls_175 {
+  background-color: var(--sidebar-bg);
+  padding: 1.1rem;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+}
+
+.adminCls_176 {
+  margin-top: 0.35rem;
+  font-size: var(--font-size-base);
+  color: var(--foreground);
+  white-space: pre-wrap;
+}
+
+.adminCls_177 {
+  background-color: var(--sidebar-bg);
+  color: var(--foreground);
+  border: 1px solid var(--card-border);
+}
+
+.adminCls_178 {
+  max-width: 560px;
+}
+
+.adminCls_179 {
+  max-width: 520px;
+}
+
+.adminCls_180 {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background-color: rgba(99,102,241,0.15);
+  color: #6366f1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+}
+
+.adminCls_181 {
+  color: #ef4444;
+  font-size: var(--font-size-sm);
+  background: rgba(239,68,68,0.1);
+  padding: 0.75rem;
+  border-radius: 8px;
+  border: 1px solid rgba(239,68,68,0.2);
+  margin-bottom: 1rem;
+}
+
+.adminCls_182 {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.badgeApprovedPending {
+  background-color: rgba(59, 130, 246, 0.12);
+  color: #3b82f6;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  padding: 3px 9px;
+  border-radius: 12px;
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.badgeLiveDelivering {
+  background-color: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  padding: 3px 9px;
+  border-radius: 12px;
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.badgePaused {
+  background-color: rgba(245, 158, 11, 0.12);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  padding: 3px 9px;
+  border-radius: 12px;
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.badgeCompleted {
+  background-color: rgba(107, 114, 128, 0.15);
+  color: #9ca3af;
+  border: 1px solid rgba(107, 114, 128, 0.35);
+  padding: 3px 9px;
+  border-radius: 12px;
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.badgeRejected {
+  background-color: rgba(239, 68, 68, 0.12);
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  padding: 3px 9px;
+  border-radius: 12px;
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btnApprovedDisabled {
+  padding: 0.45rem 1.15rem;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  border-radius: 8px;
+  background-color: rgba(59, 130, 246, 0.1);
+  color: #3b82f6;
+  border: 1px solid rgba(59, 130, 246, 0.25);
+  cursor: not-allowed;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  opacity: 0.85;
+}
+
+.btnWarning {
+  background-color: rgba(245, 158, 11, 0.12);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.btnWarning:hover {
+  background-color: rgba(245, 158, 11, 0.22);
+}
+
+.scheduleBox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+  padding: 0.65rem 0.85rem;
+  background-color: var(--input-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  font-size: var(--font-size-xs);
+  margin-top: 0.5rem;
+}
+
+.scheduleItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--text-muted);
+}
+
+.scheduleItem strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.clickableRow {
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.clickableRow:hover {
+  background-color: var(--card-border) !important;
+}
+
+.agentTableBadge {
+  display: inline-block;
+  margin-left: 0.5rem;
+  padding: 0.15rem 0.45rem;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.2), rgba(99, 102, 241, 0.25));
+  border: 1px solid rgba(139, 92, 246, 0.4);
+  color: #a78bfa;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  border-radius: 4px;
+  letter-spacing: 0.05em;
+  vertical-align: middle;
+}
+
+.affiliateTableBadge {
+  display: inline-block;
+  margin-left: 0.5rem;
+  padding: 0.15rem 0.5rem;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.15), rgba(217, 119, 6, 0.25));
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  border-radius: 4px;
+  letter-spacing: 0.03em;
+  vertical-align: middle;
+}
+
+.careerTableBadge {
+  display: inline-block;
+  margin-left: 0.5rem;
+  padding: 0.15rem 0.5rem;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.15), rgba(5, 150, 105, 0.25));
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #34d399;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  border-radius: 4px;
+  letter-spacing: 0.03em;
+  vertical-align: middle;
+}
+
+.userSuiteModal {
+  max-width: 960px !important;
+  width: 95vw !important;
+  max-height: 90vh !important;
+  overflow-y: auto !important;
+  box-sizing: border-box !important;
+  border-radius: 14px !important;
+}
+
+.userSuiteTabs {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--card-border);
+  padding: 0 1.75rem;
+  background-color: rgba(255, 255, 255, 0.015);
+  overflow-x: auto;
+}
+
+.userSuiteTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.85rem 1rem;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  font-size: var(--font-size-base);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.userSuiteTab:hover {
+  color: var(--foreground);
+}
+
+.userSuiteTabActive {
+  color: var(--primary) !important;
+  border-bottom-color: var(--primary) !important;
+}
+
+.userSuiteContent {
+  padding: 1.5rem 1.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.suiteBadgesRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+}
+
+.suiteBadgeAgent {
+  padding: 0.2rem 0.55rem;
+  background: rgba(139, 92, 246, 0.15);
+  border: 1px solid rgba(139, 92, 246, 0.35);
+  color: #a78bfa;
+  border-radius: 9999px;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+}
+
+.suiteBadgeMonetized {
+  padding: 0.2rem 0.55rem;
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #10b981;
+  border-radius: 9999px;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+}
+
+.suiteBadgeNeutral {
+  padding: 0.2rem 0.55rem;
+  background: rgba(148, 163, 184, 0.15);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: var(--text-muted);
+  border-radius: 9999px;
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+}
+
+.suiteBadgeDanger {
+  padding: 0.2rem 0.55rem;
+  background: rgba(239, 68, 68, 0.15);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #ef4444;
+  border-radius: 9999px;
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+}
+
+.profileInput {
+  width: 100%;
+  padding: 0.55rem 0.75rem;
+  background-color: var(--input-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  color: var(--foreground);
+  font-size: var(--font-size-base);
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.profileInput:focus {
+  border-color: var(--primary);
+}
+
+.profileTextarea {
+  width: 100%;
+  padding: 0.55rem 0.75rem;
+  background-color: var(--input-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  color: var(--foreground);
+  font-size: var(--font-size-base);
+  outline: none;
+  resize: vertical;
+  min-height: 80px;
+  transition: border-color 0.2s;
+}
+
+.profileTextarea:focus {
+  border-color: var(--primary);
+}
+
+.miniTableContainer {
+  max-height: 380px;
+  overflow-y: auto;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  background-color: var(--card-bg);
+}
+
+.badgeRejected {
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background-color: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}

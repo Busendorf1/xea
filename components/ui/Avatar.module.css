@@ -3,6 +3,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: var(--avatar-size, 40px);
+  height: var(--avatar-size, 40px);
+  min-width: var(--avatar-size, 40px);
+  min-height: var(--avatar-size, 40px);
+  max-width: var(--avatar-size, 40px);
+  max-height: var(--avatar-size, 40px);
   border-radius: 50%;
   overflow: hidden;
   flex-shrink: 0;
@@ -11,7 +17,7 @@
 }
 
 .avatarBordered {
-  border: 1px solid var(--card-border, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--card-border);
 }
 
 .roundedRect {
@@ -21,6 +27,18 @@
 .roundedRect .image,
 .roundedRect .silhouetteWrapper {
   border-radius: 8px !important;
+}
+
+.silhouetteMale {
+  background-color: #172554;
+}
+
+.silhouetteFemale {
+  background-color: #4c0519;
+}
+
+.silhouetteNeutral {
+  background-color: #1e293b;
 }
 
 .image {
@@ -46,3 +64,33 @@
   height: 100%;
   display: block;
 }
+
+/* Common SSR-safe size variants */
+.size16 { --avatar-size: 16px; }
+.size20 { --avatar-size: 20px; }
+.size22 { --avatar-size: 22px; }
+.size24 { --avatar-size: 24px; }
+.size26 { --avatar-size: 26px; }
+.size28 { --avatar-size: 28px; }
+.size30 { --avatar-size: 30px; }
+.size32 { --avatar-size: 32px; }
+.size34 { --avatar-size: 34px; }
+.size36 { --avatar-size: 36px; }
+.size38 { --avatar-size: 38px; }
+.size40 { --avatar-size: 40px; }
+.size42 { --avatar-size: 42px; }
+.size44 { --avatar-size: 44px; }
+.size46 { --avatar-size: 46px; }
+.size48 { --avatar-size: 48px; }
+.size50 { --avatar-size: 50px; }
+.size52 { --avatar-size: 52px; }
+.size56 { --avatar-size: 56px; }
+.size60 { --avatar-size: 60px; }
+.size64 { --avatar-size: 64px; }
+.size72 { --avatar-size: 72px; }
+.size80 { --avatar-size: 80px; }
+.size88 { --avatar-size: 88px; }
+.size96 { --avatar-size: 96px; }
+.size112 { --avatar-size: 112px; }
+.size120 { --avatar-size: 120px; }
+.size128 { --avatar-size: 128px; }

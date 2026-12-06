@@ -11,6 +11,7 @@ import {
   AdminMasterStatementTable,
   type MasterTransaction,
 } from "./AdminMasterStatementTable";
+import stmtStyles from "./AdminMasterStatement.module.css";
 
 export default function AdminMasterStatementTab() {
   const [transactions, setTransactions] = useState<MasterTransaction[]>([]);
@@ -237,7 +238,7 @@ export default function AdminMasterStatementTab() {
   };
 
   return (
-    <div ref={containerRef} style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+    <div ref={containerRef} className={stmtStyles.container}>
       <AdminMasterStatementFilters
         metrics={metrics}
         showBalance={showBalance}

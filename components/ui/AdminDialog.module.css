@@ -1,0 +1,208 @@
+/* ============================================================
+   ADMIN DIALOG
+   Geist typography, semantic tokens, light & dark mode parity
+   ============================================================ */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background-color: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  animation: adminDialogFadeIn 0.15s ease-out;
+}
+
+.dialog {
+  width: 100%;
+  max-width: 460px;
+  background-color: var(--surface-elevated);
+  color: var(--foreground);
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  overflow: hidden;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  animation: adminDialogScaleIn 0.2s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--card-border);
+}
+
+.headerLead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.iconWrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.iconWarning {
+  color: var(--danger);
+}
+
+.iconInfo {
+  color: var(--foreground);
+}
+
+.iconSuccess {
+  color: var(--foreground);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--font-size-md, 1.0625rem);
+  font-weight: var(--font-weight-bold, 700);
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+}
+
+.closeBtn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--text-muted);
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.closeBtn:hover {
+  color: var(--foreground);
+  background-color: var(--primary-glow);
+}
+
+.body {
+  padding: 20px;
+}
+
+.message {
+  margin: 0;
+  font-size: var(--font-size-base, 0.9375rem);
+  line-height: var(--line-height-normal, 1.5);
+  color: var(--foreground);
+  white-space: pre-line;
+}
+
+.promptWrap {
+  margin-top: 16px;
+}
+
+.promptInput {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--input-border);
+  background-color: var(--input-bg);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: var(--font-size-base, 0.9375rem);
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.16s ease;
+}
+
+.promptInput:focus {
+  border-color: var(--primary);
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  background-color: var(--sidebar-bg);
+  border-top: 1px solid var(--card-border);
+}
+
+.cancelBtn {
+  padding: 8px 16px;
+  border-radius: var(--radius-btn, 9999px);
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: var(--font-weight-semibold, 600);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.cancelBtn:hover {
+  border-color: var(--foreground);
+}
+
+.confirmBtn {
+  padding: 8px 18px;
+  border-radius: var(--radius-btn, 9999px);
+  background-color: var(--primary);
+  border: none;
+  color: var(--background);
+  font-family: inherit;
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: var(--font-weight-semibold, 600);
+  cursor: pointer;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.confirmBtn:hover {
+  background-color: var(--primary-hover);
+}
+
+.confirmBtnDanger {
+  background-color: var(--danger);
+  color: #ffffff;
+}
+
+.confirmBtnDanger:hover {
+  background-color: var(--danger);
+  opacity: 0.9;
+}
+
+/* Explicit Dark Theme & System Dark Mode Parity */
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .overlay {
+    background-color: rgba(0, 0, 0, 0.72);
+  }
+}
+
+:global([data-theme='dark']) .overlay {
+  background-color: rgba(0, 0, 0, 0.72);
+}
+
+@keyframes adminDialogFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes adminDialogScaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}

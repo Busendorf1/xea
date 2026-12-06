@@ -1,13 +1,14 @@
 "use client";
 
 import React from "react";
-import { Share2 } from "lucide-react";
+import { Share2, Bookmark } from "lucide-react";
 import styles from "./AdCard.module.css";
 import { formatCurrency } from "@/lib/utils/currency";
 import AdInteractionHandler from "@/components/ui/AdInteractionHandler";
 import type { Ad } from "@/components/ui/AdCard";
 import type { InteractionData } from "@/lib/hooks/useFeedActions";
 import { shareAdToDeviceOrClipboard } from "@/lib/utils/adShare";
+import { useBookmarkSummary } from "@/lib/hooks/useBookmarks";
 
 export interface AdCardActionBarProps {
   ad: Ad;
@@ -18,6 +19,7 @@ export interface AdCardActionBarProps {
   isPlatformPost: boolean;
   isOwner: boolean;
   isVerified: boolean;
+  isBookmarkView?: boolean;
   isMutualTarget: boolean;
   isAlreadyMutual: boolean;
   viewerProfile: any;
@@ -55,6 +57,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
   isPlatformPost,
   isOwner,
   isVerified,
+  isBookmarkView = false,
   isMutualTarget,
   isAlreadyMutual,
   viewerProfile,
@@ -82,11 +85,15 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
   getIcon,
   getHref,
 }) {
+  const { bookmarkedIds, toggleBookmark } = useBookmarkSummary();
+  const isBookmarked = bookmarkedIds.has(String(ad.id));
+
   if (String(ad.post_style || "").toLowerCase() === "plain") {
     return null;
   }
 
-  const isAdEarned = earnedAds.includes(ad.id);
+  const isAdEarned = earnedAds.includes(ad.id) || Boolean((ad as any).is_earned);
+  const isAdSeen = seenAds.includes(ad.id) || isAdEarned || Boolean((ad as any).is_seen);
 
   if (ad.ad_type === "product_sales") {
     return (
@@ -155,11 +162,33 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
           >
             <Share2 size={14} strokeWidth={1.5} />
           </button>
+
+          {(ad.allow_bookmark !== false || isBookmarked) && (
+            <button
+              title={isBookmarked ? "Remove Bookmark" : "Bookmark Ad"}
+              aria-label={isBookmarked ? "Remove Bookmark" : "Bookmark Ad"}
+              aria-pressed={isBookmarked}
+              className={`${styles.iconButton} ${isBookmarked ? styles.iconButtonActive : ""}`}
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void toggleBookmark(String(ad.id));
+              }}
+            >
+              <Bookmark
+                size={14}
+                strokeWidth={1.75}
+                color={isBookmarked ? "var(--primary)" : "currentColor"}
+                fill={isBookmarked ? "var(--primary)" : "none"}
+              />
+            </button>
+          )}
         </div>
 
-        {!isPlatformPost && !isOwner && (
+        {!isPlatformPost && !isOwner && !isBookmarkView && (
           <div className={styles.productRightGroup}>
-            {!seenAds.includes(ad.id) || activeAction !== null || successAction !== null ? (
+            {!isAdSeen || activeAction !== null || successAction !== null ? (
               <AdInteractionHandler
                 ad={ad}
                 userEmail={userEmail}
@@ -213,7 +242,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
         )}
         {actionButtons.map((type) => {
           const isReadMore = type === "action_read_more";
-          if (!isReadMore && !isVerified && !isPlatformPost) return null;
+          if (!isReadMore && !isVerified && !isPlatformPost && !isBookmarkView) return null;
 
           if (isReadMore) {
             return (
@@ -258,11 +287,33 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
         >
           <Share2 size={14} strokeWidth={1.5} />
         </button>
+
+        {(ad.allow_bookmark !== false || isBookmarked) && (
+          <button
+            title={isBookmarked ? "Remove Bookmark" : "Bookmark Ad"}
+            aria-label={isBookmarked ? "Remove Bookmark" : "Bookmark Ad"}
+            aria-pressed={isBookmarked}
+            className={`${styles.iconButton} ${isBookmarked ? styles.iconButtonActive : ""}`}
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              void toggleBookmark(String(ad.id));
+            }}
+          >
+            <Bookmark
+              size={14}
+              strokeWidth={1.75}
+              color={isBookmarked ? "var(--primary)" : "currentColor"}
+              fill={isBookmarked ? "var(--primary)" : "none"}
+            />
+          </button>
+        )}
       </div>
 
-      {!isPlatformPost && !isOwner && (
+      {!isPlatformPost && !isOwner && !isBookmarkView && (
         <div className={styles.interactionButtonGroup}>
-          {!seenAds.includes(ad.id) || activeAction !== null || successAction !== null ? (
+          {!isAdSeen || activeAction !== null || successAction !== null ? (
             <AdInteractionHandler
               ad={ad}
               userEmail={userEmail}

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import styles from "./AdCard.module.css";
+import styles from "./ad-card/AdCardInteraction.module.css";
 
 export interface EarningCooldownNoticeProps {
   cooldownUntil: string | Date | null;

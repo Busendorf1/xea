@@ -79,3 +79,9 @@
   background-color: var(--sidebar-bg);
   color: var(--danger);
 }
+
+.bookmarkLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

@@ -24,7 +24,8 @@ import {
   CheckCircle,
   Network,
 } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import campaignStyles from "./AdminCampaignsExtras.module.css";
 import type { Theme } from "../ThemeProvider";
 import type { AdminStats } from "./AdminOverviewTab";
 
@@ -265,6 +266,15 @@ export const AdminCampaignQueueOrActiveSection = React.memo(function AdminCampai
         <h1 className={styles.sectionTitle}>{title}</h1>
         <p className={styles.sectionSubtitle}>{subtitle}</p>
       </div>
+
+      {!isHighlight && (
+        <div className={campaignStyles.attentionPolicyBanner}>
+          <strong className={campaignStyles.attentionPolicyTitle}>Bookmarks &amp; 8h Attention Protection:</strong>{" "}
+          Bookmarked ads omit Earn+, Seen, Mutual+, and view verification (zero view-farming). Each CTA button channel
+          &amp; seen impression caps at 2x per 8h by default (or 2x the daily retarget rate X, e.g. 6 at 3x/day with
+          evenly spaced 24h Earn+); excess hits never inflate Ad Manager, /myAds, or Monetization Hub.
+        </div>
+      )}
 
       {!isQueue && setSearchQuery && (
         <div className={styles.searchBar}>

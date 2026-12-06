@@ -117,6 +117,7 @@ export interface AdFormSelections {
     watch_now: string;
   };
   displayMutualButton: boolean;
+  allowBookmark?: boolean;
   productName: string;
   productPrice: string;
   productCtaType: string;

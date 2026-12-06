@@ -1,0 +1,210 @@
+import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
+
+export const MAX_POH_RETRIES = 2;
+const MAX_LOCAL_POH_L1 = 5000;
+export const POH_CHALLENGE_TYPES = ["swipe", "hold", "tap"] as const;
+const localPohRetries = new Map<string, { count: number; expiresAt: number }>();
+
+const RESERVE_BUDGET_LUA = `
+local cur = redis.call("GET", KEYS[1])
+if not cur then
+  return {-1, 0}
+end
+local rem = tonumber(cur)
+if not rem or rem <= 0 then
+  return {0, 0}
+end
+local nextRem = redis.call("DECR", KEYS[1])
+return {1, nextRem}
+`;
+
+export async function reserveEdgeAdBudgetSlot(
+  adId: string,
+  // deno-lint-ignore no-explicit-any
+  adRow: Record<string, any>,
+): Promise<{ reserved: boolean; exhausted: boolean; skipAdCounter: boolean }> {
+  const target = Number(adRow.impressions || 0);
+  if (!adId || adRow.is_admin_post || target <= 0) {
+    return { reserved: false, exhausted: false, skipAdCounter: false };
+  }
+  const budgetKey = `ad:budget_rem:${adId}`;
+  const firstRes = await upstashPipeline([
+    ["EVAL", RESERVE_BUDGET_LUA, 1, budgetKey],
+  ]);
+  if (!firstRes) {
+    return { reserved: false, exhausted: false, skipAdCounter: false };
+  }
+  let evalVal = firstRes[0]?.result as unknown;
+  let code = Array.isArray(evalVal) ? Number(evalVal[0]) : -2;
+
+  if (code === -1) {
+    const remaining = Math.max(0, target - Number(adRow.impression_count || 0));
+    const initRes = await upstashPipeline([
+      ["SET", budgetKey, String(remaining), "EX", 1800, "NX"],
+      ["EVAL", RESERVE_BUDGET_LUA, 1, budgetKey],
+    ]);
+    evalVal = initRes?.[1]?.result;
+    code = Array.isArray(evalVal) ? Number(evalVal[0]) : -2;
+  }
+
+  if (code === 1) return { reserved: true, exhausted: false, skipAdCounter: true };
+  if (code === 0) return { reserved: false, exhausted: true, skipAdCounter: false };
+  return { reserved: false, exhausted: false, skipAdCounter: false };
+}
+
+export async function releaseEdgeAdBudgetSlot(adId: string): Promise<void> {
+  if (!adId) return;
+  await upstashPipeline([["INCR", `ad:budget_rem:${adId}`]]).catch(() => {});
+}
+
+export async function incrementEdgePerAdPohRetry(cleanEmail: string, adId: string): Promise<number> {
+  const retryKey = `user:poh_retries:${cleanEmail}:${adId}`;
+  const res = await upstashPipeline([
+    ["INCR", retryKey],
+    ["EXPIRE", retryKey, 300],
+  ]);
+  if (res) {
+    const count = Number(res[0]?.result ?? 0);
+    if (count > 0) return count;
+  }
+
+  const now = Date.now();
+  const existing = localPohRetries.get(retryKey);
+  const nextCount = existing && existing.expiresAt > now ? existing.count + 1 : 1;
+  if (!localPohRetries.has(retryKey) && localPohRetries.size >= MAX_LOCAL_POH_L1) {
+    const oldest = localPohRetries.keys().next().value;
+    if (oldest) localPohRetries.delete(oldest);
+  }
+  localPohRetries.set(retryKey, { count: nextCount, expiresAt: now + 300_000 });
+  return nextCount;
+}
+
+export async function clearEdgePerAdPohRetry(
+  cleanEmail: string,
+  adId: string,
+  body?: Record<string, unknown>,
+): Promise<void> {
+  const retryKey = `user:poh_retries:${cleanEmail}:${adId}`;
+  const hadLocalRetry = localPohRetries.delete(retryKey);
+  const maybeHadRemoteRetry =
+    hadLocalRetry ||
+    Boolean(body?.isPohRetry || body?.retryAttempt || Number(body?.pohRetryAttempt || 0) > 0);
+  if (!maybeHadRemoteRetry) return;
+  await upstashPipeline([["DEL", retryKey]]).catch(() => {});
+}
+
+export async function checkPollVoteSatisfiedEdge(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  adId: string,
+  cleanEmail: string,
+  // deno-lint-ignore no-explicit-any
+  adRow: Record<string, any>,
+): Promise<boolean> {
+  let pollOpts: string[] = [];
+  if (Array.isArray(adRow.poll_options)) {
+    pollOpts = adRow.poll_options.map((o: unknown) => String(o ?? "").trim()).filter(Boolean);
+  } else if (typeof adRow.poll_options === "string" && adRow.poll_options.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(adRow.poll_options);
+      if (Array.isArray(parsed)) {
+        pollOpts = parsed.map((o: unknown) => String(o ?? "").trim()).filter(Boolean);
+      }
+    } catch {}
+  }
+
+  if (pollOpts.length < 2) return true;
+
+  let hasVoted = false;
+  const redisUrl = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
+  const redisTok = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+  const pollKey = `poll:voted:${adId}:${cleanEmail}`;
+
+  if (redisUrl && redisTok) {
+    try {
+      const rRes = await fetch(`${redisUrl.replace(/\/+$/, "")}/get/${encodeURIComponent(pollKey)}`, {
+        headers: { Authorization: `Bearer ${redisTok}` },
+      });
+      if (rRes.ok) {
+        const rJson = await rRes.json().catch(() => null);
+        if (rJson && rJson.result !== null && rJson.result !== undefined && rJson.result !== "") {
+          hasVoted = true;
+        }
+      }
+    } catch {}
+  }
+
+  if (!hasVoted) {
+    try {
+      const { data: voteRow, error: voteErr } = await supabase
+        .from("ad_poll_votes")
+        .select("option_index")
+        .eq("ad_id", adId)
+        .eq("user_email", cleanEmail)
+        .maybeSingle();
+      if (!voteErr && voteRow && typeof voteRow.option_index === "number") {
+        hasVoted = true;
+      }
+    } catch {}
+  }
+
+  return hasVoted;
+}
+
+export async function enrichRpcEarningPaymentMetadata(params: {
+  // deno-lint-ignore no-explicit-any
+  supabase: any;
+  cleanEmail: string;
+  rpcTxRef: string;
+  baseMeta: Record<string, unknown> | null;
+  agentCommissionDeducted: number;
+  netCredited: number;
+}): Promise<void> {
+  const { supabase, cleanEmail, rpcTxRef, baseMeta, agentCommissionDeducted, netCredited } = params;
+  try {
+    const nextMeta = baseMeta ? { ...baseMeta } : {};
+    let resolvedBrand = typeof nextMeta.brand_name === "string" ? nextMeta.brand_name : "Advertiser";
+    if (
+      resolvedBrand === "Advertiser" &&
+      typeof nextMeta.advertiser_email === "string" &&
+      nextMeta.advertiser_email
+    ) {
+      try {
+        const { data: advRow } = await supabase
+          .from("users")
+          .select('business_name, "firstName", username')
+          .eq("email", String(nextMeta.advertiser_email).toLowerCase().trim())
+          .maybeSingle();
+        if (advRow) {
+          const decFirst = await decryptSensitiveFieldEdge(advRow.firstName);
+          const candidate =
+            (advRow.business_name && !/^enc:v[12]:/.test(String(advRow.business_name))
+              ? String(advRow.business_name).trim()
+              : "") ||
+            (decFirst && !/^enc:v[12]:/.test(decFirst) ? decFirst.trim() : "") ||
+            (advRow.username ? String(advRow.username).replace(/^@+/, "").trim() : "");
+          if (candidate) resolvedBrand = candidate;
+        }
+      } catch {}
+    }
+    nextMeta.brand_name = resolvedBrand;
+    if (agentCommissionDeducted > 0) {
+      nextMeta.agent_commission_deducted = agentCommissionDeducted;
+      nextMeta.net_amount = netCredited;
+    }
+    const sourceLabel =
+      typeof nextMeta.earning_source_label === "string" ? nextMeta.earning_source_label : "Ad View";
+    const categoryLabel =
+      typeof nextMeta.ad_category_label === "string" ? nextMeta.ad_category_label : "Business";
+    await supabase
+      .from("payments")
+      .update({
+        ...(agentCommissionDeducted > 0 ? { amount: netCredited } : {}),
+        description: `Earned from ${resolvedBrand} (${categoryLabel} • ${sourceLabel})`,
+        metadata: nextMeta,
+      })
+      .eq("reference", rpcTxRef)
+      .eq("user_email", cleanEmail);
+  } catch {}
+}

@@ -49,6 +49,7 @@
 
 /* Light Theme Variables matching Modal standard */
 :root {
+  color-scheme: light;
   --background: #f9f9f7;
   --foreground: #000000;
   --primary: #000000;
@@ -80,6 +81,7 @@
 /* Dark Theme Variables when device is in Dark Mode */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='white']):not([data-theme='light']) {
+    color-scheme: dark;
     --background: var(--obsidian-dark);
     --foreground: #ffffff;
     --primary: #ffffff;
@@ -111,6 +113,7 @@
 
 /* Explicit Dark Theme */
 [data-theme='dark'] {
+  color-scheme: dark;
   --background: var(--obsidian-dark);
   --foreground: #ffffff;
   --primary: #ffffff;
@@ -142,6 +145,7 @@
 /* Explicit White and Light Theme */
 [data-theme='white'],
 [data-theme='light'] {
+  color-scheme: light;
   --background: #f9f9f7;
   --foreground: #000000;
   --primary: #000000;
@@ -264,6 +268,12 @@ button, input[type="button"], input[type="submit"], .btn {
 
 input[type="text"], input[type="email"], input[type="password"], input[type="number"], input[type="tel"], input[type="date"], select, textarea {
   border-radius: var(--radius-inner, 12px);
+  font-family: inherit;
+}
+
+code, pre, kbd, samp {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Universal Floating Toast HUD */
@@ -277,7 +287,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="num
   border: 1px solid var(--card-border);
   padding: 8px 18px;
   border-radius: var(--radius-pill, 9999px);
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   letter-spacing: -0.01em;
   z-index: 999999;

@@ -16,6 +16,7 @@ import MyAdsPagination from "./MyAdsPagination";
 import CampaignBoosterModal from "./CampaignBoosterModal";
 import PublishAdPaymentModal from "./PublishAdPaymentModal";
 import AudienceRatingModal from "./AudienceRatingModal";
+import BookmarkReminderModal from "./BookmarkReminderModal";
 import NoticeModal from "./NoticeModal";
 import { useMyAdsDashboard, ADS_PER_PAGE } from "./useMyAdsDashboard";
 import styles from "./page.module.css";
@@ -55,6 +56,9 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
     setBoosterAd,
     publishingAd,
     setPublishingAd,
+    bookmarkReminderAd,
+    setBookmarkReminderAd,
+    handleBookmarkMessageSent,
     userWalletBalance,
     userCountry,
     noticeModal,
@@ -124,7 +128,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
             <motion.span
               animate={{ rotate: loading || refreshing ? 360 : 0 }}
               transition={{ repeat: loading || refreshing ? Infinity : 0, duration: 1, ease: "linear" }}
-              style={{ display: "inline-flex" }}
+              className={styles.refreshIconWrap}
             >
               <RotateCw size={13} />
             </motion.span>
@@ -162,6 +166,12 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
             currencyCountry={activeAds[0]?.country || reviewAds[0]?.country || "Nigeria"}
             autoRefreshEnabled={autoRefreshEnabled}
           />
+          <div className={styles.protectionNoticeBanner}>
+            <strong className={styles.protectionNoticeTitle}>Bookmarks &amp; 8h Attention Protection:</strong>{" "}
+            Bookmarked ads omit Earn+, Seen, Mutual+, and view verification (zero view-farming). Each CTA button
+            channel &amp; seen impression caps at 2x per 8h by default (or 2x your daily retarget rate X, e.g. 6 at
+            3x/day with evenly spaced 24h Earn+); excess hits never inflate /myAds or Monetization Hub.
+          </div>
         </>
       )}
 
@@ -197,15 +207,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
             type="button"
             onClick={() => fetchAds(true)}
             disabled={refreshing}
-            style={{
-              marginLeft: 10,
-              textDecoration: "underline",
-              background: "transparent",
-              border: "none",
-              color: "inherit",
-              cursor: "pointer",
-              fontWeight: 600,
-            }}
+            className={styles.retryInlineBtn}
           >
             Retry
           </button>
@@ -341,6 +343,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
                       onEdit={handleEditAd}
                       onCancel={handleCancelAd}
                       onPublish={(a) => setPublishingAd({ ...a, __continueCampaign: true } as any)}
+                      onOpenBookmarkReminder={(a) => setBookmarkReminderAd(a)}
                       onExportCsv={(a) => exportCampaignToCsv(a, timeNow)}
                       onShowNotice={(title, message, adId) => setNoticeModal({ title, message, adId })}
                       actionLoading={actionLoadingId === ad.id}
@@ -404,6 +407,12 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
       />
 
       <NoticeModal notice={noticeModal} onClose={() => setNoticeModal(null)} />
+
+      <BookmarkReminderModal
+        ad={bookmarkReminderAd}
+        onClose={() => setBookmarkReminderAd(null)}
+        onSent={handleBookmarkMessageSent}
+      />
 
       <AudienceRatingModal
         ratingAdId={ratingAdId}

@@ -11,6 +11,7 @@ import {
   ALL_PERSONALITY_TRAITS as personalityTraits,
 } from "@/lib/categoryTargetingMap";
 import styles from "../page.module.css";
+import controlStyles from "./stepControls.module.css";
 import { DropdownKey, OpenDropdownsState, ProfileFormData } from "./types";
 
 interface ProfileSetupStep2Props {
@@ -43,14 +44,14 @@ export default function ProfileSetupStep2({
     const maxAllowed = Math.floor(options.length * 0.8);
     const isAtCap = maxAllowed > 0 && selectedArr.length >= maxAllowed;
     return (
-      <div className={styles.dropdownContainer}>
+      <div className={controlStyles.dropdownContainer}>
         <label className={styles.inputLabel}>{label}</label>
         <div
           role="button"
           tabIndex={0}
           aria-expanded={Boolean(openDropdowns[name])}
           aria-label={`Select ${label}`}
-          className={styles.dropdownHeader}
+          className={controlStyles.dropdownHeader}
           onClick={() => toggleDropdown(name)}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
@@ -73,16 +74,16 @@ export default function ProfileSetupStep2({
               animate={{ opacity: 1, height: "auto" }}
               exit={{ opacity: 0, height: 0 }}
               transition={{ duration: 0.2, ease: "easeOut" }}
-              className={styles.checkboxGroup}
+              className={controlStyles.checkboxGroup}
             >
-              <div className={styles.dropdownActionsBar}>
-                <span className={styles.capIndicator}>
+              <div className={controlStyles.dropdownActionsBar}>
+                <span className={controlStyles.capIndicator}>
                   {selectedArr.length} / {maxAllowed} (80% max)
                 </span>
                 {selectedArr.length > 0 && (
                   <button
                     type="button"
-                    className={styles.quickActionBtn}
+                    className={controlStyles.quickActionBtn}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleClearAll(name);
@@ -93,7 +94,7 @@ export default function ProfileSetupStep2({
                 )}
               </div>
               {(isAtCap || capNotice?.field === name) && (
-                <div className={styles.capLimitNotice} role="status">
+                <div className={controlStyles.capLimitNotice} role="status">
                   {capNotice?.field === name
                     ? capNotice.message
                     : `Maximum ${maxAllowed} selections (80% cap) reached for ${label}.`}
@@ -105,7 +106,7 @@ export default function ProfileSetupStep2({
                 return (
                   <motion.label
                     key={i}
-                    className={`${styles.checkboxLabel} ${isDisabled ? styles.checkboxLabelDisabled : ""}`}
+                    className={`${controlStyles.checkboxLabel} ${isDisabled ? controlStyles.checkboxLabelDisabled : ""}`}
                     whileHover={isDisabled ? undefined : { x: 2 }}
                     whileTap={isDisabled ? undefined : { scale: 0.98 }}
                   >
@@ -128,7 +129,7 @@ export default function ProfileSetupStep2({
 
   return (
     <div className={styles.formStep}>
-      <div className={styles.dropdownsGrid}>
+      <div className={controlStyles.dropdownsGrid}>
         {renderMultiSelect("Industries", "industry", industries)}
         {renderMultiSelect("Interests", "interest", interests)}
         {renderMultiSelect("Behaviors", "behavior", behaviors)}
@@ -177,8 +178,7 @@ export default function ProfileSetupStep2({
           transition={{ type: "spring", stiffness: 450, damping: 25 }}
           type="button"
           onClick={onLogout}
-          className={styles.backBtn}
-          style={{ marginRight: "auto" }}
+          className={`${styles.backBtn} ${styles.logoutBtn}`}
           disabled={loading}
         >
           Logout

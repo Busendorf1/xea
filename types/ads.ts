@@ -27,6 +27,7 @@ export interface Ad {
 
   // Mutuals & Bidding
   display_mutual_button?: boolean | null;
+  allow_bookmark?: boolean | null;
   mutual_targets?: string[] | null;
   mutual_adds_count?: number | null;
   cost_per_impression?: number | null;

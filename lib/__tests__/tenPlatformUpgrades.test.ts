@@ -86,16 +86,16 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       expect(NGN_PER_USD).toBe(1500);
       expect(NGN_AD_RATES).toEqual({
         individual: 15,
-        creators_and_artist: 20,
-        business: 33,
-        product_sales: 48,
+        creators_and_artist: 25,
+        business: 37,
+        product_sales: 49,
         government: 599,
         politics: 675,
       });
       expect(USD_AD_RATES).toEqual({
         individual: 0.04,
-        creators_and_artist: 0.05,
-        business: 0.09,
+        creators_and_artist: 0.07,
+        business: 0.1,
         product_sales: 0.13,
         government: 1.6,
         politics: 1.8,
@@ -180,28 +180,28 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       );
       expect(relRes.status).toBe(400);
 
-      // creators_and_artist below NGN floor (19 < 20) rejected
+      // creators_and_artist below NGN floor (24 < 25) rejected
       const lowCreatorRes = await POST(
         makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
           adData: {
             adType: "creators_and_artist",
             impressions: 100,
-            costPerImpression: 19,
-            totalCost: 1900,
+            costPerImpression: 24,
+            totalCost: 2400,
             adContent: "New single drop",
           },
         })
       );
       expect(lowCreatorRes.status).toBe(400);
 
-      // creators_and_artist at NGN floor (20) with allowed email CTA accepted
+      // creators_and_artist at NGN floor (25) with allowed email CTA accepted
       const okCreatorRes = await POST(
         makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
           adData: {
             adType: "creators_and_artist",
             impressions: 100,
-            costPerImpression: 20,
-            totalCost: 2000,
+            costPerImpression: 25,
+            totalCost: 2500,
             adActionButtons: ["email", "whatsapp"],
             actionDetails: {
               email: "booking@artiststudio.ng",
@@ -213,17 +213,17 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       );
       expect(okCreatorRes.status).toBe(200);
       expect(insertedRows[0]?.ad_type).toBe("creators_and_artist");
-      expect(insertedRows[0]?.cost_per_impression).toBe(20);
+      expect(insertedRows[0]?.cost_per_impression).toBe(25);
 
-      // US advertiser: creators_and_artist USD floor ($0.05 accepted, $0.04 rejected)
+      // US advertiser: creators_and_artist USD floor ($0.07 accepted, $0.06 rejected)
       mockCountry = "United States";
       const lowUsdRes = await POST(
         makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
           adData: {
             adType: "creators_and_artist",
             impressions: 100,
-            costPerImpression: 0.04,
-            totalCost: 4,
+            costPerImpression: 0.06,
+            totalCost: 6,
             adContent: "Too low USD creator bid",
           },
         })
@@ -235,8 +235,8 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
           adData: {
             adType: "creators_and_artist",
             impressions: 100,
-            costPerImpression: 0.05,
-            totalCost: 5,
+            costPerImpression: 0.07,
+            totalCost: 7,
             adActionButtons: ["email"],
             actionDetails: { email: "mgmt@creator.com" },
             adContent: "Valid USD creator campaign",
@@ -248,12 +248,13 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
 
     it("keeps Edge _shared/adPricing.ts synchronized with Web NGN/USD rates and category exclusion", () => {
       const edgePricing = readRepoFile("supabase/functions/_shared/adPricing.ts");
-      expect(edgePricing).toContain("creators_and_artist: 20");
-      expect(edgePricing).toContain("creators_and_artist: 0.05");
+      expect(edgePricing).toContain("creators_and_artist: 25");
+      expect(edgePricing).toContain("creators_and_artist: 0.07");
       expect(edgePricing).toContain("politics: 675");
       expect(edgePricing).toContain("government: 599");
-      expect(edgePricing).toContain("product_sales: 48");
-      expect(edgePricing).toContain("business: 33");
+      expect(edgePricing).toContain("product_sales: 49");
+      expect(edgePricing).toContain("business: 37");
+      expect(edgePricing).toContain("business: 0.10");
       expect(edgePricing).toContain("individual: 15");
       expect(edgePricing).toContain("politics: 1.8");
       expect(edgePricing).toContain("government: 1.6");

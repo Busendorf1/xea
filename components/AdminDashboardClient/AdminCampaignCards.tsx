@@ -17,7 +17,8 @@ import {
   Sparkles,
   Eye,
 } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import campaignStyles from "./AdminCampaignsExtras.module.css";
 import { AdminAdMediaBox } from "./AdminDashboardModals";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import { formatCampaignSchedule } from "./AdminHighlightCard";
@@ -93,17 +94,17 @@ export function renderAdDetails(ad: any) {
             </span>
           </div>
         )}
-        {clickBreakdown.length > 0 && (
-          <div>
-            <strong>Click Channels:</strong>{" "}
-            <span className={styles.textForeground}>
-              {clickBreakdown.map((c) => `${c.label}: ${c.count.toLocaleString()}`).join(" • ")}
-            </span>
-          </div>
-        )}
+        <div>
+          <strong>Detailed Click Type Breakdown:</strong>{" "}
+          <span className={styles.textForeground}>
+            {clickBreakdown.length > 0
+              ? clickBreakdown.map((c) => `${c.label}: ${c.count.toLocaleString()}`).join(" • ")
+              : "0 recorded clicks"}
+          </span>
+        </div>
         <div>
           <strong>Fraud Intercepted:</strong>{" "}
-          <span style={{ color: fraudIntercepted > 0 ? "#10b981" : undefined }} className={styles.textForeground}>
+          <span className={`${styles.textForeground} ${fraudIntercepted > 0 ? campaignStyles.statusPositive : ""}`}>
             {fraudIntercepted.toLocaleString()} blocked
           </span>
         </div>
@@ -117,7 +118,17 @@ export function renderAdDetails(ad: any) {
           </span>
         </div>
         <div><strong>Gained Mutuals:</strong> <span className={styles.textForeground}>{(ad.mutual_adds_count ?? 0).toLocaleString()}</span></div>
-        <div><strong>Display Mutual+:</strong> <span style={{ color: ad.display_mutual_button ? "#10b981" : "#ef4444" }}>{ad.display_mutual_button ? "Enabled" : "Disabled"}</span></div>
+        <div><strong>Display Mutual+:</strong> <span className={ad.display_mutual_button ? campaignStyles.statusPositive : campaignStyles.statusNegative}>{ad.display_mutual_button ? "Enabled" : "Disabled"}</span></div>
+        <div><strong>Allow Bookmarks:</strong> <span className={ad.allow_bookmark !== false ? campaignStyles.statusPositive : campaignStyles.statusNegative}>{ad.allow_bookmark !== false ? "Enabled" : "Disabled"}</span></div>
+        <div>
+          <strong>Bookmarked:</strong>{" "}
+          <span className={styles.textForeground}>
+            {ad.allow_bookmark === false ? "Disabled" : Math.max(0, Number(ad.bookmark_count ?? 0)).toLocaleString()}
+          </span>{" "}
+          <span className={campaignStyles.helperCaption}>
+            (users that saved to take action later)
+          </span>
+        </div>
         <div><strong>Target Gender:</strong> <span className={styles.textForeground}>{ad.gender || "Both"}</span></div>
       </div>
 
@@ -184,19 +195,7 @@ export const AdminAdCard = React.memo(function AdminAdCard({
 
   return (
     <div
-      className={styles.card}
-      style={{
-        display: "flex",
-        flexDirection: "row",
-        flexWrap: "wrap",
-        gap: "1.25rem",
-        padding: "1.25rem",
-        borderRadius: "14px",
-        backgroundColor: "var(--card-bg)",
-        border: "1px solid var(--card-border)",
-        opacity: ad.is_paused ? 0.82 : 1,
-        marginBottom: "1.25rem",
-      }}
+      className={`${styles.card} ${campaignStyles.adCardLayout} ${ad.is_paused ? campaignStyles.adCardPaused : ""}`}
     >
       <div className={styles.adminCls_5}>
         <AdminAdMediaBox adMedia={ad.ad_media} adMediaType={ad.ad_media_type} />
@@ -300,7 +299,7 @@ export const AdminAdCard = React.memo(function AdminAdCard({
             </div>
             <div className={styles.scheduleItem}>
               <span>Remaining:</span>
-              <strong style={{ color: scheduleInfo.isEnded ? "var(--text-muted)" : "#10b981" }}>
+              <strong className={scheduleInfo.isEnded ? campaignStyles.statusMuted : campaignStyles.statusPositive}>
                 {scheduleInfo.remainingText}
               </strong>
             </div>
@@ -325,8 +324,16 @@ export const AdminAdCard = React.memo(function AdminAdCard({
             )}
             <div className={styles.scheduleItem}>
               <span>Fraud Shield:</span>
-              <strong style={{ color: fraudIntercepted > 0 ? "#10b981" : undefined }}>
+              <strong className={fraudIntercepted > 0 ? campaignStyles.statusPositive : undefined}>
                 {fraudIntercepted.toLocaleString()} blocked
+              </strong>
+            </div>
+            <div className={styles.scheduleItem} title="users that saved to take action later">
+              <span>Bookmarked:</span>
+              <strong>
+                {ad.allow_bookmark === false
+                  ? "Off"
+                  : Math.max(0, Number(ad.bookmark_count ?? 0)).toLocaleString()}
               </strong>
             </div>
           </div>
@@ -342,7 +349,22 @@ export const AdminAdCard = React.memo(function AdminAdCard({
             </span>
           </div>
           <div className={styles.adminCls_21}>
-            <div style={{ height: "100%", backgroundColor: "#1d9bf0", width: `${deliveryPercent}%`, borderRadius: "3px" }} />
+            <svg
+              className={campaignStyles.progressBarSvg}
+              viewBox="0 0 100 6"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <rect
+                x="0"
+                y="0"
+                width={deliveryPercent}
+                height="6"
+                rx="3"
+                ry="3"
+                className={campaignStyles.progressBarFill}
+              />
+            </svg>
           </div>
         </div>
 
@@ -375,8 +397,7 @@ export const AdminAdCard = React.memo(function AdminAdCard({
                 <button
                   onClick={() => handleApproveAd(ad)}
                   disabled={!!campaignActionLoading}
-                  className={styles.btnSubmit}
-                  style={{ padding: "0.45rem 1.25rem", fontSize: "0.82rem", display: "inline-flex", alignItems: "center", gap: "6px", opacity: campaignActionLoading ? 0.7 : 1 }}
+                  className={`${styles.btnSubmit} ${campaignStyles.adApproveBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
                 >
                   {campaignActionLoading === `approve-ad-${ad.id}` && <span className={styles.btnSpinner} />}
                   <span>{campaignActionLoading === `approve-ad-${ad.id}` ? "Approving..." : "Approve Campaign"}</span>
@@ -385,8 +406,7 @@ export const AdminAdCard = React.memo(function AdminAdCard({
               <button
                 onClick={() => handleRejectAd(ad)}
                 disabled={!!campaignActionLoading}
-                className={`${styles.btnAction} ${styles.btnWarning}`}
-                style={{ display: "inline-flex", alignItems: "center", gap: "4px", padding: "0.45rem 1rem", fontSize: "0.82rem", opacity: campaignActionLoading ? 0.7 : 1 }}
+                className={`${styles.btnAction} ${styles.btnWarning} ${campaignStyles.adQueueActionBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
                 title="Reject ad with feedback reason for advertiser to adjust"
               >
                 {campaignActionLoading === `reject-ad-${ad.id}` && <span className={styles.btnSpinner} />}
@@ -395,8 +415,7 @@ export const AdminAdCard = React.memo(function AdminAdCard({
               <button
                 onClick={() => handleDeleteAd(ad)}
                 disabled={!!campaignActionLoading}
-                className={`${styles.btnAction} ${styles.btnDanger}`}
-                style={{ display: "inline-flex", alignItems: "center", gap: "4px", padding: "0.45rem 1rem", fontSize: "0.82rem", opacity: campaignActionLoading ? 0.7 : 1 }}
+                className={`${styles.btnAction} ${styles.btnDanger} ${campaignStyles.adQueueActionBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
                 title="Permanently delete ad"
               >
                 {campaignActionLoading === `delete-ad-${ad.id}` && <span className={styles.btnSpinner} />}
@@ -409,8 +428,7 @@ export const AdminAdCard = React.memo(function AdminAdCard({
               <button
                 onClick={() => handleTogglePauseAd(ad)}
                 disabled={isCompleted || !!campaignActionLoading}
-                className={styles.btnAction}
-                style={{ display: "inline-flex", alignItems: "center", gap: "4px", padding: "0.45rem 0.85rem", fontSize: "0.82rem", opacity: isCompleted || campaignActionLoading ? 0.7 : 1 }}
+                className={`${styles.btnAction} ${campaignStyles.adActiveActionBtn} ${isCompleted || campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
               >
                 {campaignActionLoading === `pause-ad-${ad.id}` && <span className={styles.btnSpinner} />}
                 {ad.is_paused ? <Play size={14} /> : <Pause size={14} />}
@@ -420,8 +438,7 @@ export const AdminAdCard = React.memo(function AdminAdCard({
               <button
                 onClick={() => handleDeactivateAd(ad)}
                 disabled={isCompleted || !!campaignActionLoading}
-                className={`${styles.btnAction} ${styles.btnDanger}`}
-                style={{ display: "inline-flex", alignItems: "center", gap: "4px", padding: "0.45rem 0.85rem", fontSize: "0.82rem", backgroundColor: "rgba(239, 68, 68, 0.12)", color: "#ef4444", borderColor: "rgba(239, 68, 68, 0.3)", opacity: isCompleted || campaignActionLoading ? 0.7 : 1 }}
+                className={`${styles.btnAction} ${styles.btnDanger} ${campaignStyles.adActiveActionBtn} ${campaignStyles.adDeactivateBtn} ${isCompleted || campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
                 title="Deactivate campaign and set statement for advertiser"
               >
                 {campaignActionLoading === `deactivate-ad-${ad.id}` && <span className={styles.btnSpinner} />}
@@ -444,8 +461,7 @@ export const AdminAdCard = React.memo(function AdminAdCard({
               <button
                 onClick={() => handleDeleteAd(ad)}
                 disabled={!!campaignActionLoading}
-                className={`${styles.btnAction} ${styles.btnDanger}`}
-                style={{ display: "inline-flex", alignItems: "center", gap: "4px", padding: "0.45rem 0.85rem", fontSize: "0.82rem", opacity: campaignActionLoading ? 0.7 : 1 }}
+                className={`${styles.btnAction} ${styles.btnDanger} ${campaignStyles.adActiveActionBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
                 title="Permanently delete campaign"
               >
                 {campaignActionLoading === `delete-ad-${ad.id}` && <span className={styles.btnSpinner} />}

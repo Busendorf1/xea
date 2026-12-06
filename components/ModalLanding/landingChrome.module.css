@@ -1,0 +1,152 @@
+/* Floating Bottom-Right Chrome, Theme Switcher, Quote & Toast */
+
+.floatingBottomRight {
+  position: fixed;
+  bottom: clamp(1rem, 2vw, 2.2rem);
+  right: clamp(1rem, 2vw, 2.6rem);
+  max-width: clamp(380px, 42vw, 680px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: clamp(0.55rem, 0.9vw, 0.95rem);
+  z-index: 25;
+}
+
+.themeSwitcherBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: clamp(36px, 2.6vw, 46px);
+  height: clamp(36px, 2.6vw, 46px);
+  border-radius: 50%;
+  background: var(--modal-card);
+  border: 1px solid var(--modal-hairline);
+  color: var(--modal-muted);
+  cursor: pointer;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.08);
+  transition: all 0.2s ease;
+  flex-shrink: 0;
+}
+
+.themeSwitcherBtn svg {
+  width: clamp(16px, 1.3vw, 21px);
+  height: clamp(16px, 1.3vw, 21px);
+}
+
+.themeSwitcherBtn:hover {
+  color: var(--modal-ink);
+  border-color: var(--modal-ink);
+  transform: scale(1.05);
+}
+
+.bottomRightQuote {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-style: normal;
+  font-size: clamp(var(--font-size-base), 1.25vw, var(--font-size-lg));
+  line-height: var(--line-height-normal, 1.5);
+  letter-spacing: -0.015em;
+  color: var(--modal-muted);
+  text-align: right;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.92;
+  transition: opacity 0.3s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
+              transform 0.3s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
+              visibility 0.3s ease,
+              color 0.25s ease;
+  will-change: opacity, transform;
+}
+
+.quoteHidden {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  transform: translateY(8px) !important;
+  pointer-events: none !important;
+}
+
+.adNoticeToast {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000080;
+  background: var(--foreground);
+  color: var(--background);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-pill, 9999px);
+  padding: 10px 18px;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold, 600);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: auto;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .floatingBottomRight {
+    bottom: 0.95rem;
+    left: 1rem;
+    right: 1rem;
+    max-width: calc(100% - 2rem);
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .themeSwitcherBtn {
+    position: fixed;
+    top: 1rem;
+    right: 1rem;
+    z-index: 30;
+    width: 38px;
+    height: 38px;
+  }
+
+  .bottomRightQuote {
+    display: block;
+    font-size: clamp(var(--font-size-sm), 3.3vw, var(--font-size-md));
+    line-height: 1.45;
+    text-align: center;
+    max-width: min(92vw, 480px);
+    margin: 0 auto;
+    opacity: 0.92;
+  }
+}
+
+@media (max-height: 520px) {
+  .bottomRightQuote {
+    display: none;
+  }
+}
+
+@media screen and (min-width: 1440px) {
+  .floatingBottomRight {
+    max-width: 440px;
+  }
+
+  .bottomRightQuote {
+    font-size: var(--font-size-base);
+  }
+}
+
+@media screen and (min-width: 1920px) {
+  .floatingBottomRight {
+    max-width: 520px;
+  }
+
+  .bottomRightQuote {
+    font-size: var(--font-size-md);
+  }
+}
+
+@media screen and (min-width: 2560px) {
+  .floatingBottomRight {
+    max-width: 600px;
+  }
+
+  .bottomRightQuote {
+    font-size: var(--font-size-md);
+  }
+}

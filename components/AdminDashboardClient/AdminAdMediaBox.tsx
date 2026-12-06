@@ -2,7 +2,7 @@
 
 import React from "react";
 import MultimediaCarousel from "@/components/MyAds/MultimediaCarousel";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
 
 export function AdminAdMediaBox({ adMedia, adMediaType }: { adMedia: string; adMediaType?: string }) {
   const mediaUrls = adMedia

@@ -294,6 +294,7 @@ export function useAdSubmission({
             pollOptions: cleanedPollOptions,
             poll_options: cleanedPollOptions,
             displayMutualButton: formSelections.displayMutualButton ?? true,
+            allowBookmark: formSelections.allowBookmark !== false,
             costPerImpression,
             totalCost,
             isBidded: isBiddingEnabled,

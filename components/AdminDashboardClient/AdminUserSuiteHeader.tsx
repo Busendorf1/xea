@@ -2,7 +2,8 @@
 
 import React from "react";
 import { XCircle, User, Wallet, Shield, Users } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import suiteStyles from "./AdminUserSuiteExtras.module.css";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
 
 export interface AdminUserSuiteHeaderProps {
@@ -53,12 +54,12 @@ export function AdminUserSuiteHeader({
     <>
       <div className={styles.modalHeader}>
         <div className={styles.adminCls_160}>
-          <div className={styles.adminCls_161} style={{ overflow: "hidden" }}>
+          <div className={`${styles.adminCls_161} ${suiteStyles.avatarOverflowHidden}`}>
             {activeUser.profileImage ? (
               <img
                 src={activeUser.profileImage}
                 alt={activeUser.username || "User avatar"}
-                style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                className={suiteStyles.avatarImage}
               />
             ) : activeUser.firstName ? (
               activeUser.firstName.slice(0, 2).toUpperCase()
@@ -73,8 +74,7 @@ export function AdminUserSuiteHeader({
                 activeUser.username}
             </h3>
             <div
-              className={styles.adminCls_162}
-              style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}
+              className={`${styles.adminCls_162} ${suiteStyles.headerMetaFlex}`}
             >
               <span>
                 @{activeUser.username?.replace(/^@/, "")} &bull; {activeUser.email}
@@ -88,8 +88,7 @@ export function AdminUserSuiteHeader({
               />
             </div>
             <div
-              className={styles.suiteBadgesRow}
-              style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}
+              className={`${styles.suiteBadgesRow} ${suiteStyles.headerBadgesFlex}`}
             >
               {isMonetized ? (
                 <span className={styles.suiteBadgeMonetized}>Monetized</span>
@@ -98,8 +97,7 @@ export function AdminUserSuiteHeader({
               )}
               {isAgentBanned ? (
                 <span
-                  className={styles.suiteBadgeDanger}
-                  style={{ cursor: "pointer" }}
+                  className={`${styles.suiteBadgeDanger} ${suiteStyles.clickableBadge}`}
                   onClick={() => setActiveTab("network")}
                   title={`Agency Privileges Banned: ${activeUser.agent_ban_reason || ""}`}
                 >
@@ -118,7 +116,7 @@ export function AdminUserSuiteHeader({
                 <span className={styles.suiteBadgeMonetized}>Active</span>
               )}
 
-              <div style={{ marginLeft: "auto", display: "inline-flex", gap: "4px" }}>
+              <div className={suiteStyles.headerAgentActions}>
                 {isAgentBanned ? (
                   <button
                     type="button"
@@ -130,8 +128,7 @@ export function AdminUserSuiteHeader({
                         reason: "Administrative reinstatement",
                       })
                     }
-                    className={`${styles.btnAction} ${styles.btnSuccess}`}
-                    style={{ padding: "2px 8px", fontSize: "0.72rem" }}
+                    className={`${styles.btnAction} ${styles.btnSuccess} ${suiteStyles.compactHeaderBtn}`}
                     title="Lift agency ban"
                   >
                     {activeActionId === `ban-agent-${activeUser.id}` && (
@@ -144,8 +141,7 @@ export function AdminUserSuiteHeader({
                     type="button"
                     disabled={userActionSubmitting}
                     onClick={() => handleToggleAgent && handleToggleAgent(activeUser, false)}
-                    className={`${styles.btnAction} ${styles.btnWarning}`}
-                    style={{ padding: "2px 8px", fontSize: "0.72rem" }}
+                    className={`${styles.btnAction} ${styles.btnWarning} ${suiteStyles.compactHeaderBtn}`}
                     title="Revoke agent status (revert to standard user)"
                   >
                     {activeActionId === `toggle-agent-${activeUser.id}` && (
@@ -158,8 +154,7 @@ export function AdminUserSuiteHeader({
                     type="button"
                     disabled={userActionSubmitting}
                     onClick={() => handleToggleAgent && handleToggleAgent(activeUser, true)}
-                    className={`${styles.btnAction} ${styles.btnSuccess}`}
-                    style={{ padding: "2px 8px", fontSize: "0.72rem" }}
+                    className={`${styles.btnAction} ${styles.btnSuccess} ${suiteStyles.compactHeaderBtn}`}
                     title="Make this user an official platform Agent"
                   >
                     {activeActionId === `toggle-agent-${activeUser.id}` && (

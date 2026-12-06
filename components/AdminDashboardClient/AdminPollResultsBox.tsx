@@ -2,7 +2,8 @@
 
 import React from "react";
 import { BarChart3 } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import campaignStyles from "./AdminCampaignsExtras.module.css";
 import { getAdPollSummary } from "./adminMetricsHelpers";
 
 export interface AdminPollResultsBoxProps {
@@ -50,12 +51,22 @@ export const AdminPollResultsBox: React.FC<AdminPollResultsBoxProps> = React.mem
 
             return (
               <div key={opt.index} className={styles.adminPollOptionRow}>
-                <div
-                  className={`${styles.adminPollOptionFill} ${
-                    isLeading ? styles.adminPollOptionFillLeading : ""
-                  }`}
-                  style={{ width: `${barWidth}%` }}
-                />
+                <svg
+                  className={campaignStyles.pollFillSvg}
+                  viewBox="0 0 100 10"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  <rect
+                    x="0"
+                    y="0"
+                    width={barWidth}
+                    height="10"
+                    className={`${campaignStyles.pollFillRect} ${
+                      isLeading ? campaignStyles.pollFillRectLeading : ""
+                    }`}
+                  />
+                </svg>
                 <div className={styles.adminPollOptionContent}>
                   <span className={styles.adminPollOptionLabel}>
                     {opt.label}

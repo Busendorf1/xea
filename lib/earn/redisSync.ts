@@ -412,7 +412,7 @@ export async function syncPostEarnCaches(params: {
           const { data: freshUser } = await supabaseAdmin
             .from("users")
             .select(
-              'id, email, username, "firstName", "lastName", business_name, "profileImage", balance, withdrawal, monetized, monetization_clicks, atw_tier, attention_worth_score, country, state, location, interest, industry, gender, is_career, is_affiliate, is_agent, has_updated_profile, has_cancelled_monetization, ad_account_status, suspended_until, last_active_at'
+              'id, email, username, "firstName", "lastName", business_name, "profileImage", balance, withdrawal, monetized, monetization_clicks, atw_tier, attention_worth_score, country, state, location, interest, industry, gender, is_career, is_affiliate, is_agent, has_updated_profile, has_cancelled_monetization, ad_account_status, suspended_until, last_active_at, mutuals, mutual_count'
             )
             .eq("email", emailKey)
             .maybeSingle();

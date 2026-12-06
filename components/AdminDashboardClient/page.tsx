@@ -2,7 +2,7 @@
 
 import React from "react";
 import dynamic from "next/dynamic";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
 import AdminAgentsNetworkTab from "./AdminAgentsNetworkTab";
 import { AdminDashboardModals } from "./AdminDashboardModals";
 import { AdminAdCard, AdminHighlightCard } from "./AdminCampaignCards";

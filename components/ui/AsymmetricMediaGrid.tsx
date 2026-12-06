@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import styles from "./AdCard.module.css";
+import styles from "./ad-card/AdCardMedia.module.css";
 import {
   MediaCollageCell,
   MediaCollageMode,
@@ -108,23 +108,8 @@ const AsymmetricMediaGrid: React.FC<AsymmetricMediaGridProps> = ({
         <div
           ref={containerRef as React.RefObject<HTMLDivElement>}
           className={`${styles.mediaRowContainer} ${
-            isCompact ? "" : styles.mediaRowContainerMulti
+            isCompact ? styles.mediaRowContainerCompact : styles.mediaRowContainerMulti
           }`}
-          style={
-            isCompact
-              ? {
-                  width: "100%",
-                  height: "100%",
-                  flex: 1,
-                  minHeight: 0,
-                  margin: 0,
-                  padding: 0,
-                  scrollPaddingLeft: 0,
-                  scrollPaddingRight: 0,
-                  gap: "3px",
-                }
-              : undefined
-          }
           data-ratio-layout={layout.ratioLabel}
           onScroll={onScroll}
           onMouseDown={onMouseDown}
@@ -134,25 +119,26 @@ const AsymmetricMediaGrid: React.FC<AsymmetricMediaGridProps> = ({
         >
           {layout.cells.map((cell) => {
             const widthPct = cell.scrollWidthPercent;
+            const minW = isCompact
+              ? Math.max(96, Math.round(widthPct * 1.45))
+              : Math.max(165, Math.round(widthPct * 2.5));
+            const maxW = isCompact
+              ? Math.min(220, Math.round(widthPct * 2.4))
+              : Math.min(360, Math.round(widthPct * 4.4));
             return (
               <div
                 key={`${cell.url}-${cell.index}`}
-                ref={(el) => cellRefCallback?.(cell.index, el)}
-                className={`${styles.mediaRowItem} ${
-                  isCompact ? "" : styles.mediaRowItemMulti
-                }`}
-                style={{
-                  flex: `0 0 ${widthPct}%`,
-                  width: `${widthPct}%`,
-                  height: isCompact ? "100%" : undefined,
-                  minWidth: isCompact
-                    ? `${Math.max(96, Math.round(widthPct * 1.45))}px`
-                    : `${Math.max(165, Math.round(widthPct * 2.5))}px`,
-                  maxWidth: isCompact
-                    ? `${Math.min(220, Math.round(widthPct * 2.4))}px`
-                    : `${Math.min(360, Math.round(widthPct * 4.4))}px`,
-                  cursor: onCellClick ? "zoom-in" : undefined,
+                ref={(el) => {
+                  if (el) {
+                    el.style.setProperty("--cell-width-pct", `${widthPct}%`);
+                    el.style.setProperty("--cell-min-w", `${minW}px`);
+                    el.style.setProperty("--cell-max-w", `${maxW}px`);
+                  }
+                  cellRefCallback?.(cell.index, el);
                 }}
+                className={`${styles.mediaRowItem} ${styles.mediaRowItemDynamic} ${
+                  isCompact ? styles.mediaRowItemCompactHeight : styles.mediaRowItemMulti
+                } ${onCellClick ? styles.mediaCellZoomable : ""}`}
                 onClick={(e) => onCellClick?.(cell.index, e)}
               >
                 {renderCellContent(cell)}
@@ -168,19 +154,9 @@ const AsymmetricMediaGrid: React.FC<AsymmetricMediaGridProps> = ({
   return (
     <div
       ref={containerRef as React.RefObject<HTMLDivElement>}
-      className={getBentoGridClass(layout.mode)}
-      style={
-        isCompact
-          ? {
-              width: "100%",
-              height: "100%",
-              maxHeight: "100%",
-              aspectRatio: "unset",
-              flex: 1,
-              minHeight: 0,
-            }
-          : undefined
-      }
+      className={`${getBentoGridClass(layout.mode)} ${
+        isCompact ? styles.mediaBentoGridCompact : ""
+      }`}
       data-ratio-layout={layout.ratioLabel}
     >
       {layout.cells.map((cell) => (
@@ -190,8 +166,7 @@ const AsymmetricMediaGrid: React.FC<AsymmetricMediaGridProps> = ({
           className={`${styles.mediaBentoCell} ${getBentoCellPositionClass(
             layout.mode,
             cell.index
-          )}`}
-          style={{ cursor: onCellClick ? "zoom-in" : undefined }}
+          )} ${onCellClick ? styles.mediaCellZoomable : ""}`}
           onClick={(e) => onCellClick?.(cell.index, e)}
         >
           {renderCellContent(cell)}

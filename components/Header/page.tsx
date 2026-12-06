@@ -3,7 +3,10 @@
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useUser } from "@auth0/nextjs-auth0";
-import styles from "../Header/page.module.css";
+import baseStyles from "../Header/page.module.css";
+import notifStyles from "../Header/notifications.module.css";
+
+const styles = { ...baseStyles, ...notifStyles };
 import { useTheme } from "../ThemeProvider";
 import { Sun, Moon, Bell, ArrowUpRight, ArrowDownLeft, Wallet, ShieldAlert, CheckCircle2, Trash2 } from "lucide-react";
 import SidebarMenu from "@/components/SidebarToggle/page";

@@ -4,6 +4,10 @@ import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNo
 import { upstashPipeline } from "../_shared/rateLimit.ts";
 import { computeCampaignBroadeningPlanEdge } from "../_shared/targeting.ts";
 import {
+  consumeEightHourWindowQuotaEdge,
+  resolveDailyRetargetMultiplierEdge,
+} from "../_shared/eightHourWindowCap.ts";
+import {
   archiveExhaustedAd,
   extractFeedTokenParams,
   getEarnSigningSecret,
@@ -229,6 +233,26 @@ export async function handleSeenAction(
   const capBefore = Math.max(1, Number(broadeningPlan.effectiveUserCap || activeAd.user_frequency_cap || 1));
   if (Number(impBefore?.view_count || 0) >= capBefore) {
     return jsonResponse({ success: true, duplicate: true, frequencyCapped: true });
+  }
+
+  // Enforce 8-hour anti-farming window cap (`2 * X`, default 2 per 8h, scaling to 2 * X for retargets)
+  const dailyRetargetMultiplier = resolveDailyRetargetMultiplierEdge(activeAd);
+  const seenWindowQuota = await consumeEightHourWindowQuotaEdge({
+    supabase,
+    adId,
+    userEmail: cleanEmail,
+    channel: "seen",
+    dailyRetargetMultiplier,
+  });
+  if (!seenWindowQuota.allowed) {
+    return jsonResponse({
+      success: true,
+      duplicate: true,
+      windowCapped: true,
+      windowCap: seenWindowQuota.limit,
+      windowCount: seenWindowQuota.count,
+      resetInSeconds: seenWindowQuota.resetInSeconds,
+    });
   }
 
   const [{ data: seenRpcRes, error: seenRpcErr }, { data: clickProg }] = await Promise.all([

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Eye, EyeOff, ArrowRight } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
 import type { PlatformFinancialSummary } from "@/lib/admin/adminMarketMetrics";
 import type { ChartLaunchRequest } from "@/lib/admin/adminTimeseriesDefs";
 import { GraphTriggerButton } from "./AdminMetricChartModal";

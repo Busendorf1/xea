@@ -99,7 +99,7 @@ function AttentionMarketTicker({
   const isUSD = getUserCurrency(country) === "USD";
   const catKey = (selectedCategory || "business").toLowerCase();
   const localizedFloor = getLocalizedAdFloorRate(catKey, country);
-  const baseNgnFloor = NGN_AD_RATES[catKey] ?? NGN_AD_RATES.business ?? 33;
+  const baseNgnFloor = NGN_AD_RATES[catKey] ?? NGN_AD_RATES.business ?? 37;
   const rawCategoryRate = rates[catKey] || {
     floorPrice: baseNgnFloor,
     highestBid: baseNgnFloor,

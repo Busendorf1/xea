@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Users, Network, RefreshCw, Sparkles } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
 import { AdminAgentsDirectoryTable } from "./AdminAgentsDirectoryTable";
 import {
   AdminFollowersRegistryView,

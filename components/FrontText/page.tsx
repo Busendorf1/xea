@@ -2,7 +2,10 @@
 
 import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
-import styles from "../FrontText/page.module.css";
+import heroStyles from "./page.module.css";
+import authModalStyles from "./authAndModal.module.css";
+
+const styles = { ...heroStyles, ...authModalStyles };
 import Link from "next/link";
 import { X } from "lucide-react";
 

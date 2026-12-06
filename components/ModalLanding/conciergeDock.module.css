@@ -1,0 +1,380 @@
+/* Modal Bottom Choice Dock & Terms Agreement Styles */
+.choicePrompt {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(var(--font-size-2xs), 0.68vw, var(--font-size-xs));
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--modal-muted, var(--text-muted));
+  margin: 0.15rem 0 0.35rem 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+
+.choiceList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 0 0 auto;
+  max-height: 40dvh;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding: 3px 1px;
+  margin: 0.25rem 0;
+}
+
+.choiceList::-webkit-scrollbar {
+  display: none;
+}
+
+.choiceBtn {
+  text-align: left;
+  background-color: var(--modal-choice-bg, var(--sidebar-bg));
+  border: 1px solid var(--modal-hairline, var(--card-border));
+  border-radius: clamp(8px, 0.9vw, var(--radius-inner, 12px));
+  padding: clamp(0.45rem, 0.67vw, 0.64rem) clamp(0.75rem, 1vw, 1.05rem);
+  margin: 2px 0;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(var(--font-size-sm), 0.88vw, var(--font-size-base));
+  line-height: var(--line-height-snug, 1.3);
+  color: var(--modal-ink, var(--foreground));
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(8px, 1vw, 12px);
+  flex-shrink: 0;
+  transition: transform 0.18s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
+              background-color 0.18s ease,
+              border-color 0.18s ease,
+              box-shadow 0.18s ease;
+  animation: choiceSlideIn 0.3s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+.choiceBtn:nth-child(1) { animation-delay: 0.02s; }
+.choiceBtn:nth-child(2) { animation-delay: 0.06s; }
+.choiceBtn:nth-child(3) { animation-delay: 0.1s; }
+.choiceBtn:nth-child(4) { animation-delay: 0.14s; }
+
+.choiceBtn:hover {
+  background-color: var(--modal-choice-hover, var(--card-border-hover));
+  border-color: var(--modal-muted, var(--text-muted));
+  transform: translateY(-1px);
+}
+
+.choiceBtn:active {
+  transform: scale(0.975);
+}
+
+.choiceBtn.selected {
+  background-color: var(--modal-ink, var(--foreground));
+  color: var(--modal-paper, var(--background));
+  border-color: var(--modal-ink, var(--foreground));
+  box-shadow: 0 3px 11px rgba(0, 0, 0, 0.12);
+}
+
+.choiceIndicator {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.4px solid var(--modal-muted, var(--text-muted));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all 0.18s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.choiceBtn.selected .choiceIndicator {
+  border-color: var(--modal-paper, var(--background));
+  background-color: var(--modal-paper, var(--background));
+}
+
+.choiceIndicatorDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background-color: var(--modal-ink, var(--foreground));
+  animation: dotPopIn 0.2s var(--ease-dialog, cubic-bezier(0.175, 0.885, 0.32, 1.275)) forwards;
+}
+
+.replyActionRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 0.6rem;
+  margin-top: 0.25rem;
+  flex-shrink: 0;
+}
+
+.resetTextBtn {
+  background: transparent;
+  border: none;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(var(--font-size-xs), 0.76vw, var(--font-size-sm));
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--modal-muted, var(--text-muted));
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 5px;
+  transition: color 0.15s ease, opacity 0.15s ease;
+}
+
+.resetTextBtn:hover {
+  color: var(--modal-ink, var(--foreground));
+  opacity: 0.9;
+}
+
+.sendReplyBtn {
+  background: transparent;
+  color: var(--modal-ink, var(--foreground));
+  border: 1px solid var(--modal-hairline, var(--card-border));
+  border-radius: var(--radius-pill, 9999px);
+  padding: 0.45rem 1.45rem;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(var(--font-size-sm), 0.86vw, var(--font-size-base));
+  font-weight: var(--font-weight-medium, 500);
+  cursor: pointer;
+  box-shadow: none;
+  transition: transform 0.18s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
+              border-color 0.18s ease,
+              color 0.18s ease,
+              background-color 0.18s ease;
+}
+
+.sendReplyBtn:hover:not(:disabled) {
+  border-color: var(--modal-ink, var(--foreground));
+  color: var(--modal-ink, var(--foreground));
+  background-color: var(--modal-choice-hover, var(--card-border-hover));
+  transform: translateY(-1px);
+}
+
+.sendReplyBtn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.sendReplyBtn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+  border-color: var(--modal-hairline, var(--card-border));
+}
+
+/* Terms Agreement & Age Verification Box */
+.termsBox {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+  animation: fadeIn 0.2s ease;
+}
+
+.termsNotice {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(var(--font-size-xs), 0.82vw, var(--font-size-base));
+  line-height: 1.42;
+  color: var(--modal-ink, var(--foreground));
+  background-color: var(--modal-choice-bg, var(--sidebar-bg));
+  border: 1px solid var(--modal-hairline, var(--card-border));
+  padding: 0.55rem 0.85rem;
+  border-radius: 11px;
+  margin: 0;
+}
+
+.termsNotice strong {
+  color: var(--modal-ink, var(--foreground));
+  display: block;
+  margin-bottom: 2px;
+}
+
+.termsLegalLinks {
+  margin-top: 3.5px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: clamp(var(--font-size-2xs), 0.75vw, var(--font-size-sm));
+}
+
+.termsLegalLink {
+  color: var(--modal-ink, var(--foreground));
+  text-decoration: underline;
+  font-weight: var(--font-weight-medium, 500);
+}
+
+.termsCheckboxRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+  padding: 2px 1px;
+  user-select: none;
+  transition: opacity 0.15s ease;
+}
+
+.termsCheckboxRow.disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.termsCheckboxHidden {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  margin: 0;
+}
+
+.termsCustomCheckbox {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid var(--modal-muted, var(--text-muted));
+  background-color: var(--input-bg, var(--modal-surface));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  transition: all 0.18s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.termsCheckboxRow:hover .termsCustomCheckbox {
+  border-color: var(--modal-ink, var(--foreground));
+}
+
+.termsCheckboxHidden:focus-visible + .termsCustomCheckbox {
+  outline: 2px solid #10b981;
+  outline-offset: 2px;
+}
+
+/* Checked state adapts seamlessly across light, dark, and system themes */
+.termsCheckboxChecked {
+  background-color: var(--foreground) !important;
+  border-color: var(--foreground) !important;
+  color: var(--background) !important;
+}
+
+.termsCheckIcon {
+  display: block;
+  flex-shrink: 0;
+}
+
+.termsCheckboxText {
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(var(--font-size-xs), 0.78vw, var(--font-size-sm));
+  line-height: 1.36;
+  color: var(--modal-ink, var(--foreground));
+  font-weight: var(--font-weight-medium, 500);
+}
+
+.termsActionRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 0.22rem;
+}
+
+.termsBackBtn {
+  background: none;
+  border: none;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(var(--font-size-xs), 0.76vw, var(--font-size-sm));
+  color: var(--modal-muted, var(--text-muted));
+  cursor: pointer;
+  padding: 3px 5px;
+  transition: color 0.15s ease;
+}
+
+.termsBackBtn:hover {
+  color: var(--modal-ink, var(--foreground));
+}
+
+.termsBackBtnDisabled {
+  opacity: 0.35 !important;
+  pointer-events: none !important;
+}
+
+.termsSubmitBtn {
+  background-color: var(--modal-ink, var(--foreground));
+  color: var(--modal-paper, var(--background));
+  border: 1px solid var(--modal-ink, var(--foreground));
+  border-radius: var(--radius-pill, 9999px);
+  padding: 0.48rem 1.5rem;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(var(--font-size-sm), 0.86vw, var(--font-size-base));
+  font-weight: var(--font-weight-medium, 500);
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  transition: transform 0.18s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
+              opacity 0.18s ease,
+              box-shadow 0.18s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.termsSubmitBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.termsSubmitBtn:not(:disabled):hover {
+  opacity: 0.92;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.14);
+}
+
+.termsSubmitBtn:not(:disabled):active {
+  transform: scale(0.96);
+}
+
+.termsSubmitBtnLoading {
+  opacity: 0.85 !important;
+  cursor: wait !important;
+  pointer-events: none !important;
+}
+
+.btnSpinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: btnSpin 0.7s linear infinite;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+@keyframes btnSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes choiceSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes dotPopIn {
+  0% { transform: scale(0); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}

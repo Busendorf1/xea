@@ -23,9 +23,26 @@ export function mergeFeedAdsList(
       const incomingById = new Map(feedAds.map((a) => [String(a.id), a]));
       // Keep existing cards in place (updating fresh poll/metric metadata without jumping order)
       // and append any newly discovered ads cleanly without abruptly disappearing visible items.
+      const now = Date.now();
       const preserved = prev.map((existing) => {
         const fresh = incomingById.get(String(existing.id));
-        return fresh ? { ...existing, ...fresh } : existing;
+        if (!fresh) return existing;
+        const existingServedAt = Number((existing as any).served_at ?? (existing as any)._served_at ?? 0);
+        const keepSessionToken =
+          Boolean((existing as any).verification_token || (existing as any)._token) &&
+          Number.isFinite(existingServedAt) &&
+          existingServedAt > 0 &&
+          now - existingServedAt < 25 * 60 * 1000;
+        return keepSessionToken
+          ? {
+              ...existing,
+              ...fresh,
+              verification_token: (existing as any).verification_token ?? (fresh as any).verification_token,
+              _token: (existing as any)._token ?? (fresh as any)._token,
+              served_at: (existing as any).served_at ?? (fresh as any).served_at,
+              _served_at: (existing as any)._served_at ?? (fresh as any)._served_at,
+            }
+          : { ...existing, ...fresh };
       });
       const existingIds = new Set(prev.map((a) => String(a.id)));
       const brandNew = feedAds.filter((a) => !existingIds.has(String(a.id)));

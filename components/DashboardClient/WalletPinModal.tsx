@@ -3,7 +3,7 @@
 import React, { useEffect, useRef } from "react";
 import { motion, AnimatePresence, useDragControls, useMotionValue } from "framer-motion";
 import { KeyRound, X, Check } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./DashboardWallet.module.css";
 
 export type PinBoxMode = "closed" | "verify" | "setup" | "forgot" | "change";
 
@@ -81,6 +81,18 @@ export default function WalletPinModal({
       isDraggingRef.current = false;
     }
   }, [pinMode, dragX, dragY]);
+
+  useEffect(() => {
+    const el = overlayRef.current;
+    if (!el) return;
+    if (viewportBounds) {
+      el.style.top = `${viewportBounds.top}px`;
+      el.style.height = `${viewportBounds.height}px`;
+    } else {
+      el.style.removeProperty("top");
+      el.style.removeProperty("height");
+    }
+  }, [viewportBounds, pinMode]);
 
   const handleDragPointerDown = (e: React.PointerEvent) => {
     dragControls.start(e);
@@ -200,11 +212,6 @@ export default function WalletPinModal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
           className={`${styles.pinModalOverlay} ${viewportBounds?.keyboardOpen ? styles.pinModalOverlayTop : ""}`}
-          style={
-            viewportBounds
-              ? { top: `${viewportBounds.top}px`, height: `${viewportBounds.height}px` }
-              : undefined
-          }
           onClick={() => {
             if (!pinLoading && !isDraggingRef.current) onClose();
           }}
@@ -341,7 +348,7 @@ export default function WalletPinModal({
                   <p className={styles.pinSubText}>
                     Verify your registered account email to set a new 4-digit PIN.
                   </p>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <div className={styles.pinRecoveryField}>
                     <label className={styles.pinFieldLabel}>Registered Account Email</label>
                     <input
                       type="email"

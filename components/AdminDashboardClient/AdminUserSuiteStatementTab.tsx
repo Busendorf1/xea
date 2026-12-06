@@ -2,7 +2,8 @@
 
 import React, { useState } from "react";
 import { RefreshCw, Download, Printer, ArrowDown } from "lucide-react";
-import styles from "./page.module.css";
+import styles from "./adminStyles";
+import suiteStyles from "./AdminUserSuiteExtras.module.css";
 import { formatCurrency as globalFormatCurrency, convertNgnToUsd, getCurrencyConfig } from "@/lib/utils/currency";
 import {
   extractEarningDetails,
@@ -133,7 +134,7 @@ export function AdminUserSuiteStatementTab({
 
     const styleEl = doc.createElement("style");
     styleEl.textContent = `
-      body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 24px; color: #0f172a; }
+      body { font-family: "Geist", -apple-system, BlinkMacSystemFont, sans-serif; padding: 24px; color: #0f172a; }
       h1 { font-size: 20px; margin: 0 0 4px 0; }
       .meta { font-size: 12px; color: #475569; margin-bottom: 16px; }
       table { width: 100%; border-collapse: collapse; font-size: 12px; }
@@ -306,8 +307,7 @@ export function AdminUserSuiteStatementTab({
                     </td>
                     <td>
                       <span
-                        className={styles.refCodeBold}
-                        style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+                        className={`${styles.refCodeBold} ${suiteStyles.statementTypeInline}`}
                       >
                         {earning.isEarning && (
                           <ArrowDown size={12} color="#10b981" strokeWidth={2.5} />
@@ -319,7 +319,7 @@ export function AdminUserSuiteStatementTab({
                           : tx.type?.replace(/_/g, " ") || "transaction"}
                       </span>
                       {earning.isEarning && earning.categoryLabel && (
-                        <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
+                        <div className={suiteStyles.statementSubMeta}>
                           {earning.categoryLabel}
                         </div>
                       )}
@@ -328,7 +328,7 @@ export function AdminUserSuiteStatementTab({
                       <div className={styles.statementDescTruncate}>
                         {tx.description || tx.reference}
                       </div>
-                      <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
+                      <div className={suiteStyles.statementSubMeta}>
                         {tx.reference ? `Tx ID: ${tx.reference}` : ""}
                         {earning.isEarning && earning.brandName ? ` • Brand: ${earning.brandName}` : ""}
                         {earning.isEarning && earning.adId ? ` • Ad ID: ${earning.adId}` : ""}

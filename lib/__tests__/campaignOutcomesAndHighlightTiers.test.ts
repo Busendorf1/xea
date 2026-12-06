@@ -357,8 +357,12 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
       expect(step5Src).toContain("72 hours");
 
       const masterStmtSrc = readRepoFile("components/AdminDashboardClient/AdminMasterStatementTable.tsx");
+      const masterStmtCss = readRepoFile("components/AdminDashboardClient/AdminMasterStatement.module.css");
       expect(masterStmtSrc).toContain("ArrowDown");
-      expect(masterStmtSrc).toContain("#10b981");
+      expect(masterStmtSrc).toContain("stmtStyles.badgeEarning");
+      expect(masterStmtCss).toContain(".badgeEarning");
+      expect(masterStmtCss).toContain("var(--stmt-positive)");
+      expect(masterStmtCss).toContain("16, 185, 129");
       expect(masterStmtSrc).toContain('"Bidded Poll Earnings"');
       expect(masterStmtSrc).toContain('"Earnings"');
       expect(masterStmtSrc).not.toContain('"Earning"');
@@ -624,7 +628,10 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
 
       const newsTargetingSrc = readRepoFile("components/News/NewsStepTargeting.tsx");
       expect(newsTargetingSrc).toContain("dailyRetargetCap");
-      expect(newsTargetingSrc).toContain("+175% per tier");
+      expect(
+        newsTargetingSrc.includes("+175% per tier") ||
+          (newsTargetingSrc.includes("computeFeedRetargetDailyCost") && newsTargetingSrc.includes("3x retarget tier"))
+      ).toBe(true);
       expect(newsTargetingSrc).toContain("Flash Highlights");
       expect(newsTargetingSrc).toContain("Feed Highlight");
 
@@ -1097,8 +1104,8 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
               campaignDays: 5,
               adMediaType: "text",
               adContent: "Adjusted offer after fair rating",
-              costPerImpression: 33,
-              totalCost: 6600,
+              costPerImpression: 37,
+              totalCost: 7400,
             },
           }),
         })

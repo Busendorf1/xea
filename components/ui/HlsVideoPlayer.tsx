@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useImperativeHandle, forwardRef, useCallback } from "react";
 import Hls from "hls.js";
+import mediaStyles from "./ad-card/AdCardMedia.module.css";
 
 const appendFirstFrameHint = (url: string | undefined, poster?: string): string | undefined => {
   if (!url || poster) return url;
@@ -323,20 +324,13 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
       controls={false}
       playsInline
       preload={callerPreload || "metadata"}
-      className={className}
+      className={className ? `${mediaStyles.hlsVideoBase} ${className}` : mediaStyles.hlsVideoBase}
       poster={poster}
       onError={handleVideoError}
       onLoadedMetadata={handleLoadedMetadata}
       disablePictureInPicture
       controlsList="nodownload nofullscreen noremoteplayback noplaybackrate"
-      style={{
-        width: "100%",
-        height: "100%",
-        objectFit: "cover",
-        display: "block",
-        backgroundColor: "#000000",
-        ...passThroughProps.style,
-      }}
+      style={passThroughProps.style}
     />
   );
 });

@@ -9,6 +9,7 @@ import {
   isExplicitlyDisabledMonetized,
   isMonetizedFlag,
 } from "@/lib/utils/monetizationStatus";
+import { refreshBookmarkSummaryShared, useBookmarkSummary } from "@/lib/hooks/useBookmarks";
 import type { UserProfile } from "./types";
 
 const DASHBOARD_LIVE_POLL_MS = 25_000;
@@ -24,6 +25,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
   const [notifications, setNotifications] = useState<any[]>([]);
   const [showEarnFeedback, setShowEarnFeedback] = useState(false);
   const [showMutualFeedback, setShowMutualFeedback] = useState(false);
+  const { unreadCount: bookmarkUnreadCount } = useBookmarkSummary();
 
   const earnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mutualTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -213,6 +215,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
     const initialQuietTimeout = setTimeout(() => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       refreshProfileQuietly();
+      void refreshBookmarkSummaryShared(true);
     }, 3000);
 
     let interval: ReturnType<typeof setInterval> | null = null;
@@ -223,6 +226,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
         if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
         fetchNotifications();
         refreshProfileQuietly();
+        void refreshBookmarkSummaryShared(true);
       }, DASHBOARD_LIVE_POLL_MS);
     };
 
@@ -232,6 +236,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
       if (document.visibilityState === "visible") {
         fetchNotifications();
         refreshProfileQuietly();
+        void refreshBookmarkSummaryShared(true);
         startPolling();
       } else if (interval) {
         clearInterval(interval);
@@ -548,6 +553,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
     notifications,
     showEarnFeedback,
     showMutualFeedback,
+    bookmarkUnreadCount,
     refreshProfileQuietly,
     fetchNotifications,
     handleEarnSuccess,

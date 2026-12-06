@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useCallback, useLayoutEffect, useRef } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import AdCard, { type Ad } from "../ui/AdCard";
 import type { AdReportType } from "../ui/AdOptionsMenu";
@@ -24,6 +24,49 @@ interface FeedVirtualizedGridProps {
   onDismiss: (adId: string, advertiserEmail?: string, reportType?: AdReportType) => void;
 }
 
+interface VirtualRowWrapperProps {
+  index: number;
+  start: number;
+  zIndex: number;
+  measureElement: (node: Element | null) => void;
+  children: React.ReactNode;
+}
+
+function VirtualRowWrapper({
+  index,
+  start,
+  zIndex,
+  measureElement,
+  children,
+}: VirtualRowWrapperProps) {
+  const rowRef = useRef<HTMLDivElement | null>(null);
+
+  const attachRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      rowRef.current = el;
+      if (el) {
+        el.style.setProperty("--row-y", `${Math.round(start)}px`);
+        el.style.setProperty("--row-z", String(zIndex));
+      }
+      measureElement(el);
+    },
+    [measureElement, start, zIndex]
+  );
+
+  useLayoutEffect(() => {
+    const el = rowRef.current;
+    if (!el) return;
+    el.style.setProperty("--row-y", `${Math.round(start)}px`);
+    el.style.setProperty("--row-z", String(zIndex));
+  }, [start, zIndex]);
+
+  return (
+    <div ref={attachRef} data-index={index} className={styles.virtualRow}>
+      {children}
+    </div>
+  );
+}
+
 export default function FeedVirtualizedGrid({
   virtualizer,
   displayFeed,
@@ -39,26 +82,28 @@ export default function FeedVirtualizedGrid({
   onShare,
   onDismiss,
 }: FeedVirtualizedGridProps) {
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const totalSize = virtualizer.getTotalSize();
+
+  useLayoutEffect(() => {
+    const el = gridRef.current;
+    if (el) {
+      el.style.setProperty("--grid-height", `${totalSize}px`);
+    }
+  }, [totalSize]);
+
   return (
-    <div
-      className={styles.adGrid}
-      style={{
-        height: `${virtualizer.getTotalSize()}px`,
-      }}
-    >
+    <div ref={gridRef} className={styles.adGrid}>
       {virtualizer.getVirtualItems().map((virtualRow) => {
         const ad = displayFeed[virtualRow.index];
         if (!ad) return null;
         return (
-          <div
+          <VirtualRowWrapper
             key={virtualRow.key || ad.id || virtualRow.index}
-            ref={virtualizer.measureElement}
-            data-index={virtualRow.index}
-            className={styles.virtualRow}
-            style={{
-              transform: `translate3d(0, ${Math.round(virtualRow.start)}px, 0)`,
-              zIndex: displayFeed.length - virtualRow.index,
-            }}
+            index={virtualRow.index}
+            start={virtualRow.start}
+            zIndex={displayFeed.length - virtualRow.index}
+            measureElement={virtualizer.measureElement}
           >
             <AdCard
               ad={ad}
@@ -74,7 +119,7 @@ export default function FeedVirtualizedGrid({
               onShare={onShare}
               onDismiss={onDismiss}
             />
-          </div>
+          </VirtualRowWrapper>
         );
       })}
     </div>

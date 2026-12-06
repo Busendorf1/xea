@@ -1,13 +1,21 @@
 import { toVercelCdnUrl } from "@/lib/utils/cdnUrl";
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import dynamic from "next/dynamic";
 import { Volume2, VolumeX } from "lucide-react";
-import AppleSpinner from "@/components/ui/AppleSpinner";
-import styles from "./AdCard.module.css";
+import styles from "./ad-card/AdCardMedia.module.css";
 import VideoControlBar from "./VideoControlBar";
 import AsymmetricMediaGrid from "./AsymmetricMediaGrid";
-
 import HlsVideoPlayer from "./HlsVideoPlayer";
+import {
+  clampMediaAspectRatio,
+  formatVideoTime,
+  isDocumentFullscreen,
+  isVideoUrl,
+  mediaAspectRatioCache,
+  saveRatioToCache,
+  toggleVideoElementFullscreen,
+} from "./ad-card/mediaCarouselHelpers";
+
+export { isVideoUrl, mediaAspectRatioCache, saveRatioToCache };
 
 interface MediaCarouselProps {
   adMedia: string | null;
@@ -18,53 +26,6 @@ interface MediaCarouselProps {
   onToggleMute: () => void;
   onMediaClick?: (index: number, currentTime?: number) => void;
 }
-
-export const isVideoUrl = (url?: string | null): boolean => {
-  if (!url) return false;
-  const cleanUrl = url.split("?")[0].split("#")[0].toLowerCase();
-  return (
-    /\.(mp4|webm|mov|avi|m3u8|m4v|ogv|mkv)$/i.test(cleanUrl) ||
-    url.includes("/video/upload/") ||
-    url.includes("/ads_videos/") ||
-    url.includes("/storage/v1/object/public/ads/video") ||
-    url.includes(".m3u8")
-  );
-};
-
-// Global in-memory aspect ratio cache to preserve exact media dimensions across virtual scroll recycling
-export const mediaAspectRatioCache = new Map<string, number>();
-
-// Hydrate cache from sessionStorage on client
-if (typeof window !== "undefined") {
-  try {
-    const saved = sessionStorage.getItem("xea_media_aspect_ratios");
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      Object.entries(parsed).forEach(([k, v]) => {
-        if (typeof v === "number" && !isNaN(v)) {
-          mediaAspectRatioCache.set(k, v);
-        }
-      });
-    }
-  } catch {}
-}
-
-export const saveRatioToCache = (url: string, ratio: number) => {
-  if (!url || !ratio || isNaN(ratio)) return;
-  mediaAspectRatioCache.set(url, ratio);
-  if (typeof window !== "undefined") {
-    try {
-      const saved = sessionStorage.getItem("xea_media_aspect_ratios");
-      const parsed = saved ? JSON.parse(saved) : {};
-      parsed[url] = ratio;
-      const keys = Object.keys(parsed);
-      if (keys.length > 150) {
-        delete parsed[keys[0]];
-      }
-      sessionStorage.setItem("xea_media_aspect_ratios", JSON.stringify(parsed));
-    } catch {}
-  }
-};
 
 const MediaCarousel: React.FC<MediaCarouselProps> = ({
   adMedia,
@@ -89,17 +50,6 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
 
-  const formatVideoTime = useCallback((seconds: number) => {
-    if (isNaN(seconds) || seconds <= 0) return "0:00";
-    const hrs = Math.floor(seconds / 3600);
-    const mins = Math.floor((seconds % 3600) / 60);
-    const secs = Math.floor(seconds % 60);
-    if (hrs > 0) {
-      return `${hrs}:${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
-    }
-    return `${mins}:${secs.toString().padStart(2, "0")}`;
-  }, []);
-
   const showControlsTemporarily = useCallback((idx: number) => {
     setControlsVisible((prev) => ({ ...prev, [idx]: true }));
     if (hideControlsTimers.current[idx]) {
@@ -123,63 +73,23 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
     };
   }, []);
 
-  const toggleFullscreen = useCallback((index: number) => {
-    if (onMediaClick) {
-      const activeVid = videoRefs.current[index];
-      const ct = activeVid && Number.isFinite(activeVid.currentTime) ? activeVid.currentTime : 0;
-      onMediaClick(index, ct);
-      return;
-    }
-    const video = videoRefs.current[index];
-    if (!video) return;
-
-    const isCurrentlyFS = !!(
-      document.fullscreenElement ||
-      (document as any).webkitFullscreenElement ||
-      (document as any).mozFullScreenElement ||
-      (document as any).msFullscreenElement
-    );
-
-    if (isCurrentlyFS) {
-      if (document.exitFullscreen) {
-        document.exitFullscreen().catch(() => {});
-      } else if ((document as any).webkitExitFullscreen) {
-        (document as any).webkitExitFullscreen();
-      } else if ((document as any).mozCancelFullScreen) {
-        (document as any).mozCancelFullScreen();
-      } else if ((document as any).msExitFullscreen) {
-        (document as any).msExitFullscreen();
+  const toggleFullscreen = useCallback(
+    (index: number) => {
+      if (onMediaClick) {
+        const activeVid = videoRefs.current[index];
+        const ct = activeVid && Number.isFinite(activeVid.currentTime) ? activeVid.currentTime : 0;
+        onMediaClick(index, ct);
+        return;
       }
-      setIsFullscreen(false);
-    } else {
-      if (video.requestFullscreen) {
-        video.requestFullscreen().catch(() => {
-          if ((video as any).webkitEnterFullscreen) {
-            (video as any).webkitEnterFullscreen();
-            setIsFullscreen(true);
-          }
-        });
-        setIsFullscreen(true);
-      } else if ((video as any).webkitEnterFullscreen) {
-        (video as any).webkitEnterFullscreen();
-        setIsFullscreen(true);
-      } else if ((video as any).msRequestFullscreen) {
-        (video as any).msRequestFullscreen();
-        setIsFullscreen(true);
-      }
-    }
-  }, [onMediaClick]);
+      const video = videoRefs.current[index];
+      if (!video) return;
+      toggleVideoElementFullscreen(video, setIsFullscreen);
+    },
+    [onMediaClick]
+  );
 
   useEffect(() => {
-    const handleFSChange = () => {
-      const isFS = !!(
-        document.fullscreenElement ||
-        (document as any).webkitFullscreenElement ||
-        (document as any).mozFullScreenElement ||
-        (document as any).msFullscreenElement
-      );
-      setIsFullscreen(isFS);
-    };
+    const handleFSChange = () => setIsFullscreen(isDocumentFullscreen());
     document.addEventListener("fullscreenchange", handleFSChange);
     document.addEventListener("webkitfullscreenchange", handleFSChange);
     document.addEventListener("mozfullscreenchange", handleFSChange);
@@ -205,47 +115,41 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
   const fallbackRatio = isFirstVideo ? 16 / 9 : 1.0;
 
   const [baseAspectRatio, setBaseAspectRatio] = useState<number>(() =>
-    firstUrl && mediaAspectRatioCache.has(firstUrl) ? mediaAspectRatioCache.get(firstUrl)! : fallbackRatio
+    firstUrl && mediaAspectRatioCache.has(firstUrl)
+      ? mediaAspectRatioCache.get(firstUrl)!
+      : fallbackRatio
   );
 
   useEffect(() => {
     if (!firstUrl) return;
-
     if (mediaAspectRatioCache.has(firstUrl)) {
       const cached = mediaAspectRatioCache.get(firstUrl)!;
       setBaseAspectRatio((prev) => (prev === cached ? prev : cached));
       return;
     }
-
     if (isFirstVideo) {
       const v = videoRefs.current[0];
       if (v && v.videoWidth && v.videoHeight) {
-        const rawRatio = v.videoWidth / v.videoHeight;
-        const clamped = Math.min(Math.max(rawRatio, 0.5625), 1.91);
-        saveRatioToCache(firstUrl, clamped);
-        setBaseAspectRatio(clamped);
+        const clamped = clampMediaAspectRatio(v.videoWidth, v.videoHeight);
+        if (clamped) {
+          saveRatioToCache(firstUrl, clamped);
+          setBaseAspectRatio(clamped);
+        }
       }
       return;
     }
-
-    const applyRatio = (w: number, h: number) => {
-      if (w > 0 && h > 0) {
-        const rawRatio = w / h;
-        const clamped = Math.min(Math.max(rawRatio, 0.5625), 1.91);
+    if (firstImgRef.current && firstImgRef.current.complete) {
+      const clamped = clampMediaAspectRatio(
+        firstImgRef.current.naturalWidth,
+        firstImgRef.current.naturalHeight
+      );
+      if (clamped) {
         saveRatioToCache(firstUrl, clamped);
         setBaseAspectRatio((prev) => (prev === clamped ? prev : clamped));
-        return true;
       }
-      return false;
-    };
-
-    if (firstImgRef.current && firstImgRef.current.complete) {
-      applyRatio(firstImgRef.current.naturalWidth, firstImgRef.current.naturalHeight);
     }
   }, [firstUrl, isFirstVideo]);
 
-  // Play the active slide's video (or the first video in a Bento Grid if activeIndex points to an image)
-  // when the card is visible; pause all other videos so 2 videos never overlap audio
   useEffect(() => {
     const activeHasVideo = Boolean(videoRefs.current[activeIndex]);
     const firstVideoIdx = videoRefs.current.findIndex((v) => Boolean(v));
@@ -273,11 +177,10 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
               if (!video.muted) {
                 video.muted = true;
                 video.defaultMuted = true;
-                video.play().then(() => {
-                  setPlayingStates((prev) => ({ ...prev, [idx]: true }));
-                }).catch(() => {
-                  setPlayingStates((prev) => ({ ...prev, [idx]: false }));
-                });
+                video
+                  .play()
+                  .then(() => setPlayingStates((prev) => ({ ...prev, [idx]: true })))
+                  .catch(() => setPlayingStates((prev) => ({ ...prev, [idx]: false })));
               } else {
                 setPlayingStates((prev) => ({ ...prev, [idx]: false }));
               }
@@ -288,7 +191,6 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
         if (video.readyState >= 2) {
           attemptPlay();
         } else {
-          // Pre-warmed video (e.g. readyState === 1 from preload="metadata"): trigger buffered playback and listen for readiness
           if (video.paused && video.readyState === 1) {
             attemptPlay();
           }
@@ -307,34 +209,33 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
           }
         }
       } else {
-        if (!video.paused) {
-          video.pause();
-        }
+        if (!video.paused) video.pause();
         setPlayingStates((prev) => (prev[idx] ? { ...prev, [idx]: false } : prev));
       }
     });
 
-    return () => {
-      cleanups.forEach((fn) => fn());
-    };
+    return () => cleanups.forEach((fn) => fn());
   }, [isCardVisible, activeIndex, isMuted, isFullscreen, showControlsTemporarily]);
 
-  const togglePlayVideo = useCallback((idx: number) => {
-    const video = videoRefs.current[idx];
-    if (!video) return;
-    showControlsTemporarily(idx);
-    if (video.paused) {
-      video.muted = isMuted;
-      video.play().then(() => {
-        setPlayingStates((prev) => ({ ...prev, [idx]: true }));
-      }).catch(() => {});
-    } else {
-      video.pause();
-      setPlayingStates((prev) => ({ ...prev, [idx]: false }));
-    }
-  }, [isMuted, showControlsTemporarily]);
+  const togglePlayVideo = useCallback(
+    (idx: number) => {
+      const video = videoRefs.current[idx];
+      if (!video) return;
+      showControlsTemporarily(idx);
+      if (video.paused) {
+        video.muted = isMuted;
+        video
+          .play()
+          .then(() => setPlayingStates((prev) => ({ ...prev, [idx]: true })))
+          .catch(() => {});
+      } else {
+        video.pause();
+        setPlayingStates((prev) => ({ ...prev, [idx]: false }));
+      }
+    },
+    [isMuted, showControlsTemporarily]
+  );
 
-  // Track active slide index on horizontal scroll using requestAnimationFrame
   const handleCarouselScroll = useCallback(() => {
     if (mediaUrls.length <= 1 || scrollRafRef.current !== null) return;
     scrollRafRef.current = requestAnimationFrame(() => {
@@ -372,24 +273,19 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
       if (!container || !slide) return;
 
       const startOffset = slideRefs.current[0]?.offsetLeft || 0;
-      let targetLeft = 0;
-      if (clampedIdx === 0) {
-        targetLeft = 0;
-      } else if (clampedIdx === mediaUrls.length - 1) {
-        targetLeft = container.scrollWidth - container.clientWidth;
-      } else {
-        targetLeft = slide.offsetLeft - startOffset;
-      }
-      container.scrollTo({
-        left: Math.max(0, targetLeft),
-        behavior: "smooth",
-      });
+      const targetLeft =
+        clampedIdx === 0
+          ? 0
+          : clampedIdx === mediaUrls.length - 1
+          ? container.scrollWidth - container.clientWidth
+          : slide.offsetLeft - startOffset;
+
+      container.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
       setActiveIndex(clampedIdx);
     },
     [mediaUrls.length]
   );
 
-  // Desktop mouse drag-to-scroll support without interfering with vertical feed scroll or click-to-open
   const isMouseDown = useRef(false);
   const dragMovedRef = useRef(false);
   const startX = useRef(0);
@@ -422,8 +318,7 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
     if (dragMovedRef.current && mediaUrls.length > 1) {
       const dx = e.clientX - startX.current;
       if (Math.abs(dx) > 36) {
-        const nextIdx = dx < 0 ? activeIndex + 1 : activeIndex - 1;
-        scrollToSlide(nextIdx);
+        scrollToSlide(dx < 0 ? activeIndex + 1 : activeIndex - 1);
       } else {
         scrollToSlide(activeIndex);
       }
@@ -439,9 +334,7 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
         if (e) e.stopPropagation();
         return;
       }
-      if (e) {
-        e.stopPropagation();
-      }
+      if (e) e.stopPropagation();
       if (onMediaClick) {
         const activeVid = videoRefs.current[index];
         const ct = activeVid && Number.isFinite(activeVid.currentTime) ? activeVid.currentTime : 0;
@@ -449,6 +342,15 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
       }
     },
     [onMediaClick]
+  );
+
+  const singleSlideStyle = useMemo<React.CSSProperties>(
+    () =>
+      ({
+        "--single-media-ratio": baseAspectRatio,
+        aspectRatio: `${baseAspectRatio}`,
+      }) as React.CSSProperties,
+    [baseAspectRatio]
   );
 
   if (mediaUrls.length === 0 || mediaError) return null;
@@ -481,17 +383,11 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
 
     if (isVideo) {
       return (
-        <div
-          className={styles.webVideoContainer}
-          style={{ cursor: onMediaClick ? "pointer" : undefined }}
-        >
+        <div className={`${styles.webVideoContainer} ${onMediaClick ? styles.mediaCellClickable : ""}`}>
           <HlsVideoPlayer
             ref={(el) => {
-              if (el) {
-                videoRefs.current[index] = el;
-              } else {
-                delete videoRefs.current[index];
-              }
+              if (el) videoRefs.current[index] = el;
+              else delete videoRefs.current[index];
             }}
             key={url}
             src={url}
@@ -509,27 +405,22 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
             }}
             onPause={() => {
               setPlayingStates((prev) => ({ ...prev, [index]: false }));
-              if (isFullscreen)
-                setControlsVisible((prev) => ({ ...prev, [index]: true }));
+              if (isFullscreen) setControlsVisible((prev) => ({ ...prev, [index]: true }));
             }}
             onTimeUpdate={(e) => {
               if (!isFullscreen) return;
               const cur = e.currentTarget.currentTime || 0;
-              setVideoCurrentTimes((prev) => {
-                if (Math.abs((prev[index] || 0) - cur) >= 0.5) {
-                  return { ...prev, [index]: cur };
-                }
-                return prev;
-              });
+              setVideoCurrentTimes((prev) =>
+                Math.abs((prev[index] || 0) - cur) >= 0.5 ? { ...prev, [index]: cur } : prev
+              );
             }}
             onLoadedMetadata={(e) => {
               const v = e.currentTarget;
               if (v.duration && !isNaN(v.duration)) {
                 setVideoDurations((prev) => ({ ...prev, [index]: v.duration }));
               }
-              if (v.videoWidth && v.videoHeight) {
-                const rawRatio = v.videoWidth / v.videoHeight;
-                const clamped = Math.min(Math.max(rawRatio, 0.5625), 1.91);
+              const clamped = clampMediaAspectRatio(v.videoWidth, v.videoHeight);
+              if (clamped) {
                 saveRatioToCache(url, clamped);
                 if (index === 0) {
                   setBaseAspectRatio((prev) => (prev === clamped ? prev : clamped));
@@ -567,18 +458,12 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
               title={isMuted ? "Unmute sound" : "Mute sound"}
               aria-label={isMuted ? "Unmute sound" : "Mute sound"}
             >
-              {isMuted ? (
-                <VolumeX size={15} strokeWidth={2.2} />
-              ) : (
-                <Volume2 size={15} strokeWidth={2.2} />
-              )}
+              {isMuted ? <VolumeX size={15} strokeWidth={2.2} /> : <Volume2 size={15} strokeWidth={2.2} />}
             </button>
           ) : (
             <VideoControlBar
               index={index}
-              isPlaying={
-                playingStates[index] ?? (isCardVisible && index === activeIndex)
-              }
+              isPlaying={playingStates[index] ?? (isCardVisible && index === activeIndex)}
               isMuted={isMuted}
               isFullscreen={isFullscreen}
               showControls={controlsVisible[index] ?? true}
@@ -599,20 +484,16 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
         ref={index === 0 ? firstImgRef : undefined}
         src={url}
         alt={`Ad media ${index + 1} of ${mediaUrls.length}`}
-        className={styles.adImgElement}
-        style={{ cursor: onMediaClick ? "zoom-in" : undefined }}
+        className={`${styles.adImgElement} ${onMediaClick ? styles.mediaCellZoomable : ""}`}
         draggable={false}
         loading={shouldEagerLoad ? "eager" : "lazy"}
         decoding="async"
         onLoad={(e) => {
           const img = e.currentTarget;
-          if (img.naturalWidth && img.naturalHeight) {
-            const rawRatio = img.naturalWidth / img.naturalHeight;
-            const clamped = Math.min(Math.max(rawRatio, 0.5625), 1.91);
+          const clamped = clampMediaAspectRatio(img.naturalWidth, img.naturalHeight);
+          if (clamped) {
             saveRatioToCache(url, clamped);
-            if (index === 0) {
-              setBaseAspectRatio(clamped);
-            }
+            if (index === 0) setBaseAspectRatio(clamped);
           }
         }}
         onError={() => {
@@ -648,14 +529,8 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
             ref={(el) => {
               slideRefs.current[0] = el;
             }}
-            className={`${styles.mediaRowItem} ${styles.mediaRowItemSingle}`}
-            style={
-              {
-                "--single-media-ratio": baseAspectRatio,
-                aspectRatio: `${baseAspectRatio}`,
-                cursor: onMediaClick ? "pointer" : undefined,
-              } as React.CSSProperties
-            }
+            className={`${styles.mediaRowItem} ${styles.mediaRowItemSingle} ${onMediaClick ? styles.mediaCellClickable : ""}`}
+            style={singleSlideStyle}
             onClick={(e) => handleItemActivate(0, e)}
           >
             {renderMediaNode(mediaUrls[0], 0)}

@@ -5,6 +5,7 @@ import { FileText, Image as ImageIcon, Video, Layers } from "lucide-react";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { AdFormSelections, AdMediaType } from "./types";
 import styles from "./page.module.css";
+import step3Styles from "./Step3Creative.module.css";
 
 interface Step3MediaSectionProps {
   formSelections: AdFormSelections;
@@ -212,7 +213,7 @@ export default function Step3MediaSection({
       </div>
       <div className={styles.modernSectionBody}>
         <div className={styles.formGroup}>
-          <div className={styles.mediaTypeGrid}>
+          <div className={step3Styles.mediaTypeGrid}>
             {mediaFormats.map((format) => {
               const isSelected = formSelections.adMediaType === format.value;
               return (
@@ -225,14 +226,14 @@ export default function Step3MediaSection({
                       adMediaFiles: [],
                     }))
                   }
-                  className={`${styles.mediaTypeCard} ${isSelected ? styles.mediaTypeCardActive : ""}`}
+                  className={`${step3Styles.mediaTypeCard} ${isSelected ? step3Styles.mediaTypeCardActive : ""}`}
                 >
-                  <div className={styles.mediaTypeCardHeader}>
-                    <div className={styles.mediaTypeCardIcon}>{format.icon}</div>
-                    <span className={styles.mediaTypeCardBadge}>{format.badge}</span>
+                  <div className={step3Styles.mediaTypeCardHeader}>
+                    <div className={step3Styles.mediaTypeCardIcon}>{format.icon}</div>
+                    <span className={step3Styles.mediaTypeCardBadge}>{format.badge}</span>
                   </div>
-                  <h4 className={styles.mediaTypeCardTitle}>{format.title}</h4>
-                  <p className={styles.mediaTypeCardDesc}>{format.desc}</p>
+                  <h4 className={step3Styles.mediaTypeCardTitle}>{format.title}</h4>
+                  <p className={step3Styles.mediaTypeCardDesc}>{format.desc}</p>
                 </div>
               );
             })}
@@ -261,28 +262,15 @@ export default function Step3MediaSection({
               className={styles.inputBox}
             />
             {formSelections.adMediaFiles.length > 0 && (
-              <div
-                className={styles.selectedFilesHint}
-                style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginTop: "8px" }}
-              >
+              <div className={`${step3Styles.selectedFilesHint} ${step3Styles.selectedFilesRow}`}>
                 {formSelections.adMediaFiles.map((f, idx) => {
                   const isVid = isVideoFile(f);
                   return (
                     <span
                       key={`${f.name}-${idx}`}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        padding: "4px 10px",
-                        borderRadius: "999px",
-                        background: "var(--sidebar-bg)",
-                        border: "1px solid var(--card-border)",
-                        fontSize: "0.78rem",
-                        color: "var(--foreground)",
-                      }}
+                      className={step3Styles.selectedFileChip}
                     >
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 600 }}>
+                      <span className={step3Styles.selectedFileChipKind}>
                         {isVid ? <Video size={13} /> : <ImageIcon size={13} />}
                         {isVid ? "Video:" : "Image:"}
                       </span>{" "}
@@ -295,16 +283,7 @@ export default function Step3MediaSection({
                             adMediaFiles: prev.adMediaFiles.filter((_, i) => i !== idx),
                           }))
                         }
-                        style={{
-                          border: "none",
-                          background: "transparent",
-                          color: "#ef4444",
-                          cursor: "pointer",
-                          fontWeight: 700,
-                          padding: "0 2px",
-                          fontSize: "0.85rem",
-                          lineHeight: 1,
-                        }}
+                        className={step3Styles.selectedFileRemoveBtn}
                         title="Remove file"
                       >
                         ×
@@ -321,14 +300,7 @@ export default function Step3MediaSection({
                         adMediaFiles: [],
                       }))
                     }
-                    style={{
-                      border: "none",
-                      background: "transparent",
-                      color: "var(--text-muted)",
-                      cursor: "pointer",
-                      fontSize: "0.75rem",
-                      textDecoration: "underline",
-                    }}
+                    className={step3Styles.clearAllFilesBtn}
                   >
                     Clear all
                   </button>
@@ -336,7 +308,7 @@ export default function Step3MediaSection({
               </div>
             )}
             {formSelections.existingMedia && formSelections.adMediaFiles.length === 0 && (
-              <div className={styles.selectedFilesHint}>
+              <div className={step3Styles.selectedFilesHint}>
                 Current campaign media preserved. Choose new file(s) above if you wish to replace it.
               </div>
             )}

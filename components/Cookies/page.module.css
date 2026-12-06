@@ -86,6 +86,11 @@
   margin-bottom: 0.75rem;
 }
 
+.nestedList {
+  margin-top: 0.5rem;
+  padding-left: 1.25rem;
+}
+
 .listItem {
   margin-bottom: 0.6rem;
   font-size: 0.95rem;

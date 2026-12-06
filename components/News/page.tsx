@@ -103,7 +103,7 @@ export default function News({ session, initialProfile }: NewsProps) {
         }}
       />
 
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+      <div className={styles.headerRow}>
         <h1>{editingId ? "Edit Highlight" : "New Highlight"}</h1>
         {editingId ? (
           <button
@@ -116,8 +116,7 @@ export default function News({ session, initialProfile }: NewsProps) {
               } catch {}
               window.location.href = "/myAds";
             }}
-            className={styles.secondaryNavBtn}
-            style={{ padding: "6px 14px", fontSize: "0.85rem" }}
+            className={styles.headerActionBtn}
           >
             Cancel Edit
           </button>
@@ -126,8 +125,7 @@ export default function News({ session, initialProfile }: NewsProps) {
             type="button"
             disabled={isSubmitting}
             onClick={discardDraft}
-            className={styles.secondaryNavBtn}
-            style={{ padding: "6px 14px", fontSize: "0.85rem" }}
+            className={styles.headerActionBtn}
           >
             Discard Draft
           </button>

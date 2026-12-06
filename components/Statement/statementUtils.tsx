@@ -8,7 +8,7 @@ import {
   ArrowDown,
 } from "lucide-react";
 import { formatCurrency, getAdCategoryLabel } from "@/lib/utils/currency";
-import styles from "./page.module.css";
+import styles from "./StatementTable.module.css";
 
 export interface StatementTransaction {
   id: string;

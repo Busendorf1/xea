@@ -1,0 +1,99 @@
+/* Dedicated styles for AdminMarketIntelligenceTab — Geist typography & semantic dark-mode tokens */
+
+.pulseControlsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.quickPillsSpacer {
+  margin-bottom: 0.75rem;
+}
+
+.ratioProgress {
+  display: block;
+  width: 100%;
+  height: 7px;
+  border: none;
+  border-radius: var(--radius-pill, 9999px);
+  background-color: var(--divider-hairline);
+  overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.ratioProgress::-webkit-progress-bar {
+  background-color: var(--divider-hairline);
+  border-radius: var(--radius-pill, 9999px);
+}
+
+.ratioProgress::-webkit-progress-value {
+  background-color: var(--foreground);
+  border-radius: var(--radius-pill, 9999px);
+  transition: width 0.3s ease;
+}
+
+.ratioProgress::-moz-progress-bar {
+  background-color: var(--foreground);
+  border-radius: var(--radius-pill, 9999px);
+}
+
+.inlineShareProgress {
+  display: block;
+  width: 64px;
+  height: 5px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: var(--radius-pill, 9999px);
+  background-color: var(--divider-hairline);
+  overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.inlineShareProgress::-webkit-progress-bar {
+  background-color: var(--divider-hairline);
+  border-radius: var(--radius-pill, 9999px);
+}
+
+.inlineShareProgress::-webkit-progress-value {
+  background-color: var(--foreground);
+  border-radius: var(--radius-pill, 9999px);
+}
+
+.inlineShareProgress::-moz-progress-bar {
+  background-color: var(--foreground);
+  border-radius: var(--radius-pill, 9999px);
+}
+
+.cellActionRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.advertiserNameRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.errorRetryRow {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.estimatedTag {
+  margin-left: 4px;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-2xs);
+  color: var(--text-muted);
+}

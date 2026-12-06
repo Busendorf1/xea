@@ -9,9 +9,15 @@ import { bufferAdImpression } from "@/lib/impressionBuffer";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "../adminHelper";
 import { syncPostEarnCaches, publishEarnSideEffects } from "./redisSync";
-import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
 import { runEarnClaimFallback } from "./claimFallback";
 import { bufferAdImpressionTelemetry } from "@/lib/admin/marketTelemetryBuffer";
+import {
+  checkPreEarnMonetizationGate,
+  checkRetargetCooldownGate,
+  evictExhaustedAdCaches,
+  notifyAtomicEarnMilestones,
+  syncClaimLedgerRow,
+} from "./claimPostProcess";
 
 const LEGIT_REJECTION_CODES = new Set([
   "ALREADY_EARNED",
@@ -27,14 +33,8 @@ const LEGIT_REJECTION_CODES = new Set([
   "USER_NOT_FOUND",
   "POLL_REQUIRED",
   "MONETIZATION_REQUIRED",
+  "RETARGET_COOLDOWN",
 ]);
-
-function isExplicitlyMonetized(value: unknown): boolean {
-  if (value === true) return true;
-  if (typeof value !== "string") return false;
-  const norm = value.trim().toLowerCase();
-  return norm === "true" || norm === "yes" || norm === "1" || norm === "t";
-}
 
 export interface EarnClaimInput {
   request: NextRequest;
@@ -67,18 +67,6 @@ export interface EarnClaimOutput {
   pacingSynced?: boolean;
 }
 
-async function evictExhaustedAdCaches(adId: string): Promise<void> {
-  try {
-    const { evictAdFromL1FeedCaches } = await import("@/lib/utils/cache");
-    evictAdFromL1FeedCaches(adId);
-  } catch {}
-  if (isRedisReady()) {
-    await redisConnection
-      .del(`ad:detail:${adId}`, "campaigns:shared_pool:v1", "bids:zset:global")
-      .catch(() => {});
-  }
-}
-
 export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaimOutput> {
   const { request, adId, emailKey, deviceId, bonusSeconds, attentionSharePercent, now, logToTerminal } = input;
   let rawCpi = input.rawCpi;
@@ -105,47 +93,14 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   const earnedSetKey = `earned:ads:${emailKey}`;
 
   // 0. Fast-fail unmonetized earn claims BEFORE acquiring earn lock or reserving/incrementing ad impressions
-  const cachedProfPre =
-    input.cachedProf !== undefined
-      ? input.cachedProf
-      : typeof cacheUtils.getCachedProfile === "function"
-      ? await Promise.resolve(cacheUtils.getCachedProfile<any>(emailKey)).catch(() => null)
-      : null;
-  if (cachedProfPre && !isExemptFromBarriersAndInactivity(emailKey, cachedProfPre)) {
-    const hasCancelledPre =
-      cachedProfPre.has_cancelled_monetization === true ||
-      String(cachedProfPre.has_cancelled_monetization ?? "").trim().toLowerCase() === "true";
-    const effectiveClicksPre = Math.max(
-      Number(cachedProfPre.monetization_clicks ?? 0) || 0,
-      Number(input.liveClicksHint ?? 0) || 0
-    );
-    const isMonetizedPre =
-      isExplicitlyMonetized(cachedProfPre.monetized) ||
-      effectiveClicksPre >= 500;
-
-    if (
-      hasCancelledPre ||
-      (cachedProfPre.monetized !== undefined &&
-        cachedProfPre.monetized !== null &&
-        !isMonetizedPre)
-    ) {
-      return {
-        errorResponse: NextResponse.json(
-          {
-            success: false,
-            code: "MONETIZATION_REQUIRED",
-            error: "Account is not yet monetized.",
-          },
-          { status: 403 }
-        ),
-        adIdToUnlock: null,
-        earnedRateNumber: 0,
-        updatedBalance: null,
-        liveClicks: effectiveClicksPre,
-        atomicViews: 1,
-        atomicCap: 1,
-      };
-    }
+  const preGate = await checkPreEarnMonetizationGate({
+    emailKey,
+    cachedProf: input.cachedProf,
+    liveClicksHint: input.liveClicksHint,
+  });
+  const cachedProfPre = preGate.cachedProfPre;
+  if (preGate.errorOutput) {
+    return preGate.errorOutput;
   }
 
   // 1. Atomic Redis Lua Lock: Verifies ad is NOT in earned:ads:<email> and acquires 30s lock
@@ -195,6 +150,24 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   logToTerminal(
     `\n========================================================================\n🟢 [EARN CLAIM INITIATED]\n   👤 User Email : ${emailKey}\n   📢 Ad ID      : ${adId}\n   📊 Base CPI   : ₦${rawCpi.toFixed(2)}\n   ⏱️ Focus Bonus: +${bonusSeconds}s (${Math.round(attentionSharePercent * 100)}% Rate: ₦${earnedRateNumber.toFixed(2)})\n========================================================================\n`
   );
+
+  // 1a. Enforce well-spaced 24h Earn+ retargeting cadence (`24h / X`) via Redis (or DB fallback) when retargeted `X > 1`
+  const detailRef = input.adDetail;
+  const detailFreqCap = Math.max(1, Number(detailRef?.user_frequency_cap || 1));
+  const detailDays = Math.max(1, Number(detailRef?.campaign_days || 1));
+  const dailyRetargetCap = Math.max(1, Math.ceil(detailFreqCap / detailDays));
+  const earnCdKey = `ad:earn_cd:${emailKey}:${adId}`;
+  const retargetError = await checkRetargetCooldownGate({
+    adId,
+    emailKey,
+    now,
+    dailyRetargetCap,
+    earnCdKey,
+    adIdToUnlock,
+  });
+  if (retargetError) {
+    return retargetError;
+  }
 
   // 1b. Atomic Redis Budget Guard (C-05): Reserve 1 paid impression slot BEFORE allowing p_skip_ad_counter=true
   let budgetReservedInRedis = false;
@@ -353,6 +326,12 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     if (budgetReservedInRedis && isRedisReady()) {
       bufferAdImpression(adId).catch(() => {});
     }
+    if (dailyRetargetCap > 1 && isRedisReady()) {
+      const spacingMs = Math.floor(86_400_000 / dailyRetargetCap);
+      const spacingTtlSec = Math.max(60, Math.floor(spacingMs / 1000) - 120);
+      const nextAtMs = now + spacingMs - 120_000;
+      await redisConnection.set(earnCdKey, String(nextAtMs), "EX", spacingTtlSec).catch(() => {});
+    }
     if (!atomicResult.affiliate_credited && isEarnerNowMonetized && earnedRateNumber > 0) {
       await creditAffiliatePlatformShare(rawCpi, adId, emailKey).catch(() => {});
     }
@@ -422,53 +401,15 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   ).catch(() => {});
 
   // Synchronize earning statement ledger row when agent commission applied or brand fell back to "Advertiser"
-  if (txRef && (agentDeductedForLedger > 0 || resolvedEarningMeta?.brand_name === "Advertiser")) {
-    try {
-      const baseMeta = resolvedEarningMeta ? { ...resolvedEarningMeta } : {};
-      let resolvedBrand = typeof baseMeta.brand_name === "string" ? baseMeta.brand_name : "Advertiser";
-      if (resolvedBrand === "Advertiser" && typeof baseMeta.advertiser_email === "string" && baseMeta.advertiser_email) {
-        try {
-          const { data: advRow } = await supabaseAdmin
-            .from("users")
-            .select('business_name, "firstName", username')
-            .eq("email", baseMeta.advertiser_email.toLowerCase().trim())
-            .maybeSingle();
-          if (advRow) {
-            const { decryptSensitiveField } = await import("@/lib/security/piiCrypto");
-            const decFirst = decryptSensitiveField(advRow.firstName);
-            const candidate =
-              (advRow.business_name && !/^enc:v[12]:/.test(String(advRow.business_name)) ? String(advRow.business_name).trim() : "") ||
-              (decFirst && !/^enc:v[12]:/.test(decFirst) ? decFirst.trim() : "") ||
-              (advRow.username ? String(advRow.username).replace(/^@+/, "").trim() : "");
-            if (candidate) resolvedBrand = candidate;
-          }
-        } catch {}
-      }
-      const nextMeta = {
-        ...baseMeta,
-        brand_name: resolvedBrand,
-        focus_duration_seconds: focusDurationSeconds,
-        bonus_seconds: clampedBonusSeconds,
-        ...(agentDeductedForLedger > 0
-          ? {
-              agent_commission_deducted: agentDeductedForLedger,
-              net_amount: earnedRateNumber,
-            }
-          : {}),
-      };
-      const sourceLabel = typeof nextMeta.earning_source_label === "string" ? nextMeta.earning_source_label : "Ad View";
-      const categoryLabel = typeof nextMeta.ad_category_label === "string" ? nextMeta.ad_category_label : "Business";
-      await supabaseAdmin
-        .from("payments")
-        .update({
-          ...(agentDeductedForLedger > 0 ? { amount: earnedRateNumber } : {}),
-          description: `Earned from ${resolvedBrand} (${categoryLabel} • ${sourceLabel})`,
-          metadata: nextMeta,
-        })
-        .eq("reference", txRef)
-        .eq("user_email", emailKey);
-    } catch {}
-  }
+  await syncClaimLedgerRow({
+    txRef,
+    emailKey,
+    agentDeductedForLedger,
+    earnedRateNumber,
+    focusDurationSeconds,
+    clampedBonusSeconds,
+    resolvedEarningMeta,
+  });
 
   // Capture pre-update cached profile metadata before syncPostEarnCaches overwrites it
   const prevCachedProf =
@@ -507,44 +448,21 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   const resolvedScore = attentionWorthScore ?? prevCachedProf?.attention_worth_score;
   const earnTier = computeAtwTierDetails(liveClicks, atomicResult?.atw_tier, isExemptEarn, resolvedScore);
 
-  if (atomicResult && atomicResult.success && !isExemptEarn) {
-    const prevClicksApprox = Math.max(0, liveClicks - 1);
-    const hasCancelledAtomic = hasCancelledResolved;
-    const prevMonetizedAtomic =
-      typeof atomicResult.prev_monetized === "boolean"
-        ? atomicResult.prev_monetized
-        : prevCachedProf?.monetized !== undefined
-        ? prevCachedProf.monetized === true ||
-          prevCachedProf.monetized === "true" ||
-          prevCachedProf.monetized === "yes" ||
-          prevCachedProf.monetized === "1" ||
-          prevCachedProf.monetized === "t"
-        : prevClicksApprox >= 500;
-    const prevTierApprox =
-      atomicResult.prev_atw_tier ??
-      prevCachedProf?.atw_tier ??
-      (prevClicksApprox > 0
-        ? computeAtwTierDetails(prevClicksApprox, undefined, isExemptEarn, resolvedScore).tierCode
-        : "ATW1");
-    const atomicMilestoneRes = await checkAndNotifyClickAndAtwMilestones({
-      email: emailKey,
-      prevClicks: prevClicksApprox,
-      prevMonetized: prevMonetizedAtomic,
-      prevAtwTier: prevTierApprox,
-      nextClicks: liveClicks,
-      nextMonetized: !hasCancelledAtomic && (isEarnerNowMonetized || liveClicks >= 500),
-      nextAtwTier: earnTier.tierCode,
-      attentionWorthScore: resolvedScore,
-      isExempt: isExemptEarn,
-      hasCancelled: hasCancelledAtomic,
-      sqlMonetizationNotified: Boolean(atomicResult.monetization_notified),
-      sqlAtwNotified: Boolean(atomicResult.atw_notified),
-    }).catch(() => null);
-    if (atomicMilestoneRes) {
-      monetizationUnlocked = Boolean(atomicMilestoneRes.monetizationNotified);
-      atwUpgraded = Boolean(atomicMilestoneRes.atwNotified);
-      milestoneNotified = monetizationUnlocked || atwUpgraded;
-    }
+  const milestoneRes = await notifyAtomicEarnMilestones({
+    emailKey,
+    atomicResult,
+    prevCachedProf,
+    liveClicks,
+    hasCancelledResolved,
+    isEarnerNowMonetized,
+    isExemptEarn,
+    resolvedScore,
+    earnTierCode: earnTier.tierCode,
+  });
+  if (milestoneRes) {
+    monetizationUnlocked = milestoneRes.monetizationUnlocked;
+    atwUpgraded = milestoneRes.atwUpgraded;
+    milestoneNotified = milestoneRes.milestoneNotified;
   }
 
   await publishEarnSideEffects({

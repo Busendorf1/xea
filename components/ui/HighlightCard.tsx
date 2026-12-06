@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import styles from "./AdCard.module.css";
+import hlStyles from "./ad-card/HighlightCard.module.css";
 import { Ad } from "./AdCard";
 import Avatar from "./Avatar";
 import AdvertiserHoverCard, { AdvertiserProfileData } from "./AdvertiserHoverCard";
@@ -77,6 +78,8 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
   const [swipeOffsetY, setSwipeOffsetY] = useState(0);
   const touchStartYRef = React.useRef<number | null>(null);
   const cardRef = React.useRef<HTMLDivElement | null>(null);
+  const mediaBoxRef = React.useRef<HTMLDivElement | null>(null);
+  const lightboxStageRef = React.useRef<HTMLDivElement | null>(null);
   const [isHighlightInView, setIsHighlightInView] = useState<boolean>(
     () => typeof IntersectionObserver === "undefined"
   );
@@ -230,12 +233,31 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
     }
   }, [ad.ad_media]);
 
+  useLayoutEffect(() => {
+    const box = mediaBoxRef.current;
+    if (!box) return;
+    box.style.setProperty("--single-media-ratio", String(aspectRatio));
+  }, [aspectRatio, ad.ad_media]);
+
+  useLayoutEffect(() => {
+    const stage = lightboxStageRef.current;
+    if (!stage) return;
+    if (swipeOffsetY !== 0) {
+      const scale = Math.max(0.86, 1 - Math.abs(swipeOffsetY) / 900);
+      stage.style.transform = `translate3d(0, ${swipeOffsetY}px, 0) scale(${scale})`;
+      stage.style.opacity = String(Math.max(0.35, 1 - Math.abs(swipeOffsetY) / 380));
+    } else {
+      stage.style.transform = "";
+      stage.style.opacity = "";
+    }
+  }, [swipeOffsetY, isLightboxOpen]);
+
   return (
     <div
       ref={cardRef}
       key={`hl-${ad.id}`}
-      className={styles.card}
-      style={{ ...style, border: "none", background: "transparent", backgroundColor: "transparent" }}
+      className={`${styles.card} ${hlStyles.highlightCardRoot}`}
+      style={style}
     >
       {/* Left Column: Publisher Logo / Avatar */}
       <div className={styles.avatarCol}>
@@ -285,11 +307,11 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
         </div>
 
         {ad.title && ad.title.trim() !== publisherName && (
-          <h4 className={styles.highlightTitle}>{ad.title}</h4>
+          <h4 className={hlStyles.highlightTitle}>{ad.title}</h4>
         )}
 
         {ad.ad_content && (
-          <p className={styles.adText} style={{ overflowWrap: "anywhere" }}>
+          <p className={`${styles.adText} ${hlStyles.highlightAdText}`}>
             {!isTextExpanded && ad.ad_content.length > 260 ? (
               <>
                 {ad.ad_content.slice(0, 260).trimEnd()}…{" "}
@@ -320,14 +342,10 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
 
         {ad.ad_media && (
           <div
-            className={styles.mediaBox}
-            style={
-              {
-                "--single-media-ratio": aspectRatio,
-                aspectRatio: `${aspectRatio}`,
-                cursor: isVideoMedia ? "default" : "pointer",
-              } as React.CSSProperties
-            }
+            ref={mediaBoxRef}
+            className={`${hlStyles.mediaBox} ${
+              isVideoMedia ? hlStyles.mediaBoxStatic : hlStyles.mediaBoxClickable
+            }`}
             role={isVideoMedia ? undefined : "button"}
             tabIndex={isVideoMedia ? undefined : 0}
             aria-label={isVideoMedia ? undefined : "Open highlight media viewer"}
@@ -354,14 +372,14 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
                 playsInline
                 controls
                 preload="metadata"
-                className={styles.adImgElement}
+                className={hlStyles.adImgElement}
               />
             ) : (
               <img
                 ref={imgRef}
                 src={ad.ad_media}
                 alt="Highlight Cover"
-                className={styles.adImgElement}
+                className={hlStyles.adImgElement}
                 onLoad={(e) => {
                   const img = e.currentTarget;
                   if (img.naturalWidth && img.naturalHeight) {
@@ -383,20 +401,20 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
         typeof document !== "undefined" &&
         createPortal(
           <div
-            className={styles.lightboxOverlay}
+            className={hlStyles.lightboxOverlay}
             role="dialog"
             aria-modal="true"
             aria-label="Highlight media viewer"
             onClick={() => setIsLightboxOpen(false)}
           >
             <div
-              className={styles.lightboxDialog}
+              className={hlStyles.lightboxDialog}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className={styles.lightboxTopBar}>
+              <div className={hlStyles.lightboxTopBar}>
                 <button
                   type="button"
-                  className={styles.lightboxIconBtn}
+                  className={hlStyles.lightboxIconBtn}
                   onClick={() => setIsLightboxOpen(false)}
                   aria-label="Back to feed"
                   title="Close"
@@ -415,19 +433,14 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
                     <polyline points="12 19 5 12 12 5" />
                   </svg>
                 </button>
-                <div style={{ width: 42 }} />
+                <div className={hlStyles.lightboxHeaderSpacer} />
               </div>
 
               <div
-                className={styles.lightboxStage}
-                style={{
-                  transform:
-                    swipeOffsetY !== 0
-                      ? `translate3d(0, ${swipeOffsetY}px, 0) scale(${Math.max(0.86, 1 - Math.abs(swipeOffsetY) / 900)})`
-                      : undefined,
-                  opacity: swipeOffsetY !== 0 ? Math.max(0.35, 1 - Math.abs(swipeOffsetY) / 380) : 1,
-                  transition: swipeOffsetY === 0 ? "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease" : "none",
-                }}
+                ref={lightboxStageRef}
+                className={`${hlStyles.lightboxStage} ${
+                  swipeOffsetY === 0 ? hlStyles.lightboxStageResting : ""
+                }`}
                 onClick={(e) => {
                   if (e.target === e.currentTarget) {
                     setSwipeOffsetY(0);
@@ -461,14 +474,14 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
                 <img
                   src={ad.ad_media}
                   alt={ad.title || "Highlight Media"}
-                  className={styles.lightboxImage}
+                  className={hlStyles.lightboxImage}
                 />
               </div>
 
-              <div className={styles.lightboxBottomBar}>
-                <div className={styles.lightboxBottomInner}>
+              <div className={hlStyles.lightboxBottomBar}>
+                <div className={hlStyles.lightboxBottomInner}>
                   {ad.ad_content && (
-                    <p className={styles.lightboxCaption}>{ad.ad_content}</p>
+                    <p className={hlStyles.lightboxCaption}>{ad.ad_content}</p>
                   )}
                 </div>
               </div>
