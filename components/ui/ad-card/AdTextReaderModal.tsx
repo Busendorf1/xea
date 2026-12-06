@@ -20,6 +20,7 @@ export interface AdTextReaderModalProps extends SharedModalProps {
   advertiserProfile: any;
   formattedAdContent: string;
   formatTimestamp: (timestamp: string | null | undefined) => string;
+  pollSection?: React.ReactNode;
 }
 
 export const AdTextReaderModal = React.memo(function AdTextReaderModal(
@@ -38,6 +39,7 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal(
     setShowReaderMenu,
     advertiserProfile,
     formattedAdContent,
+    pollSection,
   } = props;
 
   const { bookmarkedIds, toggleBookmark } = useBookmarkSummary();
@@ -116,6 +118,9 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal(
           )}
 
           <p className={styles.textReaderContent}>{formattedAdContent}</p>
+          {!isPlainPost && pollSection && (
+            <div className={styles.textReaderPollWrap}>{pollSection}</div>
+          )}
         </div>
 
         {!isPlainPost && (

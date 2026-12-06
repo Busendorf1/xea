@@ -1,9 +1,13 @@
 import { errorResponse, jsonResponse } from "../_shared/cors.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
 import {
   hydrateEdgePublisherProfiles,
   sanitizeEdgePublicFeedItems,
   signEarnTokenEdge,
 } from "./feedProfiles.ts";
+
+const BOOKMARK_SUMMARY_TTL_SEC = 20;
+const bookmarkSummaryCacheKey = (email: string) => `bookmark:summary:${email}`;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_CHAR_WHITELIST_REGEX = /^[A-Za-z0-9\s.,?]+$/;
@@ -37,17 +41,36 @@ export async function handleGetBookmarkSummary(
   supabase: any,
   cleanEmail: string,
 ): Promise<Response> {
+  const cacheKey = bookmarkSummaryCacheKey(cleanEmail);
+  const cachedRes = await upstashPipeline([["GET", cacheKey]]).catch(() => null);
+  const cachedRaw = cachedRes?.[0]?.result;
+  if (typeof cachedRaw === "string" && cachedRaw) {
+    try {
+      const parsed = JSON.parse(cachedRaw);
+      if (parsed && Array.isArray(parsed.bookmarkedAdIds)) {
+        return jsonResponse({
+          success: true,
+          unreadCount: Math.max(0, Number(parsed.unreadCount || 0)),
+          bookmarkedAdIds: parsed.bookmarkedAdIds,
+        });
+      }
+    } catch {}
+  }
+
   const { data, error } = await supabase.rpc("get_user_bookmark_summary_atomic", {
     p_user_email: cleanEmail,
   });
   if (!error && data && typeof data === "object") {
-    return jsonResponse({
-      success: true,
-      unreadCount: Number((data as Record<string, unknown>).unreadCount || 0),
+    const summary = {
+      unreadCount: Math.max(0, Number((data as Record<string, unknown>).unreadCount || 0)),
       bookmarkedAdIds: Array.isArray((data as Record<string, unknown>).bookmarkedAdIds)
         ? (data as Record<string, unknown>).bookmarkedAdIds
         : [],
-    });
+    };
+    await upstashPipeline([
+      ["SET", cacheKey, JSON.stringify(summary), "EX", String(BOOKMARK_SUMMARY_TTL_SEC)],
+    ]).catch(() => null);
+    return jsonResponse({ success: true, ...summary });
   }
   return jsonResponse({ success: true, unreadCount: 0, bookmarkedAdIds: [] });
 }
@@ -80,14 +103,8 @@ export async function handleGetBookmarks(
   }
 
   const candidateIds = rows.map((r: { ad_id?: string }) => String(r.ad_id || "")).filter(Boolean);
-  const [{ data: activeAds }, { data: messages }, { data: impressionRows }, { data: pollVoteRows }] = await Promise.all([
+  const [{ data: activeAds }, { data: impressionRows }, { data: pollVoteRows }] = await Promise.all([
     supabase.from("addsactive").select("*").in("id", candidateIds),
-    supabase
-      .from("ad_bookmark_messages")
-      .select("id, ad_id, message, created_at")
-      .in("ad_id", candidateIds)
-      .order("created_at", { ascending: false })
-      .limit(200),
     supabase
       .from("ad_impressions")
       .select("ad_id, view_count, total_earned")
@@ -124,18 +141,22 @@ export async function handleGetBookmarks(
   }
 
   const activeMap = new Map<string, Record<string, unknown>>();
+  const latestMsg = new Map<string, { id: string; message: string; created_at: string }>();
   for (const ad of activeAds || []) {
     const target = Number(ad.impressions || 0);
     const count = Number(ad.impression_count || 0);
     const expired = Boolean(ad.completed_at) || Boolean(ad.is_paused) || (target > 0 && count >= target);
-    if (!expired) activeMap.set(String(ad.id), ad);
-  }
-
-  const latestMsg = new Map<string, { id: string; message: string; created_at: string }>();
-  for (const m of messages || []) {
-    const id = String(m.ad_id || "");
-    if (!id || latestMsg.has(id)) continue;
-    latestMsg.set(id, { id: String(m.id), message: String(m.message || ""), created_at: String(m.created_at) });
+    if (!expired) {
+      const id = String(ad.id);
+      activeMap.set(id, ad);
+      if (ad.last_bookmark_message && String(ad.last_bookmark_message).trim()) {
+        latestMsg.set(id, {
+          id: `${id}:${String(ad.last_bookmark_message_at || "latest")}`,
+          message: String(ad.last_bookmark_message).trim(),
+          created_at: String(ad.last_bookmark_message_at || ad.created_at || new Date().toISOString()),
+        });
+      }
+    }
   }
 
   const orderedAds: Record<string, unknown>[] = [];
@@ -217,9 +238,20 @@ export async function handleGetBookmarks(
   const sanitizedAds = await sanitizeEdgePublicFeedItems(orderedAds, cleanEmail, viewerMutuals, profiles);
 
   if (markViewed) {
-    await Promise.resolve(
-      supabase.rpc("mark_bookmarks_viewed_atomic", { p_user_email: cleanEmail }),
-    ).catch(() => {});
+    await Promise.all([
+      Promise.resolve(
+        supabase.rpc("mark_bookmarks_viewed_atomic", { p_user_email: cleanEmail }),
+      ).catch(() => {}),
+      upstashPipeline([
+        [
+          "SET",
+          bookmarkSummaryCacheKey(cleanEmail),
+          JSON.stringify({ unreadCount: 0, bookmarkedAdIds }),
+          "EX",
+          String(BOOKMARK_SUMMARY_TTL_SEC),
+        ],
+      ]).catch(() => null),
+    ]);
   }
 
   return jsonResponse({
@@ -336,6 +368,17 @@ export async function handleToggleBookmark(
       ? rawIds
       : [adId, ...rawIds]
     : rawIds.filter((id) => id !== adId);
+
+  const unreadCount = Math.max(0, Number((summary as Record<string, unknown> | null)?.unreadCount || 0));
+  await upstashPipeline([
+    [
+      "SET",
+      bookmarkSummaryCacheKey(cleanEmail),
+      JSON.stringify({ unreadCount, bookmarkedAdIds }),
+      "EX",
+      String(BOOKMARK_SUMMARY_TTL_SEC),
+    ],
+  ]).catch(() => null);
 
   return jsonResponse({
     success: true,

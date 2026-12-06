@@ -113,19 +113,37 @@ export async function handleDeactivateAccount(
     ).catch(() => {});
   }
 
-  const [{ data: asReferee }, { data: asReferrer }, { data: mutualRows }] =
-    await Promise.all([
-      supabase.from("referrals").select("referrer_email").eq("referee_email", cleanEmail).limit(10),
-      supabase.from("referrals").select("referee_email").eq("referrer_email", cleanEmail).limit(5000),
-      supabase.from("users").select("email").contains("mutuals", [cleanEmail]).limit(5000),
-    ]);
-
+  // 500M+ Scale Fast Path: run atomic RPC first without pre-scanning referrals/mutuals.
+  // Only query referrals/mutuals if the RPC fails or did not return/send network notifications.
   const { data: rpcRes, error: rpcErr } = await supabase.rpc(
     "deactivate_user_atomic",
     { p_email: cleanEmail },
   );
 
-  if (rpcErr || !rpcRes?.success) {
+  let asReferee: Array<{ referrer_email: string }> | null = null;
+  let asReferrer: Array<{ referee_email: string }> | null = null;
+  let mutualRows: Array<{ email: string }> | null = null;
+
+  const rpcFailed = Boolean(rpcErr || !rpcRes?.success);
+  const needsFallbackLookup =
+    rpcFailed ||
+    (Number(rpcRes?.notifications_sent || 0) === 0 &&
+      !rpcRes?.referrer_email &&
+      !Array.isArray(rpcRes?.referee_emails) &&
+      !Array.isArray(rpcRes?.mutual_holder_emails));
+
+  if (needsFallbackLookup) {
+    const [refereeRes, referrerRes, mutualsRes] = await Promise.all([
+      supabase.from("referrals").select("referrer_email").eq("referee_email", cleanEmail).limit(10),
+      supabase.from("referrals").select("referee_email").eq("referrer_email", cleanEmail).limit(5000),
+      supabase.from("users").select("email").contains("mutuals", [cleanEmail]).limit(5000),
+    ]);
+    asReferee = refereeRes.data || [];
+    asReferrer = referrerRes.data || [];
+    mutualRows = mutualsRes.data || [];
+  }
+
+  if (rpcFailed) {
     await supabase
       .from("deactivated_users")
       .upsert(
@@ -144,6 +162,9 @@ export async function handleDeactivateAccount(
       supabase.from("addscompleted").delete().eq("user_email", cleanEmail),
       supabase.from("news").delete().eq("user_email", cleanEmail),
       supabase.from("newsactive").delete().eq("user_email", cleanEmail),
+      supabase.from("ad_bookmarks").delete().eq("user_email", cleanEmail),
+      supabase.from("ad_poll_votes").delete().eq("user_email", cleanEmail),
+      supabase.from("ad_8h_engagement_windows").delete().eq("user_email", cleanEmail),
       supabase.from("users").update({ referred_by: null }).eq("referred_by", cleanEmail),
       supabase.from("referrals").delete().eq("referrer_email", cleanEmail),
       supabase.from("referrals").delete().eq("referee_email", cleanEmail),

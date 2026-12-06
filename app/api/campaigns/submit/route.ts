@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
-import { cleanupExpiredApprovedCampaigns } from "@/lib/services/cleanupService";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { evictAdFromL1FeedCaches, invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 import { validateAndComputeAdPricing } from "../../../../lib/ads/pricingEnforcement";
 import { validateAdCtasForCategory, validatePollPayload } from "../../../../lib/ads/ctaRestrictions";
@@ -21,10 +21,16 @@ export async function POST(req: NextRequest) {
 
     const emailLower = email.toLowerCase().trim();
 
-    // 1. Run self-healing background cleanup (throttled)
-    cleanupExpiredApprovedCampaigns().catch((err) =>
-      console.warn("Background auto-cleanup notice:", err)
-    );
+    // 1. Per-user rate limit (CGNAT-safe) to prevent retry storms / spam floods at 500M+ scale
+    const rateLimit = await checkRateLimit(req, {
+      limit: 15,
+      windowSeconds: 60,
+      identifierPrefix: "campaign_submit",
+      identifier: emailLower,
+    });
+    if (!rateLimit.allowed && rateLimit.response) {
+      return rateLimit.response;
+    }
 
     // 2. Check advertiser account status & resolve pricing country from user record
     const { data: userProfile } = await supabaseAdmin
@@ -506,17 +512,19 @@ export async function POST(req: NextRequest) {
         ? "Your updated ad is in review. Pay to publish once approved."
         : "Your ad is in review. Once approved, pay in My Ads to go live.",
     };
-    await supabaseAdmin.from("notifications").insert([notifRow]);
-    const { dispatchNotificationWebhook } = await import("@/lib/webhookDispatcher");
-    dispatchNotificationWebhook(notifRow).catch(() => {});
-
     if (editingId) {
       evictAdFromL1FeedCaches(String(adId));
     }
-    await invalidateCachedUserCampaigns(resolvedOwnerEmail);
+    const postWriteOps: Promise<unknown>[] = [
+      Promise.resolve(supabaseAdmin.from("notifications").insert([notifRow])).catch(() => {}),
+      invalidateCachedUserCampaigns(resolvedOwnerEmail).catch(() => {}),
+    ];
     if (resolvedOwnerEmail !== emailLower) {
-      await invalidateCachedUserCampaigns(emailLower);
+      postWriteOps.push(invalidateCachedUserCampaigns(emailLower).catch(() => {}));
     }
+    await Promise.all(postWriteOps);
+    const { dispatchNotificationWebhook } = await import("@/lib/webhookDispatcher");
+    dispatchNotificationWebhook(notifRow).catch(() => {});
 
     return NextResponse.json({
       success: true,

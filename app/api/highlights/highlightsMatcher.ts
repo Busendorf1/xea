@@ -80,8 +80,10 @@ export function matchAndFormatSharedHighlights(params: MatchHighlightsParams): a
 
     let interestMatched = true;
     if (normalizedViewerInterests.size > 0 && h.interest) {
-      const hlInterest = String(h.interest).toLowerCase().trim();
-      if (hlInterest && hlInterest !== "all" && hlInterest !== "general" && !normalizedViewerInterests.has(hlInterest)) {
+      const hlInterests = safeParseArray(h.interest)
+        .map((i) => String(i).toLowerCase().trim())
+        .filter((tok) => tok && tok !== "all" && tok !== "general");
+      if (hlInterests.length > 0 && !hlInterests.some((tok) => normalizedViewerInterests.has(tok))) {
         interestMatched = false;
       }
     }

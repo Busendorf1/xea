@@ -373,6 +373,21 @@ export async function handleVotePoll(
         atwTier = atw.tier;
       }
     }
+
+    // Record per-user verified poll engagement click telemetry (Redis 500M+ write-behind with atomic RPC fallback)
+    const bufferedPollClick = await upstashPipeline([
+      ["HINCRBY", "buffer:admin_ad_cta_clicks", `${adId}|${cleanEmail}|poll`, "1"],
+      ["HINCRBY", "buffer:user_cta_clicks_pending", cleanEmail, "1"],
+    ]).catch(() => null);
+    if (!bufferedPollClick) {
+      await Promise.resolve(
+        supabase.rpc("record_ad_cta_click_atomic", {
+          p_ad_id: adId,
+          p_user_email: cleanEmail,
+          p_click_type: "poll",
+        }),
+      ).catch(() => {});
+    }
   }
 
   return jsonResponse({

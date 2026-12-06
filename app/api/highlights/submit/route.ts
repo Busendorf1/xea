@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
-import { cleanupExpiredApprovedCampaigns } from "@/lib/services/cleanupService";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 
 export const dynamic = "force-dynamic";
@@ -15,8 +15,16 @@ export async function POST(req: NextRequest) {
 
     const emailLower = email.toLowerCase().trim();
 
-    // Run self-healing background cleanup
-    cleanupExpiredApprovedCampaigns().catch(() => {});
+    // Per-user rate limit (CGNAT-safe) to prevent retry storms / spam floods at 500M+ scale
+    const rateLimit = await checkRateLimit(req, {
+      limit: 15,
+      windowSeconds: 60,
+      identifierPrefix: "highlight_submit",
+      identifier: emailLower,
+    });
+    if (!rateLimit.allowed && rateLimit.response) {
+      return rateLimit.response;
+    }
 
     // Check advertiser account status
     const { data: userProfile } = await supabaseAdmin
@@ -86,7 +94,8 @@ export async function POST(req: NextRequest) {
       const { data: userPendingNews, error: pendingErr } = await supabaseAdmin
         .from("news")
         .select("id, admin_statement")
-        .eq("user_email", emailLower);
+        .eq("user_email", emailLower)
+        .limit(25);
 
       if (!pendingErr && userPendingNews) {
         const { evaluateCampaignQueueLimits } = await import("@/lib/ads/queueLimits");
@@ -339,11 +348,12 @@ export async function POST(req: NextRequest) {
       title: "Highlight Submitted",
       message: `"${highlightData.title}" is in review. Pay in My Highlights once approved.`,
     };
-    await supabaseAdmin.from("notifications").insert([notifRow]);
+    await Promise.all([
+      Promise.resolve(supabaseAdmin.from("notifications").insert([notifRow])).catch(() => {}),
+      invalidateCachedUserCampaigns(emailLower).catch(() => {}),
+    ]);
     const { dispatchNotificationWebhook } = await import("@/lib/webhookDispatcher");
     dispatchNotificationWebhook(notifRow).catch(() => {});
-
-    await invalidateCachedUserCampaigns(emailLower);
 
     return NextResponse.json({
       success: true,

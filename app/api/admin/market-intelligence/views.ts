@@ -46,7 +46,12 @@ export async function handleAdvertisersView(
         q = q.contains("categories", [opts.category]);
       }
       if (search) {
-        q = q.ilike("user_email", `%${search}%`);
+        const cleanSearch = search.trim().toLowerCase();
+        if (cleanSearch.includes("@") && !cleanSearch.includes(" ")) {
+          q = q.eq("user_email", cleanSearch);
+        } else {
+          q = q.ilike("user_email", `%${cleanSearch}%`);
+        }
       }
 
       const res = await q.range(from, to);
@@ -303,7 +308,12 @@ export async function handleListenersView(
         q = q.eq("is_monetized", false);
       }
       if (search) {
-        q = q.ilike("user_email", `%${search}%`);
+        const cleanSearch = search.trim().toLowerCase();
+        if (cleanSearch.includes("@") && !cleanSearch.includes(" ")) {
+          q = q.eq("user_email", cleanSearch);
+        } else {
+          q = q.ilike("user_email", `%${cleanSearch}%`);
+        }
       }
       if (opts.sort === "time") {
         q = q.order("total_focus_seconds", { ascending: false });

@@ -13,7 +13,7 @@ interface NewPostsPillProps {
  * Minimalist Floating Indicator Pill for Real-Time Incoming Feed Posts
  * Strict clean typography — zero emojis, zero icons.
  */
-export default function NewPostsPill({ count, label, onClick }: NewPostsPillProps) {
+const NewPostsPill = React.memo(function NewPostsPill({ count, label, onClick }: NewPostsPillProps) {
   if (count <= 0) return null;
 
   const displayLabel = label || (count >= 3 ? "3+ Ads" : `${count} New ${count === 1 ? "Ad" : "Ads"}`);
@@ -30,4 +30,6 @@ export default function NewPostsPill({ count, label, onClick }: NewPostsPillProp
       </button>
     </div>
   );
-}
+});
+
+export default NewPostsPill;

@@ -16,6 +16,7 @@ import {
   normalizePollVoteCountsArray,
 } from "@/lib/feed/pollVoteCache";
 import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgress";
+import { bufferAdCtaClick } from "@/lib/admin/marketTelemetryBuffer";
 
 const l1PollProgressBurn = new Map<string, number>();
 
@@ -387,6 +388,8 @@ export async function processNewPollVoteSideEffects(params: {
     request.headers.get("x-vercel-ip-country") ||
     request.headers.get("cf-ipcountry") ||
     "Global";
+
+  bufferAdCtaClick(adId, emailLower, "poll").catch(() => {});
 
   streamImpressionsToClickHouse([
     {

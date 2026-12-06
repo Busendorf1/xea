@@ -3,6 +3,7 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { recoverOrphanedProcessingKeys } from "@/lib/ads/impressionFlushWorker";
 
 const REDIS_KEY_CTA_CLICKS = "buffer:admin_ad_cta_clicks";
+const REDIS_KEY_USER_CTA_CLICKS_PENDING = "buffer:user_cta_clicks_pending";
 const REDIS_KEY_IMP_FOCUS = "buffer:admin_imp_focus";
 const REDIS_KEY_IMP_EARNED = "buffer:admin_imp_earned";
 const REDIS_KEY_IMP_VIEWS = "buffer:admin_imp_views";
@@ -38,6 +39,24 @@ const LUA_RESTORE_FLOAT_HASH = `
       redis.call('HINCRBYFLOAT', KEYS[2], inFlight[i], tonumber(inFlight[i+1]))
     end
     redis.call('DEL', KEYS[1])
+  end
+  return true
+`;
+
+const LUA_DECREMENT_PENDING_USER_HASH = `
+  local key = KEYS[1]
+  for i = 1, #ARGV, 2 do
+    local field = ARGV[i]
+    local dec = tonumber(ARGV[i+1]) or 0
+    if dec > 0 then
+      local cur = tonumber(redis.call('HGET', key, field) or '0')
+      local nxt = cur - dec
+      if nxt <= 0 then
+        redis.call('HDEL', key, field)
+      else
+        redis.call('HSET', key, field, nxt)
+      end
+    end
   end
   return true
 `;
@@ -92,11 +111,21 @@ export async function bufferAdCtaClick(
 
   if (isRedisAvailable() && typeof (redisConnection as any)?.hincrby === "function") {
     try {
+      if (typeof (redisConnection as any)?.pipeline === "function") {
+        const pipe = redisConnection.pipeline();
+        pipe.hincrby(REDIS_KEY_CTA_CLICKS, `${cleanAdId}|${cleanEmail}|${cleanType}`, 1);
+        pipe.hincrby(REDIS_KEY_USER_CTA_CLICKS_PENDING, cleanEmail, 1);
+        await pipe.exec();
+        return;
+      }
       await redisConnection.hincrby(
         REDIS_KEY_CTA_CLICKS,
         `${cleanAdId}|${cleanEmail}|${cleanType}`,
         1
       );
+      await redisConnection
+        .hincrby(REDIS_KEY_USER_CTA_CLICKS_PENDING, cleanEmail, 1)
+        .catch(() => {});
       return;
     } catch {}
   }
@@ -110,6 +139,23 @@ export async function bufferAdCtaClick(
       })
     ).catch(() => {});
   }
+}
+
+/**
+ * O(1) lookup of unflushed CTA clicks buffered in Redis for a specific user so
+ * My Analytics reflects verified actions immediately before the write-behind cron flushes.
+ */
+export async function getPendingUserCtaClicks(userEmail: string): Promise<number> {
+  const cleanEmail = String(userEmail || "").trim().toLowerCase();
+  if (!cleanEmail || !isRedisAvailable()) return 0;
+  try {
+    if (typeof (redisConnection as any)?.hget === "function") {
+      const raw = await (redisConnection as any).hget(REDIS_KEY_USER_CTA_CLICKS_PENDING, cleanEmail);
+      const parsed = Math.floor(Number(raw) || 0);
+      return parsed > 0 ? parsed : 0;
+    }
+  } catch {}
+  return 0;
 }
 
 /**
@@ -269,9 +315,27 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
           p_deltas: deltas,
         });
 
+        const clearPendingForChunk = async () => {
+          const perUser = new Map<string, number>();
+          for (let j = 0; j < userEmails.length; j++) {
+            const em = userEmails[j];
+            const d = deltas[j] || 0;
+            if (em && d > 0) perUser.set(em, (perUser.get(em) || 0) + d);
+          }
+          if (perUser.size === 0) return;
+          const args: Array<string | number> = [];
+          for (const [em, d] of perUser) {
+            args.push(em, d);
+          }
+          await (redisConnection as any)
+            .eval(LUA_DECREMENT_PENDING_USER_HASH, 1, REDIS_KEY_USER_CTA_CLICKS_PENDING, ...args)
+            .catch(() => {});
+        };
+
         if (!rpcErr) {
           flushedCtaClicks += deltas.reduce((s, d) => s + d, 0);
           await hdelFields(procClickKey, chunkKeys);
+          await clearPendingForChunk();
         } else if (isMissingRpcError(rpcErr)) {
           // Graceful fallback when 20261205040000 migration is not yet deployed
           for (let j = 0; j < adIds.length; j++) {
@@ -287,6 +351,7 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
             flushedCtaClicks += deltas[j];
           }
           await hdelFields(procClickKey, chunkKeys);
+          await clearPendingForChunk();
         } else {
           await (redisConnection as any)
             .eval(LUA_RESTORE_INT_HASH, 2, procClickKey, REDIS_KEY_CTA_CLICKS)

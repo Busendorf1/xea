@@ -135,16 +135,40 @@ export async function buildEdgeCampaignAnalyticsPayload(params: {
   const perAdHasDbRows = new Set<string>();
 
   let hasDbImpressionRows = false;
-  if (params.adIds.length > 0 && params.supabase?.from) {
+  if (params.adIds.length > 0 && params.supabase) {
     try {
-      const { data: impRows } = await params.supabase
-        .from("ad_impressions")
-        .select("ad_id, view_count, last_viewed_at, created_at")
-        .in("ad_id", params.adIds)
-        .gte("last_viewed_at", windowStartIso)
-        .limit(5000);
+      let impRows: Array<Record<string, unknown>> = [];
+      let usedRpc = false;
 
-      if (Array.isArray(impRows) && impRows.length > 0) {
+      if (typeof params.supabase.rpc === "function") {
+        const { data: rpcBuckets, error: rpcErr } = await params.supabase.rpc(
+          "get_campaign_daily_impression_buckets",
+          {
+            p_ad_ids: params.adIds.slice(0, 500),
+            p_window_start: windowStartIso,
+          },
+        );
+        if (!rpcErr && Array.isArray(rpcBuckets)) {
+          impRows = rpcBuckets.map((r: Record<string, unknown>) => ({
+            ad_id: r?.ad_id,
+            view_count: Number(r?.views || 0),
+            last_viewed_at: r?.day,
+          }));
+          usedRpc = true;
+        }
+      }
+
+      if (!usedRpc && params.supabase.from) {
+        const { data: rawRows } = await params.supabase
+          .from("ad_impressions")
+          .select("ad_id, view_count, last_viewed_at, created_at")
+          .in("ad_id", params.adIds)
+          .gte("last_viewed_at", windowStartIso)
+          .limit(5000);
+        if (Array.isArray(rawRows)) impRows = rawRows;
+      }
+
+      if (impRows.length > 0) {
         for (const row of impRows) {
           const ts = row?.last_viewed_at || row?.created_at;
           if (!ts) continue;

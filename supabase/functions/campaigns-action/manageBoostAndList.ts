@@ -346,15 +346,40 @@ export async function handleListCampaigns(
   const advertiserBlockCount = Number(advBlockRes?.count || 0);
 
   if (adIds.length > 0) {
-    const [reportsRes, blockedAdsRes] = await Promise.all([
-      supabase.from("ad_reports").select("ad_id").in("ad_id", adIds).limit(5000),
-      supabase.from("blocked_ads").select("ad_id").in("ad_id", adIds).limit(5000),
-    ]);
-    for (const r of reportsRes?.data || []) {
-      if (r?.ad_id) reportsMap[String(r.ad_id)] = (reportsMap[String(r.ad_id)] || 0) + 1;
+    let usedModerationRpc = false;
+    if (typeof supabase?.rpc === "function") {
+      try {
+        const { data: modData, error: modErr } = await supabase.rpc(
+          "get_campaign_moderation_counts",
+          { p_ad_ids: adIds.slice(0, 500) },
+        );
+        if (!modErr && modData && typeof modData === "object") {
+          const rawReports = (modData as Record<string, Record<string, unknown>>).reportsMap || {};
+          const rawDismissals = (modData as Record<string, Record<string, unknown>>).dismissalsMap || {};
+          for (const [k, v] of Object.entries(rawReports)) {
+            const cnt = Math.max(0, Number(v || 0));
+            if (k && cnt > 0) reportsMap[k] = cnt;
+          }
+          for (const [k, v] of Object.entries(rawDismissals)) {
+            const cnt = Math.max(0, Number(v || 0));
+            if (k && cnt > 0) dismissalsMap[k] = cnt;
+          }
+          usedModerationRpc = true;
+        }
+      } catch {}
     }
-    for (const b of blockedAdsRes?.data || []) {
-      if (b?.ad_id) dismissalsMap[String(b.ad_id)] = (dismissalsMap[String(b.ad_id)] || 0) + 1;
+
+    if (!usedModerationRpc) {
+      const [reportsRes, blockedAdsRes] = await Promise.all([
+        supabase.from("ad_reports").select("ad_id").in("ad_id", adIds).limit(5000),
+        supabase.from("blocked_ads").select("ad_id").in("ad_id", adIds).limit(5000),
+      ]);
+      for (const r of reportsRes?.data || []) {
+        if (r?.ad_id) reportsMap[String(r.ad_id)] = (reportsMap[String(r.ad_id)] || 0) + 1;
+      }
+      for (const b of blockedAdsRes?.data || []) {
+        if (b?.ad_id) dismissalsMap[String(b.ad_id)] = (dismissalsMap[String(b.ad_id)] || 0) + 1;
+      }
     }
   }
 

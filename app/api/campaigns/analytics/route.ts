@@ -54,13 +54,24 @@ export async function GET(req: NextRequest) {
 
     // 2. Fetch all user ad IDs across review queue, active, and recently completed campaigns in parallel
     const [pendingAdsRes, activeAdsRes, completedAdsRes] = await Promise.all([
-      supabaseAdmin.from("adds").select("id, fraud_intercepted_count").eq("user_email", emailLower),
-      supabaseAdmin.from("addsactive").select("id, fraud_intercepted_count").eq("user_email", emailLower),
+      supabaseAdmin
+        .from("adds")
+        .select("id, fraud_intercepted_count")
+        .eq("user_email", emailLower)
+        .order("created_at", { ascending: false })
+        .limit(100),
+      supabaseAdmin
+        .from("addsactive")
+        .select("id, fraud_intercepted_count")
+        .eq("user_email", emailLower)
+        .order("created_at", { ascending: false })
+        .limit(100),
       supabaseAdmin
         .from("completed_ads")
         .select("id, fraud_intercepted_count")
         .eq("user_email", emailLower)
         .gte("completed_at", seventyTwoHoursAgo)
+        .order("completed_at", { ascending: false })
         .limit(100),
     ]);
 
@@ -80,13 +91,14 @@ export async function GET(req: NextRequest) {
     }
     const adIds = Array.from(adIdSet);
 
-    // 3. Query reports, dismissals, advertiser blocks, and pending fraud deltas in parallel
-    const [reportsRes, blockedAdsRes, advBlockRes, pendingFraudDeltas] = await Promise.all([
-      adIds.length > 0
-        ? supabaseAdmin.from("ad_reports").select("ad_id").in("ad_id", adIds).limit(5000)
-        : Promise.resolve({ data: null, error: null }),
-      adIds.length > 0
-        ? supabaseAdmin.from("blocked_ads").select("ad_id").in("ad_id", adIds).limit(5000)
+    // 3. Query grouped moderation counts (RPC-first for 500M+ scale), advertiser blocks, and pending fraud deltas
+    const [modRpcRes, advBlockRes, pendingFraudDeltas] = await Promise.all([
+      adIds.length > 0 && typeof supabaseAdmin.rpc === "function"
+        ? Promise.resolve(
+            supabaseAdmin.rpc("get_campaign_moderation_counts", {
+              p_ad_ids: adIds.slice(0, 500),
+            })
+          ).catch(() => ({ data: null, error: { message: "rpc_failed" } }))
         : Promise.resolve({ data: null, error: null }),
       supabaseAdmin
         .from("blocked_advertisers")
@@ -97,20 +109,32 @@ export async function GET(req: NextRequest) {
         : Promise.resolve({} as Record<string, number>),
     ]);
 
-    if (reportsRes.data) {
-      reportsRes.data.forEach((r: { ad_id?: string }) => {
-        if (r.ad_id) {
-          reportsMap[r.ad_id] = (reportsMap[r.ad_id] || 0) + 1;
-        }
-      });
-    }
-
-    if (blockedAdsRes.data) {
-      blockedAdsRes.data.forEach((b: { ad_id?: string }) => {
-        if (b.ad_id) {
-          dismissalsMap[b.ad_id] = (dismissalsMap[b.ad_id] || 0) + 1;
-        }
-      });
+    if (adIds.length > 0 && !modRpcRes?.error && modRpcRes?.data && typeof modRpcRes.data === "object") {
+      const rawReports = (modRpcRes.data as any).reportsMap || {};
+      const rawDismissals = (modRpcRes.data as any).dismissalsMap || {};
+      for (const [k, v] of Object.entries(rawReports)) {
+        const cnt = Math.max(0, Number(v || 0));
+        if (k && cnt > 0) reportsMap[k] = cnt;
+      }
+      for (const [k, v] of Object.entries(rawDismissals)) {
+        const cnt = Math.max(0, Number(v || 0));
+        if (k && cnt > 0) dismissalsMap[k] = cnt;
+      }
+    } else if (adIds.length > 0) {
+      const [reportsRes, blockedAdsRes] = await Promise.all([
+        supabaseAdmin.from("ad_reports").select("ad_id").in("ad_id", adIds).limit(5000),
+        supabaseAdmin.from("blocked_ads").select("ad_id").in("ad_id", adIds).limit(5000),
+      ]);
+      if (reportsRes.data) {
+        reportsRes.data.forEach((r: { ad_id?: string }) => {
+          if (r.ad_id) reportsMap[r.ad_id] = (reportsMap[r.ad_id] || 0) + 1;
+        });
+      }
+      if (blockedAdsRes.data) {
+        blockedAdsRes.data.forEach((b: { ad_id?: string }) => {
+          if (b.ad_id) dismissalsMap[b.ad_id] = (dismissalsMap[b.ad_id] || 0) + 1;
+        });
+      }
     }
 
     if (advBlockRes.count !== null && advBlockRes.count !== undefined) {

@@ -44,11 +44,15 @@ export async function GET(req: NextRequest) {
     const cleanSearch = sanitizeFilterInput(rawSearch);
     const normalizedEmail = rawEmail.toLowerCase().trim();
 
+    const hasNarrowFilter = Boolean(
+      normalizedEmail || reference || year || startDate || endDate || cleanSearch
+    );
+
     let query = supabaseAdmin
       .from("payments")
       .select(
         "id, user_email, reference, amount, type, status, description, metadata, created_at",
-        { count: cursor ? "planned" : "exact" }
+        { count: cursor || !hasNarrowFilter ? "planned" : "exact" }
       );
 
     // 1. Status Filter
@@ -81,11 +85,18 @@ export async function GET(req: NextRequest) {
       query = query.eq("reference", reference);
     }
 
-    // 4. General Search (sanitized against PostgREST .or() filter injection)
+    // 4. General Search (B-tree exact fast path for full emails/references; sanitized ilike for partial text)
     if (cleanSearch && !reference && !normalizedEmail) {
-      query = query.or(
-        `user_email.ilike.%${cleanSearch}%,reference.ilike.%${cleanSearch}%,description.ilike.%${cleanSearch}%`
-      );
+      const lowerSearch = cleanSearch.toLowerCase();
+      if (lowerSearch.includes("@") && !lowerSearch.includes(" ")) {
+        query = query.eq("user_email", lowerSearch);
+      } else if (/^(wd_|trf_|pay_|ref_|boost_|ad_|hl_)[a-z0-9_-]{6,}$/i.test(cleanSearch)) {
+        query = query.eq("reference", cleanSearch);
+      } else {
+        query = query.or(
+          `user_email.ilike.%${cleanSearch}%,reference.ilike.%${cleanSearch}%,description.ilike.%${cleanSearch}%`
+        );
+      }
     }
 
     // 5. Date / Year Ranges

@@ -11,7 +11,11 @@ import {
 import { hydrateEdgePublisherProfiles, sanitizeEdgePublicFeedItems, signEarnTokenEdge } from "./feedProfiles.ts";
 import { normalizePollCountsEdge, normalizePollOptionsEdge } from "./engagementPollVote.ts";
 
-async function fetchEdgeRedisViewerFreq(viewerEmail: string, todayDate: string): Promise<{
+async function fetchEdgeRedisViewerFreq(
+  viewerEmail: string,
+  todayDate: string,
+  candidateAdIds: string[],
+): Promise<{
   lifetimeMap: Record<string, number>;
   todayMap: Record<string, number>;
   seenSet: Set<string>;
@@ -20,7 +24,10 @@ async function fetchEdgeRedisViewerFreq(viewerEmail: string, todayDate: string):
   const empty = { lifetimeMap: {}, todayMap: {}, seenSet: new Set<string>(), lastViewedMap: {} };
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
   const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !token || !viewerEmail) return empty;
+  if (!url || !token || !viewerEmail || candidateAdIds.length === 0) return empty;
+
+  // Strictly O(M) HMGET + SMISMEMBER scoped to candidateAdIds instead of O(N) HGETALL/SMEMBERS over lifetime history
+  const scopedIds = candidateAdIds.slice(0, 400);
 
   try {
     const controller = new AbortController();
@@ -32,12 +39,12 @@ async function fetchEdgeRedisViewerFreq(viewerEmail: string, todayDate: string):
         "Content-Type": "application/json",
       },
       body: JSON.stringify([
-        ["HGETALL", `user:freq_lifetime:${viewerEmail}`],
-        ["HGETALL", `user:freq:${viewerEmail}:${todayDate}`],
-        ["HGETALL", `user:pacing:${viewerEmail}:${todayDate}`],
-        ["SMEMBERS", `seen:ads:${viewerEmail}`],
-        ["SMEMBERS", `earned:ads:${viewerEmail}`],
-        ["HGETALL", `user:last_viewed:${viewerEmail}`],
+        ["HMGET", `user:freq_lifetime:${viewerEmail}`, ...scopedIds],
+        ["HMGET", `user:freq:${viewerEmail}:${todayDate}`, ...scopedIds],
+        ["HMGET", `user:pacing:${viewerEmail}:${todayDate}`, ...scopedIds],
+        ["SMISMEMBER", `seen:ads:${viewerEmail}`, ...scopedIds],
+        ["SMISMEMBER", `earned:ads:${viewerEmail}`, ...scopedIds],
+        ["HMGET", `user:last_viewed:${viewerEmail}`, ...scopedIds],
       ]),
       signal: controller.signal,
     }).finally(() => clearTimeout(timer));
@@ -46,61 +53,49 @@ async function fetchEdgeRedisViewerFreq(viewerEmail: string, todayDate: string):
     const rows = await res.json().catch(() => null);
     if (!Array.isArray(rows)) return empty;
 
-    const parseHashPairs = (raw: unknown): Record<string, number> => {
+    const parseHmgetInt = (raw: unknown): Record<string, number> => {
       const map: Record<string, number> = {};
-      if (Array.isArray(raw)) {
-        for (let i = 0; i < raw.length; i += 2) {
-          const k = String(raw[i] ?? "");
-          const v = Math.max(0, Math.floor(Number(raw[i + 1]) || 0));
-          if (k && v > 0) map[k] = Math.max(map[k] || 0, v);
-        }
-      } else if (raw && typeof raw === "object") {
-        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-          const n = Math.max(0, Math.floor(Number(v) || 0));
-          if (k && n > 0) map[k] = Math.max(map[k] || 0, n);
-        }
+      if (!Array.isArray(raw)) return map;
+      for (let i = 0; i < scopedIds.length; i++) {
+        const v = Math.max(0, Math.floor(Number(raw[i]) || 0));
+        if (v > 0) map[scopedIds[i]] = v;
       }
       return map;
     };
 
-    const parseTimestampHashPairs = (raw: unknown): Record<string, number> => {
+    const parseHmgetTs = (raw: unknown): Record<string, number> => {
       const map: Record<string, number> = {};
-      const applyEntry = (k: string, val: unknown) => {
-        if (!k || !val) return;
+      if (!Array.isArray(raw)) return map;
+      for (let i = 0; i < scopedIds.length; i++) {
+        const val = raw[i];
+        if (!val) continue;
         const ms = typeof val === "number" ? val : Date.parse(String(val));
         if (Number.isFinite(ms) && ms > 0) {
-          map[k] = Math.max(map[k] || 0, ms);
-        }
-      };
-      if (Array.isArray(raw)) {
-        for (let i = 0; i < raw.length; i += 2) {
-          applyEntry(String(raw[i] ?? ""), raw[i + 1]);
-        }
-      } else if (raw && typeof raw === "object") {
-        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-          applyEntry(k, v);
+          map[scopedIds[i]] = ms;
         }
       }
       return map;
     };
 
-    const lifetimeMap = parseHashPairs(rows[0]?.result);
-    const freqToday = parseHashPairs(rows[1]?.result);
-    const pacingToday = parseHashPairs(rows[2]?.result);
+    const lifetimeMap = parseHmgetInt(rows[0]?.result);
+    const freqToday = parseHmgetInt(rows[1]?.result);
+    const pacingToday = parseHmgetInt(rows[2]?.result);
     const todayMap: Record<string, number> = { ...freqToday };
     for (const [k, v] of Object.entries(pacingToday)) {
       todayMap[k] = Math.max(todayMap[k] || 0, v);
     }
 
     const seenSet = new Set<string>();
-    for (const list of [rows[3]?.result, rows[4]?.result]) {
-      if (Array.isArray(list)) {
-        for (const item of list) {
-          if (item) seenSet.add(String(item));
+    for (const rawFlags of [rows[3]?.result, rows[4]?.result]) {
+      if (Array.isArray(rawFlags)) {
+        for (let i = 0; i < scopedIds.length; i++) {
+          if (Number(rawFlags[i]) === 1) {
+            seenSet.add(scopedIds[i]);
+          }
         }
       }
     }
-    const lastViewedMap = parseTimestampHashPairs(rows[5]?.result);
+    const lastViewedMap = parseHmgetTs(rows[5]?.result);
     return { lifetimeMap, todayMap, seenSet, lastViewedMap };
   } catch {
     return empty;
@@ -286,7 +281,7 @@ export async function handleGetFeed(
       ? supabase.from("deactivated_users").select("email").in("email", candidateOwners.slice(0, 200)).limit(200)
       : Promise.resolve({ data: [] }),
     fetchAllCandidateImpressions(),
-    fetchEdgeRedisViewerFreq(viewerEmail, todayDate),
+    fetchEdgeRedisViewerFreq(viewerEmail, todayDate, candidateAdIds),
   ]);
 
   const deactivatedSet = new Set<string>(

@@ -530,6 +530,11 @@
   letter-spacing: 0.012em;
 }
 
+.textReaderPollWrap {
+  margin-top: 12px;
+  padding-bottom: 24px;
+}
+
 .textReaderDialog .lightboxBottomBar {
   background: var(--card-bg);
   border-top: 1px solid var(--card-border);

@@ -18,6 +18,7 @@ import {
 import {
   AD_COLS_FALLBACK,
   AD_COLS_PRIMARY,
+  DB_GRANULARITY_BY_RANGE,
   HL_COLS_FALLBACK,
   HL_COLS_PRIMARY,
   applyCaseInsensitiveEmailFilter,
@@ -29,6 +30,57 @@ import {
   withCoalescedCache,
 } from "./clientAnalyticsCacheAndDb";
 import { getClientMarketAnalytics } from "./clientMarketAnalytics";
+import { getPendingUserCtaClicks } from "@/lib/admin/marketTelemetryBuffer";
+
+interface PersonalAnalyticsRpcPayload {
+  verified_views: number;
+  verified_attention_seconds: number;
+  verified_engagement_clicks: number;
+  all_time_earned_ngn: number;
+  earnings_buckets: Array<{ bucket_ts: string; total: number }>;
+  campaign_view_buckets: Array<{ bucket_ts: string; total: number }>;
+  campaign_granular_views: number;
+}
+
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+async function tryFetchPersonalAnalyticsRpc(
+  dbClient: any,
+  emailLower: string,
+  windowStartIso: string | null,
+  granularity: string,
+  adIds: string[] | null
+): Promise<PersonalAnalyticsRpcPayload | null> {
+  if (!dbClient || typeof dbClient.rpc !== "function") return null;
+  try {
+    const cleanAdIds =
+      Array.isArray(adIds) && adIds.length > 0
+        ? adIds.filter((id) => UUID_RE.test(id)).slice(0, 2000)
+        : null;
+    const { data, error } = await dbClient.rpc("get_client_personal_analytics_aggregates", {
+      p_user_email: emailLower,
+      p_window_start: windowStartIso,
+      p_granularity: granularity,
+      p_ad_ids: cleanAdIds && cleanAdIds.length > 0 ? cleanAdIds : null,
+    });
+    if (error || !data || typeof data !== "object") return null;
+    const row = (Array.isArray(data) ? data[0] : data) as Record<string, any> | null;
+    if (!row || typeof row.verified_views === "undefined") return null;
+    return {
+      verified_views: Math.max(0, Number(row.verified_views || 0)),
+      verified_attention_seconds: Math.max(0, Number(row.verified_attention_seconds || 0)),
+      verified_engagement_clicks: Math.max(0, Number(row.verified_engagement_clicks || 0)),
+      all_time_earned_ngn: round2(Math.max(0, Number(row.all_time_earned_ngn || 0))),
+      earnings_buckets: Array.isArray(row.earnings_buckets) ? row.earnings_buckets : [],
+      campaign_view_buckets: Array.isArray(row.campaign_view_buckets)
+        ? row.campaign_view_buckets
+        : [],
+      campaign_granular_views: Math.max(0, Number(row.campaign_granular_views || 0)),
+    };
+  } catch {
+    return null;
+  }
+}
 
 export { clearClientAnalyticsCaches, getClientMarketAnalytics };
 
@@ -45,15 +97,17 @@ export async function getClientPersonalAnalytics(
     async () => {
       const dbClient = supabaseReadOnly || supabaseAdmin;
       const spec = buildClientTimeBuckets(range, nowMs);
+      const dbGran = DB_GRANULARITY_BY_RANGE[range];
+      const windowStartIso = range === "ALL" ? null : new Date(spec.windowStartMs).toISOString();
       const emailFilter = (q: any) => applyCaseInsensitiveEmailFilter(q, "user_email", emailLower);
       const userEmailFilter = (q: any) => applyCaseInsensitiveEmailFilter(q, "email", emailLower);
 
+      // 500M+ Scale Fast Path: single indexed Postgres RPC + O(1) Redis pending clicks + campaign metadata in parallel.
       const [
         marketSnapshot,
+        rpcAgg,
+        pendingCtaClicks,
         userRows,
-        paymentRows,
-        listenerImpRows,
-        listenerClickRows,
         activeAdRows,
         completedAdRows,
         legacyCompletedAdRows,
@@ -62,6 +116,8 @@ export async function getClientPersonalAnalytics(
         pendingHlRows,
       ] = await Promise.all([
         getClientMarketAnalytics(range, nowMs),
+        tryFetchPersonalAnalyticsRpc(dbClient, emailLower, windowStartIso, dbGran, null),
+        getPendingUserCtaClicks(emailLower),
         safeBoundedQuery(
           dbClient,
           "users",
@@ -71,36 +127,6 @@ export async function getClientPersonalAnalytics(
           null,
           userEmailFilter,
           2
-        ),
-        safeBoundedQuery(
-          dbClient,
-          "payments",
-          "amount, status, type, user_email, created_at",
-          undefined,
-          "created_at",
-          null,
-          (q) => emailFilter(q).in("type", ["earning", "earn", "ad_earning", "poll_earning"]),
-          5000
-        ),
-        safeBoundedQuery(
-          dbClient,
-          "ad_impressions",
-          "ad_id, user_email, view_count, total_focus_seconds, total_earned, last_viewed_at",
-          "ad_id, user_email, view_count, last_viewed_at",
-          "last_viewed_at",
-          null,
-          emailFilter,
-          5000
-        ),
-        safeBoundedQuery(
-          dbClient,
-          "ad_cta_clicks",
-          "user_email, click_count, last_clicked_at",
-          undefined,
-          "last_clicked_at",
-          null,
-          emailFilter,
-          5000
         ),
         safeBoundedQuery(
           dbClient,
@@ -164,6 +190,45 @@ export async function getClientPersonalAnalytics(
         ),
       ]);
 
+      // Fallback queries ONLY when the 500M-scale Postgres RPC is not yet deployed
+      let paymentRows: Array<Record<string, any>> = [];
+      let listenerImpRows: Array<Record<string, any>> = [];
+      let listenerClickRows: Array<Record<string, any>> = [];
+      if (!rpcAgg) {
+        [paymentRows, listenerImpRows, listenerClickRows] = await Promise.all([
+          safeBoundedQuery(
+            dbClient,
+            "payments",
+            "amount, status, type, user_email, created_at",
+            undefined,
+            "created_at",
+            null,
+            (q) => emailFilter(q).in("type", ["earning", "earn", "ad_earning", "poll_earning"]),
+            5000
+          ),
+          safeBoundedQuery(
+            dbClient,
+            "ad_impressions",
+            "ad_id, user_email, view_count, total_focus_seconds, total_earned, last_viewed_at",
+            "ad_id, user_email, view_count, last_viewed_at",
+            "last_viewed_at",
+            null,
+            emailFilter,
+            5000
+          ),
+          safeBoundedQuery(
+            dbClient,
+            "ad_cta_clicks",
+            "user_email, click_count, last_clicked_at",
+            undefined,
+            "last_clicked_at",
+            null,
+            emailFilter,
+            5000
+          ),
+        ]);
+      }
+
       // --- 1. Listener Metrics ---
       const userRow =
         userRows.find((u) => matchesEmail(u.email, emailLower)) || userRows[0] || null;
@@ -177,18 +242,49 @@ export async function getClientPersonalAnalytics(
 
       let verifiedViews = 0;
       let verifiedAttentionSeconds = 0;
-      for (const imp of listenerImpRows) {
-        if (!matchesEmail(imp.user_email, emailLower)) continue;
-        const vCount = Math.max(1, Number(imp.view_count || 1));
-        const focusSecs = Math.max(vCount * 16, Number(imp.total_focus_seconds || 0));
-        verifiedViews += vCount;
-        verifiedAttentionSeconds += focusSecs;
-      }
-
       let verifiedEngagementClicks = 0;
-      for (const clk of listenerClickRows) {
-        if (!matchesEmail(clk.user_email, emailLower)) continue;
-        verifiedEngagementClicks += Math.max(1, Number(clk.click_count || 1));
+      const earnBucketValues = new Array<number>(spec.bucketCount).fill(0);
+      let allTimeEarnedNgn = 0;
+
+      if (rpcAgg) {
+        verifiedViews = rpcAgg.verified_views;
+        verifiedAttentionSeconds = rpcAgg.verified_attention_seconds;
+        verifiedEngagementClicks = rpcAgg.verified_engagement_clicks + pendingCtaClicks;
+        allTimeEarnedNgn = rpcAgg.all_time_earned_ngn;
+        for (const b of rpcAgg.earnings_buckets) {
+          const amt = Math.max(0, Number(b?.total || 0));
+          if (amt <= 0) continue;
+          const idx = findClientBucketIndex(spec, b?.bucket_ts, { clampOlderToFirstInAll: true });
+          if (idx >= 0) {
+            earnBucketValues[idx] = round2(earnBucketValues[idx] + amt);
+          }
+        }
+      } else {
+        for (const imp of listenerImpRows) {
+          if (!matchesEmail(imp.user_email, emailLower)) continue;
+          const vCount = Math.max(1, Number(imp.view_count || 1));
+          const focusSecs = Math.max(vCount * 16, Number(imp.total_focus_seconds || 0));
+          verifiedViews += vCount;
+          verifiedAttentionSeconds += focusSecs;
+        }
+
+        for (const clk of listenerClickRows) {
+          if (!matchesEmail(clk.user_email, emailLower)) continue;
+          verifiedEngagementClicks += Math.max(1, Number(clk.click_count || 1));
+        }
+        verifiedEngagementClicks += pendingCtaClicks;
+
+        for (const p of paymentRows) {
+          if (!matchesEmail(p.user_email, emailLower)) continue;
+          if (String(p.status || "").toLowerCase() !== "success") continue;
+          const amt = Math.max(0, Number(p.amount || 0));
+          if (amt <= 0) continue;
+          allTimeEarnedNgn = round2(allTimeEarnedNgn + amt);
+          const idx = findClientBucketIndex(spec, p.created_at, { clampOlderToFirstInAll: true });
+          if (idx >= 0) {
+            earnBucketValues[idx] = round2(earnBucketValues[idx] + amt);
+          }
+        }
       }
 
       let payoutMultiplierPct = 0;
@@ -199,20 +295,6 @@ export async function getClientPersonalAnalytics(
           payoutMultiplierPct = Math.round((0.51 + (bonusSecs / 16) * 0.34) * 100);
         } else {
           payoutMultiplierPct = 51;
-        }
-      }
-
-      const earnBucketValues = new Array<number>(spec.bucketCount).fill(0);
-      let allTimeEarnedNgn = 0;
-      for (const p of paymentRows) {
-        if (!matchesEmail(p.user_email, emailLower)) continue;
-        if (String(p.status || "").toLowerCase() !== "success") continue;
-        const amt = Math.max(0, Number(p.amount || 0));
-        if (amt <= 0) continue;
-        allTimeEarnedNgn = round2(allTimeEarnedNgn + amt);
-        const idx = findClientBucketIndex(spec, p.created_at, { clampOlderToFirstInAll: true });
-        if (idx >= 0) {
-          earnBucketValues[idx] = round2(earnBucketValues[idx] + amt);
         }
       }
 
@@ -290,34 +372,56 @@ export async function getClientPersonalAnalytics(
           .map(({ item }) => String(item.row.id || ""))
           .filter(Boolean);
 
-        const campaignImpRows =
-          adIds.length > 0
-            ? await queryImpressionsByAdIds(
-                dbClient,
-                adIds,
-                "ad_id, view_count, last_viewed_at",
-                undefined,
-                null,
-                5000
-              )
-            : [];
+        let usedRpcCampaignBuckets = false;
+        const granularViewsByAdId = new Map<string, number>();
 
-        const adsWithGranularImps = new Set<string>();
-        let granularImpViewsTotal = 0;
-        for (const imp of campaignImpRows) {
-          const impAdId = String(imp.ad_id || "");
-          if (impAdId) adsWithGranularImps.add(impAdId);
-          const vCount = Math.max(1, Number(imp.view_count || 1));
-          granularImpViewsTotal += vCount;
-          const idx = findClientBucketIndex(spec, imp.last_viewed_at, {
-            clampOlderToFirstInAll: true,
-          });
-          if (idx >= 0) {
-            viewsBucketValues[idx] += vCount;
+        if (adIds.length > 0 && rpcAgg) {
+          const campaignRpc = await tryFetchPersonalAnalyticsRpc(
+            dbClient,
+            emailLower,
+            windowStartIso,
+            dbGran,
+            adIds
+          );
+          if (campaignRpc && campaignRpc.campaign_view_buckets.length > 0) {
+            usedRpcCampaignBuckets = true;
+            for (const b of campaignRpc.campaign_view_buckets) {
+              const cnt = Math.max(0, Number(b?.total || 0));
+              if (cnt <= 0) continue;
+              const idx = findClientBucketIndex(spec, b?.bucket_ts, {
+                clampOlderToFirstInAll: true,
+              });
+              if (idx >= 0) {
+                viewsBucketValues[idx] += cnt;
+              }
+            }
           }
         }
 
-        totalViews += granularImpViewsTotal;
+        if (!usedRpcCampaignBuckets && adIds.length > 0) {
+          const campaignImpRows = await queryImpressionsByAdIds(
+            dbClient,
+            adIds,
+            "ad_id, view_count, last_viewed_at",
+            undefined,
+            windowStartIso,
+            5000
+          );
+
+          for (const imp of campaignImpRows) {
+            const impAdId = String(imp.ad_id || "");
+            const vCount = Math.max(1, Number(imp.view_count || 1));
+            if (impAdId) {
+              granularViewsByAdId.set(impAdId, (granularViewsByAdId.get(impAdId) || 0) + vCount);
+            }
+            const idx = findClientBucketIndex(spec, imp.last_viewed_at, {
+              clampOlderToFirstInAll: true,
+            });
+            if (idx >= 0) {
+              viewsBucketValues[idx] += vCount;
+            }
+          }
+        }
 
         for (const { item, fin } of adFinList) {
           if (fin.status === "active") activeCampaignsCount += 1;
@@ -335,15 +439,17 @@ export async function getClientPersonalAnalytics(
             spendBucketValues[sIdx] = round2(spendBucketValues[sIdx] + spendAmt);
           }
 
+          // Authoritative totalViews: never silently undercount viral campaigns past 5,000 rows
           const id = String(item.row.id || "");
-          if (!id || !adsWithGranularImps.has(id)) {
-            if (fin.totalViews > 0) {
-              totalViews += fin.totalViews;
-              const vTs = item.row.completed_at || item.row.created_at;
-              const vIdx = findClientBucketIndex(spec, vTs, { clampOlderToFirstInAll: true });
-              if (vIdx >= 0) {
-                viewsBucketValues[vIdx] += fin.totalViews;
-              }
+          const granularForAd = id ? granularViewsByAdId.get(id) || 0 : 0;
+          const authoritativeAdViews = Math.max(fin.totalViews, granularForAd);
+          totalViews += authoritativeAdViews;
+
+          if (!usedRpcCampaignBuckets && granularForAd === 0 && fin.totalViews > 0) {
+            const vTs = item.row.completed_at || item.row.created_at;
+            const vIdx = findClientBucketIndex(spec, vTs, { clampOlderToFirstInAll: true });
+            if (vIdx >= 0) {
+              viewsBucketValues[vIdx] += fin.totalViews;
             }
           }
         }

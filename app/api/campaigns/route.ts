@@ -182,8 +182,19 @@ export async function GET(req: NextRequest) {
       advBlockRes,
       boostPaymentsRes,
     ] = await Promise.all([
-      supabaseReadOnly.from("adds").select("*").eq("user_email", emailLower).is("completed_at", null),
-      supabaseReadOnly.from("addsactive").select("*").eq("user_email", emailLower),
+      supabaseReadOnly
+        .from("adds")
+        .select("*")
+        .eq("user_email", emailLower)
+        .is("completed_at", null)
+        .order("created_at", { ascending: false })
+        .limit(100),
+      supabaseReadOnly
+        .from("addsactive")
+        .select("*")
+        .eq("user_email", emailLower)
+        .order("created_at", { ascending: false })
+        .limit(100),
       supabaseReadOnly
         .from("completed_ads")
         .select("*")
@@ -191,9 +202,23 @@ export async function GET(req: NextRequest) {
         .gte("completed_at", seventyTwoHoursAgo)
         .order("completed_at", { ascending: false })
         .limit(50),
-      supabaseReadOnly.from("news").select("*").eq("user_email", emailLower),
-      supabaseReadOnly.from("newsactive").select("*").eq("user_email", emailLower),
-      supabaseReadOnly.from("completed_ads_ratings").select("ad_id").eq("advertiser_email", emailLower),
+      supabaseReadOnly
+        .from("news")
+        .select("*")
+        .eq("user_email", emailLower)
+        .order("created_at", { ascending: false })
+        .limit(100),
+      supabaseReadOnly
+        .from("newsactive")
+        .select("*")
+        .eq("user_email", emailLower)
+        .order("created_at", { ascending: false })
+        .limit(100),
+      supabaseReadOnly
+        .from("completed_ads_ratings")
+        .select("ad_id")
+        .eq("advertiser_email", emailLower)
+        .limit(200),
       supabaseReadOnly
         .from("blocked_advertisers")
         .select("id", { count: "exact", head: true })
@@ -250,18 +275,43 @@ export async function GET(req: NextRequest) {
     const advertiserBlockCount = advBlockRes.count || 0;
 
     if (adIds.length > 0) {
-      const [reportsRes, blockedAdsRes] = await Promise.all([
-        supabaseReadOnly.from("ad_reports").select("ad_id").in("ad_id", adIds).limit(5000),
-        supabaseReadOnly.from("blocked_ads").select("ad_id").in("ad_id", adIds).limit(5000),
-      ]);
-      if (reportsRes.data) {
-        for (const r of reportsRes.data) {
-          if (r.ad_id) reportsMap[r.ad_id] = (reportsMap[r.ad_id] || 0) + 1;
-        }
+      let usedModerationRpc = false;
+      if (typeof supabaseReadOnly.rpc === "function") {
+        try {
+          const { data: modData, error: modErr } = await supabaseReadOnly.rpc(
+            "get_campaign_moderation_counts",
+            { p_ad_ids: adIds.slice(0, 500) }
+          );
+          if (!modErr && modData && typeof modData === "object") {
+            const rawReports = (modData as any).reportsMap || {};
+            const rawDismissals = (modData as any).dismissalsMap || {};
+            for (const [k, v] of Object.entries(rawReports)) {
+              const cnt = Math.max(0, Number(v || 0));
+              if (k && cnt > 0) reportsMap[k] = cnt;
+            }
+            for (const [k, v] of Object.entries(rawDismissals)) {
+              const cnt = Math.max(0, Number(v || 0));
+              if (k && cnt > 0) dismissalsMap[k] = cnt;
+            }
+            usedModerationRpc = true;
+          }
+        } catch {}
       }
-      if (blockedAdsRes.data) {
-        for (const b of blockedAdsRes.data) {
-          if (b.ad_id) dismissalsMap[b.ad_id] = (dismissalsMap[b.ad_id] || 0) + 1;
+
+      if (!usedModerationRpc) {
+        const [reportsRes, blockedAdsRes] = await Promise.all([
+          supabaseReadOnly.from("ad_reports").select("ad_id").in("ad_id", adIds).limit(5000),
+          supabaseReadOnly.from("blocked_ads").select("ad_id").in("ad_id", adIds).limit(5000),
+        ]);
+        if (reportsRes.data) {
+          for (const r of reportsRes.data) {
+            if (r.ad_id) reportsMap[r.ad_id] = (reportsMap[r.ad_id] || 0) + 1;
+          }
+        }
+        if (blockedAdsRes.data) {
+          for (const b of blockedAdsRes.data) {
+            if (b.ad_id) dismissalsMap[b.ad_id] = (dismissalsMap[b.ad_id] || 0) + 1;
+          }
         }
       }
     }

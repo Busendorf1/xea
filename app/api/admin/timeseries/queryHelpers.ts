@@ -75,9 +75,8 @@ export function escapeLikePattern(raw: string): string {
 }
 
 export function applyCaseInsensitiveEmailFilter(q: any, col: string, emailLower: string) {
-  if (typeof q?.ilike === "function") {
-    return q.ilike(col, escapeLikePattern(emailLower));
-  }
+  // All user_email/email values are normalized lowercase on write; use exact `.eq()`
+  // so Postgres uses B-tree indexes instead of sequential ILIKE scans at 500M+ scale.
   return q.eq(col, emailLower);
 }
 

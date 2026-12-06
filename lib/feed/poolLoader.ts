@@ -51,6 +51,50 @@ export async function loadSharedActiveAdsForCountry(viewerCountryRaw: string): P
 
   const fetchPromise = (async () => {
     try {
+      // L2 Pre-Sharded Country ZSET Fast Path (O(log N + K) across cold serverless instances)
+      const zsetKey = `pool:country:zset:${poolKey}`;
+      const POOL_ZSET_TTL_SEC = 30;
+      if (
+        isRedisReady() &&
+        typeof (redisConnection as any).zrevrange === "function" &&
+        typeof (redisConnection as any).mget === "function"
+      ) {
+        try {
+          const topIds: string[] = await (redisConnection as any).zrevrange(zsetKey, 0, 349);
+          if (Array.isArray(topIds) && topIds.length > 0) {
+            const detailKeys = topIds.map((id) => `ad:detail:${id}`);
+            const rawDetails: Array<string | null> = await (redisConnection as any).mget(...detailKeys);
+            if (Array.isArray(rawDetails) && rawDetails.length === topIds.length) {
+              const hydrated: any[] = [];
+              let allPresent = true;
+              for (let i = 0; i < rawDetails.length; i++) {
+                if (!rawDetails[i]) {
+                  allPresent = false;
+                  break;
+                }
+                try {
+                  hydrated.push(JSON.parse(rawDetails[i]!));
+                } catch {
+                  allPresent = false;
+                  break;
+                }
+              }
+              if (allPresent && hydrated.length > 0) {
+                l1SharedCampaignsPool.set(poolKey, {
+                  ads: hydrated,
+                  expiresAt: Date.now() + L1_SHARED_ADS_POOL_TTL_MS,
+                });
+                const detailExp = Date.now() + AD_DETAIL_TTL_SECONDS * 1000;
+                hydrated.forEach((ad: any) => {
+                  if (ad?.id) l1AdDetailsCache.set(ad.id, { ad, expiresAt: detailExp });
+                });
+                return hydrated;
+              }
+            }
+          }
+        } catch {}
+      }
+
       const buildQuery = async (fields: string, sliceMode: "main" | "standard" | "rollover" = "main") => {
         let q: any = supabaseReadOnly
           .from("addsactive")
@@ -219,6 +263,32 @@ export async function loadSharedActiveAdsForCountry(viewerCountryRaw: string): P
           l1AdDetailsCache.set(ad.id, { ad, expiresAt: detailExp });
         }
       });
+
+      // Populate Pre-Sharded Country ZSET (ranked by effective bid/CPI) + ad detail keys in 1 pipeline
+      if (
+        rows.length > 0 &&
+        isRedisReady() &&
+        typeof (redisConnection as any).pipeline === "function"
+      ) {
+        try {
+          const zPipe: any = (redisConnection as any).pipeline();
+          if (typeof zPipe?.zadd === "function") {
+            const zArgs: Array<number | string> = [];
+            for (const ad of rows) {
+              if (!ad?.id) continue;
+              const idStr = String(ad.id);
+              zArgs.push(getEffectiveBidPrice(ad), idStr);
+              zPipe.set(`ad:detail:${idStr}`, JSON.stringify(ad), "EX", AD_DETAIL_TTL_SECONDS);
+            }
+            if (zArgs.length > 0) {
+              zPipe.del(zsetKey);
+              zPipe.zadd(zsetKey, ...zArgs);
+              zPipe.expire(zsetKey, POOL_ZSET_TTL_SEC);
+              zPipe.exec().catch(() => {});
+            }
+          }
+        } catch {}
+      }
 
       return rows;
     } finally {

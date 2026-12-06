@@ -91,20 +91,37 @@ export async function getBookmarkedFeedForUser(
   const seenIdsSet = new Set<string>();
   const earnedIdsSet = new Set<string>();
   const redisReady = isRedisReady();
-  const [activeAdsRes, messagesRes, redisSeenRes, redisEarnedRes, impressionsRes] = await Promise.all([
+
+  // O(M) pipelined SISMEMBER (M <= 100 bookmarked ads) instead of O(N) SMEMBERS over lifetime history
+  const checkRedisMembership = async (setKey: string, ids: string[]): Promise<string[]> => {
+    if (!redisReady || ids.length === 0) return [];
+    try {
+      if (typeof (redisConnection as any).pipeline === "function") {
+        const pipe = (redisConnection as any).pipeline();
+        for (const id of ids) pipe.sismember(setKey, id);
+        const res = await pipe.exec();
+        const hits: string[] = [];
+        if (Array.isArray(res)) {
+          for (let i = 0; i < ids.length; i++) {
+            const entry = res[i];
+            const val = Array.isArray(entry) ? entry[1] : entry;
+            if (Number(val) === 1) hits.push(ids[i]);
+          }
+        }
+        return hits;
+      }
+      if (typeof (redisConnection as any).smembers === "function") {
+        const raw = await (redisConnection as any).smembers(setKey);
+        return Array.isArray(raw) ? raw.map(String) : [];
+      }
+    } catch {}
+    return [];
+  };
+
+  const [activeAdsRes, redisSeenHits, redisEarnedHits, impressionsRes] = await Promise.all([
     supabaseReadOnly.from("addsactive").select("*").in("id", candidateIds),
-    supabaseReadOnly
-      .from("ad_bookmark_messages")
-      .select("id, ad_id, message, created_at")
-      .in("ad_id", candidateIds)
-      .order("created_at", { ascending: false })
-      .limit(200),
-    redisReady && typeof (redisConnection as any).smembers === "function"
-      ? (redisConnection as any).smembers(`seen:ads:${emailLower}`).catch(() => [])
-      : Promise.resolve([]),
-    redisReady && typeof (redisConnection as any).smembers === "function"
-      ? (redisConnection as any).smembers(`earned:ads:${emailLower}`).catch(() => [])
-      : Promise.resolve([]),
+    checkRedisMembership(`seen:ads:${emailLower}`, candidateIds),
+    checkRedisMembership(`earned:ads:${emailLower}`, candidateIds),
     !redisReady
       ? supabaseReadOnly
           .from("ad_impressions")
@@ -115,18 +132,14 @@ export async function getBookmarkedFeedForUser(
       : Promise.resolve({ data: null }),
   ]);
 
-  if (Array.isArray(redisSeenRes)) {
-    redisSeenRes.forEach((id: unknown) => {
-      if (id) seenIdsSet.add(String(id));
-    });
+  for (const id of redisSeenHits) {
+    if (id) seenIdsSet.add(id);
   }
-  if (Array.isArray(redisEarnedRes)) {
-    redisEarnedRes.forEach((id: unknown) => {
-      if (id) {
-        earnedIdsSet.add(String(id));
-        seenIdsSet.add(String(id));
-      }
-    });
+  for (const id of redisEarnedHits) {
+    if (id) {
+      earnedIdsSet.add(id);
+      seenIdsSet.add(id);
+    }
   }
   if (Array.isArray((impressionsRes as any)?.data)) {
     for (const imp of (impressionsRes as any).data) {
@@ -143,6 +156,7 @@ export async function getBookmarkedFeedForUser(
 
   const nowMs = Date.now();
   const activeMap = new Map<string, any>();
+  const latestMessageByAd = new Map<string, BookmarkMessageSummary>();
   for (const ad of activeAdsRes.data || []) {
     const target = Number(ad.impressions || 0);
     const count = Number(ad.impression_count || 0);
@@ -153,19 +167,17 @@ export async function getBookmarkedFeedForUser(
       plan.isExpiredPlatformPost ||
       (target > 0 && count >= target);
     if (!expired) {
-      activeMap.set(String(ad.id), ad);
+      const id = String(ad.id);
+      activeMap.set(id, ad);
+      // Read denormalized reminder directly off addsactive (eliminates ad_bookmark_messages scan & LIMIT 200 truncation)
+      if (ad.last_bookmark_message && String(ad.last_bookmark_message).trim()) {
+        latestMessageByAd.set(id, {
+          id: `${id}:${ad.last_bookmark_message_at || "latest"}`,
+          message: String(ad.last_bookmark_message).trim(),
+          created_at: String(ad.last_bookmark_message_at || ad.created_at || new Date().toISOString()),
+        });
+      }
     }
-  }
-
-  const latestMessageByAd = new Map<string, BookmarkMessageSummary>();
-  for (const msg of messagesRes.data || []) {
-    const id = String(msg.ad_id || "");
-    if (!id || latestMessageByAd.has(id)) continue;
-    latestMessageByAd.set(id, {
-      id: String(msg.id || crypto.randomUUID()),
-      message: String(msg.message || ""),
-      created_at: String(msg.created_at || new Date().toISOString()),
-    });
   }
 
   const orderedActiveAds: any[] = [];

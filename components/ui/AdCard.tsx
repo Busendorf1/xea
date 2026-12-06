@@ -547,6 +547,22 @@ function AdCard({
           advertiserProfile={advertiserProfile}
           formattedAdContent={formattedAdContent}
           formatTimestamp={formatTimestamp}
+          pollSection={
+            hasPoll ? (
+              <AdCardPollSection
+                adId={ad.id}
+                pollQuestion={ad.poll_question}
+                pollOptions={pollOptions}
+                hasVotedPoll={hasVotedPoll}
+                isOwner={isOwner}
+                isVotingPoll={isVotingPoll}
+                localPollCounts={localPollCounts}
+                localPollTotal={localPollTotal}
+                localUserVote={localUserVote}
+                onVote={(idx) => void handlePollVote(idx)}
+              />
+            ) : null
+          }
         />
       )}
     </div>

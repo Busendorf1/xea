@@ -158,8 +158,28 @@ export async function buildCampaignAnalyticsPayload(params: {
         ? getCampaignDeliveryCounts(params.adIds).catch(() => ({} as Record<string, number>))
         : Promise.resolve({} as Record<string, number>);
 
-    // Chunk Postgres `.in("ad_id", chunk)` into batches <= 200 to prevent PostgREST URL overflow
+    // 500M+ Scale Fast Path: aggregate daily views in Postgres via RPC (zero 5,000-row truncation),
+    // falling back to chunked ad_impressions if the migration hasn't been applied yet.
     const pgPromise = (async () => {
+      if (typeof params.supabase?.rpc === "function") {
+        try {
+          const { data: rpcBuckets, error: rpcErr } = await params.supabase.rpc(
+            "get_campaign_daily_impression_buckets",
+            {
+              p_ad_ids: params.adIds.slice(0, 500),
+              p_window_start: windowStartIso,
+            }
+          );
+          if (!rpcErr && Array.isArray(rpcBuckets)) {
+            return rpcBuckets.map((r: any) => ({
+              ad_id: r?.ad_id,
+              view_count: Number(r?.views || 0),
+              last_viewed_at: r?.day,
+            }));
+          }
+        } catch {}
+      }
+
       if (!params.supabase?.from) return [] as any[];
       const CHUNK_SIZE = 200;
       const chunks: string[][] = [];

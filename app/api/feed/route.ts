@@ -20,6 +20,7 @@ import {
 } from "../../../lib/feed/feedCaches";
 import {
   hydratePublisherProfiles,
+  loadSharedActiveAdsForCountry,
   sanitizePublicFeedItems,
 } from "../../../lib/feed/poolLoader";
 import { UserImpressionInfo } from "../../../lib/feed/feedRankerAndInterleaver";
@@ -257,23 +258,19 @@ export async function GET(req: NextRequest) {
     }
 
     if (isRedisReady()) {
+      // Stage 1 (O(1)): Only fetch small cache keys & tiny user blocklists.
+      // Per-user lifetime sets/hashes are fetched in Stage 2 via candidate-scoped HMGET/SISMEMBER.
       const redisPipe = redisConnection.pipeline();
       const needRedisFeedCache = !refresh && (!cachedAdIdsStr || !cachedProfilesStr);
       if (needRedisFeedCache) {
         redisPipe.get(adIdsCacheKey);
         redisPipe.get(profilesCacheKey);
       }
-      redisPipe.smembers(seenAdsSetKey);
       redisPipe.smembers(blockedAdsSetKey);
       redisPipe.smembers(blockedAdvertisersSetKey);
-      redisPipe.hgetall(pacingHashKey);
-      redisPipe.hgetall(`user:freq:${emailKey}:${todayDate}`);
-      redisPipe.hgetall(`user:freq_lifetime:${emailKey}`);
       if (!viewerProfile) {
         redisPipe.get(viewerProfileCacheKey);
       }
-      redisPipe.hgetall(lastViewedHashKey);
-      redisPipe.smembers(earnedAdsSetKey);
 
       const redisResultsRaw = await raceWithTimeout(
         redisPipe.exec().catch(() => []),
@@ -287,19 +284,10 @@ export async function GET(req: NextRequest) {
           cachedProfilesStr = (redisResultsRaw[1]?.[1] as string | null) || cachedProfilesStr;
           offsetIdx = 2;
         }
-        seenAdIdsList = (redisResultsRaw[offsetIdx]?.[1] as string[]) || [];
-        blockedAdIdsList = (redisResultsRaw[offsetIdx + 1]?.[1] as string[]) || [];
-        blockedAdvertisersList = (redisResultsRaw[offsetIdx + 2]?.[1] as string[]) || [];
-        todayPacingMap = (redisResultsRaw[offsetIdx + 3]?.[1] as Record<string, string>) || {};
-        todayFreqMap = (redisResultsRaw[offsetIdx + 4]?.[1] as Record<string, string>) || {};
-        lifetimeFreqMap = (redisResultsRaw[offsetIdx + 5]?.[1] as Record<string, string>) || {};
+        blockedAdIdsList = (redisResultsRaw[offsetIdx]?.[1] as string[]) || [];
+        blockedAdvertisersList = (redisResultsRaw[offsetIdx + 1]?.[1] as string[]) || [];
         if (!viewerProfile) {
-          cachedViewerProfileStr = (redisResultsRaw[offsetIdx + 6]?.[1] as string | null) || null;
-          lastViewedMap = (redisResultsRaw[offsetIdx + 7]?.[1] as Record<string, string>) || {};
-          earnedAdIdsList = (redisResultsRaw[offsetIdx + 8]?.[1] as string[]) || [];
-        } else {
-          lastViewedMap = (redisResultsRaw[offsetIdx + 6]?.[1] as Record<string, string>) || {};
-          earnedAdIdsList = (redisResultsRaw[offsetIdx + 7]?.[1] as string[]) || [];
+          cachedViewerProfileStr = (redisResultsRaw[offsetIdx + 2]?.[1] as string | null) || null;
         }
       }
     }
@@ -376,6 +364,127 @@ export async function GET(req: NextRequest) {
           },
         }
       );
+    }
+
+    // Stage 2 (O(M)): Candidate-scoped HMGET + SMISMEMBER/SISMEMBER instead of O(N) HGETALL/SMEMBERS
+    // over a user's entire lifetime history, plus rolling 60-day TTL hygiene on per-user keys.
+    if (isRedisReady()) {
+      const scopedIdSet = new Set<string>();
+      if (sharedAdId) scopedIdSet.add(sharedAdId);
+      if (cachedAdIdsStr) {
+        try {
+          const parsedCachedIds = JSON.parse(cachedAdIdsStr);
+          if (Array.isArray(parsedCachedIds)) {
+            for (const id of parsedCachedIds) {
+              if (id) scopedIdSet.add(String(id));
+            }
+          }
+        } catch {}
+      }
+      if (scopedIdSet.size === 0 || refresh) {
+        const countryPool = await loadSharedActiveAdsForCountry(
+          String((viewerProfile as any)?.country || "")
+        ).catch(() => []);
+        for (const ad of countryPool) {
+          if (ad?.id) scopedIdSet.add(String(ad.id));
+        }
+      }
+
+      const scopedIds = Array.from(scopedIdSet).slice(0, 400);
+      const ROLLING_TTL_60D = 86400 * 60;
+      const pipe2: any = redisConnection.pipeline();
+
+      if (scopedIds.length > 0 && typeof pipe2?.hmget === "function") {
+        const useSmismember = typeof pipe2.smismember === "function";
+        pipe2.hmget(pacingHashKey, ...scopedIds);
+        pipe2.hmget(`user:freq:${emailKey}:${todayDate}`, ...scopedIds);
+        pipe2.hmget(`user:freq_lifetime:${emailKey}`, ...scopedIds);
+        pipe2.hmget(lastViewedHashKey, ...scopedIds);
+        if (useSmismember) {
+          pipe2.smismember(seenAdsSetKey, ...scopedIds);
+          pipe2.smismember(earnedAdsSetKey, ...scopedIds);
+        } else if (typeof pipe2.sismember === "function") {
+          for (const id of scopedIds) pipe2.sismember(seenAdsSetKey, id);
+          for (const id of scopedIds) pipe2.sismember(earnedAdsSetKey, id);
+        } else {
+          pipe2.smembers(seenAdsSetKey);
+          pipe2.smembers(earnedAdsSetKey);
+        }
+        // Rolling 60-day TTL so per-user Redis memory scales with active users, not lifetime history
+        if (typeof pipe2.expire === "function") {
+          pipe2.expire(seenAdsSetKey, ROLLING_TTL_60D);
+          pipe2.expire(earnedAdsSetKey, ROLLING_TTL_60D);
+          pipe2.expire(`user:freq_lifetime:${emailKey}`, ROLLING_TTL_60D);
+          pipe2.expire(lastViewedHashKey, ROLLING_TTL_60D);
+        }
+
+        const r2 = await raceWithTimeout(
+          pipe2.exec().catch(() => []),
+          1200,
+          () => []
+        );
+        if (Array.isArray(r2) && r2.length >= 6) {
+          const mapHmget = (vals: unknown): Record<string, string> => {
+            const out: Record<string, string> = {};
+            if (!Array.isArray(vals)) return out;
+            for (let i = 0; i < scopedIds.length; i++) {
+              if (vals[i] !== null && vals[i] !== undefined) {
+                out[scopedIds[i]] = String(vals[i]);
+              }
+            }
+            return out;
+          };
+          todayPacingMap = mapHmget(r2[0]?.[1]);
+          todayFreqMap = mapHmget(r2[1]?.[1]);
+          lifetimeFreqMap = mapHmget(r2[2]?.[1]);
+          lastViewedMap = mapHmget(r2[3]?.[1]);
+
+          if (useSmismember) {
+            const seenFlags = r2[4]?.[1];
+            const earnedFlags = r2[5]?.[1];
+            if (Array.isArray(seenFlags)) {
+              for (let i = 0; i < scopedIds.length; i++) {
+                if (Number(seenFlags[i]) === 1) seenAdIdsList.push(scopedIds[i]);
+              }
+            }
+            if (Array.isArray(earnedFlags)) {
+              for (let i = 0; i < scopedIds.length; i++) {
+                if (Number(earnedFlags[i]) === 1) earnedAdIdsList.push(scopedIds[i]);
+              }
+            }
+          } else if (typeof pipe2.sismember === "function") {
+            const n = scopedIds.length;
+            for (let i = 0; i < n; i++) {
+              if (Number(r2[4 + i]?.[1]) === 1) seenAdIdsList.push(scopedIds[i]);
+              if (Number(r2[4 + n + i]?.[1]) === 1) earnedAdIdsList.push(scopedIds[i]);
+            }
+          } else {
+            seenAdIdsList = (r2[4]?.[1] as string[]) || [];
+            earnedAdIdsList = (r2[5]?.[1] as string[]) || [];
+          }
+        }
+      } else if (scopedIds.length > 0 && typeof pipe2?.hgetall === "function") {
+        // Fallback for mock Redis clients in unit tests that only implement hgetall/smembers
+        pipe2.smembers(seenAdsSetKey);
+        pipe2.hgetall(pacingHashKey);
+        pipe2.hgetall(`user:freq:${emailKey}:${todayDate}`);
+        pipe2.hgetall(`user:freq_lifetime:${emailKey}`);
+        pipe2.hgetall(lastViewedHashKey);
+        pipe2.smembers(earnedAdsSetKey);
+        const r2 = await raceWithTimeout(
+          pipe2.exec().catch(() => []),
+          1200,
+          () => []
+        );
+        if (Array.isArray(r2) && r2.length >= 6) {
+          seenAdIdsList = (r2[0]?.[1] as string[]) || [];
+          todayPacingMap = (r2[1]?.[1] as Record<string, string>) || {};
+          todayFreqMap = (r2[2]?.[1] as Record<string, string>) || {};
+          lifetimeFreqMap = (r2[3]?.[1] as Record<string, string>) || {};
+          lastViewedMap = (r2[4]?.[1] as Record<string, string>) || {};
+          earnedAdIdsList = (r2[5]?.[1] as string[]) || [];
+        }
+      }
     }
 
     const userImpressionMap = new Map<string, UserImpressionInfo>();

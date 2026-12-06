@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { getCachedProfile } from "@/lib/utils/cache";
+import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 
 export const dynamic = "force-dynamic";
@@ -25,9 +26,19 @@ export async function GET(req: NextRequest) {
       : Promise.resolve(null),
   ]);
 
-  const balance = Number(cachedProfile?.balance ?? 0);
+  let profileSource: any = cachedProfile;
+  if (!profileSource) {
+    const { data: dbRow } = await supabaseReadOnly
+      .from("users")
+      .select("balance, monetized, has_cancelled_monetization, monetization_clicks")
+      .eq("email", emailLower)
+      .maybeSingle();
+    if (dbRow) profileSource = dbRow;
+  }
+
+  const balance = Number(profileSource?.balance ?? 0);
   const clicks = Math.max(
-    Number(cachedProfile?.monetization_clicks ?? 0),
+    Number(profileSource?.monetization_clicks ?? 0),
     liveClicksRaw ? Number(liveClicksRaw) || 0 : 0
   );
 
@@ -38,10 +49,10 @@ export async function GET(req: NextRequest) {
       balance,
       clicks,
       monetized: Boolean(
-        !cachedProfile?.has_cancelled_monetization &&
-          (cachedProfile?.monetized === true ||
-            cachedProfile?.monetized === "true" ||
-            cachedProfile?.monetized === "yes" ||
+        !profileSource?.has_cancelled_monetization &&
+          (profileSource?.monetized === true ||
+            profileSource?.monetized === "true" ||
+            profileSource?.monetized === "yes" ||
             clicks >= 500)
       ),
       timestamp: Date.now(),

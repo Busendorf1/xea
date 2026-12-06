@@ -380,6 +380,21 @@ export async function handleRecordClick(
     }
   }
 
+  // Record per-user verified engagement click telemetry (Redis 500M+ write-behind with atomic RPC fallback)
+  const bufferedInRedis = await upstashPipeline([
+    ["HINCRBY", "buffer:admin_ad_cta_clicks", `${adId}|${cleanEmail}|${canonicalClickType}`, "1"],
+    ["HINCRBY", "buffer:user_cta_clicks_pending", cleanEmail, "1"],
+  ]).catch(() => null);
+  if (!bufferedInRedis) {
+    await Promise.resolve(
+      supabase.rpc("record_ad_cta_click_atomic", {
+        p_ad_id: adId,
+        p_user_email: cleanEmail,
+        p_click_type: canonicalClickType,
+      }),
+    ).catch(() => {});
+  }
+
   return jsonResponse({
     success: true,
     clickType: canonicalClickType,
