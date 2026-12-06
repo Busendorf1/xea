@@ -58,6 +58,8 @@ export default function FullscreenVideoPlayer({
   const hideTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const initialSeekAppliedRef = useRef<boolean>(false);
   const initialTimeRef = useRef<number>(initialTime);
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextClickRef = useRef<boolean>(false);
   initialTimeRef.current = initialTime;
 
   const resetHideTimer = useCallback(() => {
@@ -185,8 +187,15 @@ export default function FullscreenVideoPlayer({
     };
     vid.addEventListener("canplay", onReady);
     vid.addEventListener("loadeddata", onReady);
+    const firstFrameFallbackTimer = setTimeout(() => {
+      if (!cancelled) {
+        setHasFirstFrame(true);
+        setIsBuffering(false);
+      }
+    }, 600);
     return () => {
       cancelled = true;
+      clearTimeout(firstFrameFallbackTimer);
       vid.removeEventListener("canplay", onReady);
       vid.removeEventListener("loadeddata", onReady);
     };
@@ -290,7 +299,24 @@ export default function FullscreenVideoPlayer({
       ref={containerRef}
       className={styles.playerContainer}
       onMouseMove={resetHideTimer}
-      onClick={togglePlay}
+      onPointerDown={(e) => {
+        pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+        suppressNextClickRef.current = false;
+      }}
+      onPointerUp={(e) => {
+        const start = pointerDownPosRef.current;
+        pointerDownPosRef.current = null;
+        if (start && (Math.abs(e.clientX - start.x) > 8 || Math.abs(e.clientY - start.y) > 8)) {
+          suppressNextClickRef.current = true;
+        }
+      }}
+      onClick={() => {
+        if (suppressNextClickRef.current) {
+          suppressNextClickRef.current = false;
+          return;
+        }
+        togglePlay();
+      }}
     >
       <HlsVideoPlayer
         ref={videoRef}

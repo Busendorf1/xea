@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
   let maxCap = 3;
 
   try {
-    const email = await getAuthenticatedEmail(request);
+    const email = await getAuthenticatedEmail(request, { allowMobileHeader: true });
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

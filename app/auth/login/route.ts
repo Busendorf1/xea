@@ -1,5 +1,11 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { auth0 } from "@/lib/auth0";
+import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
+import {
+  checkRateLimit,
+  LOGIN_RATE_LIMIT_MAX,
+  LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+} from "@/lib/edgeRateLimit";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +38,49 @@ function sanitizeReturnTo(raw: string | null): string {
 }
 
 export async function GET(req: NextRequest) {
+  if (process.env.NODE_ENV === "production") {
+    const verifiedEmail = await getAuthenticatedEmail(req).catch(() => null);
+    const isAdmin = Boolean(verifiedEmail && isAdminEmail(verifiedEmail));
+    if (!isAdmin) {
+      const rl = await checkRateLimit(req, {
+        limit: LOGIN_RATE_LIMIT_MAX,
+        windowSeconds: LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+        identifierPrefix: "login",
+      });
+      if (!rl.allowed) {
+        const headers = {
+          "Retry-After": String(rl.reset),
+          "X-RateLimit-Limit": String(LOGIN_RATE_LIMIT_MAX),
+          "X-RateLimit-Remaining": "0",
+          "X-RateLimit-Reset": String(rl.reset),
+          "Cache-Control": "no-store",
+        };
+        const accept = (req.headers.get("accept") || "").toLowerCase();
+        if (accept.includes("text/html") && !accept.includes("application/json")) {
+          const waitMins = Math.max(1, Math.ceil(rl.reset / 60));
+          return new NextResponse(
+            `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Too Many Sign-In Attempts</title></head><body style="font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:64px auto;padding:24px;text-align:center;"><h2>Too many sign-in attempts</h2><p>You have reached the limit of ${LOGIN_RATE_LIMIT_MAX} sign-in attempts per hour. Please try again in about ${waitMins} minute(s).</p><p><a href="/">Back to Home</a></p></body></html>`,
+            {
+              status: 429,
+              headers: {
+                ...headers,
+                "Content-Type": "text/html; charset=utf-8",
+              },
+            }
+          );
+        }
+        return NextResponse.json(
+          {
+            error: "Too many sign-in attempts (limit: 5 per hour). Please try again later.",
+            limit: LOGIN_RATE_LIMIT_MAX,
+            retryAfter: rl.reset,
+          },
+          { status: 429, headers }
+        );
+      }
+    }
+  }
+
   const params = req.nextUrl.searchParams;
   const rawConnection = (params.get("connection") || "").trim();
   const rawScreenHint = (params.get("screen_hint") || "").trim().toLowerCase();
@@ -51,11 +100,11 @@ export async function GET(req: NextRequest) {
   if (rawPrompt && ALLOWED_PROMPTS.has(rawPrompt)) {
     authorizationParameters.prompt = rawPrompt;
   } else {
-    // Always ask the user which account to sign in with instead of silently reusing
-    // the previous browser/provider SSO account.
-    authorizationParameters.prompt =
-      rawConnection === "google-oauth2" ? "select_account" : "login";
+    // Always ask the user to enter their email / re-authenticate instead of silently reusing
+    // the previous browser/provider SSO session.
+    authorizationParameters.prompt = "login";
   }
+  authorizationParameters.max_age = "0";
   if (rawLoginHint && rawLoginHint.length <= 254 && rawLoginHint.includes("@")) {
     authorizationParameters.login_hint = rawLoginHint;
   }

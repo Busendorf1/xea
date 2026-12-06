@@ -92,6 +92,22 @@ if (typeof setInterval !== "undefined") {
   }
 }
 
+export const LOGIN_RATE_LIMIT_MAX = 5;
+export const LOGIN_RATE_LIMIT_WINDOW_SECONDS = 3600;
+
+export function clearInMemoryRateLimitPrefix(identifierPrefix: string): number {
+  const prefix = `ratelimit:${identifierPrefix}:`;
+  const blockPrefix = `ratelimit:block:${identifierPrefix}:`;
+  let deleted = 0;
+  for (const key of Array.from(memoryStore.keys())) {
+    if (key.startsWith(prefix) || key.startsWith(blockPrefix)) {
+      memoryStore.delete(key);
+      deleted += 1;
+    }
+  }
+  return deleted;
+}
+
 function checkInMemoryRateLimit(
   key: string,
   config: RateLimitConfig

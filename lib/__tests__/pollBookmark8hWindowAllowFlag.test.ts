@@ -105,7 +105,7 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
     ).toBe(3);
   });
 
-  it("4. /api/campaigns/click enforces 2*X per 8h per CTA channel, gives each channel its fair share, and skips seen credit for bookmark clicks", async () => {
+  it("4. /api/campaigns/click runs feed clicks without 8h rule, enforces 2*X per 8h strictly on bookmark actions, and skips seen/monetization credit on bookmarks", async () => {
     vi.useFakeTimers();
     let fakeNow = Date.now();
     vi.setSystemTime(fakeNow);
@@ -226,42 +226,42 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
         }),
       }) as any;
 
-    // Bookmark click: records click #1, does NOT record seen or monetization progress
+    // 1. Normal feed clicks (website) bypass 8h cap (3 consecutive feed clicks after 15s lock all succeed)
+    for (let i = 0; i < 3; i++) {
+      const feedRes = await (await POST(makeClickReq("website", "feed"))).json();
+      expect(feedRes.success).toBe(true);
+      expect(feedRes.windowCapped).toBeUndefined();
+      fakeNow += 16_000;
+      vi.setSystemTime(fakeNow);
+    }
+    expect(clickSpy).toHaveBeenCalledTimes(3);
+
+    // 2. Bookmark click #1 records click #4, does NOT record seen or monetization progress
     const bmRes1 = await (await POST(makeClickReq("website", "bookmark"))).json();
     expect(bmRes1.success).toBe(true);
     expect(bmRes1.windowCapped).toBeUndefined();
-    expect(clickSpy).toHaveBeenCalledTimes(1);
-    expect(seenSpy).toHaveBeenCalledTimes(0);
-    expect(progressSpy).toHaveBeenCalledTimes(0);
+    expect(clickSpy).toHaveBeenCalledTimes(4);
+    expect(seenSpy).toHaveBeenCalledTimes(1); // only from the feed view; bookmark click never calls seenSpy
+    expect(progressSpy).toHaveBeenCalledTimes(1); // only from the first valid feed view token
 
-    // Advance 16s to pass 15s rapid-tap lock while staying inside the 8h window
-    fakeNow += 16_000;
-    vi.setSystemTime(fakeNow);
-
-    // 2nd website click within 8h allowed (cap = 2 for default 1x)
-    const res2 = await (await POST(makeClickReq("website"))).json();
-    expect(res2.success).toBe(true);
-    expect(res2.windowCapped).toBeUndefined();
-    expect(clickSpy).toHaveBeenCalledTimes(2);
+    // 3. Simulate 2nd bookmark click slot consumed in 8h window -> bookmark channel cap = 2
+    kv.set(`ad:8h_win:viewer@paayh.com:${adId}:phone`, 1);
+    const phoneBm1 = await (await POST(makeClickReq("phone", "bookmark"))).json();
+    expect(phoneBm1.windowCapped).toBeUndefined();
+    expect(clickSpy).toHaveBeenCalledTimes(5);
 
     fakeNow += 16_000;
     vi.setSystemTime(fakeNow);
-
-    // 3rd website click within 8h MUST be capped (never records click/seen/monetization)
-    const res3 = await (await POST(makeClickReq("website"))).json();
-    expect(res3.success).toBe(true);
-    expect(res3.windowCapped).toBe(true);
-    expect(res3.windowCap).toBe(2);
-    expect(clickSpy).toHaveBeenCalledTimes(2);
-
-    // Phone CTA channel still gets its fair share of 2 in the 8h window!
-    const phone1 = await (await POST(makeClickReq("phone"))).json();
-    expect(phone1.windowCapped).toBeUndefined();
-    expect(clickSpy).toHaveBeenCalledTimes(3);
+    kv.set(`ad:8h_win:viewer@paayh.com:${adId}:whatsapp`, 2);
+    const whatsappBmCapped = await (await POST(makeClickReq("whatsapp", "bookmark"))).json();
+    expect(whatsappBmCapped.success).toBe(true);
+    expect(whatsappBmCapped.windowCapped).toBe(true);
+    expect(whatsappBmCapped.windowCap).toBe(2);
+    expect(clickSpy).toHaveBeenCalledTimes(5);
     vi.useRealTimers();
   });
 
-  it("5. /api/campaigns/click raises 8h cap to 6 when retargeted 3x/day", async () => {
+  it("5. /api/campaigns/click raises bookmark 8h cap to 6 when retargeted 3x/day", async () => {
     vi.useFakeTimers();
     let fakeNow = Date.now();
     vi.setSystemTime(fakeNow);
@@ -357,38 +357,53 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
 
     const { POST } = await import("@/app/api/campaigns/click/route");
 
-    for (let i = 1; i <= 6; i++) {
-      fakeNow += 16_000;
-      vi.setSystemTime(fakeNow);
-      const r = await (
-        await POST(
-          new Request("http://localhost:3000/api/campaigns/click", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ adId, clickType: "whatsapp", token, servedAt }),
-          }) as any
-        )
-      ).json();
-      expect(r.windowCapped).toBeUndefined();
-    }
-    expect(clickSpy).toHaveBeenCalledTimes(6);
+    // 5 prior bookmark whatsapp quota slots + 1 real bookmark click = 6 (all allowed under 3x/day = 6 cap)
+    kv.set(`ad:8h_win:viewer@paayh.com:${adId}:whatsapp`, 5);
+    fakeNow += 16_000;
+    vi.setSystemTime(fakeNow);
+    const sixth = await (
+      await POST(
+        new Request("http://localhost:3000/api/campaigns/click", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            adId,
+            clickType: "whatsapp",
+            token,
+            servedAt,
+            source: "bookmark",
+            isBookmarkView: true,
+          }),
+        }) as any
+      )
+    ).json();
+    expect(sixth.windowCapped).toBeUndefined();
+    expect(clickSpy).toHaveBeenCalledTimes(1);
 
     fakeNow += 16_000;
     vi.setSystemTime(fakeNow);
 
-    // 7th click in 8h window is capped at 6
+    // 7th bookmark click on another channel with quota=6 in 8h window is capped at 6
+    kv.set(`ad:8h_win:viewer@paayh.com:${adId}:phone`, 6);
     const seventh = await (
       await POST(
         new Request("http://localhost:3000/api/campaigns/click", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ adId, clickType: "whatsapp", token, servedAt }),
+          body: JSON.stringify({
+            adId,
+            clickType: "phone",
+            token,
+            servedAt,
+            source: "bookmark",
+            isBookmarkView: true,
+          }),
         }) as any
       )
     ).json();
     expect(seventh.windowCapped).toBe(true);
     expect(seventh.windowCap).toBe(6);
-    expect(clickSpy).toHaveBeenCalledTimes(6);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
   });
 

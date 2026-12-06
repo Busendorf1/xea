@@ -144,7 +144,7 @@ export async function handleUpdateProfile(
   let nextPhone = existingUser.phone;
   let nextPhoneHash = existingUser.phone_hash;
   let phoneChangedHoldUntil: string | null = null;
-  if (body.phone !== undefined && String(body.phone).trim() !== "") {
+  if (body.phone !== undefined && String(body.phone).trim() !== "" && !String(body.phone).includes("*")) {
     const rawPhone = String(body.phone).trim();
     const digits = rawPhone.replace(/\D/g, "");
     if (digits.length < 10 || digits.length > 15) {
@@ -164,20 +164,41 @@ export async function handleUpdateProfile(
       return errorResponse("This phone number is already in use by another account.", 409);
     }
 
-    const existingDecrypted = existingUser.phone
-      ? await decryptSensitiveFieldEdge(String(existingUser.phone))
+    const existingHash =
+      typeof existingUser.phone_hash === "string" ? existingUser.phone_hash.trim() : "";
+    const hashMatches = Boolean(existingHash && existingHash === phoneHash);
+    const rawStoredPhone = existingUser.phone ? String(existingUser.phone).trim() : "";
+    const existingDecrypted = rawStoredPhone
+      ? await decryptSensitiveFieldEdge(rawStoredPhone)
       : "";
     const existingDigits =
-      existingDecrypted && !String(existingDecrypted).startsWith("PLACEHOLDER")
+      existingDecrypted &&
+      !String(existingDecrypted).startsWith("PLACEHOLDER") &&
+      !/^enc:v[12]:/.test(String(existingDecrypted))
         ? existingDecrypted.replace(/\D/g, "")
         : "";
+    const numbersEquivalent = Boolean(
+      digits &&
+        existingDigits &&
+        (digits === existingDigits ||
+          (digits.length >= 10 &&
+            existingDigits.length >= 10 &&
+            digits.slice(-10) === existingDigits.slice(-10))),
+    );
     const isPhoneChanged = Boolean(
       digits &&
-        ((existingDigits && digits !== existingDigits) ||
-          (existingUser.has_updated_profile && digits !== existingDigits)),
+        !hashMatches &&
+        rawStoredPhone &&
+        !rawStoredPhone.startsWith("PLACEHOLDER") &&
+        ((existingDigits && !numbersEquivalent) ||
+          (!existingDigits && existingHash && existingHash !== phoneHash)),
     );
 
-    if (digits !== existingDigits || !/^enc:v[12]:/.test(String(existingUser.phone || ""))) {
+    if (
+      (existingDigits && !numbersEquivalent) ||
+      !existingDigits ||
+      !/^enc:v[12]:/.test(rawStoredPhone)
+    ) {
       nextPhone = await encryptSensitiveFieldEdge(rawPhone);
     }
     nextPhoneHash = phoneHash;

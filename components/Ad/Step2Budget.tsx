@@ -388,9 +388,7 @@ export default function Step2Budget({
                 Turn ad saves into sales-closing opportunities. You can send
                 messages from your ad manager to anyone who bookmarks your ad,
                 connecting you directly with a high-intent audience to guide
-                them toward any action you desire. Best of all, your attention
-                budget stays completely safe from repeat views, spam clicks, and
-                reward payouts on saved cards.
+                them toward any action you desire.
               </span>
             </span>
           </label>

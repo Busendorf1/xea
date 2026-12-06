@@ -77,23 +77,21 @@ export async function POST(req: NextRequest) {
       senderPinData = fb.data as any;
     }
 
-    const senderHoldMs = (senderPinData as any)?.security_hold_until
-      ? Date.parse(String((senderPinData as any).security_hold_until))
-      : NaN;
-    if (Number.isFinite(senderHoldMs) && senderHoldMs > Date.now()) {
+    const dbHasHoldColumn = !senderPinErr && Boolean(senderPinData);
+    const { resolveActiveSecurityHold } = await import("@/lib/security/securityHoldHelper");
+    const holdStatus = await resolveActiveSecurityHold({
+      emailLower: cleanSender,
+      dbUser: senderPinData as any,
+      dbHasHoldColumn,
+      redisConnection,
+      actionLabel: "Transfers",
+    });
+    if (holdStatus.active) {
       return NextResponse.json(
-        { error: "Your account is on a temporary 24-hour security hold following a Wallet PIN reset. Transfers are restricted until the hold expires." },
-        { status: 403 }
-      );
-    }
-
-    const senderRedisHold =
-      typeof (redisConnection as any).get === "function"
-        ? await redisConnection.get(`security:hold:${cleanSender}`).catch(() => null)
-        : null;
-    if (senderRedisHold) {
-      return NextResponse.json(
-        { error: "Your account is on a temporary 24-hour security hold following a Wallet PIN reset. Transfers are restricted until the hold expires." },
+        {
+          error: holdStatus.errorMessage,
+          ...(holdStatus.holdUntilIso ? { securityHoldUntil: holdStatus.holdUntilIso } : {}),
+        },
         { status: 403 }
       );
     }

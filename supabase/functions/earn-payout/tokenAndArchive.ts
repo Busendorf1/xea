@@ -85,13 +85,17 @@ export async function burnEdgeEarnTokensAndPace(
   return { ok: true };
 }
 
+export function getEarnSigningCandidateSecrets(): string[] {
+  const candidates = [
+    Deno.env.get("EARN_TOKEN_SECRET"),
+    Deno.env.get("AUTH0_SECRET"),
+    Deno.env.get("NEXTAUTH_SECRET"),
+  ].filter((val): val is string => Boolean(val && val.trim()));
+  return Array.from(new Set(candidates));
+}
+
 export function getEarnSigningSecret(): string {
-  return (
-    Deno.env.get("EARN_TOKEN_SECRET") ||
-    Deno.env.get("NEXTAUTH_SECRET") ||
-    Deno.env.get("AUTH0_SECRET") ||
-    ""
-  );
+  return getEarnSigningCandidateSecrets()[0] || "";
 }
 
 export async function signHmacToken(
@@ -161,8 +165,8 @@ export async function verifyFeedTokenMandatory(params: {
   body: Record<string, unknown>;
   minDwellMs: number;
 }): Promise<Response | null> {
-  const secret = getEarnSigningSecret();
-  if (!secret) {
+  const candidateSecrets = getEarnSigningCandidateSecrets();
+  if (candidateSecrets.length === 0) {
     return jsonResponse(
       { success: false, code: "SERVER_MISCONFIGURED", error: "Verification secret is not configured." },
       500,
@@ -194,9 +198,11 @@ export async function verifyFeedTokenMandatory(params: {
     `${params.adId}:${params.cleanEmail}:${servedAtRaw}`,
     ...(params.requestedEmail ? [`${params.adId}:${params.requestedEmail}:${servedAtRaw}`] : []),
   ];
-  for (const p of payloads) {
-    if (await verifyHmacToken(token, p, secret)) {
-      return null;
+  for (const secret of candidateSecrets) {
+    for (const p of payloads) {
+      if (await verifyHmacToken(token, p, secret)) {
+        return null;
+      }
     }
   }
   return jsonResponse(
@@ -211,8 +217,8 @@ export async function verifyEarnDwellAndTokens(params: {
   requestedEmail: string;
   body: Record<string, unknown>;
 }): Promise<{ ok: true; viewDuration: number } | { ok: false; response: Response }> {
-  const secret = getEarnSigningSecret();
-  if (!secret) {
+  const candidateSecrets = getEarnSigningCandidateSecrets();
+  if (candidateSecrets.length === 0) {
     return {
       ok: false,
       response: jsonResponse(
@@ -254,11 +260,14 @@ export async function verifyEarnDwellAndTokens(params: {
     ...(params.requestedEmail ? [`${params.adId}:${params.requestedEmail}:${servedAtRaw}`] : []),
   ];
   let tokenValid = false;
-  for (const p of payloads) {
-    if (await verifyHmacToken(token, p, secret)) {
-      tokenValid = true;
-      break;
+  for (const secret of candidateSecrets) {
+    for (const p of payloads) {
+      if (await verifyHmacToken(token, p, secret)) {
+        tokenValid = true;
+        break;
+      }
     }
+    if (tokenValid) break;
   }
   if (!tokenValid) {
     return {
@@ -287,11 +296,14 @@ export async function verifyEarnDwellAndTokens(params: {
       : []),
   ];
   let viewTokenValid = false;
-  for (const vp of viewPayloads) {
-    if (await verifyHmacToken(viewToken, vp, secret)) {
-      viewTokenValid = true;
-      break;
+  for (const secret of candidateSecrets) {
+    for (const vp of viewPayloads) {
+      if (await verifyHmacToken(viewToken, vp, secret)) {
+        viewTokenValid = true;
+        break;
+      }
     }
+    if (viewTokenValid) break;
   }
   if (!viewTokenValid) {
     return {

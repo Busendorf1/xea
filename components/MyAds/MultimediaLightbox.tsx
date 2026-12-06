@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight } from "lucide-react";
 import FullscreenVideoPlayer from "./FullscreenVideoPlayer";
 import styles from "./MultimediaCarousel.module.css";
 
@@ -178,7 +178,7 @@ export default function MultimediaLightbox({
               if (
                 mediaList.length > 1 &&
                 (axis === "x" || Math.abs(deltaX) >= Math.abs(deltaY)) &&
-                Math.abs(deltaX) > 36
+                Math.abs(deltaX) > 28
               ) {
                 onSelectIndex(
                   deltaX < 0
@@ -244,7 +244,7 @@ export default function MultimediaLightbox({
             if (
               mediaList.length > 1 &&
               (axis === "x" || Math.abs(deltaX) >= Math.abs(deltaY)) &&
-              Math.abs(deltaX) > 40
+              Math.abs(deltaX) > 32
             ) {
               onSelectIndex(
                 deltaX < 0
@@ -303,6 +303,33 @@ export default function MultimediaLightbox({
               );
             })}
           </div>
+
+          {mediaList.length > 1 && fullscreenIndex > 0 && (
+            <button
+              type="button"
+              className={`${styles.lightboxNavArrow} ${styles.lightboxNavArrowLeft}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectIndex(Math.max(0, fullscreenIndex - 1));
+              }}
+              aria-label="Previous media"
+            >
+              <ChevronLeft size={20} strokeWidth={2.2} />
+            </button>
+          )}
+          {mediaList.length > 1 && fullscreenIndex < mediaList.length - 1 && (
+            <button
+              type="button"
+              className={`${styles.lightboxNavArrow} ${styles.lightboxNavArrowRight}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectIndex(Math.min(mediaList.length - 1, fullscreenIndex + 1));
+              }}
+              aria-label="Next media"
+            >
+              <ChevronRight size={20} strokeWidth={2.2} />
+            </button>
+          )}
         </div>
       </div>
     </div>,

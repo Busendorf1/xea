@@ -28,7 +28,8 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
       expect.objectContaining({
         authorizationParameters: expect.objectContaining({
           connection: "google-oauth2",
-          prompt: "select_account",
+          prompt: "login",
+          max_age: "0",
         }),
       })
     );

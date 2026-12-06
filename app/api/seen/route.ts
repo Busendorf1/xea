@@ -1,7 +1,3 @@
-import {
-  consumeEightHourWindowQuota,
-  resolveDailyRetargetMultiplier,
-} from "@/lib/ads/eightHourWindowCap";
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
@@ -9,7 +5,7 @@ import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
-import { computeCampaignBroadeningPlan, getEarnTokenSecret, verifyHmacSignature } from "@/lib/targetingEngine";
+import { computeCampaignBroadeningPlan, getEarnTokenCandidateSecrets, verifyHmacSignature } from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
 import { recordCoalescedAdSeen } from "@/lib/impressionBuffer";
 import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
@@ -86,9 +82,7 @@ export async function POST(request: NextRequest) {
           { status: 403 }
         );
       }
-      const secretKey = getEarnTokenSecret();
-      const fallbackAuth0Key = env.AUTH0_SECRET || process.env.AUTH0_SECRET || "";
-      const candidateKeys = Array.from(new Set([secretKey, fallbackAuth0Key].filter(Boolean)));
+      const candidateKeys = getEarnTokenCandidateSecrets();
       const rawEmail = (email || "").trim();
       const payloads = [
         `${adId}:${emailKey}:${servedAt}`,
@@ -363,35 +357,6 @@ export async function POST(request: NextRequest) {
       request.headers.get("x-vercel-ip-country") ||
       request.headers.get("cf-ipcountry") ||
       "Global";
-
-    // Enforce 8-hour anti-farming window cap (`2 * X`, default 2 per 8h, scaling to 2 * X for retargets)
-    // BEFORE recording any seen impression for the advertiser or monetization progress for the user.
-    const dailyRetargetMultiplier = resolveDailyRetargetMultiplier({
-      ...(adMetaForCap || {}),
-      user_frequency_cap: adMetaForCap?.user_frequency_cap ?? userCap,
-      is_admin_post: isPlatformPost,
-      impressions: dbImpressionsTarget,
-      impression_count: dbImpressionCount,
-    });
-    const seenWindowQuota = await consumeEightHourWindowQuota({
-      adId,
-      userEmail: emailKey,
-      channel: "seen",
-      dailyRetargetMultiplier,
-      supabaseAdmin,
-    });
-    if (!seenWindowQuota.allowed) {
-      return NextResponse.json({
-        success: true,
-        duplicate: true,
-        windowCapped: true,
-        windowCap: seenWindowQuota.limit,
-        windowCount: seenWindowQuota.count,
-        resetInSeconds: seenWindowQuota.resetInSeconds,
-        views: currentLifetimeViews,
-        cap: userCap,
-      });
-    }
 
     const newLifetimeViews = currentLifetimeViews + 1;
     const markSeenAds = isPlatformPost || newLifetimeViews >= maxPossibleCap;

@@ -368,7 +368,7 @@ export default function CampaignSpecsDrawer({
               </span>
             </div>
             <p className={styles.clickBreakdownNote}>
-              Bookmarks disable Earn+, Seen, Mutual+, and view verification. Each button channel &amp; seen impression caps at 2 in an 8h window by default (2x daily retarget X, e.g. 6 at 3x/day with evenly spaced 24h Earn+).
+              Bookmarks disable Earn+, Seen, Mutual+, and view verification. Bookmark views do not record seen views or rewards; bookmark button channels cap at 2x per 8h by default and 2x of the X frequency cap. Normal feed views and counts run without the 8h rule.
             </p>
           </div>
 

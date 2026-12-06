@@ -496,6 +496,8 @@ export async function handleEarnClaim(
       net_credited: netCredited,
       raw_earn_rate: Number(rpcResult.raw_earn_rate ?? earnedRate),
       capped: Boolean(rpcResult.capped ?? rpcResult.is_capped),
+      views: typeof rpcResult.views_used === "number" ? rpcResult.views_used : rpcResult.views,
+      cap: typeof rpcResult.max_views === "number" ? rpcResult.max_views : rpcResult.cap,
       balance: finalBalance,
       clicks: resultClicks,
       atw_tier: rpcResult.atw_tier,

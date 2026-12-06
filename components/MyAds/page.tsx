@@ -18,6 +18,7 @@ import PublishAdPaymentModal from "./PublishAdPaymentModal";
 import AudienceRatingModal from "./AudienceRatingModal";
 import BookmarkReminderModal from "./BookmarkReminderModal";
 import NoticeModal from "./NoticeModal";
+import RevealOnScrollCard from "./RevealOnScrollCard";
 import { useMyAdsDashboard, ADS_PER_PAGE } from "./useMyAdsDashboard";
 import styles from "./page.module.css";
 
@@ -168,9 +169,9 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
           />
           <div className={styles.protectionNoticeBanner}>
             <strong className={styles.protectionNoticeTitle}>Bookmarks &amp; 8h Attention Protection:</strong>{" "}
-            Bookmarked ads omit Earn+, Seen, Mutual+, and view verification (zero view-farming). Each CTA button
-            channel &amp; seen impression caps at 2x per 8h by default (or 2x your daily retarget rate X, e.g. 6 at
-            3x/day with evenly spaced 24h Earn+); excess hits never inflate /myAds or Monetization Hub.
+            Bookmark views do not record seen views or rewards — bookmark actions count up to 2x per 8h by default
+            and 2x of the X number of frequency cap available for the content. Normal feed views and counts continue
+            without the 8h rule.
           </div>
         </>
       )}
@@ -241,30 +242,31 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
               <div className={styles.adGrid}>
                 {filteredReview
                   .slice((safeReviewAdsPage - 1) * ADS_PER_PAGE, safeReviewAdsPage * ADS_PER_PAGE)
-                  .map((ad) => (
-                    <MyAdCard
-                      key={ad.id}
-                      ad={ad}
-                      status="review"
-                      reportsCount={reportsMap[ad.id] || 0}
-                      dismissalsCount={dismissalsMap[ad.id] || 0}
-                      advertiserBlockCount={advertiserBlockCount}
-                      analyticsSeries={adAnalyticsMap[ad.id]}
-                      isSpecsOpen={!!expandedSpecsMap[ad.id]}
-                      onToggleSpecs={() => toggleSpecsDrawer(ad.id)}
-                      onOpenBooster={(a) => setBoosterAd(a)}
-                      onOpenRating={(id) => setRatingAdId(id)}
-                      onTogglePause={handleTogglePause}
-                      onShare={handleShare}
-                      onEdit={handleEditAd}
-                      onCancel={handleCancelAd}
-                      onPublish={(a) => setPublishingAd(a)}
-                      onExportCsv={(a) => exportCampaignToCsv(a, timeNow)}
-                      onShowNotice={(title, message, adId) => setNoticeModal({ title, message, adId })}
-                      actionLoading={actionLoadingId === ad.id}
-                      ratedAdIds={ratedAdIds}
-                      timeNow={timeNow}
-                    />
+                  .map((ad, idx) => (
+                    <RevealOnScrollCard key={ad.id} index={idx}>
+                      <MyAdCard
+                        ad={ad}
+                        status="review"
+                        reportsCount={reportsMap[ad.id] || 0}
+                        dismissalsCount={dismissalsMap[ad.id] || 0}
+                        advertiserBlockCount={advertiserBlockCount}
+                        analyticsSeries={adAnalyticsMap[ad.id]}
+                        isSpecsOpen={!!expandedSpecsMap[ad.id]}
+                        onToggleSpecs={() => toggleSpecsDrawer(ad.id)}
+                        onOpenBooster={(a) => setBoosterAd(a)}
+                        onOpenRating={(id) => setRatingAdId(id)}
+                        onTogglePause={handleTogglePause}
+                        onShare={handleShare}
+                        onEdit={handleEditAd}
+                        onCancel={handleCancelAd}
+                        onPublish={(a) => setPublishingAd(a)}
+                        onExportCsv={(a) => exportCampaignToCsv(a, timeNow)}
+                        onShowNotice={(title, message, adId) => setNoticeModal({ title, message, adId })}
+                        actionLoading={actionLoadingId === ad.id}
+                        ratedAdIds={ratedAdIds}
+                        timeNow={timeNow}
+                      />
+                    </RevealOnScrollCard>
                   ))}
               </div>
               <MyAdsPagination
@@ -325,31 +327,32 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
               <div className={styles.adGrid}>
                 {filteredActive
                   .slice((safeActiveAdsPage - 1) * ADS_PER_PAGE, safeActiveAdsPage * ADS_PER_PAGE)
-                  .map((ad) => (
-                    <MyAdCard
-                      key={ad.id}
-                      ad={ad}
-                      status="active"
-                      reportsCount={reportsMap[ad.id] || 0}
-                      dismissalsCount={dismissalsMap[ad.id] || 0}
-                      advertiserBlockCount={advertiserBlockCount}
-                      analyticsSeries={adAnalyticsMap[ad.id]}
-                      isSpecsOpen={!!expandedSpecsMap[ad.id]}
-                      onToggleSpecs={() => toggleSpecsDrawer(ad.id)}
-                      onOpenBooster={(a) => setBoosterAd(a)}
-                      onOpenRating={(id) => setRatingAdId(id)}
-                      onTogglePause={handleTogglePause}
-                      onShare={handleShare}
-                      onEdit={handleEditAd}
-                      onCancel={handleCancelAd}
-                      onPublish={(a) => setPublishingAd({ ...a, __continueCampaign: true } as any)}
-                      onOpenBookmarkReminder={(a) => setBookmarkReminderAd(a)}
-                      onExportCsv={(a) => exportCampaignToCsv(a, timeNow)}
-                      onShowNotice={(title, message, adId) => setNoticeModal({ title, message, adId })}
-                      actionLoading={actionLoadingId === ad.id}
-                      ratedAdIds={ratedAdIds}
-                      timeNow={timeNow}
-                    />
+                  .map((ad, idx) => (
+                    <RevealOnScrollCard key={ad.id} index={idx}>
+                      <MyAdCard
+                        ad={ad}
+                        status="active"
+                        reportsCount={reportsMap[ad.id] || 0}
+                        dismissalsCount={dismissalsMap[ad.id] || 0}
+                        advertiserBlockCount={advertiserBlockCount}
+                        analyticsSeries={adAnalyticsMap[ad.id]}
+                        isSpecsOpen={!!expandedSpecsMap[ad.id]}
+                        onToggleSpecs={() => toggleSpecsDrawer(ad.id)}
+                        onOpenBooster={(a) => setBoosterAd(a)}
+                        onOpenRating={(id) => setRatingAdId(id)}
+                        onTogglePause={handleTogglePause}
+                        onShare={handleShare}
+                        onEdit={handleEditAd}
+                        onCancel={handleCancelAd}
+                        onPublish={(a) => setPublishingAd({ ...a, __continueCampaign: true } as any)}
+                        onOpenBookmarkReminder={(a) => setBookmarkReminderAd(a)}
+                        onExportCsv={(a) => exportCampaignToCsv(a, timeNow)}
+                        onShowNotice={(title, message, adId) => setNoticeModal({ title, message, adId })}
+                        actionLoading={actionLoadingId === ad.id}
+                        ratedAdIds={ratedAdIds}
+                        timeNow={timeNow}
+                      />
+                    </RevealOnScrollCard>
                   ))}
               </div>
               <MyAdsPagination

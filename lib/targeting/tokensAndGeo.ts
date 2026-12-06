@@ -17,26 +17,36 @@ export const WILDCARD_VALUES = new Set([
 /**
  * Shared secret resolver for HMAC-SHA256 earn/impression tokens.
  */
-export function getEarnTokenSecret(): string {
+export function getEarnTokenCandidateSecrets(): string[] {
   const isProduction =
     process.env.NODE_ENV === "production" ||
     process.env.VERCEL_ENV === "production" ||
     process.env.RENDER === "true";
 
-  const secret =
-    process.env.EARN_TOKEN_SECRET || env.AUTH0_SECRET || process.env.AUTH0_SECRET;
+  const rawCandidates = [
+    process.env.EARN_TOKEN_SECRET,
+    env.AUTH0_SECRET,
+    process.env.AUTH0_SECRET,
+    process.env.NEXTAUTH_SECRET,
+  ].filter((val): val is string => Boolean(val && val.trim() && val !== "xea-default-auth0-secret-key-32ch"));
 
-  if (!secret || secret === "xea-default-auth0-secret-key-32ch") {
-    if (isProduction) {
-      console.error(
-        "🚨 CRITICAL: Insecure default or missing earn token secret in production environment!"
-      );
-      return "";
-    }
-    return "xea-default-auth0-secret-key-32ch";
+  const unique = Array.from(new Set(rawCandidates));
+  if (unique.length > 0) {
+    return unique;
   }
 
-  return secret;
+  if (isProduction) {
+    console.error(
+      "🚨 CRITICAL: Insecure default or missing earn token secret in production environment!"
+    );
+    return [];
+  }
+
+  return ["xea-default-auth0-secret-key-32ch"];
+}
+
+export function getEarnTokenSecret(): string {
+  return getEarnTokenCandidateSecrets()[0] || "";
 }
 
 /**

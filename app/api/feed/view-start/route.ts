@@ -4,6 +4,7 @@ import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { env } from "@/lib/env";
 import {
+  getEarnTokenCandidateSecrets,
   getEarnTokenSecret,
   signAdViewStartToken,
   verifyHmacSignature,
@@ -20,7 +21,7 @@ const MAX_CLIENT_DEBOUNCE_MS = 2500;
  */
 export async function POST(request: NextRequest) {
   try {
-    const email = await getAuthenticatedEmail(request);
+    const email = await getAuthenticatedEmail(request, { allowMobileHeader: true });
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -52,9 +53,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const secretKey = getEarnTokenSecret();
-    const fallbackAuth0Key = env.AUTH0_SECRET || process.env.AUTH0_SECRET || "";
-    if (!secretKey) {
+    const candidateKeys = getEarnTokenCandidateSecrets();
+    const secretKey = getEarnTokenSecret() || candidateKeys[0] || "";
+    if (!secretKey || candidateKeys.length === 0) {
       return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
     }
 
@@ -71,7 +72,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const candidateKeys = Array.from(new Set([secretKey, fallbackAuth0Key].filter(Boolean)));
     const fastPayloads = [
       `${adId}:${emailKey}:${servedAtRaw}`,
       `${adId}:${email.trim()}:${servedAtRaw}`,

@@ -11,6 +11,7 @@ export { computeCampaignBroadeningPlan } from "./targeting/broadeningPlan";
 export {
   WILDCARD_VALUES,
   getEarnTokenSecret,
+  getEarnTokenCandidateSecrets,
   signAdImpressionToken,
   signAdViewStartToken,
   verifyHmacSignature,

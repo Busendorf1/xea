@@ -547,7 +547,7 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
           }),
         });
 
-      // 1 & 2: Feed consumes both 8h slots
+      // 1 & 2: Normal feed clicks run without the 8h rule (never consume bookmark 8h quota)
       const f1 = await (await POST(makeClick("feed"))).json();
       expect(f1).toMatchObject({ success: true, clickType: "website" });
       expect(f1.windowCapped).toBeUndefined();
@@ -558,7 +558,12 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
       expect(f2.windowCapped).toBeUndefined();
       expect(clickSpy).toHaveBeenCalledTimes(2);
 
-      // 3: Bookmark click while 8h quota is full MUST be windowCapped and MUST NOT burn bmUniqueKey
+      // 3: Pre-fill bookmark 8h window quota for this ad & channel, then confirm bookmark click is windowCapped
+      //    and NEVER burns bmUniqueKey
+      counters.set(`ad:8h_win:viewer@paayh.com:${adId}:website`, {
+        count: 2,
+        startedAt: fakeNow,
+      });
       fakeNow += 16_000;
       vi.setSystemTime(fakeNow);
       const bmCapped = await (await POST(makeClick("bookmark"))).json();

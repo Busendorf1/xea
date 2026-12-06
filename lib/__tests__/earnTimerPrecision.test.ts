@@ -319,7 +319,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
       const mobileDwellHook = fs.readFileSync(mobileDwellHookPath, "utf8");
       expect(mobileDwellHook).toContain("const VIEW_START_DEBOUNCE_MS = 2500");
       expect(mobileDwellHook).toContain("void ensureViewStarted(VIEW_START_DEBOUNCE_MS)");
-      expect(mobileDwellHook).toContain("[ad.id, isOwner, isPlatformPost, isActive, appActive]");
+      expect(mobileDwellHook).toContain("[ad.id, isOwner, isPlatformPost, isActive, appActive, currentServedAt]");
     }
 
     const migrationSql = fs.readFileSync(

@@ -59,7 +59,7 @@ export async function handleGetBookmarks(
   body: Record<string, unknown>,
 ): Promise<Response> {
   const markViewed = body?.peek !== true;
-  const [{ data: bookmarkRows }, { data: viewerRow }] = await Promise.all([
+  const [{ data: bookmarkRows, error: bmErr }, { data: viewerRow }] = await Promise.all([
     supabase
       .from("ad_bookmarks")
       .select("ad_id, created_at")
@@ -69,10 +69,12 @@ export async function handleGetBookmarks(
     supabase.from("users").select("mutuals").eq("email", cleanEmail).maybeSingle(),
   ]);
 
-  const rows = Array.isArray(bookmarkRows) ? bookmarkRows : [];
+  const rows = !bmErr && Array.isArray(bookmarkRows) ? bookmarkRows : [];
   if (rows.length === 0) {
     if (markViewed) {
-      await supabase.rpc("mark_bookmarks_viewed_atomic", { p_user_email: cleanEmail }).catch(() => {});
+      await Promise.resolve(
+        supabase.rpc("mark_bookmarks_viewed_atomic", { p_user_email: cleanEmail }),
+      ).catch(() => {});
     }
     return jsonResponse({ success: true, ads: [], profiles: {}, bookmarkedAdIds: [], unreadCount: 0 });
   }
@@ -215,7 +217,9 @@ export async function handleGetBookmarks(
   const sanitizedAds = await sanitizeEdgePublicFeedItems(orderedAds, cleanEmail, viewerMutuals, profiles);
 
   if (markViewed) {
-    await supabase.rpc("mark_bookmarks_viewed_atomic", { p_user_email: cleanEmail }).catch(() => {});
+    await Promise.resolve(
+      supabase.rpc("mark_bookmarks_viewed_atomic", { p_user_email: cleanEmail }),
+    ).catch(() => {});
   }
 
   return jsonResponse({

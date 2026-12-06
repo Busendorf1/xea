@@ -42,7 +42,7 @@ export async function getBookmarkedFeedForUser(
     return { ads: [], profiles: {}, bookmarkedAdIds: [], unreadCount: 0 };
   }
 
-  const [bookmarksRes, viewerRes] = await Promise.all([
+  const [bookmarksRes, primaryViewerRes] = await Promise.all([
     supabaseReadOnly
       .from("ad_bookmarks")
       .select("ad_id, created_at")
@@ -56,16 +56,31 @@ export async function getBookmarkedFeedForUser(
       .maybeSingle(),
   ]);
 
+  let viewerRes = primaryViewerRes;
+  if (viewerRes.error) {
+    viewerRes = (await supabaseReadOnly
+      .from("users")
+      .select("mutuals")
+      .eq("email", emailLower)
+      .maybeSingle()) as typeof primaryViewerRes;
+  }
+
+  if (bookmarksRes.error) {
+    return { ads: [], profiles: {}, bookmarkedAdIds: [], unreadCount: 0 };
+  }
+
   const bookmarkRows = Array.isArray(bookmarksRes.data) ? bookmarksRes.data : [];
   if (bookmarkRows.length === 0) {
     if (markViewed) {
       try {
         await supabaseAdmin.rpc("mark_bookmarks_viewed_atomic", { p_user_email: emailLower });
       } catch {
-        await supabaseAdmin
-          .from("users")
-          .update({ bookmarks_last_viewed_at: new Date().toISOString() })
-          .eq("email", emailLower);
+        await Promise.resolve(
+          supabaseAdmin
+            .from("users")
+            .update({ bookmarks_last_viewed_at: new Date().toISOString() })
+            .eq("email", emailLower)
+        ).catch(() => {});
       }
       await invalidateBookmarkSummaryCache(emailLower);
     }
@@ -208,10 +223,12 @@ export async function getBookmarkedFeedForUser(
     try {
       await supabaseAdmin.rpc("mark_bookmarks_viewed_atomic", { p_user_email: emailLower });
     } catch {
-      await supabaseAdmin
-        .from("users")
-        .update({ bookmarks_last_viewed_at: new Date().toISOString() })
-        .eq("email", emailLower);
+      await Promise.resolve(
+        supabaseAdmin
+          .from("users")
+          .update({ bookmarks_last_viewed_at: new Date().toISOString() })
+          .eq("email", emailLower)
+      ).catch(() => {});
     }
     if (isRedisReady()) {
       await redisConnection

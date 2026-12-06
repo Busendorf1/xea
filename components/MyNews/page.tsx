@@ -13,6 +13,7 @@ import MyHighlightCard from "./MyHighlightCard";
 import HighlightBoosterModal from "./HighlightBoosterModal";
 import PublishHighlightPaymentModal from "./PublishHighlightPaymentModal";
 import NoticeModal from "../MyAds/NoticeModal";
+import RevealOnScrollCard from "../MyAds/RevealOnScrollCard";
 import MyNewsCommandBar from "./MyNewsCommandBar";
 import MyNewsPagination from "./MyNewsPagination";
 import { useMyNewsDashboard } from "./useMyNewsDashboard";
@@ -210,22 +211,23 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
                     (safeReviewNewsPage - 1) * HIGHLIGHTS_PER_PAGE,
                     safeReviewNewsPage * HIGHLIGHTS_PER_PAGE
                   )
-                  .map((item) => (
-                    <MyHighlightCard
-                      key={item.id}
-                      item={item}
-                      status="review"
-                      isSpecsOpen={!!expandedSpecsMap[item.id]}
-                      onToggleSpecs={() => toggleSpecsDrawer(item.id)}
-                      onTogglePause={handleTogglePause}
-                      onEdit={handleEditHighlight}
-                      onExportCsv={(it) => exportHighlightToCsv(it, true, timeNow)}
-                      onDelete={handleDeleteHighlight}
-                      onPublish={(h) => setPublishingHighlight(h)}
-                      onOpenBooster={(h) => setBoosterHighlight(h)}
-                      actionLoading={actionLoadingId === item.id}
-                      timeNow={timeNow}
-                    />
+                  .map((item, idx) => (
+                    <RevealOnScrollCard key={item.id} index={idx}>
+                      <MyHighlightCard
+                        item={item}
+                        status="review"
+                        isSpecsOpen={!!expandedSpecsMap[item.id]}
+                        onToggleSpecs={() => toggleSpecsDrawer(item.id)}
+                        onTogglePause={handleTogglePause}
+                        onEdit={handleEditHighlight}
+                        onExportCsv={(it) => exportHighlightToCsv(it, true, timeNow)}
+                        onDelete={handleDeleteHighlight}
+                        onPublish={(h) => setPublishingHighlight(h)}
+                        onOpenBooster={(h) => setBoosterHighlight(h)}
+                        actionLoading={actionLoadingId === item.id}
+                        timeNow={timeNow}
+                      />
+                    </RevealOnScrollCard>
                   ))}
               </div>
               <MyNewsPagination
@@ -295,22 +297,23 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
                     (safeActiveNewsPage - 1) * HIGHLIGHTS_PER_PAGE,
                     safeActiveNewsPage * HIGHLIGHTS_PER_PAGE
                   )
-                  .map((item) => (
-                    <MyHighlightCard
-                      key={item.id}
-                      item={item}
-                      status="active"
-                      isSpecsOpen={!!expandedSpecsMap[item.id]}
-                      onToggleSpecs={() => toggleSpecsDrawer(item.id)}
-                      onTogglePause={handleTogglePause}
-                      onEdit={handleEditHighlight}
-                      onExportCsv={(it) => exportHighlightToCsv(it, false, timeNow)}
-                      onDelete={handleDeleteHighlight}
-                      onPublish={(h) => setPublishingHighlight(h)}
-                      onOpenBooster={(h) => setBoosterHighlight(h)}
-                      actionLoading={actionLoadingId === item.id}
-                      timeNow={timeNow}
-                    />
+                  .map((item, idx) => (
+                    <RevealOnScrollCard key={item.id} index={idx}>
+                      <MyHighlightCard
+                        item={item}
+                        status="active"
+                        isSpecsOpen={!!expandedSpecsMap[item.id]}
+                        onToggleSpecs={() => toggleSpecsDrawer(item.id)}
+                        onTogglePause={handleTogglePause}
+                        onEdit={handleEditHighlight}
+                        onExportCsv={(it) => exportHighlightToCsv(it, false, timeNow)}
+                        onDelete={handleDeleteHighlight}
+                        onPublish={(h) => setPublishingHighlight(h)}
+                        onOpenBooster={(h) => setBoosterHighlight(h)}
+                        actionLoading={actionLoadingId === item.id}
+                        timeNow={timeNow}
+                      />
+                    </RevealOnScrollCard>
                   ))}
               </div>
               <MyNewsPagination

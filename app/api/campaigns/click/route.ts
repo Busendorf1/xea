@@ -12,7 +12,7 @@ import {
 import { dispatchImpressionWebhook } from "@/lib/webhookDispatcher";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
-import { getEarnTokenSecret, verifyHmacSignature } from "@/lib/targetingEngine";
+import { getEarnTokenCandidateSecrets, verifyHmacSignature } from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
 import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
 import { evaluateKinematics } from "@/lib/security/kinematicsEvaluator";
@@ -106,9 +106,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const secretKey = getEarnTokenSecret();
-    const fallbackAuth0Key = env.AUTH0_SECRET || process.env.AUTH0_SECRET || "";
-    const candidateKeys = Array.from(new Set([secretKey, fallbackAuth0Key].filter(Boolean)));
+    const candidateKeys = getEarnTokenCandidateSecrets();
     if (candidateKeys.length === 0) {
       return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
     }
@@ -350,47 +348,49 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 4b. Enforce 8-hour anti-farming cap per (user, ad, CTA channel):
+    // 4b. Enforce 8-hour anti-farming cap STRICTLY on Bookmark actions per (user, ad, CTA channel):
     //     default X = 1 -> max 2 clicks per channel per 8h; if retargeted Xx/day -> max 2 * X per channel per 8h.
-    //     When exceeded, do NOT record the click for the advertiser (/myAds & Ad Manager) or user (/monetization).
-    const dailyRetargetMultiplier = resolveDailyRetargetMultiplier(activeAd as Record<string, any>);
-    const clickWindowQuota = await consumeEightHourWindowQuota({
-      adId,
-      userEmail: emailLower,
-      channel: canonicalClickType,
-      dailyRetargetMultiplier,
-      supabaseAdmin,
-    });
+    //     Normal feed clicks proceed without the 8h rule.
+    if (isBookmarkSource) {
+      const dailyRetargetMultiplier = resolveDailyRetargetMultiplier(activeAd as Record<string, any>);
+      const clickWindowQuota = await consumeEightHourWindowQuota({
+        adId,
+        userEmail: emailLower,
+        channel: canonicalClickType,
+        dailyRetargetMultiplier,
+        supabaseAdmin,
+      });
 
-    if (!clickWindowQuota.allowed) {
-      if (isBookmarkSource && (acquiredBmRedisLock || acquiredBmDbLock)) {
-        l1BookmarkUniqueClicks.delete(bmUniqueKey);
-        if (acquiredBmRedisLock && isRedisReady() && typeof redisConnection.del === "function") {
-          await redisConnection.del(bmUniqueKey).catch(() => {});
+      if (!clickWindowQuota.allowed) {
+        if (acquiredBmRedisLock || acquiredBmDbLock) {
+          l1BookmarkUniqueClicks.delete(bmUniqueKey);
+          if (acquiredBmRedisLock && isRedisReady() && typeof redisConnection.del === "function") {
+            await redisConnection.del(bmUniqueKey).catch(() => {});
+          }
+          if (acquiredBmDbLock) {
+            try {
+              await supabaseAdmin
+                .from("ad_8h_engagement_windows")
+                .delete()
+                .eq("user_email", emailLower)
+                .eq("ad_id", adId)
+                .eq("channel", `bm:${canonicalClickType}`);
+            } catch {}
+          }
         }
-        if (acquiredBmDbLock) {
-          try {
-            await supabaseAdmin
-              .from("ad_8h_engagement_windows")
-              .delete()
-              .eq("user_email", emailLower)
-              .eq("ad_id", adId)
-              .eq("channel", `bm:${canonicalClickType}`);
-          } catch {}
-        }
+        return NextResponse.json(
+          {
+            success: true,
+            duplicate: true,
+            windowCapped: true,
+            clickType: canonicalClickType,
+            windowCap: clickWindowQuota.limit,
+            windowCount: clickWindowQuota.count,
+            resetInSeconds: clickWindowQuota.resetInSeconds,
+          },
+          { headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
       }
-      return NextResponse.json(
-        {
-          success: true,
-          duplicate: true,
-          windowCapped: true,
-          clickType: canonicalClickType,
-          windowCap: clickWindowQuota.limit,
-          windowCount: clickWindowQuota.count,
-          resetInSeconds: clickWindowQuota.resetInSeconds,
-        },
-        { headers: { "Cache-Control": "no-store, max-age=0" } }
-      );
     }
 
     // 5. Burn unified `used:feed_progress:<tokenHash>` so at most ONE progression/seen credit
@@ -420,17 +420,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    let canRecordSeenProgress = false;
-    if (canCreditProgress && !isBookmarkSource) {
-      const seenWindowQuota = await consumeEightHourWindowQuota({
-        adId,
-        userEmail: emailLower,
-        channel: "seen",
-        dailyRetargetMultiplier,
-        supabaseAdmin,
-      });
-      canRecordSeenProgress = seenWindowQuota.allowed;
-    }
+    const canRecordSeenProgress = Boolean(canCreditProgress && !isBookmarkSource);
 
     const ua = request.headers.get("user-agent") || "";
     const deviceType = /Mobile|Android|iP(hone|od|ad)/i.test(ua) ? "mobile" : "desktop";

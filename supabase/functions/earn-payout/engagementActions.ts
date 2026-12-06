@@ -4,12 +4,9 @@ import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNo
 import { upstashPipeline } from "../_shared/rateLimit.ts";
 import { computeCampaignBroadeningPlanEdge } from "../_shared/targeting.ts";
 import {
-  consumeEightHourWindowQuotaEdge,
-  resolveDailyRetargetMultiplierEdge,
-} from "../_shared/eightHourWindowCap.ts";
-import {
   archiveExhaustedAd,
   extractFeedTokenParams,
+  getEarnSigningCandidateSecrets,
   getEarnSigningSecret,
   hashEdgeToken,
   signHmacToken,
@@ -235,26 +232,6 @@ export async function handleSeenAction(
     return jsonResponse({ success: true, duplicate: true, frequencyCapped: true });
   }
 
-  // Enforce 8-hour anti-farming window cap (`2 * X`, default 2 per 8h, scaling to 2 * X for retargets)
-  const dailyRetargetMultiplier = resolveDailyRetargetMultiplierEdge(activeAd);
-  const seenWindowQuota = await consumeEightHourWindowQuotaEdge({
-    supabase,
-    adId,
-    userEmail: cleanEmail,
-    channel: "seen",
-    dailyRetargetMultiplier,
-  });
-  if (!seenWindowQuota.allowed) {
-    return jsonResponse({
-      success: true,
-      duplicate: true,
-      windowCapped: true,
-      windowCap: seenWindowQuota.limit,
-      windowCount: seenWindowQuota.count,
-      resetInSeconds: seenWindowQuota.resetInSeconds,
-    });
-  }
-
   const [{ data: seenRpcRes, error: seenRpcErr }, { data: clickProg }] = await Promise.all([
     supabase.rpc("record_ad_seen", { p_ad_id: adId, p_user_email: cleanEmail }),
     supabase.rpc("increment_user_click_progress", { p_email: cleanEmail, p_count: 1 }),
@@ -375,7 +352,8 @@ export async function handleViewStartAction(
   body: Record<string, unknown>,
 ): Promise<Response> {
   const { token, servedAtRaw } = extractFeedTokenParams(body);
-  const secret = getEarnSigningSecret();
+  const candidateSecrets = getEarnSigningCandidateSecrets();
+  const secret = getEarnSigningSecret() || candidateSecrets[0] || "";
 
   const nowMs = Date.now();
   const parsedServedAt = Number.parseInt(String(servedAtRaw ?? ""), 10);
@@ -395,7 +373,7 @@ export async function handleViewStartAction(
     );
   }
 
-  if (!secret) {
+  if (!secret || candidateSecrets.length === 0) {
     return jsonResponse(
       {
         success: false,
@@ -411,11 +389,14 @@ export async function handleViewStartAction(
     ...(requestedEmail ? [`${adId}:${requestedEmail}:${servedAtRaw}`] : []),
   ];
   let valid = false;
-  for (const p of payloads) {
-    if (await verifyHmacToken(token, p, secret)) {
-      valid = true;
-      break;
+  for (const cand of candidateSecrets) {
+    for (const p of payloads) {
+      if (await verifyHmacToken(token, p, cand)) {
+        valid = true;
+        break;
+      }
     }
+    if (valid) break;
   }
   if (!valid) {
     return jsonResponse(

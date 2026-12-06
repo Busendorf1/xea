@@ -72,6 +72,16 @@ export async function refreshBookmarkSummaryShared(force = false): Promise<{
   return { bookmarkedIds: globalBookmarkedIds, unreadCount: globalUnreadCount };
 }
 
+export function clearWebBookmarkClientCache(): void {
+  mutationVersion += 1;
+  globalBookmarkedIds = new Set<string>();
+  globalUnreadCount = 0;
+  globalSummaryLoaded = false;
+  inFlightSummaryPromise = null;
+  inFlightSummaryVersion = -1;
+  broadcastBookmarkState();
+}
+
 export function clearGlobalBookmarkUnreadBadge(): void {
   mutationVersion += 1;
   globalUnreadCount = 0;

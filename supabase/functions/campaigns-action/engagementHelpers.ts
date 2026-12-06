@@ -18,13 +18,17 @@ export async function tryBurnSeenFeedProgress(token: string): Promise<boolean> {
   return true;
 }
 
+export function getFeedSigningCandidateSecrets(): string[] {
+  const candidates = [
+    Deno.env.get("EARN_TOKEN_SECRET"),
+    Deno.env.get("AUTH0_SECRET"),
+    Deno.env.get("NEXTAUTH_SECRET"),
+  ].filter((val): val is string => Boolean(val && val.trim()));
+  return Array.from(new Set(candidates));
+}
+
 export function getFeedSigningSecret(): string {
-  return (
-    Deno.env.get("EARN_TOKEN_SECRET") ||
-    Deno.env.get("NEXTAUTH_SECRET") ||
-    Deno.env.get("AUTH0_SECRET") ||
-    ""
-  );
+  return getFeedSigningCandidateSecrets()[0] || "";
 }
 
 export async function verifyEdgeFeedHmac(
@@ -73,8 +77,8 @@ export async function verifySignedFeedTokenEdge(params: {
   const servedAtRaw = body?.servedAt ?? body?.served_at ?? body?._served_at;
 
   if (!incrementFraudOnMissingToken) {
-    const secret = getFeedSigningSecret();
-    if (!secret) {
+    const candidateSecrets = getFeedSigningCandidateSecrets();
+    if (candidateSecrets.length === 0) {
       return { ok: false, response: errorResponse("Something went wrong, please try again.", 500) };
     }
     if (!token || servedAtRaw === undefined || servedAtRaw === null) {
@@ -88,7 +92,13 @@ export async function verifySignedFeedTokenEdge(params: {
         response: errorResponse("Feed verification token expired. Please refresh feed.", 403),
       };
     }
-    const validToken = await verifyEdgeFeedHmac(token, `${adId}:${cleanEmail}:${servedAtRaw}`, secret);
+    let validToken = false;
+    for (const secret of candidateSecrets) {
+      if (await verifyEdgeFeedHmac(token, `${adId}:${cleanEmail}:${servedAtRaw}`, secret)) {
+        validToken = true;
+        break;
+      }
+    }
     if (!validToken) {
       await Promise.resolve(
         supabase.rpc("increment_ad_fraud_intercepted_atomic", { p_ad_id: adId, p_delta: 1 }),
@@ -116,8 +126,8 @@ export async function verifySignedFeedTokenEdge(params: {
       }),
     };
   }
-  const secret = getFeedSigningSecret();
-  if (!secret) {
+  const candidateSecrets = getFeedSigningCandidateSecrets();
+  if (candidateSecrets.length === 0) {
     return { ok: false, response: errorResponse("Something went wrong, please try again.", 500) };
   }
   const parsedServedAt = Number.parseInt(String(servedAtRaw), 10);
@@ -128,7 +138,13 @@ export async function verifySignedFeedTokenEdge(params: {
       response: errorResponse("Feed verification token expired. Please refresh feed.", 403),
     };
   }
-  const validToken = await verifyEdgeFeedHmac(token, `${adId}:${cleanEmail}:${servedAtRaw}`, secret);
+  let validToken = false;
+  for (const secret of candidateSecrets) {
+    if (await verifyEdgeFeedHmac(token, `${adId}:${cleanEmail}:${servedAtRaw}`, secret)) {
+      validToken = true;
+      break;
+    }
+  }
   if (!validToken) {
     await Promise.resolve(
       supabase.rpc("increment_ad_fraud_intercepted_atomic", { p_ad_id: adId, p_delta: 1 }),

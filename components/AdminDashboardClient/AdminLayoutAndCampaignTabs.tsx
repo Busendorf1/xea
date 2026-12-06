@@ -270,9 +270,9 @@ export const AdminCampaignQueueOrActiveSection = React.memo(function AdminCampai
       {!isHighlight && (
         <div className={campaignStyles.attentionPolicyBanner}>
           <strong className={campaignStyles.attentionPolicyTitle}>Bookmarks &amp; 8h Attention Protection:</strong>{" "}
-          Bookmarked ads omit Earn+, Seen, Mutual+, and view verification (zero view-farming). Each CTA button channel
-          &amp; seen impression caps at 2x per 8h by default (or 2x the daily retarget rate X, e.g. 6 at 3x/day with
-          evenly spaced 24h Earn+); excess hits never inflate Ad Manager, /myAds, or Monetization Hub.
+          Bookmark views do not record seen views or rewards — bookmark actions count up to 2x per 8h by default
+          and 2x of the X number of frequency cap available for the content. Normal feed views and counts continue
+          without the 8h rule.
         </div>
       )}
 

@@ -145,25 +145,6 @@ export async function handleRecordSeen(
     return jsonResponse({ success: true, duplicate: true, frequencyCapped: true });
   }
 
-  const dailyRetargetMultiplier = resolveDailyRetargetMultiplierEdge(activeAdRow);
-  const seenWindowQuota = await consumeEightHourWindowQuotaEdge({
-    supabase,
-    adId,
-    userEmail: cleanEmail,
-    channel: "seen",
-    dailyRetargetMultiplier,
-  });
-  if (!seenWindowQuota.allowed) {
-    return jsonResponse({
-      success: true,
-      duplicate: true,
-      windowCapped: true,
-      windowCap: seenWindowQuota.limit,
-      windowCount: seenWindowQuota.count,
-      resetInSeconds: seenWindowQuota.resetInSeconds,
-    });
-  }
-
   const [{ data: seenRpcRes, error: rpcErr }, { data: clickProgress }] = await Promise.all([
     supabase.rpc("record_ad_seen", { p_ad_id: adId, p_user_email: cleanEmail }),
     supabase.rpc("increment_user_click_progress", { p_email: cleanEmail, p_count: 1 }),
@@ -334,42 +315,43 @@ export async function handleRecordClick(
     }
   }
 
-  // Enforce 8-hour anti-farming window cap (`2 * X`, default 2 per channel per 8h, scaling to 2 * X for retargets).
-  // When exceeded, do NOT increment advertiser click counts or user monetization progress, and roll back any
-  // newly acquired bookmark unique lock so hitting the 8h feed cap never burns the bookmark slot forever.
-  const dailyRetargetMultiplier = resolveDailyRetargetMultiplierEdge(activeAd);
-  const clickWindowQuota = await consumeEightHourWindowQuotaEdge({
-    supabase,
-    adId,
-    userEmail: cleanEmail,
-    channel: canonicalClickType,
-    dailyRetargetMultiplier,
-  });
-  if (!clickWindowQuota.allowed) {
-    if (isBookmarkSource && (acquiredBmRedisLock || acquiredBmDbLock)) {
-      if (acquiredBmRedisLock) {
-        await upstashPipeline([["DEL", bmUniqueKey]]).catch(() => null);
-      }
-      if (acquiredBmDbLock) {
-        try {
-          await supabase
-            .from("ad_8h_engagement_windows")
-            .delete()
-            .eq("user_email", cleanEmail)
-            .eq("ad_id", adId)
-            .eq("channel", `bm:${canonicalClickType}`);
-        } catch {}
-      }
-    }
-    return jsonResponse({
-      success: true,
-      duplicate: true,
-      windowCapped: true,
-      clickType: canonicalClickType,
-      windowCap: clickWindowQuota.limit,
-      windowCount: clickWindowQuota.count,
-      resetInSeconds: clickWindowQuota.resetInSeconds,
+  // Enforce 8-hour anti-farming window cap (`2 * X`) STRICTLY on Bookmark CTA clicks.
+  // Normal feed CTA clicks run without the 8h rule.
+  if (isBookmarkSource) {
+    const dailyRetargetMultiplier = resolveDailyRetargetMultiplierEdge(activeAd);
+    const clickWindowQuota = await consumeEightHourWindowQuotaEdge({
+      supabase,
+      adId,
+      userEmail: cleanEmail,
+      channel: canonicalClickType,
+      dailyRetargetMultiplier,
     });
+    if (!clickWindowQuota.allowed) {
+      if (acquiredBmRedisLock || acquiredBmDbLock) {
+        if (acquiredBmRedisLock) {
+          await upstashPipeline([["DEL", bmUniqueKey]]).catch(() => null);
+        }
+        if (acquiredBmDbLock) {
+          try {
+            await supabase
+              .from("ad_8h_engagement_windows")
+              .delete()
+              .eq("user_email", cleanEmail)
+              .eq("ad_id", adId)
+              .eq("channel", `bm:${canonicalClickType}`);
+          } catch {}
+        }
+      }
+      return jsonResponse({
+        success: true,
+        duplicate: true,
+        windowCapped: true,
+        clickType: canonicalClickType,
+        windowCap: clickWindowQuota.limit,
+        windowCount: clickWindowQuota.count,
+        resetInSeconds: clickWindowQuota.resetInSeconds,
+      });
+    }
   }
 
   // Atomic click counter increment via RPC with safe multi-table fallback

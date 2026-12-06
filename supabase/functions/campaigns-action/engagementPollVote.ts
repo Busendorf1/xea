@@ -3,10 +3,6 @@ import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.t
 import { evaluateKinematics } from "../_shared/kinematics.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
-import {
-  consumeEightHourWindowQuotaEdge,
-  resolveDailyRetargetMultiplierEdge,
-} from "../_shared/eightHourWindowCap.ts";
 
 async function tryBurnEdgeFeedProgress(token: string): Promise<boolean> {
   try {
@@ -314,16 +310,7 @@ export async function handleVotePoll(
 
   if (!alreadyVoted && !isBookmarkSource && validSignedToken && token && !isRecentlyCompleted) {
     const progressAllowed = await tryBurnEdgeFeedProgress(token);
-    const seenQuota = progressAllowed
-      ? await consumeEightHourWindowQuotaEdge({
-          supabase,
-          adId,
-          userEmail: cleanEmail,
-          channel: "seen",
-          dailyRetargetMultiplier: resolveDailyRetargetMultiplierEdge(activeAd),
-        })
-      : { allowed: false };
-    if (progressAllowed && seenQuota.allowed) {
+    if (progressAllowed) {
       const [{ data: user }, { data: clickProgress }] = await Promise.all([
         supabase
           .from("users")

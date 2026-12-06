@@ -189,9 +189,7 @@ export function MonetizeProgressCard({
           )}
         </p>
         <p className={styles.antiFarmingNote}>
-          Anti-farming protection: unique CTA clicks and seen impressions count up to 2x per 8h per
-          channel (or 2x daily retarget rate X with spaced 24h Earn+); Bookmark views do not record
-          seen views or rewards.
+          Bookmark views do not record seen views or rewards — bookmark actions count up to 2x per 8h and 2x of the X number of frequency cap available for the content.
         </p>
 
         <div className={styles.metricsGrid}>

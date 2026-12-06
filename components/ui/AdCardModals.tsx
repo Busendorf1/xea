@@ -3,7 +3,7 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { ArrowLeft, Play } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Play } from "lucide-react";
 import { useBookmarkSummary } from "@/lib/hooks/useBookmarks";
 import styles from "./ad-card/AdCardModals.module.css";
 import AdOptionsMenu from "./AdOptionsMenu";
@@ -262,7 +262,7 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal(
                 e.changedTouches[0].clientX - lightboxTouchStartXRef.current,
                 e.changedTouches[0].clientY - lightboxTouchStartYRef.current,
                 65,
-                36
+                28
               );
             }
           }}
@@ -299,7 +299,7 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal(
               e.clientX - lightboxTouchStartXRef.current,
               e.clientY - lightboxTouchStartYRef.current,
               70,
-              40
+              32
             );
           }}
           onMouseLeave={() => {
@@ -373,6 +373,35 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal(
               );
             })}
           </div>
+
+          {mediaUrls.length > 1 && lightboxIndex > 0 && (
+            <button
+              type="button"
+              className={`${styles.lightboxNavArrow} ${styles.lightboxNavArrowLeft}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxIndex((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
+              }}
+              aria-label="Previous media"
+            >
+              <ChevronLeft size={20} strokeWidth={2.2} />
+            </button>
+          )}
+          {mediaUrls.length > 1 && lightboxIndex < mediaUrls.length - 1 && (
+            <button
+              type="button"
+              className={`${styles.lightboxNavArrow} ${styles.lightboxNavArrowRight}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxIndex((prev) =>
+                  prev !== null ? Math.min(mediaUrls.length - 1, prev + 1) : null
+                );
+              }}
+              aria-label="Next media"
+            >
+              <ChevronRight size={20} strokeWidth={2.2} />
+            </button>
+          )}
         </div>
 
         {!isPlainPost && (

@@ -7,7 +7,7 @@ import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 import * as impressionBuffer from "@/lib/impressionBuffer";
 import { dispatchImpressionWebhook } from "@/lib/webhookDispatcher";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
-import { getEarnTokenSecret, verifyHmacSignature } from "@/lib/targetingEngine";
+import { getEarnTokenCandidateSecrets, verifyHmacSignature } from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
 import { l1AdDetailsCache, l1SharedCampaignsPool } from "@/lib/feed/feedCaches";
 import {
@@ -16,7 +16,6 @@ import {
   normalizePollVoteCountsArray,
 } from "@/lib/feed/pollVoteCache";
 import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgress";
-import { consumeEightHourWindowQuota, resolveDailyRetargetMultiplier } from "@/lib/ads/eightHourWindowCap";
 
 const l1PollProgressBurn = new Map<string, number>();
 
@@ -71,9 +70,7 @@ export function verifyPollSignedToken(params: {
 }): boolean {
   const { token, servedAt, adId, email, emailLower, now } = params;
   if (!token || servedAt === undefined || servedAt === null) return false;
-  const secretKey = getEarnTokenSecret();
-  const fallbackAuth0Key = env.AUTH0_SECRET || process.env.AUTH0_SECRET || "";
-  const candidateKeys = Array.from(new Set([secretKey, fallbackAuth0Key].filter(Boolean)));
+  const candidateKeys = getEarnTokenCandidateSecrets();
   const rawEmail = email.trim();
   const payloads = [`${adId}:${emailLower}:${servedAt}`, `${adId}:${rawEmail}:${servedAt}`];
   const parsedServedAt = Number.parseInt(String(servedAt), 10);
@@ -315,7 +312,7 @@ export async function processNewPollVoteSideEffects(params: {
   }
 
   // Credit monetization click & seen progression at most ONCE per ad view when signed feed token is provided
-  // (Skipped in Bookmarks view and gated by the 8h seen window quota)
+  // (Skipped in Bookmarks view; normal feed poll votes run without the 8h rule)
   const isBookmarkSource =
     String(body?.source || "").toLowerCase().trim() === "bookmark" ||
     Boolean(body?.isBookmarkView);
@@ -347,18 +344,6 @@ export async function processNewPollVoteSideEffects(params: {
           Number(impRow?.view_count || 0) < Math.max(1, Number(targetAd.user_frequency_cap || 1));
       }
     }
-  }
-
-  if (canCreditProgress) {
-    const dailyRetargetMultiplier = resolveDailyRetargetMultiplier(targetAd);
-    const seenQuota = await consumeEightHourWindowQuota({
-      adId,
-      userEmail: emailLower,
-      channel: "seen",
-      dailyRetargetMultiplier,
-      supabaseAdmin,
-    });
-    canCreditProgress = seenQuota.allowed;
   }
 
   if (canCreditProgress) {

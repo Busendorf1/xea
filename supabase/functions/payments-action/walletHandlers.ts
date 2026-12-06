@@ -69,8 +69,13 @@ export async function handleTransfer(
     sender.security_hold_until &&
     new Date(sender.security_hold_until).getTime() > Date.now()
   ) {
+    const diffMs = Math.max(60_000, new Date(sender.security_hold_until).getTime() - Date.now());
+    const mins = Math.ceil(diffMs / 60_000);
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    const remLabel = h > 0 && m > 0 ? ` (about ${h}h ${m}m remaining)` : h > 0 ? ` (about ${h}h remaining)` : ` (about ${m}m remaining)`;
     return errorResponse(
-      "Transfers are temporarily paused for 24 hours following a PIN reset or phone number change.",
+      `Your account is on a temporary 24-hour security hold following a Wallet PIN reset or phone number change. Transfers are restricted until the hold expires${remLabel}.`,
       403,
       { securityHoldUntil: sender.security_hold_until },
     );

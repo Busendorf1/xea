@@ -92,18 +92,29 @@ export async function checkWithdrawalSecurityGuards(
           { status: 503 }
         );
       }
+      const { formatSecurityHoldRemaining } = await import("@/lib/security/securityHoldHelper");
       const securityHold =
         typeof (redisConnection as any).get === "function"
           ? await redisConnection.get(`security:hold:${emailClean}`).catch(() => null)
           : null;
       if (securityHold) {
-        return NextResponse.json(
-          {
-            error:
-              "Your account is on a temporary 24-hour security hold following a Wallet PIN reset. Withdrawals are restricted until the hold expires.",
-          },
-          { status: 403 }
-        );
+        const holdMs = Date.parse(String(securityHold));
+        if (Number.isFinite(holdMs) && holdMs <= Date.now()) {
+          if (typeof (redisConnection as any).del === "function") {
+            await redisConnection.del(`security:hold:${emailClean}`).catch(() => {});
+          }
+        } else {
+          const remaining = Number.isFinite(holdMs)
+            ? ` (${formatSecurityHoldRemaining(holdMs)})`
+            : "";
+          return NextResponse.json(
+            {
+              error: `Your account is on a temporary 24-hour security hold following a Wallet PIN reset or phone number change. Withdrawals are restricted until the hold expires${remaining}.`,
+              ...(Number.isFinite(holdMs) ? { securityHoldUntil: new Date(holdMs).toISOString() } : {}),
+            },
+            { status: 403 }
+          );
+        }
       }
     }
     const auditorMod = await import("@/lib/security/discrepancyAuditor").catch(() => null);

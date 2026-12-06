@@ -198,8 +198,8 @@ export async function signEarnTokenEdge(
 ): Promise<string | null> {
   const secret =
     Deno.env.get("EARN_TOKEN_SECRET") ||
-    Deno.env.get("NEXTAUTH_SECRET") ||
     Deno.env.get("AUTH0_SECRET") ||
+    Deno.env.get("NEXTAUTH_SECRET") ||
     "";
   if (!secret || !viewerEmail || !adId) return null;
   try {

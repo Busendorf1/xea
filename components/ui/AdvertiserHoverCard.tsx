@@ -56,6 +56,7 @@ export default function AdvertiserHoverCard({
 }: AdvertiserHoverCardProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isLogoZoomed, setIsLogoZoomed] = useState(false);
+  const pinnedByClickRef = useRef(false);
   const [revealedRoleLabels, setRevealedRoleLabels] = useState<{
     career?: string;
     affiliate?: string;
@@ -131,10 +132,15 @@ export default function AdvertiserHoverCard({
     if (typeof window !== "undefined" && window.matchMedia("(hover: none)").matches) {
       return;
     }
+    if (pinnedByClickRef.current) {
+      return;
+    }
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
-      setIsOpen(false);
-      setIsLogoZoomed(false);
+      if (!pinnedByClickRef.current) {
+        setIsOpen(false);
+        setIsLogoZoomed(false);
+      }
     }, 180);
   };
 
@@ -145,10 +151,19 @@ export default function AdvertiserHoverCard({
       timerRef.current = null;
     }
     updatePosition();
-    setIsOpen((prev) => {
-      if (prev) setIsLogoZoomed(false);
-      return !prev;
-    });
+    if (isOpen && !pinnedByClickRef.current) {
+      pinnedByClickRef.current = true;
+      setIsOpen(true);
+      return;
+    }
+    if (isOpen) {
+      pinnedByClickRef.current = false;
+      setIsLogoZoomed(false);
+      setIsOpen(false);
+      return;
+    }
+    pinnedByClickRef.current = true;
+    setIsOpen(true);
   };
 
   useEffect(() => {
@@ -170,6 +185,7 @@ export default function AdvertiserHoverCard({
         !wrapperRef.current.contains(target) &&
         (!popoverRef.current || !popoverRef.current.contains(target))
       ) {
+        pinnedByClickRef.current = false;
         setIsOpen(false);
         setIsLogoZoomed(false);
       }

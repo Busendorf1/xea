@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { NextResponse } from "next/server";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { env } from "@/lib/env";
-import { getEarnTokenSecret, verifyHmacSignature } from "../targetingEngine";
+import { getEarnTokenCandidateSecrets, getEarnTokenSecret, verifyHmacSignature } from "../targetingEngine";
 import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
 import {
   burnEarnTokensAndPace,
@@ -38,9 +38,9 @@ export async function verifyEarnHmacAndDwell(
     deferTokenBurn,
   } = input;
 
-  const secretKey = getEarnTokenSecret();
-  const fallbackAuth0Key = env.AUTH0_SECRET || process.env.AUTH0_SECRET || "";
-  if (!secretKey) {
+  const candidateKeys = getEarnTokenCandidateSecrets();
+  const secretKey = getEarnTokenSecret() || candidateKeys[0] || "";
+  if (!secretKey || candidateKeys.length === 0) {
     console.error("❌ CRITICAL: Earn token secret is not configured in production for /api/earn.");
     return {
       verifiedViewDurationMs: 0,
@@ -91,7 +91,6 @@ export async function verifyEarnHmacAndDwell(
   if (resolvedLegacyUserId && resolvedLegacyUserId !== emailKey && resolvedLegacyUserId !== rawEmail.trim()) {
     primaryPayloads.unshift(`${adId}:${resolvedLegacyUserId}:${servedAt}`);
   }
-  const candidateKeys = Array.from(new Set([secretKey, fallbackAuth0Key].filter(Boolean)));
   let isValidToken = verifyHmacSignature(primaryPayloads, String(token), candidateKeys);
 
   if (!isValidToken && resolvedLegacyUserId === undefined && resolveLegacyUserId) {

@@ -299,6 +299,36 @@
   transition: none;
 }
 
+.lightboxNavArrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background-color: rgba(11, 14, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 25;
+  transition: background-color 0.2s ease;
+}
+
+.lightboxNavArrow:hover {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+.lightboxNavArrowLeft {
+  left: 10px;
+}
+
+.lightboxNavArrowRight {
+  right: 10px;
+}
+
 .lightboxSlide {
   flex: 0 0 100%;
   width: 100%;

@@ -1,4 +1,4 @@
-import { redisConnection, isRedisReady } from "@/lib/redis";
+import redisConnection, { isRedisReady } from "@/lib/redis";
 import { computeCampaignBroadeningPlan } from "@/lib/targeting/broadeningPlan";
 
 export const EIGHT_HOUR_WINDOW_SECONDS = 8 * 3600; // 28,800 seconds

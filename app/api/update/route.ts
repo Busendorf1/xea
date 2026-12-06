@@ -103,7 +103,7 @@ export async function POST(req: NextRequest) {
     // 1. Server-Side 15-Day Cooldown Enforcement (for users who have already completed initial setup)
     const { data: existingUser } = await supabaseAdmin
       .from("users")
-      .select('id, "lastUpdated", has_updated_profile, "firstName", "lastName", phone, country')
+      .select('id, "lastUpdated", has_updated_profile, "firstName", "lastName", phone, phone_hash, country')
       .eq("email", emailLower)
       .maybeSingle();
 
@@ -125,7 +125,14 @@ export async function POST(req: NextRequest) {
     }
 
     // 2. Check phone uniqueness via indexed `phone_hash` blind indexes (HMAC + legacy SHA-256 fallback)
-    const phone = data.phone;
+    // Ignore masked display strings like "+234****1234" so opening & saving profile never corrupts phone or triggers holds
+    const rawPhoneInput = data.phone;
+    const isMaskedPhoneSubmission =
+      typeof rawPhoneInput === "string" && rawPhoneInput.includes("*");
+    const phone = isMaskedPhoneSubmission ? undefined : rawPhoneInput;
+    if (isMaskedPhoneSubmission) {
+      delete data.phone;
+    }
     if (phone !== undefined && phone !== null && String(phone).trim() !== "") {
       const trimmedPhone = String(phone).trim();
       const phoneDigits = trimmedPhone.replace(/\D/g, "");
@@ -314,21 +321,21 @@ export async function POST(req: NextRequest) {
       email_hash: blindHashPII(emailLower),
     };
     let phoneChangedHoldUntil: string | null = null;
-    if (updateData.phone) {
+    if (updateData.phone && !String(updateData.phone).includes("*")) {
+      const { detectGenuinePhoneChange } = await import("@/lib/security/securityHoldHelper");
       const newPhoneDigits = String(updateData.phone).replace(/\D/g, "");
+      const candidateNewHashes = [
+        blindHashPII(newPhoneDigits),
+        legacyPhoneSha256(newPhoneDigits),
+      ].filter(Boolean) as string[];
       piiPatch.phone_hash = blindHashPII(newPhoneDigits);
-      const existingPhoneDecrypted = existingUser?.phone
-        ? (decryptSensitiveField(existingUser.phone) ?? existingUser.phone)
-        : "";
-      const existingPhoneDigits =
-        existingPhoneDecrypted && !String(existingPhoneDecrypted).startsWith("PLACEHOLDER")
-          ? String(existingPhoneDecrypted).replace(/\D/g, "")
-          : "";
-      const isPhoneChanged = Boolean(
-        newPhoneDigits &&
-          ((existingPhoneDigits && newPhoneDigits !== existingPhoneDigits) ||
-            (existingUser?.has_updated_profile && newPhoneDigits !== existingPhoneDigits))
-      );
+      const isPhoneChanged = detectGenuinePhoneChange({
+        rawIncomingPhone: updateData.phone,
+        newPhoneDigits,
+        newPhoneHashes: candidateNewHashes,
+        existingUser,
+        decryptPhoneFn: decryptSensitiveField,
+      });
       if (isPhoneChanged) {
         phoneChangedHoldUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
         piiPatch.security_hold_until = phoneChangedHoldUntil;

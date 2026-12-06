@@ -1,15 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
-import { auth0 } from "@/lib/auth0";
 import redisConnection, { isRedisReady } from "@/lib/redis";
-import { isAdminEmail } from "@/lib/authHelper";
+import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
+import {
+  checkRateLimit,
+  clearInMemoryRateLimitPrefix,
+  LOGIN_RATE_LIMIT_MAX,
+  LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+} from "@/lib/edgeRateLimit";
 
 async function clearRateLimitKeys(): Promise<number> {
-  if (!isRedisReady()) return 0;
+  let deletedCount = clearInMemoryRateLimitPrefix("login");
+  if (!isRedisReady()) return deletedCount;
   let cursor = "0";
-  let deletedCount = 0;
   try {
     do {
-      const [nextCursor, keys] = await redisConnection.scan(cursor, "MATCH", "ratelimit:login:*", "COUNT", 100);
+      const [nextCursor, keys] = await redisConnection.scan(
+        cursor,
+        "MATCH",
+        "ratelimit:*login:*",
+        "COUNT",
+        100
+      );
       cursor = nextCursor;
       if (keys.length > 0) {
         deletedCount += await redisConnection.del(...keys);
@@ -19,13 +30,23 @@ async function clearRateLimitKeys(): Promise<number> {
   return deletedCount;
 }
 
-// GET /api/auth/ratelimit?reset=all -> reset limits for all accounts
+async function requireAdminResetAuth(req: NextRequest): Promise<NextResponse | null> {
+  const authEmail = await getAuthenticatedEmail(req).catch(() => null);
+  if (!authEmail || !isAdminEmail(authEmail)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  return null;
+}
+
+// GET /api/auth/ratelimit?reset=all -> admin-only reset of login limits
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const reset = searchParams.get("reset");
 
     if (reset === "all" || reset === "true") {
+      const denied = await requireAdminResetAuth(req);
+      if (denied) return denied;
       const deletedCount = await clearRateLimitKeys();
       return NextResponse.json({
         success: true,
@@ -34,40 +55,43 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({ success: true, message: "Login rate limit service active." });
-  } catch (err: any) {
+    return NextResponse.json({
+      success: true,
+      limit: LOGIN_RATE_LIMIT_MAX,
+      windowSeconds: LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+      message: "Login rate limit service active.",
+    });
+  } catch {
     return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   }
 }
 
-// POST /api/auth/ratelimit -> record attempt or reset
+// POST /api/auth/ratelimit -> record attempt or admin reset
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json().catch(() => ({ action: "login", email: "" }));
-    const action = body.action || "login";
+    const body = await req.json().catch(() => ({ action: "login" }));
+    const action = typeof body?.action === "string" ? body.action : "login";
 
-    // 1. Explicit Reset Action
+    // 1. Admin-only Explicit Reset Action
     if (action === "reset_all" || action === "reset") {
+      const denied = await requireAdminResetAuth(req);
+      if (denied) return denied;
       const deletedCount = await clearRateLimitKeys();
       return NextResponse.json({
         success: true,
-        message: `Login limits reset for all accounts.`,
+        message: "Login limits reset for all accounts.",
         deletedCount,
       });
     }
 
-    // DO NOT prevent logout! Users must always be able to log out for security.
+    // Never prevent logout! Users must always be able to log out for security.
     if (action === "logout") {
       return NextResponse.json({ success: true, allowed: true });
     }
 
-    const session = await auth0.getSession();
-    const sessionEmail = session?.user?.email?.toLowerCase();
-    const providedEmail = body.email?.toLowerCase()?.trim();
-    const userEmail = providedEmail || sessionEmail;
-
-    // 2. Admins are completely exempt from login rate limits
-    if (userEmail && isAdminEmail(userEmail)) {
+    // 2. Cryptographically verified admin sessions only (never trust unverified body.email)
+    const verifiedEmail = await getAuthenticatedEmail(req).catch(() => null);
+    if (verifiedEmail && isAdminEmail(verifiedEmail)) {
       return NextResponse.json({ success: true, allowed: true, exempt: true });
     }
 
@@ -76,38 +100,42 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, allowed: true, dev: true });
     }
 
-    // Network-level rate limiting on client IP address (GDPR Recital 49 & Art 6(1)(f) compliant:
-    // Pure network/infrastructure cybersecurity protection; zero retention of deleted user account data/PII)
-    const forwarded = req.headers.get("x-forwarded-for");
-    const ip = (forwarded ? forwarded.split(",")[0].trim() : null) || req.headers.get("x-real-ip") || req.headers.get("cf-connecting-ip") || "anonymous_ip";
-    const userIdentifier = `net_${ip.replace(/[^a-zA-Z0-9_.-]/g, "_")}`;
+    const rl = await checkRateLimit(req, {
+      limit: LOGIN_RATE_LIMIT_MAX,
+      windowSeconds: LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+      identifierPrefix: "login",
+    });
 
-    const MAX_LOGIN_ATTEMPTS = 30; // 30 attempts per hour (sliding window)
-    const WINDOW_SECONDS = 3600;
-
-    const rateLimitKey = `ratelimit:login:${userIdentifier}`;
-    const currentCount = await redisConnection.incr(rateLimitKey);
-
-    if (currentCount === 1) {
-      await redisConnection.expire(rateLimitKey, WINDOW_SECONDS);
-    }
-
-    if (currentCount > MAX_LOGIN_ATTEMPTS) {
-      console.warn(`⚠️ Login Limit Exceeded for ${userIdentifier}: ${currentCount} attempts in 1h.`);
+    if (!rl.allowed) {
       return NextResponse.json(
         {
-          error: "Login limit exceeded due to suspicious activity. Please try again in an hour.",
-          limit: MAX_LOGIN_ATTEMPTS,
-          current: currentCount,
+          error: "Too many sign-in attempts (limit: 5 per hour). Please try again later.",
+          limit: LOGIN_RATE_LIMIT_MAX,
+          retryAfter: rl.reset,
         },
-        { status: 429 }
+        {
+          status: 429,
+          headers: {
+            "Retry-After": String(rl.reset),
+            "X-RateLimit-Limit": String(LOGIN_RATE_LIMIT_MAX),
+            "X-RateLimit-Remaining": "0",
+            "X-RateLimit-Reset": String(rl.reset),
+            "Cache-Control": "no-store",
+          },
+        }
       );
     }
 
-    return NextResponse.json({ success: true, count: currentCount, limit: MAX_LOGIN_ATTEMPTS });
-  } catch (err: any) {
+    const attemptsUsed = Math.max(1, LOGIN_RATE_LIMIT_MAX - rl.remaining);
+    return NextResponse.json({
+      success: true,
+      allowed: true,
+      count: attemptsUsed,
+      remaining: rl.remaining,
+      limit: LOGIN_RATE_LIMIT_MAX,
+    });
+  } catch (err) {
     console.error("❌ Auth login rate limit error:", err);
-    // Graceful fallback if Redis issue occurs
     return NextResponse.json({ success: true, fallback: true });
   }
 }
