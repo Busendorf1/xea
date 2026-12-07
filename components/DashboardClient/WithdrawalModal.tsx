@@ -117,7 +117,10 @@ export default function WithdrawalModal({
           });
           const data = await res.json().catch(() => null);
           if (res.ok && data) {
-            setResolvedAccountName(data.account_name);
+            const rawName = String(data.account_name || "").trim();
+            setResolvedAccountName(
+              /enc:v[12]:/i.test(rawName) ? "VERIFIED ACCOUNT HOLDER" : rawName
+            );
           } else {
             setWithdrawalError(
               formatWithdrawalErrorMsg(

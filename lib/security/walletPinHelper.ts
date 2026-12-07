@@ -1,5 +1,79 @@
+import crypto from "crypto";
 import redisConnection, { isRedisReady } from "../redis";
 import { verifyWalletPinAsync } from "./piiCrypto";
+
+export const WALLET_UNLOCK_TOKEN_PREFIX = "wut:v1:";
+export const WALLET_UNLOCK_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 min max while entering recipient/bank; wiped 10s post-tx on client
+
+function getWalletUnlockSecret(): string {
+  const s =
+    process.env.PII_ENCRYPTION_KEY ||
+    process.env.EARN_TOKEN_SECRET ||
+    process.env.AUTH0_SECRET ||
+    (process.env.NODE_ENV !== "production" ? "xea-dev-fallback-secret-key" : "");
+  return String(s || "").trim();
+}
+
+function pinHashFingerprint(storedPinHash: string): string {
+  return crypto.createHash("sha384").update(storedPinHash.trim()).digest("hex").slice(0, 24);
+}
+
+/**
+ * Mints a short-lived CNSA 2.0 HMAC-SHA-384 signed wallet unlock token bound to
+ * `(email, expMs, sha384(storedPinHash))`. Changing or resetting the PIN immediately
+ * invalidates all previously minted tokens with zero DB state.
+ */
+export function mintWalletUnlockToken(
+  email: string,
+  storedPinHash: string,
+  ttlMs: number = WALLET_UNLOCK_TOKEN_TTL_MS
+): string | null {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  const cleanHash = String(storedPinHash || "").trim();
+  const secret = getWalletUnlockSecret();
+  if (!cleanEmail || !cleanHash || !secret) return null;
+  const expMs = Date.now() + Math.max(10_000, Math.min(ttlMs, WALLET_UNLOCK_TOKEN_TTL_MS));
+  const fp = pinHashFingerprint(cleanHash);
+  const payload = `${WALLET_UNLOCK_TOKEN_PREFIX}${cleanEmail}:${expMs}:${fp}`;
+  const sig = crypto.createHmac("sha384", secret).update(payload).digest("hex");
+  return `${WALLET_UNLOCK_TOKEN_PREFIX}${expMs}:${sig}`;
+}
+
+/**
+ * Verifies a CNSA 2.0 `walletUnlockToken` in constant time without ever requiring
+ * the raw 4-digit PIN to sit in client RAM.
+ */
+export function verifyWalletUnlockToken(
+  token: string | null | undefined,
+  email: string,
+  storedPinHash: string | null | undefined
+): boolean {
+  const raw = String(token || "").trim();
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  const cleanHash = String(storedPinHash || "").trim();
+  const secret = getWalletUnlockSecret();
+  if (!raw.startsWith(WALLET_UNLOCK_TOKEN_PREFIX) || !cleanEmail || !cleanHash || !secret) {
+    return false;
+  }
+  const rest = raw.slice(WALLET_UNLOCK_TOKEN_PREFIX.length);
+  const colonIdx = rest.indexOf(":");
+  if (colonIdx <= 0) return false;
+  const expMs = Number(rest.slice(0, colonIdx));
+  const sigHex = rest.slice(colonIdx + 1);
+  if (!Number.isFinite(expMs) || expMs <= Date.now() || sigHex.length !== 96) {
+    return false;
+  }
+  const fp = pinHashFingerprint(cleanHash);
+  const payload = `${WALLET_UNLOCK_TOKEN_PREFIX}${cleanEmail}:${expMs}:${fp}`;
+  const expectedHex = crypto.createHmac("sha384", secret).update(payload).digest("hex");
+  try {
+    const a = Buffer.from(sigHex, "hex");
+    const b = Buffer.from(expectedHex, "hex");
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
 
 export const MAX_FAILED_PIN_ATTEMPTS = 5;
 export const PIN_LOCKOUT_SECONDS = 45 * 60; // 45 minutes
@@ -436,10 +510,12 @@ export async function verifyTransactionPin({
   email,
   pin,
   storedPinHash,
+  walletUnlockToken,
 }: {
   email: string;
   pin?: string | null;
   storedPinHash?: string | null;
+  walletUnlockToken?: string | null;
 }): Promise<VerifyPinResult> {
   const cleanEmail = email.toLowerCase().trim();
 
@@ -453,18 +529,9 @@ export async function verifyTransactionPin({
     };
   }
 
-  // If PIN hash is set, user MUST provide a valid 4-digit PIN
-  if (!pin || typeof pin !== "string" || !/^\d{4}$/.test(pin.trim())) {
-    return {
-      valid: false,
-      error: "4-digit Wallet PIN is required to authorize this transaction.",
-      statusCode: 400,
-    };
-  }
-
   const bucketKey = getPinAttemptBucket(cleanEmail);
 
-  // Check lockout
+  // Check lockout first (even when presenting an unlock token)
   const lockout = await getPinLockoutStatus(bucketKey);
   if (lockout.locked) {
     return {
@@ -474,6 +541,34 @@ export async function verifyTransactionPin({
       }.`,
       statusCode: 429,
       retryAfter: lockout.secondsLeft,
+    };
+  }
+
+  const cleanToken = typeof walletUnlockToken === "string" ? walletUnlockToken.trim() : "";
+  const hasRawPin = typeof pin === "string" && /^\d{4}$/.test(pin.trim());
+
+  // Zero-PIN-in-RAM path: accept a valid short-lived CNSA 2.0 walletUnlockToken bound to
+  // (email, expMs, sha384(storedPinHash)) so raw 4-digit PINs never live in client memory.
+  if (cleanToken) {
+    if (verifyWalletUnlockToken(cleanToken, cleanEmail, storedPinHash)) {
+      return { valid: true };
+    }
+    if (!hasRawPin) {
+      return {
+        valid: false,
+        error: "Wallet unlock expired. Please enter your 4-digit Wallet PIN.",
+        statusCode: 401,
+        code: "PIN_UNLOCK_EXPIRED",
+      };
+    }
+  }
+
+  // If no valid unlock token, user MUST provide a valid 4-digit PIN
+  if (!hasRawPin || !pin) {
+    return {
+      valid: false,
+      error: "4-digit Wallet PIN is required to authorize this transaction.",
+      statusCode: 400,
     };
   }
 

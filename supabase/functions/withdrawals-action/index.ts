@@ -134,12 +134,17 @@ serve(async (req: Request) => {
           req,
         );
       }
+      const rawResolvedName = String(res.account_name || "").trim();
+      const safeResolvedName =
+        rawResolvedName && !/enc:v[12]:/i.test(rawResolvedName)
+          ? rawResolvedName
+          : "VERIFIED ACCOUNT HOLDER";
       return withCors(
         jsonResponse({
           provider: res.provider,
           account_number: res.account_number,
-          account_name: res.account_name,
-          accountName: res.account_name,
+          account_name: safeResolvedName,
+          accountName: safeResolvedName,
         }),
         req,
       );
@@ -151,6 +156,7 @@ serve(async (req: Request) => {
       const accountNumber = String(body?.accountNumber || body?.account_number || "").trim();
       const bankName = String(body?.bankName || body?.bank_name || "").trim();
       const pin = body?.pin ?? body?.walletPin ?? body?.transactionPin;
+      const walletUnlockToken = body?.walletUnlockToken;
       const providedPhone = String(
         body?.phone || body?.phoneNumber || body?.registeredPhone || "",
       ).trim();
@@ -169,7 +175,7 @@ serve(async (req: Request) => {
       }
 
       // 1. Enforce mandatory Wallet PIN + DB brute-force lockout
-      const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin);
+      const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
       if (!pinCheck.valid) {
         return withCors(
           errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
@@ -232,7 +238,7 @@ serve(async (req: Request) => {
       ) {
         return withCors(
           errorResponse(
-            "Withdrawals are temporarily paused for 24 hours following a PIN reset or phone number change.",
+            "Withdrawals are temporarily paused for 24 hours following a Wallet PIN reset, PIN change, or phone number change.",
             403,
             { securityHoldUntil: user.security_hold_until },
           ),
@@ -371,8 +377,16 @@ serve(async (req: Request) => {
         return withCors(errorResponse(deduction.error || "Insufficient balance.", 400), req);
       }
 
+      const rawFirst = user.firstName
+        ? (await decryptSensitiveFieldEdge(String(user.firstName))) || ""
+        : "";
+      const rawLast = user.lastName
+        ? (await decryptSensitiveFieldEdge(String(user.lastName))) || ""
+        : "";
+      const safeFirst = /^enc:v[12]:/i.test(rawFirst.trim()) || rawFirst.trim() === "PLACEHOLDER" ? "" : rawFirst.trim();
+      const safeLast = /^enc:v[12]:/i.test(rawLast.trim()) || rawLast.trim() === "PLACEHOLDER" ? "" : rawLast.trim();
       const customerName =
-        `${user.firstName || ""} ${user.lastName || ""}`.trim() ||
+        `${safeFirst} ${safeLast}`.trim() ||
         user.username ||
         verifiedAccountName;
 

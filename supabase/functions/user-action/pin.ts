@@ -4,7 +4,9 @@ import {
   getPinLockoutStatusDb,
   hashAndFormatPin,
   isWeakWalletPin,
+  mintWalletUnlockTokenEdge,
   PIN_LOCKOUT_MINUTES,
+  PIN_MAX_FAILED_ATTEMPTS,
   recordPinAttemptDb,
   resetWalletPinEdge,
 } from "../_shared/walletPin.ts";
@@ -31,12 +33,60 @@ async function fetchUserForPin(
   supabase: any,
   emailLower: string,
 ) {
+  const primary = await supabase
+    .from("users")
+    .select(
+      "id, email, phone, phone_hash, username, passphrase, wallet_pin_hash, wallet_pin_failed_attempts, wallet_pin_locked_until",
+    )
+    .eq("email", emailLower)
+    .maybeSingle();
+  if (
+    !primary.error ||
+    (!String(primary.error.message || "").includes("wallet_pin_failed_attempts") &&
+      !String(primary.error.message || "").includes("wallet_pin_locked_until"))
+  ) {
+    return { user: primary.data, error: primary.error, hasLockCols: !primary.error };
+  }
   const { data, error } = await supabase
     .from("users")
     .select("id, email, phone, phone_hash, username, passphrase, wallet_pin_hash")
     .eq("email", emailLower)
     .maybeSingle();
-  return { user: data, error };
+  return { user: data, error, hasLockCols: false };
+}
+
+function computeLockoutFromUserRow(userRow: Record<string, unknown> | null) {
+  const lockedUntilRaw =
+    typeof userRow?.wallet_pin_locked_until === "string"
+      ? userRow.wallet_pin_locked_until
+      : null;
+  const lockedMs = lockedUntilRaw ? new Date(lockedUntilRaw).getTime() : 0;
+  const nowMs = Date.now();
+  if (Number.isFinite(lockedMs) && lockedMs > nowMs) {
+    const secondsLeft = Math.max(1, Math.ceil((lockedMs - nowMs) / 1000));
+    const attempts = Math.max(
+      PIN_MAX_FAILED_ATTEMPTS,
+      Number(userRow?.wallet_pin_failed_attempts || PIN_MAX_FAILED_ATTEMPTS),
+    );
+    return {
+      locked: true,
+      attempts,
+      remainingAttempts: 0,
+      secondsLeft,
+      minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
+      hasPendingFailures: true,
+    };
+  }
+  const rawAttempts = Math.max(0, Number(userRow?.wallet_pin_failed_attempts || 0));
+  const attempts = lockedMs && lockedMs <= nowMs ? 0 : rawAttempts;
+  return {
+    locked: false,
+    attempts,
+    remainingAttempts: Math.max(0, PIN_MAX_FAILED_ATTEMPTS - attempts),
+    secondsLeft: 0,
+    minsLeft: 0,
+    hasPendingFailures: rawAttempts > 0 || Boolean(lockedUntilRaw),
+  };
 }
 
 async function syncResetSecurityHoldAndClearRedis(emailLower: string, holdUntilIso: string) {
@@ -86,10 +136,10 @@ export async function handleWalletPinStatus(
   supabase: any,
   cleanEmail: string,
 ): Promise<Response> {
-  const [{ user }, lock] = await Promise.all([
-    fetchUserForPin(supabase, cleanEmail),
-    getPinLockoutStatusDb(supabase, cleanEmail),
-  ]);
+  const { user, hasLockCols } = await fetchUserForPin(supabase, cleanEmail);
+  const lock = hasLockCols
+    ? computeLockoutFromUserRow(user)
+    : await getPinLockoutStatusDb(supabase, cleanEmail);
   const storedPinHash = extractStoredPinHash(user);
   return jsonResponse({
     hasPin: Boolean(storedPinHash),
@@ -112,7 +162,15 @@ export async function handleWalletPinAction(
     .trim()
     .toLowerCase();
 
-  const lock = await getPinLockoutStatusDb(supabase, cleanEmail);
+  // Single DB read returns both PIN hash and lockout columns (eliminates separate lockout RTT)
+  const { user, error: fetchErr, hasLockCols } = await fetchUserForPin(supabase, cleanEmail);
+  if (fetchErr || !user) {
+    return errorResponse("User profile not found.", 404);
+  }
+
+  const lock = hasLockCols
+    ? computeLockoutFromUserRow(user)
+    : { ...(await getPinLockoutStatusDb(supabase, cleanEmail)), hasPendingFailures: true };
   if (lock.locked && pinAction !== "setup") {
     return errorResponse(
       `Too many wrong PIN attempts. Wallet temporarily locked. Try again in ${lock.minsLeft} minute${
@@ -121,11 +179,6 @@ export async function handleWalletPinAction(
       429,
       { retryAfter: lock.secondsLeft },
     );
-  }
-
-  const { user, error: fetchErr } = await fetchUserForPin(supabase, cleanEmail);
-  if (fetchErr || !user) {
-    return errorResponse("User profile not found.", 404);
   }
 
   const existingPinHash = extractStoredPinHash(user);
@@ -152,9 +205,12 @@ export async function handleWalletPinAction(
       return errorResponse("Something went wrong, please try again.", 503);
     }
     const hashed = await hashAndFormatPin(newPin, cleanEmail);
+    const setupUpdatePayload = hasLockCols
+      ? { wallet_pin_hash: hashed, wallet_pin_failed_attempts: 0, wallet_pin_locked_until: null }
+      : { wallet_pin_hash: hashed };
     const { error: updErr } = await supabase
       .from("users")
-      .update({ wallet_pin_hash: hashed })
+      .update(setupUpdatePayload)
       .eq("id", user.id);
 
     if (updErr) {
@@ -164,8 +220,17 @@ export async function handleWalletPinAction(
         return errorResponse("Failed to save Wallet PIN.", 500);
       }
     }
-    await recordPinAttemptDb(supabase, cleanEmail, true);
-    return jsonResponse({ success: true, hasPin: true, verified: true, message: "Wallet PIN created." });
+    if (!hasLockCols || lock.hasPendingFailures) {
+      await recordPinAttemptDb(supabase, cleanEmail, true);
+    }
+    const walletUnlockToken = await mintWalletUnlockTokenEdge(cleanEmail, hashed);
+    return jsonResponse({
+      success: true,
+      hasPin: true,
+      verified: true,
+      walletUnlockToken,
+      message: "Wallet PIN created.",
+    });
   }
 
   if (pinAction === "verify") {
@@ -201,8 +266,17 @@ export async function handleWalletPinAction(
         { attemptsLeft: nextLock.remainingAttempts },
       );
     }
-    await recordPinAttemptDb(supabase, cleanEmail, true);
-    return jsonResponse({ success: true, valid: true, verified: true, hasPin: true });
+    if (lock.hasPendingFailures) {
+      await recordPinAttemptDb(supabase, cleanEmail, true);
+    }
+    const walletUnlockToken = await mintWalletUnlockTokenEdge(cleanEmail, existingPinHash);
+    return jsonResponse({
+      success: true,
+      valid: true,
+      verified: true,
+      hasPin: true,
+      walletUnlockToken,
+    });
   }
 
   if (pinAction === "change") {
@@ -211,8 +285,12 @@ export async function handleWalletPinAction(
     }
     const currentPin = String(body?.currentPin || body?.oldPin || "").trim();
     const newPin = String(body?.newPin || "").trim();
+    const confirmPin = String(body?.confirmPin ?? newPin).trim();
     if (!/^\d{4}$/.test(currentPin) || !/^\d{4}$/.test(newPin)) {
       return errorResponse("Both current and new 4-digit PINs are required.", 400);
+    }
+    if (newPin !== confirmPin) {
+      return errorResponse("New PIN and confirmation PIN do not match.", 400);
     }
     if (isWeakWalletPin(newPin)) {
       return errorResponse(
@@ -241,14 +319,41 @@ export async function handleWalletPinAction(
       );
     }
 
-    if (!hasMasterSecretConfiguredEdge()) {
-      console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN setup.");
-      return errorResponse("Something went wrong, please try again.", 503);
-    }
     const hashed = await hashAndFormatPin(newPin, cleanEmail);
-    await supabase.from("users").update({ wallet_pin_hash: hashed }).eq("id", user.id);
-    await recordPinAttemptDb(supabase, cleanEmail, true);
-    return jsonResponse({ success: true, hasPin: true, message: "Wallet PIN updated successfully." });
+    const securityHoldUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const changeRes = await resetWalletPinEdge(
+      supabase,
+      String(user.id),
+      cleanEmail,
+      hashed,
+      securityHoldUntil,
+    );
+    if (!changeRes.ok) {
+      return errorResponse("Failed to update Wallet PIN.", 500);
+    }
+
+    await Promise.all([
+      syncResetSecurityHoldAndClearRedis(cleanEmail, securityHoldUntil),
+      Promise.resolve(
+        supabase.from("notifications").insert({
+          user_email: cleanEmail,
+          title: "Security Alert: Wallet PIN Changed",
+          message:
+            "Your 4-digit Wallet PIN was recently changed. For your protection, transfers, payments, and withdrawals are temporarily placed on a 24-hour security hold.",
+          is_read: false,
+          read: false,
+        }),
+      ).catch(() => {}),
+    ]);
+
+    return jsonResponse({
+      success: true,
+      hasPin: true,
+      verified: true,
+      securityHoldUntil,
+      message:
+        "Wallet PIN updated successfully. A 24-hour security hold applies to transfers, payments, and withdrawals.",
+    });
   }
 
   if (pinAction === "reset") {
@@ -310,7 +415,7 @@ export async function handleWalletPinAction(
           user_email: cleanEmail,
           title: "Security Alert: Wallet PIN Reset",
           message:
-            "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your protection, withdrawals and P2P transfers are temporarily placed on a 24-hour security hold.",
+            "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your protection, transfers, payments, and withdrawals are temporarily placed on a 24-hour security hold.",
           is_read: false,
           read: false,
         }),
@@ -322,7 +427,8 @@ export async function handleWalletPinAction(
       hasPin: true,
       verified: true,
       securityHoldUntil,
-      message: "Wallet PIN reset successfully. A 24-hour security hold applies to withdrawals and transfers.",
+      message:
+        "Wallet PIN reset successfully. A 24-hour security hold applies to transfers, payments, and withdrawals.",
     });
   }
 

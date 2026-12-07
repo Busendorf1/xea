@@ -28,10 +28,12 @@ export async function listBanksWithProvider(): Promise<{
       return {
         success: true,
         provider: "kora",
-        banks: data.data.map((b: Record<string, unknown>) => ({
-          name: String(b.name || ""),
-          code: String(b.code || ""),
-        })),
+        banks: data.data
+          .map((b: Record<string, unknown>) => ({
+            name: String(b.name || ""),
+            code: String(b.code || ""),
+          }))
+          .sort((a: BankItem, b: BankItem) => a.name.localeCompare(b.name)),
       };
     }
     return { success: false, provider: "kora", banks: [], error: data?.message || "Failed to load Nigerian bank list." };
@@ -64,7 +66,7 @@ export async function resolveBankAccountWithProvider(
         method: "POST",
         headers: { Authorization: `Bearer ${koraKey}`, "Content-Type": "application/json" },
         signal: controller.signal,
-        body: JSON.stringify({ bank: bankCode, account: accountNumber }),
+        body: JSON.stringify({ bank: bankCode, account: accountNumber, currency: "NGN" }),
       },
     );
     clearTimeout(timeout);

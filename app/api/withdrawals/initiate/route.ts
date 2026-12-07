@@ -73,7 +73,7 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    const { bankCode, bankName, accountNumber, amount: parsedAmount, phone, pin } = parsed.data;
+    const { bankCode, bankName, accountNumber, amount: parsedAmount, phone, pin, walletUnlockToken } = parsed.data;
     withdrawAmount = parsedAmount;
 
     // 0c. Strict Per-Submission Idempotency Key Enforcement
@@ -108,10 +108,12 @@ export async function POST(req: NextRequest) {
       ? Date.parse(String((user as any).security_hold_until))
       : NaN;
     if (Number.isFinite(securityHoldMs) && securityHoldMs > Date.now()) {
+      const { formatSecurityHoldRemaining } = await import("@/lib/security/securityHoldHelper");
+      const remaining = formatSecurityHoldRemaining(securityHoldMs);
       return NextResponse.json(
         {
-          error:
-            "Your account is on a temporary 24-hour security hold following a Wallet PIN reset. Withdrawals are restricted until the hold expires.",
+          error: `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Withdrawals are restricted until the hold expires (${remaining}).`,
+          securityHoldUntil: new Date(securityHoldMs).toISOString(),
         },
         { status: 403 }
       );
@@ -138,6 +140,7 @@ export async function POST(req: NextRequest) {
     const pinCheck = await verifyTransactionPin({
       email: emailLower,
       pin,
+      walletUnlockToken,
       storedPinHash: resolveStoredWalletPinHash(user),
     });
 

@@ -15,12 +15,14 @@ import {
   clearFailedPinAttempts,
   resolveStoredWalletPinHash,
   isWeakWalletPin,
+  mintWalletUnlockToken,
 } from "@/lib/security/walletPinHelper";
 import {
   fetchUserForPin,
   formatTryAgainMins,
   handleWalletPinReset,
   saveUserPinHash,
+  saveUserPinHashWithSecurityHold,
 } from "./pinStorageAndReset";
 
 export const dynamic = "force-dynamic";
@@ -45,9 +47,9 @@ async function precheckPinBucketsPipelined(
   pinBucket: string,
   resetBucket: string,
   activeBucket: string | null
-): Promise<{ locked: boolean; secondsLeft: number; minsLeft: number }> {
+): Promise<{ locked: boolean; secondsLeft: number; minsLeft: number; failedCount: number; checkedRedis: boolean }> {
   if (!isRedisReady()) {
-    return { locked: false, secondsLeft: 0, minsLeft: 0 };
+    return { locked: false, secondsLeft: 0, minsLeft: 0, failedCount: 0, checkedRedis: false };
   }
   const markerKey = `wallet_pin_attempts_cleared_20261203:${emailLower}`;
   const pipe = typeof (redisConnection as any).pipeline === "function" ? redisConnection.pipeline() : null;
@@ -65,7 +67,7 @@ async function precheckPinBucketsPipelined(
           await clearFailedPinAttempts(pinBucket).catch(() => {});
           await clearFailedPinAttempts(resetBucket).catch(() => {});
           await redisConnection.set(markerKey, "1", "EX", 30 * 24 * 60 * 60).catch(() => {});
-          return { locked: false, secondsLeft: 0, minsLeft: 0 };
+          return { locked: false, secondsLeft: 0, minsLeft: 0, failedCount: 0, checkedRedis: true };
         }
         if (activeBucket) {
           const count = Number(res[1]?.[1] || 0);
@@ -76,19 +78,27 @@ async function precheckPinBucketsPipelined(
               locked: true,
               secondsLeft,
               minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
+              failedCount: count,
+              checkedRedis: true,
             };
           }
+          return { locked: false, secondsLeft: 0, minsLeft: 0, failedCount: count, checkedRedis: true };
         }
-        return { locked: false, secondsLeft: 0, minsLeft: 0 };
+        return { locked: false, secondsLeft: 0, minsLeft: 0, failedCount: 0, checkedRedis: true };
       }
     } catch {}
   }
 
   await ensurePinAttemptResetForEpoch(emailLower, pinBucket, resetBucket);
   if (activeBucket) {
-    return getPinLockoutStatus(activeBucket);
+    const fallbackStatus = await getPinLockoutStatus(activeBucket);
+    return {
+      ...fallbackStatus,
+      failedCount: fallbackStatus.locked ? 5 : 0,
+      checkedRedis: true,
+    };
   }
-  return { locked: false, secondsLeft: 0, minsLeft: 0 };
+  return { locked: false, secondsLeft: 0, minsLeft: 0, failedCount: 0, checkedRedis: false };
 }
 
 export async function GET(req: NextRequest) {
@@ -162,12 +172,17 @@ export async function POST(req: NextRequest) {
         ? resetAttemptBucket
         : null;
 
-    const precheckLock = await precheckPinBucketsPipelined(
-      emailLower,
-      pinAttemptBucket,
-      resetAttemptBucket,
-      activeLockBucket
-    );
+    // Run Redis lockout precheck and Postgres user lookup in parallel (saves 1 full network RTT)
+    const [precheckLock, { user, usePassphraseFallback, error: fetchErr }] = await Promise.all([
+      precheckPinBucketsPipelined(
+        emailLower,
+        pinAttemptBucket,
+        resetAttemptBucket,
+        activeLockBucket
+      ),
+      fetchUserForPin(emailLower),
+    ]);
+
     if (precheckLock.locked) {
       return NextResponse.json(
         {
@@ -182,8 +197,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { user, usePassphraseFallback, error: fetchErr } = await fetchUserForPin(emailLower);
-
     if (fetchErr) {
       console.error("[WalletPIN] Profile lookup error:", fetchErr);
       return NextResponse.json({ error: "Try again later" }, { status: 500 });
@@ -193,30 +206,58 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "User profile not found" }, { status: 404 });
     }
 
+    const dbFailedAttempts = Math.max(0, Number(user.wallet_pin_failed_attempts || 0));
+    const dbLockedUntilRaw = user.wallet_pin_locked_until as string | null | undefined;
+    const hasPendingPinFailures =
+      !precheckLock.checkedRedis ||
+      dbFailedAttempts > 0 ||
+      Boolean(dbLockedUntilRaw) ||
+      precheckLock.failedCount > 0;
+
     if (activeLockBucket) {
       const hasDbLockCols =
         "wallet_pin_locked_until" in user || "wallet_pin_failed_attempts" in user;
-      const dbLockStatus = await getPinLockoutStatus(
-        activeLockBucket,
-        hasDbLockCols
-          ? {
-              wallet_pin_locked_until: user.wallet_pin_locked_until,
-              wallet_pin_failed_attempts: user.wallet_pin_failed_attempts,
-            }
-          : undefined
-      );
-      if (dbLockStatus.locked) {
-        return NextResponse.json(
-          {
-            error:
-              action === "reset"
-                ? `Too many failed reset attempts. Try again in ${formatTryAgainMins(dbLockStatus.minsLeft)}.`
-                : `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(dbLockStatus.minsLeft)}.`,
-            retryAfter: dbLockStatus.secondsLeft,
-            retryAfterMinutes: dbLockStatus.minsLeft,
-          },
-          { status: 429 }
+      if (hasDbLockCols && precheckLock.checkedRedis) {
+        // Both Redis (precheckLock) and DB columns were already fetched — check DB lock in-memory (0 extra RTT)
+        const lockedMs = dbLockedUntilRaw ? new Date(dbLockedUntilRaw).getTime() : 0;
+        if (Number.isFinite(lockedMs) && lockedMs > Date.now()) {
+          const secondsLeft = Math.max(1, Math.ceil((lockedMs - Date.now()) / 1000));
+          const minsLeft = Math.max(1, Math.ceil(secondsLeft / 60));
+          return NextResponse.json(
+            {
+              error:
+                action === "reset"
+                  ? `Too many failed reset attempts. Try again in ${formatTryAgainMins(minsLeft)}.`
+                  : `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(minsLeft)}.`,
+              retryAfter: secondsLeft,
+              retryAfterMinutes: minsLeft,
+            },
+            { status: 429 }
+          );
+        }
+      } else {
+        const dbLockStatus = await getPinLockoutStatus(
+          activeLockBucket,
+          hasDbLockCols
+            ? {
+                wallet_pin_locked_until: user.wallet_pin_locked_until,
+                wallet_pin_failed_attempts: user.wallet_pin_failed_attempts,
+              }
+            : undefined
         );
+        if (dbLockStatus.locked) {
+          return NextResponse.json(
+            {
+              error:
+                action === "reset"
+                  ? `Too many failed reset attempts. Try again in ${formatTryAgainMins(dbLockStatus.minsLeft)}.`
+                  : `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(dbLockStatus.minsLeft)}.`,
+              retryAfter: dbLockStatus.secondsLeft,
+              retryAfterMinutes: dbLockStatus.minsLeft,
+            },
+            { status: 429 }
+          );
+        }
       }
     }
 
@@ -255,12 +296,17 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Try again later" }, { status: 500 });
       }
 
-      await clearFailedPinAttempts(pinAttemptBucket);
-      await invalidateCachedProfile(emailLower);
+      await Promise.all([
+        hasPendingPinFailures
+          ? clearFailedPinAttempts(pinAttemptBucket)
+          : Promise.resolve(),
+        invalidateCachedProfile(emailLower),
+      ]);
       return NextResponse.json({
         success: true,
         hasPin: true,
         verified: true,
+        walletUnlockToken: mintWalletUnlockToken(emailLower, hashedPin),
         message: "Wallet PIN created and wallet unlocked.",
       });
     }
@@ -302,12 +348,15 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      await clearFailedPinAttempts(pinAttemptBucket);
+      if (hasPendingPinFailures) {
+        await clearFailedPinAttempts(pinAttemptBucket);
+      }
       return NextResponse.json({
         success: true,
         hasPin: true,
         verified: true,
         valid: true,
+        walletUnlockToken: mintWalletUnlockToken(emailLower, storedPinHash),
       });
     }
 
@@ -357,20 +406,28 @@ export async function POST(req: NextRequest) {
       }
 
       const hashedPin = await hashWalletPinAsync(newPin, emailLower);
-      const { error: updateErr } = await saveUserPinHash(user.id, hashedPin, usePassphraseFallback);
+      const { securityHoldUntil, error: updateErr } = await saveUserPinHashWithSecurityHold({
+        userId: user.id,
+        emailLower,
+        hashedPin,
+        usePassphraseFallback,
+        pinAttemptBucket,
+        resetAttemptBucket,
+        reason: "change",
+      });
 
       if (updateErr) {
         console.error("[WalletPIN] Change update error:", updateErr);
         return NextResponse.json({ error: "Try again later" }, { status: 500 });
       }
 
-      await clearFailedPinAttempts(pinAttemptBucket);
-      await invalidateCachedProfile(emailLower);
       return NextResponse.json({
         success: true,
         hasPin: true,
         verified: true,
-        message: "Wallet PIN changed successfully.",
+        securityHoldUntil,
+        message:
+          "Wallet PIN changed successfully. A 24-hour security hold applies to transfers, payments, and withdrawals.",
       });
     }
 

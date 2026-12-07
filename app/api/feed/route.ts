@@ -310,6 +310,20 @@ export async function GET(req: NextRequest) {
       viewerProfile = (dbUser as ViewerTargetingProfile) || { email: emailKey };
     } else {
       viewerProfile = { ...viewerProfile, email: emailKey };
+      if (!("mutuals" in viewerProfile)) {
+        try {
+          const mutualQuery = supabaseReadOnly.from("users").select("mutuals");
+          if (typeof (mutualQuery as any)?.eq === "function") {
+            const eqQuery = (mutualQuery as any).eq("email", emailKey);
+            if (typeof eqQuery?.maybeSingle === "function") {
+              const { data: mutualRow } = await eqQuery.maybeSingle();
+              if (mutualRow) {
+                (viewerProfile as any).mutuals = mutualRow.mutuals ?? [];
+              }
+            }
+          }
+        } catch {}
+      }
     }
 
     const isViewerMonetized =
@@ -538,9 +552,13 @@ export async function GET(req: NextRequest) {
 
     await preloadInitialUserImpressionsIfEmpty(!refresh && cachedAdIdsStr === "[]", locationEnabled);
 
-    const seenAdIdsSet = new Set<string>([...seenAdIdsList, ...earnedAdIdsList]);
-    const blockedAdIdsSet = new Set<string>(blockedAdIdsList);
-    const blockedAdvertisersSet = new Set<string>(blockedAdvertisersList.map((e) => e.toLowerCase()));
+    const safeSeenIds = Array.isArray(seenAdIdsList) ? seenAdIdsList : [];
+    const safeEarnedIds = Array.isArray(earnedAdIdsList) ? earnedAdIdsList : [];
+    const safeBlockedAdIds = Array.isArray(blockedAdIdsList) ? blockedAdIdsList : [];
+    const safeBlockedAdvs = Array.isArray(blockedAdvertisersList) ? blockedAdvertisersList : [];
+    const seenAdIdsSet = new Set<string>([...safeSeenIds, ...safeEarnedIds]);
+    const blockedAdIdsSet = new Set<string>(safeBlockedAdIds);
+    const blockedAdvertisersSet = new Set<string>(safeBlockedAdvs.map((e) => String(e).toLowerCase()));
 
     let pageAds: Ad[] = [];
     let profilesMap: Record<string, AdvertiserProfile> = {};

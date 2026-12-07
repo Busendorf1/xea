@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    const { recipientEmail, amount: amountNum, idempotencyKey, pin } = parsed.data;
+    const { recipientEmail, amount: amountNum, idempotencyKey, pin, walletUnlockToken } = parsed.data;
 
     const cleanSender = senderEmail.toLowerCase().trim();
 
@@ -99,6 +99,7 @@ export async function POST(req: NextRequest) {
     const pinCheck = await verifyTransactionPin({
       email: cleanSender,
       pin,
+      walletUnlockToken,
       storedPinHash: resolveStoredWalletPinHash(senderPinData),
     });
 
@@ -116,10 +117,11 @@ export async function POST(req: NextRequest) {
 
     const rawRecipient = (recipientEmail || "").trim();
     const isEmailInput = rawRecipient.includes("@") && rawRecipient.includes(".") && !rawRecipient.startsWith("@");
-    const cleanRecipientSearch = isEmailInput ? rawRecipient.toLowerCase() : rawRecipient.toLowerCase().replace(/^@+/, "");
+    const rawHandle = isEmailInput ? rawRecipient : rawRecipient.replace(/^@+/, "").trim();
+    const cleanRecipientSearch = isEmailInput ? rawRecipient.toLowerCase() : rawHandle.toLowerCase();
 
-    // Quick syntax verification for username searches (alphanumeric and underscore, 2-30 chars)
-    if (!isEmailInput && !/^[a-zA-Z0-9_]{2,30}$/.test(cleanRecipientSearch)) {
+    // Quick syntax verification for username searches (alphanumeric, underscore, hyphen, dot; 2-30 chars)
+    if (!isEmailInput && !/^[a-zA-Z0-9_.-]{2,30}$/.test(cleanRecipientSearch)) {
       return NextResponse.json(
         { error: "Invalid username format. Usernames must be 2-30 alphanumeric characters." },
         { status: 400 }
@@ -139,11 +141,27 @@ export async function POST(req: NextRequest) {
       recipientUser = cachedRecipient;
     } else {
       if (isEmailInput) {
-        const { data: exactUser, error: recipientFetchErr } = await supabaseAdmin
+        let exactUser: { id: string; email: string; username?: string | null; firstName?: string | null; lastName?: string | null } | null = null;
+        let recipientFetchErr: any = null;
+        const emailExactRes = await supabaseAdmin
           .from("users")
           .select("id, email, username, firstName, lastName")
           .eq("email", cleanRecipientSearch)
           .maybeSingle();
+        exactUser = emailExactRes.data;
+        recipientFetchErr = emailExactRes.error;
+
+        if (!recipientFetchErr && !exactUser && typeof supabaseAdmin.rpc === "function") {
+          const rpcEmailLookup = await supabaseAdmin.rpc("resolve_transfer_recipient", {
+            p_identifier: cleanRecipientSearch,
+          });
+          if (!rpcEmailLookup.error) {
+            const row = Array.isArray(rpcEmailLookup.data) ? rpcEmailLookup.data[0] : rpcEmailLookup.data;
+            if (row && row.email) {
+              exactUser = row;
+            }
+          }
+        }
 
         if (!recipientFetchErr && exactUser) {
           recipientUser = exactUser;
@@ -155,11 +173,64 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "Failed to verify recipient account. Please try again." }, { status: 500 });
         }
       } else {
-        const { data: userByHandle, error: handleErr } = await supabaseAdmin
+        // Fast path 1: exact lowercase B-tree lookup on username
+        let userByHandle: { id: string; email: string; username?: string | null; firstName?: string | null; lastName?: string | null } | null = null;
+        let handleErr: any = null;
+
+        const exactRes = await supabaseAdmin
           .from("users")
           .select("id, email, username, firstName, lastName")
           .eq("username", cleanRecipientSearch)
           .maybeSingle();
+        userByHandle = exactRes.data;
+        handleErr = exactRes.error;
+
+        // Fast path 2: indexed lower(username) RPC (handles mixed-case & leading '@' stored usernames in O(log N))
+        if (!handleErr && !userByHandle && typeof supabaseAdmin.rpc === "function") {
+          const rpcLookup = await supabaseAdmin.rpc("resolve_transfer_recipient", {
+            p_identifier: cleanRecipientSearch,
+          });
+          if (!rpcLookup.error) {
+            const row = Array.isArray(rpcLookup.data) ? rpcLookup.data[0] : rpcLookup.data;
+            if (row && row.email) {
+              userByHandle = row;
+            }
+          } else {
+            // Pre-migration fallback: exact casing / '@' variants, then escaped ILIKE (uses idx_users_username_trgm)
+            const variants = Array.from(
+              new Set([rawHandle, `@${cleanRecipientSearch}`, `@${rawHandle}`].filter((v) => v && v !== cleanRecipientSearch))
+            );
+            if (variants.length > 0) {
+              const varRes = await supabaseAdmin
+                .from("users")
+                .select("id, email, username, firstName, lastName")
+                .in("username", variants)
+                .limit(1)
+                .maybeSingle();
+              if (!varRes.error && varRes.data) {
+                userByHandle = varRes.data;
+              }
+            }
+            if (!userByHandle) {
+              const escaped = cleanRecipientSearch.replace(/[\\%_]/g, "\\$&");
+              const ilikeRes = await supabaseAdmin
+                .from("users")
+                .select("id, email, username, firstName, lastName")
+                .or(`username.ilike.${escaped},username.ilike.@${escaped}`)
+                .limit(5);
+              if (!ilikeRes.error && Array.isArray(ilikeRes.data)) {
+                userByHandle =
+                  ilikeRes.data.find(
+                    (row: any) =>
+                      String(row?.username || "")
+                        .toLowerCase()
+                        .trim()
+                        .replace(/^@+/, "") === cleanRecipientSearch
+                  ) || null;
+              }
+            }
+          }
+        }
 
         if (!handleErr && userByHandle) {
           recipientUser = userByHandle;
@@ -179,13 +250,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "You cannot send money to your own account." }, { status: 400 });
     }
 
-    // 2. Targeted Security Freeze Check (Sub-millisecond containment)
-    const [senderFrozen, recipientFrozen, recipientRedisHold] = await Promise.all([
+    // 2. Targeted Security Freeze & Recipient 24h Security Hold Check (Redis + Postgres)
+    const [senderFrozen, recipientFrozen, recipientRedisHold, recipientDbHoldRes] = await Promise.all([
       isUserAccountFrozen(cleanSender),
       isUserAccountFrozen(cleanRecipient),
       typeof (redisConnection as any).get === "function"
         ? redisConnection.get(`security:hold:${cleanRecipient}`).catch(() => null)
         : Promise.resolve(null),
+      supabaseAdmin
+        .from("users")
+        .select("security_hold_until, ad_account_status, suspended_until")
+        .eq("email", cleanRecipient)
+        .maybeSingle(),
     ]);
 
     if (senderFrozen.frozen) {
@@ -195,9 +271,21 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (recipientFrozen.frozen || recipientRedisHold) {
+    const recRow = (recipientDbHoldRes as any)?.data;
+    const recDbHoldMs = recRow?.security_hold_until ? Date.parse(String(recRow.security_hold_until)) : NaN;
+    const recSuspendedMs = recRow?.suspended_until ? Date.parse(String(recRow.suspended_until)) : NaN;
+    const recAcctStatus = String(recRow?.ad_account_status || "").toLowerCase().trim();
+    const recipientDbRestricted =
+      (Number.isFinite(recDbHoldMs) && recDbHoldMs > Date.now()) ||
+      (Number.isFinite(recSuspendedMs) && recSuspendedMs > Date.now()) ||
+      recAcctStatus === "banned" ||
+      recAcctStatus === "perm_banned" ||
+      recAcctStatus === "temp_blocked" ||
+      recAcctStatus === "deactivated";
+
+    if (recipientFrozen.frozen || recipientRedisHold || recipientDbRestricted) {
       return NextResponse.json(
-        { error: "Recipient account is currently on security hold and cannot receive transfers." },
+        { error: "This account is temporarily unavailable. Please try again later." },
         { status: 403 }
       );
     }

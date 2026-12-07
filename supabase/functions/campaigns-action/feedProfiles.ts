@@ -125,12 +125,17 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
           (rawEmail && isAdminEmail(rawEmail)) ||
           item?.ad_type === "admin_broadcast",
       );
-      const isMutual = Boolean(rawEmail && mutualSet.has(rawEmail));
       const rawMutualTargets = Array.isArray(item?.mutual_targets) ? item.mutual_targets : [];
-      const isMutualTarget = Boolean(
-        viewerLower &&
-          rawMutualTargets.some((t: unknown) => String(t || "").toLowerCase().trim() === viewerLower),
-      );
+      const isMutualTarget =
+        item?.is_mutual_target === true ||
+        Boolean(
+          viewerLower &&
+            rawMutualTargets.some((t: unknown) => String(t || "").toLowerCase().trim() === viewerLower),
+        );
+      const isMutual =
+        item?.is_mutual === true ||
+        isMutualTarget ||
+        Boolean(rawEmail && mutualSet.has(rawEmail));
       const matchedProfile =
         (pubKey && profilesMap?.[pubKey]) ||
         (rawEmail && profilesMap?.[rawEmail]) ||
@@ -185,6 +190,9 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
       cloned.is_platform_post = isPlatformPost;
       cloned.is_mutual = isMutual;
       cloned.is_mutual_target = isMutualTarget;
+      if (isMutual) {
+        cloned.display_mutual_button = false;
+      }
       if (isPlatformPost) cloned.is_admin_post = true;
       return cloned as T;
     }),

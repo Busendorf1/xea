@@ -182,8 +182,15 @@ export default function AdDisplay({
         const ITEMS_PER_PAGE = 20;
         const offset = pageNum * ITEMS_PER_PAGE;
         const response = await fetch(
-          `/api/highlights?interests=${encodeURIComponent(interestsQuery)}&limit=${ITEMS_PER_PAGE}&offset=${offset}`
+          `/api/highlights?interests=${encodeURIComponent(interestsQuery)}&limit=${ITEMS_PER_PAGE}&offset=${offset}`,
+          { credentials: "include" }
         );
+
+        if (response.status === 401) {
+          setHasMore(false);
+          setLoading(false);
+          return;
+        }
 
         if (!response.ok) {
           throw new Error(`Failed to fetch highlights: ${response.status}`);

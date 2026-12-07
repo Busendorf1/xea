@@ -1,4 +1,82 @@
 import { hasMasterSecretConfiguredEdge, hashWalletPinEdge, verifyWalletPinEdge } from "./crypto.ts";
+import { hmacSha384HexEdge } from "./cnsa2Crypto.ts";
+
+export const WALLET_UNLOCK_TOKEN_PREFIX = "wut:v1:";
+export const WALLET_UNLOCK_TOKEN_TTL_MS = 5 * 60 * 1000;
+
+function getWalletUnlockSecretEdge(): string {
+  const s =
+    Deno.env.get("PII_ENCRYPTION_KEY") ||
+    Deno.env.get("EARN_TOKEN_SECRET") ||
+    Deno.env.get("AUTH0_SECRET") ||
+    "";
+  return s.trim();
+}
+
+async function pinHashFingerprintEdge(storedPinHash: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-384",
+    new TextEncoder().encode(storedPinHash.trim()),
+  );
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 24);
+}
+
+/**
+ * Mints a short-lived CNSA 2.0 HMAC-SHA-384 signed wallet unlock token bound to
+ * `(email, expMs, sha384(storedPinHash))` — byte-for-byte compatible with Node.js `mintWalletUnlockToken`.
+ */
+export async function mintWalletUnlockTokenEdge(
+  email: string,
+  storedPinHash: string,
+  ttlMs: number = WALLET_UNLOCK_TOKEN_TTL_MS,
+): Promise<string | null> {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  const cleanHash = String(storedPinHash || "").trim();
+  const secret = getWalletUnlockSecretEdge();
+  if (!cleanEmail || !cleanHash || !secret) return null;
+  const expMs = Date.now() + Math.max(10_000, Math.min(ttlMs, WALLET_UNLOCK_TOKEN_TTL_MS));
+  const fp = await pinHashFingerprintEdge(cleanHash);
+  const payload = `${WALLET_UNLOCK_TOKEN_PREFIX}${cleanEmail}:${expMs}:${fp}`;
+  const sig = await hmacSha384HexEdge(secret, payload);
+  return `${WALLET_UNLOCK_TOKEN_PREFIX}${expMs}:${sig}`;
+}
+
+/**
+ * Verifies a CNSA 2.0 `walletUnlockToken` in constant time inside Deno Edge Functions.
+ */
+export async function verifyWalletUnlockTokenEdge(
+  token: string | null | undefined,
+  email: string,
+  storedPinHash: string | null | undefined,
+): Promise<boolean> {
+  const raw = String(token || "").trim();
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  const cleanHash = String(storedPinHash || "").trim();
+  const secret = getWalletUnlockSecretEdge();
+  if (!raw.startsWith(WALLET_UNLOCK_TOKEN_PREFIX) || !cleanEmail || !cleanHash || !secret) {
+    return false;
+  }
+  const rest = raw.slice(WALLET_UNLOCK_TOKEN_PREFIX.length);
+  const colonIdx = rest.indexOf(":");
+  if (colonIdx <= 0) return false;
+  const expMs = Number(rest.slice(0, colonIdx));
+  const sigHex = rest.slice(colonIdx + 1);
+  if (!Number.isFinite(expMs) || expMs <= Date.now() || sigHex.length !== 96) {
+    return false;
+  }
+  const fp = await pinHashFingerprintEdge(cleanHash);
+  const payload = `${WALLET_UNLOCK_TOKEN_PREFIX}${cleanEmail}:${expMs}:${fp}`;
+  const expectedHex = await hmacSha384HexEdge(secret, payload);
+  if (sigHex.length !== expectedHex.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sigHex.length; i++) {
+    diff |= sigHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
+  }
+  return diff === 0;
+}
 
 export const PIN_MAX_FAILED_ATTEMPTS = 5;
 export const PIN_LOCKOUT_MINUTES = 45;
@@ -249,22 +327,15 @@ export async function verifyTransactionPinEdge(
   supabaseAdmin: any,
   email: string,
   pin: unknown,
+  walletUnlockToken?: unknown,
 ): Promise<PinVerifyResult> {
   const cleanEmail = email.toLowerCase().trim();
 
-  const lock = await getPinLockoutStatusDb(supabaseAdmin, cleanEmail);
-  if (lock.locked) {
-    const msg = formatLockMessage(lock.secondsLeft);
-    return {
-      valid: false,
-      statusCode: 429,
-      error: msg.error,
-      retryAfter: msg.secondsLeft,
-    };
-  }
-
   const pinStr = String(pin ?? "").trim();
-  if (!/^\d{4}$/.test(pinStr)) {
+  const hasRawPin = /^\d{4}$/.test(pinStr);
+  const tokenStr = typeof walletUnlockToken === "string" ? walletUnlockToken.trim() : "";
+
+  if (!hasRawPin && !tokenStr) {
     return {
       valid: false,
       statusCode: 400,
@@ -272,20 +343,37 @@ export async function verifyTransactionPinEdge(
     };
   }
 
+  // Single DB query fetches PIN hash + lockout columns together (eliminates separate lockout RTT)
+  let hasLockCols = true;
   let { data: user, error: userErr } = await supabaseAdmin
     .from("users")
-    .select("wallet_pin_hash, passphrase")
+    .select("wallet_pin_hash, passphrase, wallet_pin_failed_attempts, wallet_pin_locked_until")
     .eq("email", cleanEmail)
     .maybeSingle();
 
-  if (userErr && (userErr.code === "42703" || String(userErr.message || "").includes("wallet_pin_hash"))) {
+  if (
+    userErr &&
+    (userErr.code === "42703" ||
+      String(userErr.message || "").includes("wallet_pin_"))
+  ) {
+    hasLockCols = false;
     const fb = await supabaseAdmin
       .from("users")
-      .select("passphrase")
+      .select("wallet_pin_hash, passphrase")
       .eq("email", cleanEmail)
       .maybeSingle();
-    user = fb.data;
-    userErr = fb.error;
+    if (fb.error && (fb.error.code === "42703" || String(fb.error.message || "").includes("wallet_pin_hash"))) {
+      const fbPass = await supabaseAdmin
+        .from("users")
+        .select("passphrase")
+        .eq("email", cleanEmail)
+        .maybeSingle();
+      user = fbPass.data;
+      userErr = fbPass.error;
+    } else {
+      user = fb.data;
+      userErr = fb.error;
+    }
   }
 
   if (userErr || !user) {
@@ -294,6 +382,34 @@ export async function verifyTransactionPinEdge(
       statusCode: 404,
       error: "User account not found.",
     };
+  }
+
+  let hasPendingFailures = true;
+  if (hasLockCols) {
+    const lockedUntilRaw = typeof user.wallet_pin_locked_until === "string" ? user.wallet_pin_locked_until : null;
+    const lockedMs = lockedUntilRaw ? new Date(lockedUntilRaw).getTime() : 0;
+    if (Number.isFinite(lockedMs) && lockedMs > Date.now()) {
+      const msg = formatLockMessage(Math.ceil((lockedMs - Date.now()) / 1000));
+      return {
+        valid: false,
+        statusCode: 429,
+        error: msg.error,
+        retryAfter: msg.secondsLeft,
+      };
+    }
+    hasPendingFailures = Number(user.wallet_pin_failed_attempts || 0) > 0 || Boolean(lockedUntilRaw);
+  } else {
+    const lock = await getPinLockoutStatusDb(supabaseAdmin, cleanEmail);
+    if (lock.locked) {
+      const msg = formatLockMessage(lock.secondsLeft);
+      return {
+        valid: false,
+        statusCode: 429,
+        error: msg.error,
+        retryAfter: msg.secondsLeft,
+      };
+    }
+    hasPendingFailures = lock.attempts > 0;
   }
 
   const directPinHash =
@@ -314,6 +430,22 @@ export async function verifyTransactionPinEdge(
       statusCode: 403,
       error: "Please set up your 4-digit Wallet PIN in Wallet Settings before transacting.",
     };
+  }
+
+  // Zero-PIN-in-RAM path: accept a valid CNSA 2.0 walletUnlockToken bound to
+  // (email, expMs, sha384(storedPinHash)) so raw 4-digit PINs never live in client memory.
+  if (tokenStr) {
+    const tokenOk = await verifyWalletUnlockTokenEdge(tokenStr, cleanEmail, storedPinHash);
+    if (tokenOk) {
+      return { valid: true, statusCode: 200 };
+    }
+    if (!hasRawPin) {
+      return {
+        valid: false,
+        statusCode: 401,
+        error: "Wallet unlock expired. Please enter your 4-digit Wallet PIN.",
+      };
+    }
   }
 
   if (
@@ -350,7 +482,9 @@ export async function verifyTransactionPinEdge(
     };
   }
 
-  await recordPinAttemptDb(supabaseAdmin, cleanEmail, true);
+  if (hasPendingFailures) {
+    await recordPinAttemptDb(supabaseAdmin, cleanEmail, true);
+  }
   return { valid: true, statusCode: 200 };
 }
 

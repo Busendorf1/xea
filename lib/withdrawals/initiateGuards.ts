@@ -109,7 +109,7 @@ export async function checkWithdrawalSecurityGuards(
             : "";
           return NextResponse.json(
             {
-              error: `Your account is on a temporary 24-hour security hold following a Wallet PIN reset or phone number change. Withdrawals are restricted until the hold expires${remaining}.`,
+              error: `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Withdrawals are restricted until the hold expires${remaining}.`,
               ...(Number.isFinite(holdMs) ? { securityHoldUntil: new Date(holdMs).toISOString() } : {}),
             },
             { status: 403 }

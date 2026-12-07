@@ -325,7 +325,7 @@ export function AdInteractionStagesView({
                 </button>
               ) : null}
 
-              {ad.display_mutual_button !== false && !isAlreadyMutual && (
+              {ad.display_mutual_button !== false && !isAlreadyMutual && !isMutualTarget && (
                 <button
                   className={
                     mutualCount >= 50

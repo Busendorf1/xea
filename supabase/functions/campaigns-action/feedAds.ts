@@ -523,9 +523,12 @@ export async function handleGetFeed(
 
   const adPublisherEmails = ranked.map((ad) => String(ad.user_email || ad.email || "").trim()).filter(Boolean);
   const profiles = await hydrateEdgePublisherProfiles(supabase, adPublisherEmails);
-  const viewerMutuals = Array.isArray((viewerProfile as Record<string, unknown> | null)?.mutuals)
-    ? ((viewerProfile as Record<string, unknown>).mutuals as string[])
-    : null;
+  const rawViewerMutuals = (viewerProfile as Record<string, unknown> | null)?.mutuals;
+  const viewerMutuals = Array.isArray(rawViewerMutuals)
+    ? (rawViewerMutuals as string[])
+    : typeof rawViewerMutuals === "string" && rawViewerMutuals.trim()
+      ? rawViewerMutuals.split(",").map((m) => m.trim()).filter(Boolean)
+      : null;
   const sanitizedAds = await sanitizeEdgePublicFeedItems(
     ranked as Array<Record<string, unknown>>,
     viewerEmail,

@@ -1,4 +1,4 @@
-import { errorResponse, jsonResponse } from "../_shared/cors.ts";
+import { errorResponse, isAdminEmail, jsonResponse } from "../_shared/cors.ts";
 import {
   activatePaidResource,
   refundWalletAtomic,
@@ -133,6 +133,34 @@ export async function handleInitialize(
       "Direct wallet funding is disabled. Please select a campaign to pay for.",
       400,
     );
+  }
+
+  if (!isAdminEmail(cleanEmail)) {
+    const { data: holdRow } = await supabase
+      .from("users")
+      .select("security_hold_until")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+    if (
+      holdRow?.security_hold_until &&
+      new Date(holdRow.security_hold_until).getTime() > Date.now()
+    ) {
+      const diffMs = Math.max(60_000, new Date(holdRow.security_hold_until).getTime() - Date.now());
+      const mins = Math.ceil(diffMs / 60_000);
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      const remLabel =
+        h > 0 && m > 0
+          ? ` (about ${h}h ${m}m remaining)`
+          : h > 0
+            ? ` (about ${h}h remaining)`
+            : ` (about ${m}m remaining)`;
+      return errorResponse(
+        `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Payments are restricted until the hold expires${remLabel}.`,
+        403,
+        { securityHoldUntil: holdRow.security_hold_until },
+      );
+    }
   }
 
   const validation = await validatePayableResource(supabase, {

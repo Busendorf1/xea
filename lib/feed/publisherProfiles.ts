@@ -109,10 +109,6 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
           item?.ad_type === "admin_broadcast"
       );
 
-    const isMutual =
-      item?.is_mutual === true ||
-      Boolean(rawEmail && mutualSet.has(rawEmail));
-
     const rawMutualTargets = Array.isArray(item?.mutual_targets) ? item.mutual_targets : [];
     const isMutualTarget =
       item?.is_mutual_target === true ||
@@ -120,6 +116,11 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
         viewerLower &&
           rawMutualTargets.some((t: unknown) => String(t || "").toLowerCase().trim() === viewerLower)
       );
+
+    const isMutual =
+      item?.is_mutual === true ||
+      isMutualTarget ||
+      Boolean(rawEmail && mutualSet.has(rawEmail));
 
     const cloned: Record<string, any> = { ...item };
     delete cloned.user_email;
@@ -168,6 +169,9 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
     cloned.is_platform_post = isPlatformPost;
     cloned.is_mutual = isMutual;
     cloned.is_mutual_target = isMutualTarget;
+    if (isMutual) {
+      cloned.display_mutual_button = false;
+    }
     if (isPlatformPost) {
       cloned.is_admin_post = true;
     }

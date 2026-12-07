@@ -375,7 +375,8 @@ export const newsSchema = z.object({
 // ─── Send Money / P2P Transfer ───────────────────────────────────────────────
 
 const isValidRecipientEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
-const isValidRecipientUsername = (v: string) => /^@?[a-zA-Z0-9_]{2,30}$/.test(v);
+const isValidRecipientUsername = (v: string) =>
+  /^@[a-zA-Z0-9_.-]{2,30}$/.test(v) || /^[a-zA-Z0-9_]{2,30}$/.test(v);
 
 export const sendMoneySchema = z.object({
   recipientEmail: z
@@ -405,6 +406,7 @@ export const transferApiSchema = z.object({
     .refine((n) => !isNaN(n) && n > 0, "Transfer amount must be greater than 0"),
   idempotencyKey: z.string().min(8, "Idempotency key must be at least 8 characters").optional(),
   pin: z.string().optional(),
+  walletUnlockToken: z.string().max(256).optional(),
 });
 export type TransferApiPayload = z.infer<typeof transferApiSchema>;
 
@@ -432,6 +434,7 @@ export const initiateWithdrawalApiSchema = z.object({
     .refine((n) => !isNaN(n) && n > 0, "Withdrawal amount must be greater than 0"),
   phone: z.string().min(7, "Phone number is required"),
   pin: z.string().optional(),
+  walletUnlockToken: z.string().max(256).optional(),
 });
 export type InitiateWithdrawalApiPayload = z.infer<typeof initiateWithdrawalApiSchema>;
 

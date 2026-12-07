@@ -172,12 +172,7 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
         className={styles.pageHeader}
       >
         <div className={styles.headerTitleBlock}>
-          <div className={styles.eyebrowRow}>
-            <span className={styles.eyebrowPill}>
-              <span className={styles.livePulseDot} aria-hidden="true" />
-              <span>Attention Economy</span>
-            </span>
-          </div>
+         
           <h1 className={styles.pageTitle}>Analytics</h1>
           <p className={styles.pageSubtitle}>
             Live attention worth unit rates, marketplace demand intensity, and your verified

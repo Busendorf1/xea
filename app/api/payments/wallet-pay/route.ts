@@ -63,16 +63,21 @@ export async function POST(req: NextRequest) {
 
     const isFreeAdminPublish = isAdmin && amountNum <= 0;
 
-    // Fetch user PIN hash & country; require 4-Digit Wallet PIN for non-free transactions
+    // Fetch user PIN hash, country & 24h security hold; require 4-Digit Wallet PIN for non-free transactions
     const userPinRes = await supabaseAdmin
       .from("users")
-      .select("wallet_pin_hash, passphrase, country")
+      .select("wallet_pin_hash, passphrase, country, security_hold_until")
       .eq("email", emailLower)
       .maybeSingle();
     let userPinData = userPinRes.data;
     const userPinErr = userPinRes.error;
 
-    if (userPinErr && (userPinErr.code === "42703" || String(userPinErr.message || "").includes("wallet_pin_hash"))) {
+    if (
+      userPinErr &&
+      (userPinErr.code === "42703" ||
+        String(userPinErr.message || "").includes("wallet_pin_hash") ||
+        String(userPinErr.message || "").includes("security_hold_until"))
+    ) {
       const fb = await supabaseAdmin
         .from("users")
         .select("passphrase, country")
@@ -82,6 +87,25 @@ export async function POST(req: NextRequest) {
     }
 
     if (!isFreeAdminPublish) {
+      const dbHasHoldColumn = !userPinErr && Boolean(userPinData);
+      const { resolveActiveSecurityHold } = await import("@/lib/security/securityHoldHelper");
+      const holdStatus = await resolveActiveSecurityHold({
+        emailLower,
+        dbUser: userPinData as any,
+        dbHasHoldColumn,
+        redisConnection,
+        actionLabel: "Payments",
+      });
+      if (holdStatus.active) {
+        return NextResponse.json(
+          {
+            error: holdStatus.errorMessage,
+            ...(holdStatus.holdUntilIso ? { securityHoldUntil: holdStatus.holdUntilIso } : {}),
+          },
+          { status: 403 }
+        );
+      }
+
       const pinCheck = await verifyTransactionPin({
         email: emailLower,
         pin: body?.pin ?? body?.walletPin ?? body?.transactionPin,

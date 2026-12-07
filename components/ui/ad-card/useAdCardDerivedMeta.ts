@@ -210,7 +210,7 @@ export function useAdCardDerivedMeta({
   }, [ad.id, (ad as any).publisher_key, ad.user_email]);
 
   const isAlreadyMutual = useMemo(() => {
-    if (mutualEventMatched || ad.is_mutual === true) return true;
+    if (mutualEventMatched || ad.is_mutual === true || isMutualTarget) return true;
     const rawMutuals = viewerProfile?.mutuals as unknown;
     const mutualList = Array.isArray(rawMutuals)
       ? rawMutuals
@@ -220,7 +220,7 @@ export function useAdCardDerivedMeta({
     const targetEmail = (ad.user_email ?? "").toLowerCase().trim();
     if (!targetEmail) return false;
     return mutualList.some((m) => String(m || "").toLowerCase().trim() === targetEmail);
-  }, [mutualEventMatched, ad.is_mutual, viewerProfile?.mutuals, ad.user_email]);
+  }, [mutualEventMatched, ad.is_mutual, isMutualTarget, viewerProfile?.mutuals, ad.user_email]);
 
   const isSuspended = useMemo(() => {
     return viewerProfile?.suspended_until

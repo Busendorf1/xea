@@ -55,15 +55,49 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Verify advertiser account status before initializing external payment
+    // Verify advertiser account status & 24h security hold before initializing external payment
     const emailLower = email.toLowerCase().trim();
     let userCountry: string | null = null;
     if (!isAdmin) {
-      const { data: userRecord } = await supabaseAdmin
+      const userRecRes = await supabaseAdmin
         .from("users")
-        .select("ad_account_status, ad_ban_until, ad_ban_reason, country")
+        .select("ad_account_status, ad_ban_until, ad_ban_reason, country, security_hold_until")
         .eq("email", emailLower)
         .maybeSingle();
+      let userRecord: any = userRecRes.data;
+      const userRecErr = userRecRes.error;
+
+      if (
+        userRecErr &&
+        (userRecErr.code === "42703" ||
+          String(userRecErr.message || "").includes("security_hold_until"))
+      ) {
+        const fb = await supabaseAdmin
+          .from("users")
+          .select("ad_account_status, ad_ban_until, ad_ban_reason, country")
+          .eq("email", emailLower)
+          .maybeSingle();
+        userRecord = fb.data;
+      }
+
+      const dbHasHoldColumn = !userRecErr && Boolean(userRecord);
+      const { resolveActiveSecurityHold } = await import("@/lib/security/securityHoldHelper");
+      const holdStatus = await resolveActiveSecurityHold({
+        emailLower,
+        dbUser: userRecord,
+        dbHasHoldColumn,
+        redisConnection,
+        actionLabel: "Payments",
+      });
+      if (holdStatus.active) {
+        return NextResponse.json(
+          {
+            error: holdStatus.errorMessage,
+            ...(holdStatus.holdUntilIso ? { securityHoldUntil: holdStatus.holdUntilIso } : {}),
+          },
+          { status: 403 }
+        );
+      }
 
       userCountry = userRecord?.country || null;
 

@@ -90,7 +90,7 @@ export async function resolveActiveSecurityHold(params: {
   dbUser: Record<string, any> | null | undefined;
   dbHasHoldColumn: boolean;
   redisConnection: any;
-  actionLabel?: "Transfers" | "Withdrawals";
+  actionLabel?: "Transfers" | "Payments" | "Withdrawals";
   nowMs?: number;
 }): Promise<{ active: boolean; holdUntilIso?: string; errorMessage?: string }> {
   const {
@@ -111,7 +111,7 @@ export async function resolveActiveSecurityHold(params: {
     return {
       active: true,
       holdUntilIso: new Date(dbHoldMs).toISOString(),
-      errorMessage: `Your account is on a temporary 24-hour security hold following a Wallet PIN reset or phone number change. ${actionLabel} are restricted until the hold expires (${remaining}).`,
+      errorMessage: `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. ${actionLabel} are restricted until the hold expires (${remaining}).`,
     };
   }
 
@@ -153,7 +153,7 @@ export async function resolveActiveSecurityHold(params: {
     return {
       active: true,
       holdUntilIso: new Date(activeUntilMs).toISOString(),
-      errorMessage: `Your account is on a temporary 24-hour security hold following a Wallet PIN reset or phone number change. ${actionLabel} are restricted until the hold expires${remaining}.`,
+      errorMessage: `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. ${actionLabel} are restricted until the hold expires${remaining}.`,
     };
   }
 

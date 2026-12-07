@@ -13,13 +13,18 @@ export async function handleTransfer(
   cleanEmail: string,
   body: Record<string, unknown>,
 ): Promise<Response> {
-  const recipientRaw = String(
-    body?.recipientEmail || body?.recipient || body?.to || "",
-  )
-    .toLowerCase()
-    .trim();
+  const recipientInputRaw = String(
+    body?.recipientEmail ||
+      body?.recipient_username ||
+      body?.recipient_email ||
+      body?.recipient ||
+      body?.to ||
+      "",
+  ).trim();
+  const recipientRaw = recipientInputRaw.toLowerCase();
   const amount = Math.round(Number(body?.amount || 0) * 100) / 100;
   const pin = body?.pin ?? body?.walletPin ?? body?.transactionPin;
+  const walletUnlockToken = body?.walletUnlockToken;
 
   if (!recipientRaw) {
     return errorResponse("Recipient email or username is required.", 400);
@@ -31,7 +36,7 @@ export async function handleTransfer(
     return errorResponse("You cannot transfer funds to yourself.", 400);
   }
 
-  const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin);
+  const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
   if (!pinCheck.valid) {
     return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
       attemptsLeft: pinCheck.attemptsLeft,
@@ -75,7 +80,7 @@ export async function handleTransfer(
     const m = mins % 60;
     const remLabel = h > 0 && m > 0 ? ` (about ${h}h ${m}m remaining)` : h > 0 ? ` (about ${h}h remaining)` : ` (about ${m}m remaining)`;
     return errorResponse(
-      `Your account is on a temporary 24-hour security hold following a Wallet PIN reset or phone number change. Transfers are restricted until the hold expires${remLabel}.`,
+      `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Transfers are restricted until the hold expires${remLabel}.`,
       403,
       { securityHoldUntil: sender.security_hold_until },
     );
@@ -84,30 +89,58 @@ export async function handleTransfer(
   let recipientEmail = recipientRaw;
   let recipientUsername: string | null = null;
   if (!recipientRaw.includes("@") || recipientRaw.startsWith("@")) {
-    const uname = recipientRaw.replace(/^@/, "").trim();
-    const lowerUname = uname.toLowerCase();
+    const rawUname = recipientInputRaw.replace(/^@+/, "").trim();
+    const lowerUname = rawUname.toLowerCase();
     let { data: recByUname } = await supabase
       .from("users")
       .select("email, username")
       .eq("username", lowerUname)
       .maybeSingle();
     if (!recByUname?.email) {
-      const variants = Array.from(
-        new Set([uname, `@${lowerUname}`, `@${uname}`].filter((v) => v && v !== lowerUname)),
-      );
-      if (variants.length > 0) {
-        const baseQ = supabase.from("users").select("email, username");
-        const fallback = await (
-          variants.length === 1 ? baseQ.eq("username", variants[0]) : baseQ.in("username", variants)
-        ).maybeSingle();
-        recByUname = fallback.data;
+      const rpcLookup = await supabase.rpc("resolve_transfer_recipient", {
+        p_identifier: lowerUname,
+      });
+      if (!rpcLookup.error) {
+        const row = Array.isArray(rpcLookup.data) ? rpcLookup.data[0] : rpcLookup.data;
+        if (row?.email) {
+          recByUname = row;
+        }
+      } else {
+        const variants = Array.from(
+          new Set([rawUname, `@${lowerUname}`, `@${rawUname}`].filter((v) => v && v !== lowerUname)),
+        );
+        if (variants.length > 0) {
+          const baseQ = supabase.from("users").select("email, username");
+          const fallback = await (
+            variants.length === 1 ? baseQ.eq("username", variants[0]) : baseQ.in("username", variants)
+          ).limit(1).maybeSingle();
+          recByUname = fallback.data;
+        }
+        if (!recByUname?.email) {
+          const escaped = lowerUname.replace(/[\\%_]/g, "\\$&");
+          const ilikeRes = await supabase
+            .from("users")
+            .select("email, username")
+            .or(`username.ilike.${escaped},username.ilike.@${escaped}`)
+            .limit(5);
+          if (!ilikeRes.error && Array.isArray(ilikeRes.data)) {
+            recByUname =
+              ilikeRes.data.find(
+                (row: Record<string, unknown>) =>
+                  String(row?.username || "")
+                    .toLowerCase()
+                    .trim()
+                    .replace(/^@+/, "") === lowerUname,
+              ) || null;
+          }
+        }
       }
     }
     if (!recByUname?.email) {
       return errorResponse("Recipient user not found.", 404);
     }
     recipientEmail = String(recByUname.email).toLowerCase().trim();
-    recipientUsername = recByUname.username ? String(recByUname.username) : uname;
+    recipientUsername = recByUname.username ? String(recByUname.username) : lowerUname;
   } else {
     const { data: recByEmail } = await supabase
       .from("users")
@@ -123,13 +156,37 @@ export async function handleTransfer(
     return errorResponse("You cannot transfer funds to yourself.", 400);
   }
 
-  const { data: recTomb } = await supabase
-    .from("deactivated_users")
-    .select("email")
-    .eq("email", recipientEmail)
-    .maybeSingle();
+  const [{ data: recTomb }, { data: recSecurityRow }] = await Promise.all([
+    supabase
+      .from("deactivated_users")
+      .select("email")
+      .eq("email", recipientEmail)
+      .maybeSingle(),
+    supabase
+      .from("users")
+      .select("security_hold_until, ad_account_status, suspended_until")
+      .eq("email", recipientEmail)
+      .maybeSingle(),
+  ]);
   if (recTomb) {
-    return errorResponse("Recipient account is deactivated and cannot receive funds.", 400);
+    return errorResponse("This account is temporarily unavailable. Please try again later.", 403);
+  }
+  const recHoldMs = recSecurityRow?.security_hold_until
+    ? new Date(recSecurityRow.security_hold_until).getTime()
+    : 0;
+  const recSuspMs = recSecurityRow?.suspended_until
+    ? new Date(recSecurityRow.suspended_until).getTime()
+    : 0;
+  const recStatus = String(recSecurityRow?.ad_account_status || "").toLowerCase().trim();
+  if (
+    (Number.isFinite(recHoldMs) && recHoldMs > Date.now()) ||
+    (Number.isFinite(recSuspMs) && recSuspMs > Date.now()) ||
+    recStatus === "banned" ||
+    recStatus === "perm_banned" ||
+    recStatus === "temp_blocked" ||
+    recStatus === "deactivated"
+  ) {
+    return errorResponse("This account is temporarily unavailable. Please try again later.", 403);
   }
 
   const idempotencyKey =
@@ -194,6 +251,7 @@ export async function handleWalletPay(
   const payType = String(body?.type || metadata?.type || "publish_ad").toLowerCase().trim();
   const requestedAmount = Number(body?.amount || 0);
   const pin = body?.pin ?? body?.walletPin ?? body?.transactionPin;
+  const walletUnlockToken = body?.walletUnlockToken;
 
   if (!payType || payType === "wallet_fund") {
     return errorResponse("Direct wallet funding is disabled.", 400);
@@ -241,7 +299,33 @@ export async function handleWalletPay(
   const skipPinForFreeAdmin = isAdmin && effectiveCost <= 0;
 
   if (!skipPinForFreeAdmin) {
-    const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin);
+    const { data: holdRow } = await supabase
+      .from("users")
+      .select("security_hold_until")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+    if (
+      holdRow?.security_hold_until &&
+      new Date(holdRow.security_hold_until).getTime() > Date.now()
+    ) {
+      const diffMs = Math.max(60_000, new Date(holdRow.security_hold_until).getTime() - Date.now());
+      const mins = Math.ceil(diffMs / 60_000);
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      const remLabel =
+        h > 0 && m > 0
+          ? ` (about ${h}h ${m}m remaining)`
+          : h > 0
+            ? ` (about ${h}h remaining)`
+            : ` (about ${m}m remaining)`;
+      return errorResponse(
+        `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Payments are restricted until the hold expires${remLabel}.`,
+        403,
+        { securityHoldUntil: holdRow.security_hold_until },
+      );
+    }
+
+    const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
     if (!pinCheck.valid) {
       return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
         attemptsLeft: pinCheck.attemptsLeft,

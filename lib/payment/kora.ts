@@ -72,12 +72,14 @@ export class KoraService {
 
       const result = await response.json();
       if (response.ok && result.status && Array.isArray(result.data)) {
-        const banks = result.data.map((b: any) => ({
-          name: b.name,
-          code: b.code,
-          slug: b.slug,
-          country: b.country,
-        }));
+        const banks = result.data
+          .map((b: any) => ({
+            name: b.name,
+            code: b.code,
+            slug: b.slug,
+            country: b.country,
+          }))
+          .sort((a: KoraBank, b: KoraBank) => String(a.name || "").localeCompare(String(b.name || "")));
         try {
           await redisConnection.set(banksCacheKey, JSON.stringify(banks), "EX", 86400); // 24 hours
         } catch {}

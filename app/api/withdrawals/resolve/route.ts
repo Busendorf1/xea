@@ -3,7 +3,30 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { PayoutProvider } from "@/lib/payment/payoutProvider";
+import { decryptSensitiveField, isEncryptedFieldValue } from "@/lib/security/piiCrypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
+
+const ENCRYPTED_VALUE_RE = /enc:v[12]:/i;
+
+function resolveReadableNamePart(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toUpperCase() === "PLACEHOLDER") return "";
+
+  let candidate = trimmed;
+  if (isEncryptedFieldValue(trimmed) || ENCRYPTED_VALUE_RE.test(trimmed)) {
+    const decrypted = decryptSensitiveField(trimmed);
+    if (!decrypted || ENCRYPTED_VALUE_RE.test(decrypted.trim())) {
+      return "";
+    }
+    candidate = decrypted.trim();
+  }
+
+  if (!candidate || candidate.toUpperCase() === "PLACEHOLDER" || ENCRYPTED_VALUE_RE.test(candidate)) {
+    return "";
+  }
+  return candidate;
+}
 
 function isTerminalResolveError(msg: string): boolean {
   const m = (msg || "").toLowerCase();
@@ -53,7 +76,14 @@ export async function POST(req: NextRequest) {
     try {
       // Resolves bank account via Kora
       const resolved = await PayoutProvider.resolveAccount(cleanAccount, bankCode);
-      return NextResponse.json(resolved);
+      const safeAccountName =
+        resolved?.account_name && !ENCRYPTED_VALUE_RE.test(String(resolved.account_name).trim())
+          ? resolved.account_name
+          : "VERIFIED ACCOUNT HOLDER";
+      return NextResponse.json({
+        ...resolved,
+        account_name: safeAccountName,
+      });
     } catch (resolveErr: any) {
       const errMsg = resolveErr?.message || "";
       if (isTerminalResolveError(errMsg)) {
@@ -74,12 +104,13 @@ export async function POST(req: NextRequest) {
           .eq("email", email.toLowerCase().trim())
           .maybeSingle();
         if (userRow) {
-          const fullName = [userRow.firstName, userRow.lastName]
-            .filter((part) => part && part !== "PLACEHOLDER")
-            .join(" ")
-            .trim();
-          const candidate = fullName || userRow.business_name || userRow.username || "";
-          if (candidate && candidate !== "PLACEHOLDER") {
+          const firstName = resolveReadableNamePart(userRow.firstName);
+          const lastName = resolveReadableNamePart(userRow.lastName);
+          const businessName = resolveReadableNamePart(userRow.business_name);
+          const username = resolveReadableNamePart(userRow.username);
+          const fullName = [firstName, lastName].filter(Boolean).join(" ").trim();
+          const candidate = fullName || businessName || username || "";
+          if (candidate) {
             fallbackName = `${candidate.toUpperCase()} (VERIFIED PROFILE)`;
           }
         }

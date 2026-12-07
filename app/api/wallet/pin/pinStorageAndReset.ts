@@ -104,6 +104,130 @@ export async function saveUserPinHash(
   return { error: fbErr };
 }
 
+export async function saveUserPinHashWithSecurityHold(params: {
+  userId: string;
+  emailLower: string;
+  hashedPin: string;
+  usePassphraseFallback: boolean;
+  pinAttemptBucket: string;
+  resetAttemptBucket: string;
+  reason: "change" | "reset";
+}): Promise<{ securityHoldUntil: string; error: any }> {
+  const {
+    userId,
+    emailLower,
+    hashedPin,
+    usePassphraseFallback,
+    pinAttemptBucket,
+    resetAttemptBucket,
+    reason,
+  } = params;
+
+  const securityHoldUntil = new Date(Date.now() + SECURITY_HOLD_SECONDS * 1000).toISOString();
+
+  let atomicDone = false;
+  try {
+    const { data: resetRpcData, error: resetRpcErr } = await supabaseAdmin.rpc(
+      "reset_wallet_pin_atomic",
+      {
+        p_email: emailLower,
+        p_pin_hash: hashedPin,
+        p_hold_until: securityHoldUntil,
+      }
+    );
+    if (!resetRpcErr && resetRpcData && (resetRpcData as any).success === true) {
+      atomicDone = true;
+    }
+  } catch {
+    // Fallback to single direct UPDATE below
+  }
+
+  if (!atomicDone) {
+    const singleUpdatePayload: Record<string, any> = {
+      ...(usePassphraseFallback ? { passphrase: hashedPin } : { wallet_pin_hash: hashedPin }),
+      security_hold_until: securityHoldUntil,
+      wallet_pin_failed_attempts: 0,
+      wallet_pin_locked_until: null,
+    };
+    let { error: updateErr } = await supabaseAdmin
+      .from("users")
+      .update(singleUpdatePayload)
+      .eq("id", userId);
+
+    if (
+      updateErr &&
+      (updateErr.code === "42703" || String(updateErr.message || "").includes("wallet_pin"))
+    ) {
+      const fallbackPayload: Record<string, any> = {
+        ...(usePassphraseFallback || String(updateErr.message || "").includes("wallet_pin_hash")
+          ? { passphrase: hashedPin }
+          : { wallet_pin_hash: hashedPin }),
+        security_hold_until: securityHoldUntil,
+      };
+      const fbRes = await supabaseAdmin
+        .from("users")
+        .update(fallbackPayload)
+        .eq("id", userId);
+      updateErr = fbRes.error;
+    }
+
+    if (updateErr) {
+      return { securityHoldUntil, error: updateErr };
+    }
+  }
+
+  const redisCleanupPromise = (async () => {
+    if (!isRedisReady()) {
+      await clearFailedPinAttempts(pinAttemptBucket, { skipDb: true }).catch(() => {});
+      return;
+    }
+    const pipe =
+      typeof (redisConnection as any).pipeline === "function"
+        ? redisConnection.pipeline()
+        : null;
+    if (pipe && typeof (pipe as any).set === "function" && typeof (pipe as any).del === "function") {
+      pipe.set(`security:hold:${emailLower}`, securityHoldUntil, "EX", SECURITY_HOLD_SECONDS);
+      pipe.del(pinAttemptBucket, resetAttemptBucket);
+      await pipe.exec().catch(() => {});
+    } else {
+      await Promise.all([
+        redisConnection
+          .set(`security:hold:${emailLower}`, securityHoldUntil, "EX", SECURITY_HOLD_SECONDS)
+          .catch(() => {}),
+        redisConnection.del(pinAttemptBucket, resetAttemptBucket).catch(() => {}),
+      ]);
+    }
+  })();
+
+  const notificationTitle =
+    reason === "change" ? "Security Alert: Wallet PIN Changed" : "Security Alert: Wallet PIN Reset";
+  const notificationMessage =
+    reason === "change"
+      ? "Your 4-digit Wallet PIN was recently changed. For your security, transfers, payments, and withdrawals are placed on a 24-hour security hold."
+      : "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your security, transfers, payments, and withdrawals are placed on a 24-hour security hold.";
+
+  const notificationPromise = Promise.resolve(
+    supabaseAdmin.from("notifications").insert({
+      user_email: emailLower,
+      title: notificationTitle,
+      message: notificationMessage,
+      is_read: false,
+      read: false,
+      is_global: false,
+    })
+  )
+    .then(() => invalidateUserNotificationCaches(emailLower).catch(() => {}))
+    .catch(() => {});
+
+  await Promise.all([
+    redisCleanupPromise,
+    notificationPromise,
+    invalidateCachedProfile(emailLower).catch(() => {}),
+  ]);
+
+  return { securityHoldUntil, error: null };
+}
+
 export async function handleWalletPinReset(params: {
   req: NextRequest;
   body: Record<string, any>;
@@ -173,106 +297,27 @@ export async function handleWalletPinReset(params: {
   }
 
   const hashedPin = await hashWalletPinAsync(newPin, emailLower);
-  const securityHoldUntil = new Date(Date.now() + SECURITY_HOLD_SECONDS * 1000).toISOString();
+  const { securityHoldUntil, error: updateErr } = await saveUserPinHashWithSecurityHold({
+    userId: user.id,
+    emailLower,
+    hashedPin,
+    usePassphraseFallback,
+    pinAttemptBucket,
+    resetAttemptBucket,
+    reason: "reset",
+  });
 
-  let atomicResetDone = false;
-  try {
-    const { data: resetRpcData, error: resetRpcErr } = await supabaseAdmin.rpc(
-      "reset_wallet_pin_atomic",
-      {
-        p_email: emailLower,
-        p_pin_hash: hashedPin,
-        p_hold_until: securityHoldUntil,
-      }
-    );
-    if (!resetRpcErr && resetRpcData && (resetRpcData as any).success === true) {
-      atomicResetDone = true;
-    }
-  } catch {
-    // Fallback to single direct UPDATE below
+  if (updateErr) {
+    console.error("[WalletPIN] Reset update error:", updateErr);
+    return NextResponse.json({ error: "Try again later" }, { status: 500 });
   }
-
-  if (!atomicResetDone) {
-    const singleUpdatePayload: Record<string, any> = {
-      ...(usePassphraseFallback ? { passphrase: hashedPin } : { wallet_pin_hash: hashedPin }),
-      security_hold_until: securityHoldUntil,
-      wallet_pin_failed_attempts: 0,
-      wallet_pin_locked_until: null,
-    };
-    let { error: updateErr } = await supabaseAdmin
-      .from("users")
-      .update(singleUpdatePayload)
-      .eq("id", user.id);
-
-    if (
-      updateErr &&
-      (updateErr.code === "42703" || String(updateErr.message || "").includes("wallet_pin"))
-    ) {
-      const fallbackPayload: Record<string, any> = {
-        ...(usePassphraseFallback || String(updateErr.message || "").includes("wallet_pin_hash")
-          ? { passphrase: hashedPin }
-          : { wallet_pin_hash: hashedPin }),
-        security_hold_until: securityHoldUntil,
-      };
-      const fbRes = await supabaseAdmin
-        .from("users")
-        .update(fallbackPayload)
-        .eq("id", user.id);
-      updateErr = fbRes.error;
-    }
-
-    if (updateErr) {
-      console.error("[WalletPIN] Reset update error:", updateErr);
-      return NextResponse.json({ error: "Try again later" }, { status: 500 });
-    }
-  }
-
-  const redisCleanupPromise = (async () => {
-    await clearFailedPinAttempts(pinAttemptBucket, { skipDb: true }).catch(() => {});
-    if (!isRedisReady()) return;
-    const pipe =
-      typeof (redisConnection as any).pipeline === "function"
-        ? redisConnection.pipeline()
-        : null;
-    if (pipe && typeof (pipe as any).set === "function" && typeof (pipe as any).del === "function") {
-      pipe.set(`security:hold:${emailLower}`, securityHoldUntil, "EX", SECURITY_HOLD_SECONDS);
-      pipe.del(pinAttemptBucket, resetAttemptBucket);
-      await pipe.exec().catch(() => {});
-    } else {
-      await Promise.all([
-        redisConnection
-          .set(`security:hold:${emailLower}`, securityHoldUntil, "EX", SECURITY_HOLD_SECONDS)
-          .catch(() => {}),
-        redisConnection.del(pinAttemptBucket, resetAttemptBucket).catch(() => {}),
-      ]);
-    }
-  })();
-
-  const notificationPromise = Promise.resolve(
-    supabaseAdmin.from("notifications").insert({
-      user_email: emailLower,
-      title: "Security Alert: Wallet PIN Reset",
-      message:
-        "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your security, withdrawals and peer-to-peer transfers are placed on a 24-hour security hold.",
-      is_read: false,
-      read: false,
-      is_global: false,
-    })
-  )
-    .then(() => invalidateUserNotificationCaches(emailLower).catch(() => {}))
-    .catch(() => {});
-
-  await Promise.all([
-    redisCleanupPromise,
-    notificationPromise,
-    invalidateCachedProfile(emailLower).catch(() => {}),
-  ]);
 
   return NextResponse.json({
     success: true,
     hasPin: true,
     verified: true,
     securityHoldUntil,
-    message: "Wallet PIN reset successfully. A 24-hour security hold applies to withdrawals and transfers.",
+    message:
+      "Wallet PIN reset successfully. A 24-hour security hold applies to transfers, payments, and withdrawals.",
   });
 }
