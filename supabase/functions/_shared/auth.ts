@@ -49,12 +49,27 @@ async function hashTokenEdge(token: string): Promise<string> {
   }
 }
 
+const MAX_EDGE_REV_NEG = 5000;
+const EDGE_REV_NEG_TTL_MS = 10 * 1000;
+const revNegCache = new Map<string, number>();
+
 async function isTokenRevokedEdge(
   email: string,
   iatMs?: number,
   tokenDigest?: string
 ): Promise<boolean> {
   if (!iatMs && !tokenDigest) return false;
+  const negKey = `${email}|${tokenDigest || ""}|${iatMs || 0}`;
+  const negExp = revNegCache.get(negKey);
+  if (negExp !== undefined) {
+    if (negExp > Date.now()) {
+      revNegCache.delete(negKey);
+      revNegCache.set(negKey, negExp);
+      return false;
+    }
+    revNegCache.delete(negKey);
+  }
+
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
   const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
   if (!url || !token) return false;
@@ -107,6 +122,14 @@ async function isTokenRevokedEdge(
     if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0 && iatMs && iatMs + 2000 < revokedBeforeMs) {
       return true;
     }
+
+    if (revNegCache.has(negKey)) {
+      revNegCache.delete(negKey);
+    } else if (revNegCache.size >= MAX_EDGE_REV_NEG) {
+      const oldest = revNegCache.keys().next().value;
+      if (oldest) revNegCache.delete(oldest);
+    }
+    revNegCache.set(negKey, Date.now() + EDGE_REV_NEG_TTL_MS);
   } catch {
     // Non-blocking revocation lookup fallback
   }

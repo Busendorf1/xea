@@ -31,21 +31,33 @@ import {
   handleToggleBookmark,
 } from "./bookmarks.ts";
 
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+const SUPABASE_READONLY_URL =
+  (Deno.env.get("SUPABASE_READONLY_URL") || "").trim() || SUPABASE_URL;
+const SUPABASE_READONLY_SERVICE_ROLE_KEY =
+  (Deno.env.get("SUPABASE_READONLY_SERVICE_ROLE_KEY") || "").trim() || SUPABASE_SERVICE_ROLE_KEY;
+
+const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+const supabaseReadOnly =
+  SUPABASE_READONLY_URL === SUPABASE_URL &&
+  SUPABASE_READONLY_SERVICE_ROLE_KEY === SUPABASE_SERVICE_ROLE_KEY
+    ? supabaseAdmin
+    : createClient(SUPABASE_READONLY_URL, SUPABASE_READONLY_SERVICE_ROLE_KEY);
+
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return handleCorsOptions(req);
   }
 
   try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    const supabase = supabaseAdmin;
 
     const body = await req.json().catch(() => ({}));
     const action = String(body?.action || "list_campaigns").toLowerCase().trim();
 
     if (action === "get_feed") {
-      return withCors(await handleGetFeed(supabase, req, body), req);
+      return withCors(await handleGetFeed(supabaseReadOnly, req, body), req);
     }
     if (action === "get_highlights") {
       return withCors(await handleGetHighlights(supabase, req, body), req);
@@ -121,7 +133,7 @@ serve(async (req: Request) => {
       );
     }
     if (action === "list_campaigns") {
-      return withCors(await handleListCampaigns(supabase, cleanEmail), req);
+      return withCors(await handleListCampaigns(supabaseReadOnly, cleanEmail), req);
     }
     if (action === "record_seen") {
       return withCors(await handleRecordSeen(supabase, cleanEmail, body), req);
@@ -142,16 +154,25 @@ serve(async (req: Request) => {
       return withCors(await handleReportAd(supabase, cleanEmail, body), req);
     }
     if (action === "get_bookmark_summary") {
-      return withCors(await handleGetBookmarkSummary(supabase, cleanEmail), req);
+      return withCors(await handleGetBookmarkSummary(supabaseReadOnly, cleanEmail, req), req);
     }
     if (action === "get_bookmarks") {
-      return withCors(await handleGetBookmarks(supabase, cleanEmail, body), req);
+      return withCors(
+        await handleGetBookmarks(supabaseReadOnly, cleanEmail, body, supabaseAdmin),
+        req,
+      );
     }
     if (action === "toggle_bookmark") {
-      return withCors(await handleToggleBookmark(supabase, cleanEmail, body), req);
+      return withCors(
+        await handleToggleBookmark(supabaseAdmin, cleanEmail, body, supabaseReadOnly),
+        req,
+      );
     }
     if (action === "send_bookmark_message") {
-      return withCors(await handleSendBookmarkMessage(supabase, cleanEmail, body), req);
+      return withCors(
+        await handleSendBookmarkMessage(supabaseAdmin, cleanEmail, body, supabaseReadOnly),
+        req,
+      );
     }
 
     return withCors(errorResponse("Unsupported campaign action.", 400), req);

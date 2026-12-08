@@ -1,13 +1,35 @@
-import { errorResponse, jsonResponse } from "../_shared/cors.ts";
-import { upstashPipeline } from "../_shared/rateLimit.ts";
+import { errorResponse, getCorsHeaders, jsonResponse } from "../_shared/cors.ts";
+import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+import {
+  coalesceEdgeRequest,
+  type EdgeBookmarkSummary,
+  getEdgeL1MessageCooldown,
+  getEdgeL1Summary,
+  isEdgeDbCircuitOpen,
+  isEdgeUpstashConfigured,
+  markEdgeLastViewedFallbackWritten,
+  recordEdgeDbFailure,
+  recordEdgeDbSuccess,
+  setEdgeL1MessageCooldown,
+  setEdgeL1Summary,
+  shouldThrottleEdgeLastViewedFallback,
+  tryAcquireEdgeDbSlot,
+} from "../_shared/bookmarkCostGuard.ts";
 import {
   hydrateEdgePublisherProfiles,
   sanitizeEdgePublicFeedItems,
   signEarnTokenEdge,
 } from "./feedProfiles.ts";
 
-const BOOKMARK_SUMMARY_TTL_SEC = 20;
+const BOOKMARK_SUMMARY_TTL_SEC = 90;
+const MAX_BOOKMARK_MSG_QUEUE_DEPTH = 250_000;
+const BOOKMARK_MSG_COOLDOWN_SEC = 86_400;
+
 const bookmarkSummaryCacheKey = (email: string) => `bookmark:summary:${email}`;
+const bookmarkLastViewedCacheKey = (email: string) => `bookmark:last_viewed:${email}`;
+const bookmarkMsgCooldownKey = (adId: string) => `bookmark:msg_cd:${adId}`;
+const bookmarkMsgPendingKey = (adId: string) => `bookmark:msg_pending:${adId}`;
+const adDetailCacheKey = (adId: string) => `ad:detail:${adId}`;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_CHAR_WHITELIST_REGEX = /^[A-Za-z0-9\s.,?]+$/;
@@ -36,238 +58,719 @@ function validateBookmarkMessageEdge(raw: unknown): { valid: boolean; sanitized:
   return { valid: true, sanitized: normalized };
 }
 
+function computeSummaryWeakEtag(summary: {
+  unreadCount: number;
+  totalBookmarks: number;
+  bookmarkedAdIds: string[];
+}): string {
+  const input = `${summary.unreadCount}:${summary.totalBookmarks}:${summary.bookmarkedAdIds.join(",")}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `W/"bm-${summary.unreadCount}-${summary.totalBookmarks}-${hash.toString(16)}"`;
+}
+
+function matchesIfNoneMatch(req: Request | undefined, etag: string): boolean {
+  const header = req?.headers.get("if-none-match");
+  if (!header) return false;
+  const trimmed = header.trim();
+  if (trimmed === "*") return true;
+  const cleanTarget = etag.replace(/^W\//, "");
+  return trimmed.split(",").some((part) => {
+    const candidate = part.trim();
+    return candidate === etag || candidate.replace(/^W\//, "") === cleanTarget;
+  });
+}
+
+function summaryNotModifiedResponse(etag: string, cacheState: string, req?: Request): Response {
+  return new Response(null, {
+    status: 304,
+    headers: {
+      ...getCorsHeaders(req),
+      ETag: etag,
+      "Cache-Control": "private, no-cache, must-revalidate",
+      "X-Cache": cacheState,
+    },
+  });
+}
+
+function encodeBookmarkCursor(sortTs: string, adId: string): string {
+  const json = JSON.stringify({ sortTs, adId });
+  const bytes = new TextEncoder().encode(json);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function decodeBookmarkCursor(raw: unknown): { sortTs: string; adId: string } | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const b64 = raw.trim().replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const bin = atob(padded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const parsed = JSON.parse(new TextDecoder().decode(bytes));
+    const sortTs = typeof parsed?.sortTs === "string" ? parsed.sortTs.trim() : "";
+    const adId = typeof parsed?.adId === "string" ? parsed.adId.trim() : "";
+    if (!sortTs || !UUID_REGEX.test(adId) || Number.isNaN(Date.parse(sortTs))) {
+      return null;
+    }
+    return { sortTs, adId };
+  } catch {
+    return null;
+  }
+}
+
+function buildSummaryResponse(
+  summary: EdgeBookmarkSummary,
+  cacheState: string,
+  req?: Request,
+): Response {
+  if (summary.degraded) {
+    return jsonResponse(
+      {
+        success: true,
+        unreadCount: 0,
+        totalBookmarks: 0,
+        bookmarkedAdIds: [],
+        degraded: true,
+      },
+      200,
+      {
+        "Retry-After": "60",
+        "X-Guard": "DB-SHED",
+        "Cache-Control": "no-store",
+      },
+      req,
+    );
+  }
+  const etag = summary.etag || computeSummaryWeakEtag(summary);
+  if (matchesIfNoneMatch(req, etag)) {
+    return summaryNotModifiedResponse(etag, cacheState, req);
+  }
+  return jsonResponse(
+    {
+      success: true,
+      unreadCount: summary.unreadCount,
+      totalBookmarks: summary.totalBookmarks,
+      bookmarkedAdIds: summary.bookmarkedAdIds,
+    },
+    200,
+    {
+      ETag: etag,
+      "Cache-Control": "private, no-cache, must-revalidate",
+      "X-Cache": cacheState,
+    },
+    req,
+  );
+}
+
 export async function handleGetBookmarkSummary(
   // deno-lint-ignore no-explicit-any
-  supabase: any,
+  supabaseReadOnly: any,
   cleanEmail: string,
+  req?: Request,
 ): Promise<Response> {
+  const l1Hit = getEdgeL1Summary(cleanEmail);
+  if (l1Hit && l1Hit.isFresh) {
+    return buildSummaryResponse(l1Hit.summary, "L1-HIT", req);
+  }
+
   const cacheKey = bookmarkSummaryCacheKey(cleanEmail);
-  const cachedRes = await upstashPipeline([["GET", cacheKey]]).catch(() => null);
-  const cachedRaw = cachedRes?.[0]?.result;
+  const lastViewedKey = bookmarkLastViewedCacheKey(cleanEmail);
+  const redisRes = await upstashPipeline([
+    ["GET", cacheKey],
+    ["GET", lastViewedKey],
+  ]).catch(() => null);
+
+  const cachedRaw = redisRes?.[0]?.result;
+  const lastViewedOverride =
+    typeof redisRes?.[1]?.result === "string" && redisRes[1].result.trim()
+      ? redisRes[1].result.trim()
+      : null;
+
   if (typeof cachedRaw === "string" && cachedRaw) {
     try {
       const parsed = JSON.parse(cachedRaw);
       if (parsed && Array.isArray(parsed.bookmarkedAdIds)) {
-        return jsonResponse({
-          success: true,
-          unreadCount: Math.max(0, Number(parsed.unreadCount || 0)),
-          bookmarkedAdIds: parsed.bookmarkedAdIds,
-        });
+        const bookmarkedAdIds = parsed.bookmarkedAdIds.map((id: unknown) => String(id));
+        const unreadCount = Math.max(0, Number(parsed.unreadCount || 0));
+        const totalBookmarks = Math.max(
+          bookmarkedAdIds.length,
+          Number(parsed.totalBookmarks ?? bookmarkedAdIds.length),
+        );
+        const summary: EdgeBookmarkSummary = {
+          unreadCount,
+          totalBookmarks,
+          bookmarkedAdIds,
+          etag: computeSummaryWeakEtag({ unreadCount, totalBookmarks, bookmarkedAdIds }),
+        };
+        setEdgeL1Summary(cleanEmail, summary);
+        return buildSummaryResponse(summary, "L2-HIT", req);
       }
     } catch {}
   }
 
-  const { data, error } = await supabase.rpc("get_user_bookmark_summary_atomic", {
-    p_user_email: cleanEmail,
-  });
-  if (!error && data && typeof data === "object") {
-    const summary = {
-      unreadCount: Math.max(0, Number((data as Record<string, unknown>).unreadCount || 0)),
-      bookmarkedAdIds: Array.isArray((data as Record<string, unknown>).bookmarkedAdIds)
-        ? (data as Record<string, unknown>).bookmarkedAdIds
-        : [],
-    };
-    await upstashPipeline([
-      ["SET", cacheKey, JSON.stringify(summary), "EX", String(BOOKMARK_SUMMARY_TTL_SEC)],
-    ]).catch(() => null);
-    return jsonResponse({ success: true, ...summary });
+  const fetched = await coalesceEdgeRequest<{ summary: EdgeBookmarkSummary; cacheState: string }>(
+    `bm-summary:${cleanEmail}`,
+    async () => {
+      const releaseSlot = !isEdgeDbCircuitOpen() ? tryAcquireEdgeDbSlot("read") : null;
+      if (!releaseSlot) {
+        if (l1Hit?.summary) {
+          return { summary: l1Hit.summary, cacheState: "STALE-L1" };
+        }
+        return {
+          summary: { unreadCount: 0, totalBookmarks: 0, bookmarkedAdIds: [], degraded: true },
+          cacheState: "DEGRADED",
+        };
+      }
+
+      try {
+        const rpcArgs: Record<string, unknown> = { p_user_email: cleanEmail };
+        if (lastViewedOverride) {
+          rpcArgs.p_last_viewed_override = lastViewedOverride;
+        }
+        let { data, error } = await supabaseReadOnly.rpc("get_user_bookmark_summary_atomic", rpcArgs);
+        if (error && lastViewedOverride && String(error?.code || "") === "PGRST202") {
+          const retry = await supabaseReadOnly.rpc("get_user_bookmark_summary_atomic", {
+            p_user_email: cleanEmail,
+          });
+          data = retry.data;
+          error = retry.error;
+        }
+
+        if (!error && data && typeof data === "object") {
+          recordEdgeDbSuccess();
+          const row = data as Record<string, unknown>;
+          const bookmarkedAdIds = Array.isArray(row.bookmarkedAdIds)
+            ? row.bookmarkedAdIds.map((id: unknown) => String(id))
+            : [];
+          const unreadCount = Math.max(0, Number(row.unreadCount || 0));
+          const totalBookmarks = Math.max(
+            bookmarkedAdIds.length,
+            Number(row.totalBookmarks ?? bookmarkedAdIds.length),
+          );
+          const summary: EdgeBookmarkSummary = {
+            unreadCount,
+            totalBookmarks,
+            bookmarkedAdIds,
+            etag: computeSummaryWeakEtag({ unreadCount, totalBookmarks, bookmarkedAdIds }),
+          };
+          setEdgeL1Summary(cleanEmail, summary);
+          await upstashPipeline([
+            [
+              "SET",
+              cacheKey,
+              JSON.stringify({ unreadCount, totalBookmarks, bookmarkedAdIds }),
+              "EX",
+              String(BOOKMARK_SUMMARY_TTL_SEC),
+            ],
+          ]).catch(() => null);
+          return { summary, cacheState: "MISS" };
+        }
+
+        recordEdgeDbFailure(error);
+      } catch (err) {
+        recordEdgeDbFailure(err);
+      } finally {
+        releaseSlot();
+      }
+
+      if (l1Hit?.summary) {
+        return { summary: l1Hit.summary, cacheState: "STALE-L1" };
+      }
+      return {
+        summary: { unreadCount: 0, totalBookmarks: 0, bookmarkedAdIds: [], degraded: true },
+        cacheState: "DEGRADED",
+      };
+    },
+  );
+
+  return buildSummaryResponse(fetched.summary, fetched.cacheState, req);
+}
+
+async function markBookmarksViewedWriteBehind(
+  // deno-lint-ignore no-explicit-any
+  supabaseAdmin: any,
+  cleanEmail: string,
+  pageBookmarkedAdIds: string[],
+  hasMore: boolean,
+  cachedSummaryRaw: unknown,
+  upstashAvailable: boolean,
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  let existingIds = pageBookmarkedAdIds;
+  let existingTotal = pageBookmarkedAdIds.length;
+
+  const l1 = getEdgeL1Summary(cleanEmail);
+  if (hasMore && l1?.summary?.bookmarkedAdIds?.length) {
+    existingIds = l1.summary.bookmarkedAdIds;
+    existingTotal = Math.max(existingIds.length, l1.summary.totalBookmarks);
+  } else if (hasMore && typeof cachedSummaryRaw === "string" && cachedSummaryRaw) {
+    try {
+      const parsed = JSON.parse(cachedSummaryRaw);
+      if (Array.isArray(parsed?.bookmarkedAdIds) && parsed.bookmarkedAdIds.length > 0) {
+        existingIds = parsed.bookmarkedAdIds.map((id: unknown) => String(id));
+        existingTotal = Math.max(existingIds.length, Number(parsed.totalBookmarks ?? existingIds.length));
+      }
+    } catch {}
   }
-  return jsonResponse({ success: true, unreadCount: 0, bookmarkedAdIds: [] });
+
+  const nextSummary: EdgeBookmarkSummary = {
+    unreadCount: 0,
+    totalBookmarks: existingTotal,
+    bookmarkedAdIds: existingIds,
+    etag: computeSummaryWeakEtag({
+      unreadCount: 0,
+      totalBookmarks: existingTotal,
+      bookmarkedAdIds: existingIds,
+    }),
+  };
+  setEdgeL1Summary(cleanEmail, nextSummary);
+
+  if (upstashAvailable) {
+    const pipeRes = await upstashPipeline([
+      ["HSET", "buffer:bookmark_last_viewed", cleanEmail, nowIso],
+      ["SET", bookmarkLastViewedCacheKey(cleanEmail), nowIso, "EX", "300"],
+      [
+        "SET",
+        bookmarkSummaryCacheKey(cleanEmail),
+        JSON.stringify({
+          unreadCount: 0,
+          totalBookmarks: existingTotal,
+          bookmarkedAdIds: existingIds,
+        }),
+        "EX",
+        String(BOOKMARK_SUMMARY_TTL_SEC),
+      ],
+    ]).catch(() => null);
+    if (Array.isArray(pipeRes)) {
+      return;
+    }
+  }
+
+  if (!isEdgeDbCircuitOpen() && !shouldThrottleEdgeLastViewedFallback(cleanEmail)) {
+    const { error } = await Promise.resolve(
+      supabaseAdmin.rpc("mark_bookmarks_viewed_atomic", { p_user_email: cleanEmail }),
+    ).catch((err: unknown) => ({ error: err }));
+    if (!error) {
+      markEdgeLastViewedFallbackWritten(cleanEmail);
+    }
+  }
 }
 
 export async function handleGetBookmarks(
   // deno-lint-ignore no-explicit-any
-  supabase: any,
+  supabaseReadOnly: any,
   cleanEmail: string,
   body: Record<string, unknown>,
+  // deno-lint-ignore no-explicit-any
+  supabaseAdmin: any = supabaseReadOnly,
 ): Promise<Response> {
-  const markViewed = body?.peek !== true;
-  const [{ data: bookmarkRows, error: bmErr }, { data: viewerRow }] = await Promise.all([
-    supabase
-      .from("ad_bookmarks")
-      .select("ad_id, created_at")
-      .eq("user_email", cleanEmail)
-      .order("created_at", { ascending: false })
-      .limit(100),
-    supabase.from("users").select("mutuals").eq("email", cleanEmail).maybeSingle(),
-  ]);
+  const limit = Math.max(1, Math.min(50, Math.floor(Number(body?.limit || 20) || 20)));
+  const decodedCursor = decodeBookmarkCursor(body?.cursor);
+  const markViewed = body?.peek !== true && !decodedCursor;
 
-  const rows = !bmErr && Array.isArray(bookmarkRows) ? bookmarkRows : [];
-  if (rows.length === 0) {
-    if (markViewed) {
-      await Promise.resolve(
-        supabase.rpc("mark_bookmarks_viewed_atomic", { p_user_email: cleanEmail }),
-      ).catch(() => {});
-    }
-    return jsonResponse({ success: true, ads: [], profiles: {}, bookmarkedAdIds: [], unreadCount: 0 });
+  const releaseSlot = !isEdgeDbCircuitOpen() ? tryAcquireEdgeDbSlot("read") : null;
+  if (!releaseSlot) {
+    return jsonResponse(
+      {
+        success: false,
+        error: "Bookmarks are temporarily busy. Please try again shortly.",
+        retryAfter: 15,
+      },
+      503,
+      { "Retry-After": "15", "X-Guard": "DB-SHED" },
+    );
   }
 
-  const candidateIds = rows.map((r: { ad_id?: string }) => String(r.ad_id || "")).filter(Boolean);
-  const [{ data: activeAds }, { data: impressionRows }, { data: pollVoteRows }] = await Promise.all([
-    supabase.from("addsactive").select("*").in("id", candidateIds),
-    supabase
-      .from("ad_impressions")
-      .select("ad_id, view_count, total_earned")
-      .eq("user_email", cleanEmail)
-      .in("ad_id", candidateIds)
-      .limit(500),
-    supabase
-      .from("ad_poll_votes")
-      .select("ad_id, option_index")
-      .eq("user_email", cleanEmail)
-      .in("ad_id", candidateIds)
-      .limit(500),
-  ]);
+  let rawPageRows: Array<Record<string, unknown>> = [];
+  let viewerRow: { mutuals?: unknown } | null = null;
 
-  const earnedByAd = new Set<string>();
-  const seenByAd = new Set<string>();
-  const userVoteByAd = new Map<string, number>();
-  for (const pv of pollVoteRows || []) {
-    const pvAdId = String((pv as Record<string, unknown>)?.ad_id || "");
-    const optIdx = Number((pv as Record<string, unknown>)?.option_index);
-    if (pvAdId && Number.isInteger(optIdx) && optIdx >= 0) {
-      userVoteByAd.set(pvAdId, optIdx);
-    }
-  }
-  for (const imp of impressionRows || []) {
-    const adId = String(imp?.ad_id || "");
-    if (!adId) continue;
-    if (Number(imp?.total_earned || 0) > 0) {
-      earnedByAd.add(adId);
-      seenByAd.add(adId);
-    } else if (Number(imp?.view_count || 0) > 0) {
-      seenByAd.add(adId);
-    }
-  }
+  try {
+    const [pageRes, viewerRes] = await Promise.all([
+      supabaseReadOnly.rpc("get_user_bookmarks_page_atomic", {
+        p_user_email: cleanEmail,
+        p_limit: limit,
+        p_cursor_sort_ts: decodedCursor?.sortTs ?? null,
+        p_cursor_ad_id: decodedCursor?.adId ?? null,
+      }),
+      supabaseReadOnly.from("users").select("mutuals").eq("email", cleanEmail).maybeSingle(),
+    ]);
 
-  const activeMap = new Map<string, Record<string, unknown>>();
-  const latestMsg = new Map<string, { id: string; message: string; created_at: string }>();
-  for (const ad of activeAds || []) {
-    const target = Number(ad.impressions || 0);
-    const count = Number(ad.impression_count || 0);
-    const expired = Boolean(ad.completed_at) || Boolean(ad.is_paused) || (target > 0 && count >= target);
-    if (!expired) {
-      const id = String(ad.id);
-      activeMap.set(id, ad);
-      if (ad.last_bookmark_message && String(ad.last_bookmark_message).trim()) {
+    viewerRow = viewerRes?.data || null;
+
+    if (!pageRes.error && Array.isArray(pageRes.data)) {
+      recordEdgeDbSuccess();
+      rawPageRows = pageRes.data as Array<Record<string, unknown>>;
+    } else {
+      let fallbackQuery = supabaseReadOnly
+        .from("ad_bookmarks")
+        .select("ad_id, created_at")
+        .eq("user_email", cleanEmail)
+        .order("created_at", { ascending: false })
+        .order("ad_id", { ascending: false })
+        .limit(limit + 1);
+      if (decodedCursor) {
+        fallbackQuery = fallbackQuery.lt("created_at", decodedCursor.sortTs);
+      }
+      const { data: fbRows, error: fbErr } = await fallbackQuery;
+      if (fbErr) {
+        recordEdgeDbFailure(fbErr);
+        return jsonResponse(
+          { success: false, error: "Unable to load bookmarks right now.", retryAfter: 15 },
+          503,
+          { "Retry-After": "15", "X-Guard": "DB-SHED" },
+        );
+      }
+      recordEdgeDbSuccess();
+      rawPageRows = Array.isArray(fbRows) ? (fbRows as Array<Record<string, unknown>>) : [];
+    }
+
+    const hasMore = rawPageRows.length > limit;
+    const rows = hasMore ? rawPageRows.slice(0, limit) : rawPageRows;
+    const lastRow = rows.length > 0 ? rows[rows.length - 1] : null;
+    const nextCursor =
+      hasMore && lastRow
+        ? encodeBookmarkCursor(
+            String(lastRow.sort_ts || lastRow.bookmarked_at || lastRow.created_at || new Date().toISOString()),
+            String(lastRow.ad_id || ""),
+          )
+        : null;
+
+    if (rows.length === 0) {
+      if (markViewed) {
+        await markBookmarksViewedWriteBehind(
+          supabaseAdmin,
+          cleanEmail,
+          [],
+          false,
+          null,
+          isEdgeUpstashConfigured(),
+        );
+      }
+      return jsonResponse({
+        success: true,
+        ads: [],
+        profiles: {},
+        bookmarkedAdIds: [],
+        unreadCount: 0,
+        nextCursor: null,
+        hasMore: false,
+      });
+    }
+
+    const candidateIds = rows.map((r) => String(r.ad_id || "")).filter(Boolean);
+    const pipelineCmds: Array<Array<string | number>> = [
+      ["MGET", ...candidateIds.map(adDetailCacheKey)],
+      ["MGET", ...candidateIds.map(bookmarkMsgPendingKey)],
+      ...candidateIds.map((id) => ["SISMEMBER", `seen:ads:${cleanEmail}`, id]),
+      ...candidateIds.map((id) => ["SISMEMBER", `earned:ads:${cleanEmail}`, id]),
+      ["HMGET", "buffer:ad_bookmark_deltas", ...candidateIds],
+      ["GET", bookmarkSummaryCacheKey(cleanEmail)],
+    ];
+
+    const pipeRes = await upstashPipeline(pipelineCmds).catch(() => null);
+    const upstashOk = Array.isArray(pipeRes) && pipeRes.length === pipelineCmds.length;
+
+    const adDetailArray = upstashOk && Array.isArray(pipeRes[0]?.result) ? (pipeRes[0].result as unknown[]) : [];
+    const pendingMsgArray = upstashOk && Array.isArray(pipeRes[1]?.result) ? (pipeRes[1].result as unknown[]) : [];
+    const deltaArray =
+      upstashOk && Array.isArray(pipeRes[2 + candidateIds.length * 2]?.result)
+        ? (pipeRes[2 + candidateIds.length * 2].result as unknown[])
+        : [];
+    const cachedSummaryRaw = upstashOk ? pipeRes[3 + candidateIds.length * 2]?.result : null;
+
+    const cachedAdsById = new Map<string, Record<string, unknown>>();
+    const missedIds: string[] = [];
+    for (let i = 0; i < candidateIds.length; i++) {
+      const id = candidateIds[i];
+      const rawDetail = adDetailArray[i];
+      let parsedAd: Record<string, unknown> | null = null;
+      if (typeof rawDetail === "string" && rawDetail) {
+        try {
+          const parsed = JSON.parse(rawDetail);
+          if (parsed && typeof parsed === "object" && parsed.id) {
+            parsedAd = parsed as Record<string, unknown>;
+          }
+        } catch {}
+      }
+      if (parsedAd) {
+        cachedAdsById.set(id, parsedAd);
+      } else {
+        missedIds.push(id);
+      }
+    }
+
+    const earnedByAd = new Set<string>();
+    const seenByAd = new Set<string>();
+    if (upstashOk) {
+      for (let i = 0; i < candidateIds.length; i++) {
+        const id = candidateIds[i];
+        const isSeen = Number(pipeRes[2 + i]?.result || 0) === 1;
+        const isEarned = Number(pipeRes[2 + candidateIds.length + i]?.result || 0) === 1;
+        if (isEarned) {
+          earnedByAd.add(id);
+          seenByAd.add(id);
+        } else if (isSeen) {
+          seenByAd.add(id);
+        }
+      }
+    }
+
+    const [missedAdsRes, impressionRes, pollVotesRes] = await Promise.all([
+      missedIds.length > 0
+        ? supabaseReadOnly.from("addsactive").select("*").in("id", missedIds)
+        : Promise.resolve({ data: [] }),
+      !upstashOk && !isEdgeDbCircuitOpen()
+        ? supabaseReadOnly
+            .from("ad_impressions")
+            .select("ad_id, view_count, total_earned")
+            .eq("user_email", cleanEmail)
+            .in("ad_id", candidateIds)
+            .limit(500)
+        : Promise.resolve({ data: [] }),
+      supabaseReadOnly
+        .from("ad_poll_votes")
+        .select("ad_id, option_index")
+        .eq("user_email", cleanEmail)
+        .in("ad_id", candidateIds)
+        .limit(500),
+    ]);
+
+    const missedAds = Array.isArray(missedAdsRes?.data)
+      ? (missedAdsRes.data as Array<Record<string, unknown>>)
+      : [];
+    if (missedAds.length > 0 && isEdgeUpstashConfigured()) {
+      const backfillCmds: Array<Array<string | number>> = missedAds
+        .filter((ad) => ad?.id)
+        .map((ad) => ["SET", adDetailCacheKey(String(ad.id)), JSON.stringify(ad), "EX", "180"]);
+      if (backfillCmds.length > 0) {
+        await upstashPipeline(backfillCmds).catch(() => null);
+      }
+    }
+    for (const ad of missedAds) {
+      if (ad?.id) cachedAdsById.set(String(ad.id), ad);
+    }
+
+    for (const imp of (impressionRes?.data || []) as Array<Record<string, unknown>>) {
+      const adId = String(imp?.ad_id || "");
+      if (!adId) continue;
+      if (Number(imp?.total_earned || 0) > 0) {
+        earnedByAd.add(adId);
+        seenByAd.add(adId);
+      } else if (Number(imp?.view_count || 0) > 0) {
+        seenByAd.add(adId);
+      }
+    }
+
+    const userVoteByAd = new Map<string, number>();
+    for (const pv of (pollVotesRes?.data || []) as Array<Record<string, unknown>>) {
+      const pvAdId = String(pv?.ad_id || "");
+      const optIdx = Number(pv?.option_index);
+      if (pvAdId && Number.isInteger(optIdx) && optIdx >= 0) {
+        userVoteByAd.set(pvAdId, optIdx);
+      }
+    }
+
+    const pendingOverlayById = new Map<string, { message: string; sentAt: string }>();
+    for (let i = 0; i < candidateIds.length; i++) {
+      const id = candidateIds[i];
+      const rawPending = pendingMsgArray[i];
+      if (typeof rawPending === "string" && rawPending) {
+        try {
+          const parsed = JSON.parse(rawPending);
+          if (typeof parsed?.message === "string" && parsed.message.trim()) {
+            pendingOverlayById.set(id, {
+              message: parsed.message.trim(),
+              sentAt: String(parsed.sentAt || new Date().toISOString()),
+            });
+          }
+        } catch {}
+      }
+    }
+
+    const deltaByAdId = new Map<string, number>();
+    for (let i = 0; i < candidateIds.length; i++) {
+      const deltaVal = Number(deltaArray[i] || 0);
+      if (Number.isFinite(deltaVal) && deltaVal !== 0) {
+        deltaByAdId.set(candidateIds[i], deltaVal);
+      }
+    }
+
+    const activeMap = new Map<string, Record<string, unknown>>();
+    const latestMsg = new Map<string, { id: string; message: string; created_at: string }>();
+    const rowById = new Map<string, Record<string, unknown>>();
+    for (const r of rows) {
+      const id = String(r.ad_id || "");
+      if (id) rowById.set(id, r);
+    }
+
+    for (const id of candidateIds) {
+      const ad = cachedAdsById.get(id);
+      if (!ad) continue;
+      const target = Number(ad.impressions || 0);
+      const count = Number(ad.impression_count || 0);
+      const expired = Boolean(ad.completed_at) || Boolean(ad.is_paused) || (target > 0 && count >= target);
+      if (expired) continue;
+
+      const delta = deltaByAdId.get(id) || 0;
+      const patchedAd =
+        delta !== 0
+          ? { ...ad, bookmark_count: Math.max(0, Number(ad.bookmark_count || 0) + delta) }
+          : ad;
+      activeMap.set(id, patchedAd);
+
+      const pageRow = rowById.get(id);
+      const baseMsgText = String(
+        patchedAd.last_bookmark_message || pageRow?.last_bookmark_message || "",
+      ).trim();
+      const baseMsgAt = String(
+        patchedAd.last_bookmark_message_at ||
+          pageRow?.last_bookmark_message_at ||
+          patchedAd.created_at ||
+          new Date().toISOString(),
+      );
+      const pending = pendingOverlayById.get(id);
+      if (pending) {
+        const baseMs = Date.parse(baseMsgAt) || 0;
+        const pendingMs = Date.parse(pending.sentAt) || 0;
+        if (!baseMsgText || pendingMs >= baseMs) {
+          latestMsg.set(id, {
+            id: `${id}:${pending.sentAt}`,
+            message: pending.message,
+            created_at: pending.sentAt,
+          });
+          continue;
+        }
+      }
+      if (baseMsgText) {
         latestMsg.set(id, {
-          id: `${id}:${String(ad.last_bookmark_message_at || "latest")}`,
-          message: String(ad.last_bookmark_message).trim(),
-          created_at: String(ad.last_bookmark_message_at || ad.created_at || new Date().toISOString()),
+          id: `${id}:${baseMsgAt || "latest"}`,
+          message: baseMsgText,
+          created_at: baseMsgAt,
         });
       }
     }
-  }
 
-  const orderedAds: Record<string, unknown>[] = [];
-  const bookmarkedAdIds: string[] = [];
-  const ownerEmails: string[] = [];
-  const servedAt = Date.now();
+    const orderedAds: Record<string, unknown>[] = [];
+    const bookmarkedAdIds: string[] = [];
+    const ownerEmails: string[] = [];
+    const servedAt = Date.now();
 
-  for (const r of rows) {
-    const id = String(r.ad_id || "");
-    const ad = activeMap.get(id);
-    if (!ad) continue;
-    bookmarkedAdIds.push(id);
-    const ownerEmail = String(ad.user_email || ad.email || "").toLowerCase().trim();
-    if (ownerEmail) ownerEmails.push(ownerEmail);
-    const token = await signEarnTokenEdge(id, cleanEmail, servedAt);
-    const postStyle = typeof ad.post_style === "string" ? String(ad.post_style).trim().toLowerCase() : "standard";
-    let rawOpts: unknown = ad.poll_options;
-    if (typeof rawOpts === "string" && rawOpts.trim().startsWith("[")) {
-      try {
-        rawOpts = JSON.parse(rawOpts);
-      } catch {
-        rawOpts = [];
+    for (const r of rows) {
+      const id = String(r.ad_id || "");
+      const ad = activeMap.get(id);
+      if (!ad) continue;
+      bookmarkedAdIds.push(id);
+      const ownerEmail = String(ad.user_email || ad.email || "").toLowerCase().trim();
+      if (ownerEmail) ownerEmails.push(ownerEmail);
+      const token = await signEarnTokenEdge(id, cleanEmail, servedAt);
+      const postStyle =
+        typeof ad.post_style === "string" ? String(ad.post_style).trim().toLowerCase() : "standard";
+      let rawOpts: unknown = ad.poll_options;
+      if (typeof rawOpts === "string" && rawOpts.trim().startsWith("[")) {
+        try {
+          rawOpts = JSON.parse(rawOpts);
+        } catch {
+          rawOpts = [];
+        }
       }
-    }
-    const pollOptions =
-      postStyle === "plain" || !Array.isArray(rawOpts)
-        ? []
-        : rawOpts.slice(0, 5).map((o: unknown) => String(o || "").trim()).filter(Boolean);
-    const hasValidPoll = pollOptions.length >= 2;
-    let rawCounts: unknown = ad.poll_vote_counts;
-    if (typeof rawCounts === "string" && rawCounts.trim().startsWith("[")) {
-      try {
-        rawCounts = JSON.parse(rawCounts);
-      } catch {
-        rawCounts = [];
+      const pollOptions =
+        postStyle === "plain" || !Array.isArray(rawOpts)
+          ? []
+          : rawOpts.slice(0, 5).map((o: unknown) => String(o || "").trim()).filter(Boolean);
+      const hasValidPoll = pollOptions.length >= 2;
+      let rawCounts: unknown = ad.poll_vote_counts;
+      if (typeof rawCounts === "string" && rawCounts.trim().startsWith("[")) {
+        try {
+          rawCounts = JSON.parse(rawCounts);
+        } catch {
+          rawCounts = [];
+        }
       }
+      const pollCounts = hasValidPoll
+        ? pollOptions.map((_: string, idx: number) =>
+            Math.max(0, Math.floor(Number(Array.isArray(rawCounts) ? rawCounts[idx] : 0) || 0)),
+          )
+        : [];
+      const sumCounts = pollCounts.reduce((acc: number, c: number) => acc + c, 0);
+      const pollTotalVotes = hasValidPoll
+        ? Math.max(sumCounts, Math.max(0, Math.floor(Number(ad.poll_total_votes || 0))))
+        : 0;
+      const rawUserVote = userVoteByAd.has(id) ? userVoteByAd.get(id)! : null;
+      const userPollVote =
+        hasValidPoll && rawUserVote !== null && rawUserVote >= 0 && rawUserVote < pollOptions.length
+          ? rawUserVote
+          : null;
+
+      orderedAds.push({
+        ...ad,
+        ...(token ? { verification_token: token, _token: token } : {}),
+        served_at: servedAt,
+        _served_at: servedAt,
+        poll_question: hasValidPoll && typeof ad.poll_question === "string" ? ad.poll_question.trim() : null,
+        poll_options: hasValidPoll ? pollOptions : [],
+        poll_vote_counts: pollCounts,
+        poll_total_votes: pollTotalVotes,
+        user_poll_vote: userPollVote,
+        allow_bookmark: ad.allow_bookmark !== false,
+        is_bookmarked: true,
+        is_earned: earnedByAd.has(id),
+        is_seen: seenByAd.has(id),
+        bookmarked_at: r.bookmarked_at || r.created_at,
+        bookmark_message: latestMsg.get(id) || null,
+      });
     }
-    const pollCounts = hasValidPoll
-      ? pollOptions.map((_: string, idx: number) =>
-          Math.max(0, Math.floor(Number(Array.isArray(rawCounts) ? rawCounts[idx] : 0) || 0)),
-        )
+
+    const profiles = await hydrateEdgePublisherProfiles(supabaseReadOnly, ownerEmails).catch(() => ({}));
+    const rawMutuals = viewerRow?.mutuals;
+    const viewerMutuals = Array.isArray(rawMutuals)
+      ? (rawMutuals as string[])
+      : typeof rawMutuals === "string" && rawMutuals.trim()
+      ? rawMutuals.split(",").map((m: string) => m.trim()).filter(Boolean)
       : [];
-    const sumCounts = pollCounts.reduce((acc: number, c: number) => acc + c, 0);
-    const pollTotalVotes = hasValidPoll
-      ? Math.max(sumCounts, Math.max(0, Math.floor(Number(ad.poll_total_votes || 0))))
-      : 0;
-    const rawUserVote = userVoteByAd.has(id) ? userVoteByAd.get(id)! : null;
-    const userPollVote =
-      hasValidPoll && rawUserVote !== null && rawUserVote >= 0 && rawUserVote < pollOptions.length
-        ? rawUserVote
-        : null;
+    const sanitizedAds = await sanitizeEdgePublicFeedItems(orderedAds, cleanEmail, viewerMutuals, profiles);
 
-    orderedAds.push({
-      ...ad,
-      ...(token ? { verification_token: token, _token: token } : {}),
-      served_at: servedAt,
-      _served_at: servedAt,
-      poll_question: hasValidPoll && typeof ad.poll_question === "string" ? ad.poll_question.trim() : null,
-      poll_options: hasValidPoll ? pollOptions : [],
-      poll_vote_counts: pollCounts,
-      poll_total_votes: pollTotalVotes,
-      user_poll_vote: userPollVote,
-      allow_bookmark: ad.allow_bookmark !== false,
-      is_bookmarked: true,
-      is_earned: earnedByAd.has(id),
-      is_seen: seenByAd.has(id),
-      bookmarked_at: r.created_at,
-      bookmark_message: latestMsg.get(id) || null,
+    if (markViewed) {
+      await markBookmarksViewedWriteBehind(
+        supabaseAdmin,
+        cleanEmail,
+        bookmarkedAdIds,
+        hasMore,
+        cachedSummaryRaw,
+        upstashOk || isEdgeUpstashConfigured(),
+      );
+    }
+
+    return jsonResponse({
+      success: true,
+      ads: sanitizedAds,
+      profiles,
+      bookmarkedAdIds,
+      unreadCount: 0,
+      nextCursor,
+      hasMore,
     });
+  } finally {
+    releaseSlot();
   }
-
-  const profiles = await hydrateEdgePublisherProfiles(supabase, ownerEmails).catch(() => ({}));
-  const rawMutuals = viewerRow?.mutuals;
-  const viewerMutuals = Array.isArray(rawMutuals)
-    ? (rawMutuals as string[])
-    : typeof rawMutuals === "string" && rawMutuals.trim()
-    ? rawMutuals.split(",").map((m: string) => m.trim()).filter(Boolean)
-    : [];
-  const sanitizedAds = await sanitizeEdgePublicFeedItems(orderedAds, cleanEmail, viewerMutuals, profiles);
-
-  if (markViewed) {
-    await Promise.all([
-      Promise.resolve(
-        supabase.rpc("mark_bookmarks_viewed_atomic", { p_user_email: cleanEmail }),
-      ).catch(() => {}),
-      upstashPipeline([
-        [
-          "SET",
-          bookmarkSummaryCacheKey(cleanEmail),
-          JSON.stringify({ unreadCount: 0, bookmarkedAdIds }),
-          "EX",
-          String(BOOKMARK_SUMMARY_TTL_SEC),
-        ],
-      ]).catch(() => null),
-    ]);
-  }
-
-  return jsonResponse({
-    success: true,
-    ads: sanitizedAds,
-    profiles,
-    bookmarkedAdIds,
-    unreadCount: 0,
-  });
 }
 
 export async function handleToggleBookmark(
   // deno-lint-ignore no-explicit-any
-  supabase: any,
+  supabaseAdmin: any,
   cleanEmail: string,
   body: Record<string, unknown>,
+  // deno-lint-ignore no-explicit-any
+  supabaseReadOnly: any = supabaseAdmin,
 ): Promise<Response> {
   const adId = String(body?.adId || body?.ad_id || "").trim();
   const rawAction = String(body?.toggleAction || body?.bookmarkAction || "toggle").toLowerCase().trim();
@@ -276,123 +779,231 @@ export async function handleToggleBookmark(
     return errorResponse("Invalid ad identifier.", 400);
   }
 
-  const { data, error } = await supabase.rpc("toggle_ad_bookmark_atomic", {
-    p_user_email: cleanEmail,
-    p_ad_id: adId,
-    p_action: action,
-  });
+  const releaseSlot = !isEdgeDbCircuitOpen() ? tryAcquireEdgeDbSlot("write") : null;
+  if (!releaseSlot) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "DB_BUSY",
+        error: "Bookmark service is temporarily busy. Please try again.",
+      },
+      503,
+      { "Retry-After": "15", "X-Guard": "DB-SHED" },
+    );
+  }
 
   let isBookmarked = false;
   let bookmarkCount = 0;
+  let changed = true;
+  let skippedAdCounter = false;
 
-  if (!error && data && typeof data === "object") {
-    const resObj = data as Record<string, unknown>;
-    if (resObj.success === false) {
-      return jsonResponse(
-        { success: false, code: resObj.code, error: resObj.error },
-        resObj.code === "AD_EXPIRED" ? 410 : 400,
-      );
-    }
-    isBookmarked = Boolean(resObj.bookmarked);
-    bookmarkCount = Number(resObj.bookmarkCount || 0);
-  } else {
-    // Fallback direct table toggle when RPC is unavailable
-    const { data: existing, error: existingErr } = await supabase
-      .from("ad_bookmarks")
-      .select("id")
-      .eq("user_email", cleanEmail)
-      .eq("ad_id", adId)
-      .maybeSingle();
-    if (existingErr) {
-      return errorResponse(existingErr.message || "Unable to verify bookmark.", 500);
+  try {
+    const hasUpstash = isEdgeUpstashConfigured();
+    let { data, error } = await supabaseAdmin.rpc("toggle_ad_bookmark_atomic", {
+      p_user_email: cleanEmail,
+      p_ad_id: adId,
+      p_action: action,
+      p_skip_ad_counter: hasUpstash,
+    });
+
+    if (error && String(error?.code || "") === "PGRST202") {
+      const legacy = await supabaseAdmin.rpc("toggle_ad_bookmark_atomic", {
+        p_user_email: cleanEmail,
+        p_ad_id: adId,
+        p_action: action,
+      });
+      data = legacy.data;
+      error = legacy.error;
+    } else if (!error && hasUpstash) {
+      skippedAdCounter = true;
     }
 
-    if (action === "remove" || (action === "toggle" && existing)) {
-      if (existing) {
-        const { error: delErr } = await supabase
-          .from("ad_bookmarks")
-          .delete()
-          .eq("user_email", cleanEmail)
-          .eq("ad_id", adId);
-        if (delErr) return errorResponse(delErr.message || "Unable to remove bookmark.", 500);
-      }
-      isBookmarked = false;
-    } else {
-      let { data: activeAd, error: activeAdErr } = await supabase
-        .from("addsactive")
-        .select("id, completed_at, is_paused, impressions, impression_count, allow_bookmark")
-        .eq("id", adId)
-        .maybeSingle();
-      if (activeAdErr) {
-        const fb = await supabase
-          .from("addsactive")
-          .select("id, completed_at, is_paused, impressions, impression_count")
-          .eq("id", adId)
-          .maybeSingle();
-        activeAd = fb.data;
-      }
-      if (activeAd && (activeAd as Record<string, unknown>).allow_bookmark === false) {
-        return errorResponse("Bookmarks are disabled for this campaign.", 403);
-      }
-      const target = Number(activeAd?.impressions || 0);
-      const count = Number(activeAd?.impression_count || 0);
-      if (!activeAd || activeAd.completed_at || activeAd.is_paused || (target > 0 && count >= target)) {
+    if (!error && data && typeof data === "object") {
+      recordEdgeDbSuccess();
+      const resObj = data as Record<string, unknown>;
+      if (resObj.success === false) {
         return jsonResponse(
-          { success: false, code: "AD_EXPIRED", error: "This ad is no longer active and cannot be bookmarked." },
-          410,
+          { success: false, code: resObj.code, error: resObj.error },
+          resObj.code === "AD_EXPIRED" ? 410 : 400,
         );
       }
-      const { error: upsertErr } = await supabase
+      isBookmarked = Boolean(resObj.bookmarked);
+      bookmarkCount = Math.max(0, Number(resObj.bookmarkCount || 0));
+      changed = resObj.changed !== undefined ? Boolean(resObj.changed) : true;
+    } else {
+      // Fallback direct table toggle when RPC is unavailable
+      const { data: existing, error: existingErr } = await supabaseAdmin
         .from("ad_bookmarks")
-        .upsert([{ user_email: cleanEmail, ad_id: adId }], { onConflict: "user_email,ad_id" });
-      if (upsertErr) return errorResponse(upsertErr.message || "Unable to save bookmark.", 500);
-      isBookmarked = true;
+        .select("id")
+        .eq("user_email", cleanEmail)
+        .eq("ad_id", adId)
+        .maybeSingle();
+      if (existingErr) {
+        recordEdgeDbFailure(existingErr);
+        return errorResponse(existingErr.message || "Unable to verify bookmark.", 500);
+      }
+
+      if (action === "remove" || (action === "toggle" && existing)) {
+        if (existing) {
+          const { error: delErr } = await supabaseAdmin
+            .from("ad_bookmarks")
+            .delete()
+            .eq("user_email", cleanEmail)
+            .eq("ad_id", adId);
+          if (delErr) {
+            recordEdgeDbFailure(delErr);
+            return errorResponse(delErr.message || "Unable to remove bookmark.", 500);
+          }
+          changed = true;
+        } else {
+          changed = false;
+        }
+        isBookmarked = false;
+      } else {
+        let { data: activeAd, error: activeAdErr } = await supabaseReadOnly
+          .from("addsactive")
+          .select("id, completed_at, is_paused, impressions, impression_count, allow_bookmark")
+          .eq("id", adId)
+          .maybeSingle();
+        if (activeAdErr) {
+          const fb = await supabaseReadOnly
+            .from("addsactive")
+            .select("id, completed_at, is_paused, impressions, impression_count")
+            .eq("id", adId)
+            .maybeSingle();
+          activeAd = fb.data;
+        }
+        if (activeAd && (activeAd as Record<string, unknown>).allow_bookmark === false) {
+          return errorResponse("Bookmarks are disabled for this campaign.", 403);
+        }
+        const target = Number(activeAd?.impressions || 0);
+        const count = Number(activeAd?.impression_count || 0);
+        if (!activeAd || activeAd.completed_at || activeAd.is_paused || (target > 0 && count >= target)) {
+          return jsonResponse(
+            { success: false, code: "AD_EXPIRED", error: "This ad is no longer active and cannot be bookmarked." },
+            410,
+          );
+        }
+        const { error: upsertErr } = await supabaseAdmin
+          .from("ad_bookmarks")
+          .upsert([{ user_email: cleanEmail, ad_id: adId }], { onConflict: "user_email,ad_id" });
+        if (upsertErr) {
+          recordEdgeDbFailure(upsertErr);
+          return errorResponse(upsertErr.message || "Unable to save bookmark.", 500);
+        }
+        isBookmarked = true;
+        changed = !existing;
+      }
+
+      const { count } = await supabaseReadOnly
+        .from("ad_bookmarks")
+        .select("id", { count: "exact", head: true })
+        .eq("ad_id", adId);
+      bookmarkCount = Number(count || 0);
+      await supabaseAdmin.from("addsactive").update({ bookmark_count: bookmarkCount }).eq("id", adId);
+      skippedAdCounter = false;
+      recordEdgeDbSuccess();
     }
 
-    const { count } = await supabase
-      .from("ad_bookmarks")
-      .select("id", { count: "exact", head: true })
-      .eq("ad_id", adId);
-    bookmarkCount = Number(count || 0);
-    await supabase.from("addsactive").update({ bookmark_count: bookmarkCount }).eq("id", adId);
+    // Update cached summary in-place (avoiding extra primary DB summary round-trip when cached)
+    const cacheKey = bookmarkSummaryCacheKey(cleanEmail);
+    let baseIds: string[] = [];
+    let baseUnread = 0;
+    let baseTotal = 0;
+
+    const l1 = getEdgeL1Summary(cleanEmail);
+    if (l1?.summary) {
+      baseIds = [...l1.summary.bookmarkedAdIds];
+      baseUnread = l1.summary.unreadCount;
+      baseTotal = l1.summary.totalBookmarks;
+    } else if (hasUpstash) {
+      const cached = await upstashPipeline([["GET", cacheKey]]).catch(() => null);
+      const raw = cached?.[0]?.result;
+      if (typeof raw === "string" && raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.bookmarkedAdIds)) {
+            baseIds = parsed.bookmarkedAdIds.map((id: unknown) => String(id));
+            baseUnread = Math.max(0, Number(parsed.unreadCount || 0));
+            baseTotal = Math.max(baseIds.length, Number(parsed.totalBookmarks ?? baseIds.length));
+          }
+        } catch {}
+      }
+    }
+
+    if (!l1 && baseIds.length === 0) {
+      const { data: summary } = await Promise.resolve(
+        supabaseReadOnly.rpc("get_user_bookmark_summary_atomic", { p_user_email: cleanEmail }),
+      ).catch(() => ({ data: null }));
+      if (summary && typeof summary === "object") {
+        const sObj = summary as Record<string, unknown>;
+        baseIds = Array.isArray(sObj.bookmarkedAdIds) ? sObj.bookmarkedAdIds.map(String) : [];
+        baseUnread = Math.max(0, Number(sObj.unreadCount || 0));
+        baseTotal = Math.max(baseIds.length, Number(sObj.totalBookmarks ?? baseIds.length));
+      }
+    }
+
+    const bookmarkedAdIds = isBookmarked
+      ? baseIds.includes(adId)
+        ? baseIds
+        : [adId, ...baseIds]
+      : baseIds.filter((id) => id !== adId);
+    const totalBookmarks = Math.max(
+      bookmarkedAdIds.length,
+      baseTotal + (changed ? (isBookmarked ? 1 : -1) : 0),
+    );
+    const unreadCount = Math.max(0, baseUnread);
+
+    const nextSummary: EdgeBookmarkSummary = {
+      unreadCount,
+      totalBookmarks,
+      bookmarkedAdIds,
+      etag: computeSummaryWeakEtag({ unreadCount, totalBookmarks, bookmarkedAdIds }),
+    };
+    setEdgeL1Summary(cleanEmail, nextSummary);
+
+    if (hasUpstash) {
+      const pipelineCmds: Array<Array<string | number>> = [
+        [
+          "SET",
+          cacheKey,
+          JSON.stringify({ unreadCount, totalBookmarks, bookmarkedAdIds }),
+          "EX",
+          String(BOOKMARK_SUMMARY_TTL_SEC),
+        ],
+      ];
+      if (skippedAdCounter && changed) {
+        pipelineCmds.push(["HINCRBY", "buffer:ad_bookmark_deltas", adId, isBookmarked ? "1" : "-1"]);
+      }
+      const pipeRes = await upstashPipeline(pipelineCmds).catch(() => null);
+      if (!Array.isArray(pipeRes) && skippedAdCounter && changed) {
+        await Promise.resolve(
+          supabaseAdmin.rpc("apply_ad_bookmark_count_deltas_batch", {
+            p_ad_ids: [adId],
+            p_deltas: [isBookmarked ? 1 : -1],
+          }),
+        ).catch(() => null);
+      }
+    }
+
+    return jsonResponse({
+      success: true,
+      bookmarked: isBookmarked,
+      bookmarkCount,
+      bookmarkedAdIds,
+    });
+  } finally {
+    releaseSlot();
   }
-
-  const { data: summary } = await supabase.rpc("get_user_bookmark_summary_atomic", {
-    p_user_email: cleanEmail,
-  });
-  const rawIds = Array.isArray((summary as Record<string, unknown> | null)?.bookmarkedAdIds)
-    ? ((summary as Record<string, unknown>).bookmarkedAdIds as unknown[]).map((id) => String(id))
-    : [];
-  const bookmarkedAdIds = isBookmarked
-    ? rawIds.includes(adId)
-      ? rawIds
-      : [adId, ...rawIds]
-    : rawIds.filter((id) => id !== adId);
-
-  const unreadCount = Math.max(0, Number((summary as Record<string, unknown> | null)?.unreadCount || 0));
-  await upstashPipeline([
-    [
-      "SET",
-      bookmarkSummaryCacheKey(cleanEmail),
-      JSON.stringify({ unreadCount, bookmarkedAdIds }),
-      "EX",
-      String(BOOKMARK_SUMMARY_TTL_SEC),
-    ],
-  ]).catch(() => null);
-
-  return jsonResponse({
-    success: true,
-    bookmarked: isBookmarked,
-    bookmarkCount,
-    bookmarkedAdIds,
-  });
 }
 
 export async function handleSendBookmarkMessage(
   // deno-lint-ignore no-explicit-any
-  supabase: any,
+  supabaseAdmin: any,
   cleanEmail: string,
   body: Record<string, unknown>,
+  // deno-lint-ignore no-explicit-any
+  supabaseReadOnly: any = supabaseAdmin,
 ): Promise<Response> {
   const adId = String(body?.adId || body?.ad_id || "").trim();
   if (!UUID_REGEX.test(adId)) {
@@ -403,31 +1014,302 @@ export async function handleSendBookmarkMessage(
     return errorResponse(validation.error || "Invalid sales message.", 400);
   }
 
-  const { data, error } = await supabase.rpc("send_ad_bookmark_message_atomic", {
-    p_advertiser_email: cleanEmail,
-    p_ad_id: adId,
-    p_message: validation.sanitized,
-  });
-  if (error || !data) {
-    return errorResponse("Unable to send bookmark reminder right now.", 500);
-  }
-  const resObj = data as Record<string, unknown>;
-  if (resObj.success === false) {
+  const rate = await checkEdgeRateLimit(`bookmark_msg:${cleanEmail}`, 20, 60);
+  if (!rate.allowed) {
     return jsonResponse(
       {
         success: false,
-        code: resObj.code,
-        error: resObj.error,
-        ...(resObj.nextAllowedAt ? { nextAllowedAt: resObj.nextAllowedAt } : {}),
+        code: "RATE_LIMITED",
+        error: "Too many bookmark reminders sent. Please wait a minute.",
+        retryAfter: rate.retryAfter,
       },
-      resObj.code === "COOLDOWN_24H" ? 429 : 400,
+      429,
+      { "Retry-After": String(Math.max(1, rate.retryAfter)) },
     );
   }
-  return jsonResponse({
-    success: true,
-    adId,
-    message: validation.sanitized,
-    sentAt: resObj.sentAt,
-    recipientCount: Number(resObj.recipientCount || 0),
-  });
+
+  const l1Cd = getEdgeL1MessageCooldown(adId);
+  if (l1Cd) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "COOLDOWN_24H",
+        nextAllowedAt: l1Cd,
+        error: "You can only send 1 bookmark sales message every 24 hours per ad.",
+      },
+      429,
+    );
+  }
+
+  const cdKey = bookmarkMsgCooldownKey(adId);
+  const adKey = adDetailCacheKey(adId);
+  const hasUpstash = isEdgeUpstashConfigured();
+
+  if (hasUpstash) {
+    const prePipe = await upstashPipeline([
+      ["GET", cdKey],
+      ["GET", adKey],
+      ["HMGET", "buffer:ad_bookmark_deltas", adId],
+    ]).catch(() => null);
+
+    if (Array.isArray(prePipe) && prePipe.length === 3) {
+      const existingCd = typeof prePipe[0]?.result === "string" ? prePipe[0].result.trim() : "";
+      if (existingCd) {
+        setEdgeL1MessageCooldown(adId, existingCd);
+        return jsonResponse(
+          {
+            success: false,
+            code: "COOLDOWN_24H",
+            nextAllowedAt: existingCd,
+            error: "You can only send 1 bookmark sales message every 24 hours per ad.",
+          },
+          429,
+        );
+      }
+
+      let adRow: Record<string, unknown> | null = null;
+      const rawAd = prePipe[1]?.result;
+      if (typeof rawAd === "string" && rawAd) {
+        try {
+          const parsed = JSON.parse(rawAd);
+          if (parsed && typeof parsed === "object" && parsed.id) {
+            adRow = parsed as Record<string, unknown>;
+          }
+        } catch {}
+      }
+
+      if (!adRow) {
+        const releaseRead = !isEdgeDbCircuitOpen() ? tryAcquireEdgeDbSlot("read") : null;
+        if (!releaseRead) {
+          return jsonResponse(
+            {
+              success: false,
+              code: "DB_BUSY",
+              error: "Unable to verify campaign status right now. Please try again.",
+            },
+            503,
+            { "Retry-After": "15", "X-Guard": "DB-SHED" },
+          );
+        }
+        try {
+          const { data: dbAd, error: dbAdErr } = await supabaseReadOnly
+            .from("addsactive")
+            .select(
+              "id, user_email, completed_at, is_paused, impressions, impression_count, last_bookmark_message_at, bookmark_count",
+            )
+            .eq("id", adId)
+            .maybeSingle();
+          if (dbAdErr) {
+            recordEdgeDbFailure(dbAdErr);
+            return jsonResponse(
+              { success: false, error: "Unable to verify campaign right now." },
+              503,
+              { "Retry-After": "15" },
+            );
+          }
+          recordEdgeDbSuccess();
+          adRow = (dbAd as Record<string, unknown> | null) || null;
+        } finally {
+          releaseRead();
+        }
+      }
+
+      if (!adRow || String(adRow.user_email || "").toLowerCase().trim() !== cleanEmail) {
+        return jsonResponse(
+          {
+            success: false,
+            code: "CAMPAIGN_NOT_ACTIVE",
+            error: "Only active campaigns you own can send bookmark reminders.",
+          },
+          400,
+        );
+      }
+
+      const target = Number(adRow.impressions || 0);
+      const count = Number(adRow.impression_count || 0);
+      if (adRow.completed_at || Boolean(adRow.is_paused) || (target > 0 && count >= target)) {
+        return jsonResponse(
+          {
+            success: false,
+            code: "CAMPAIGN_EXPIRED",
+            error: "This campaign is paused or completed. Active campaigns only.",
+          },
+          400,
+        );
+      }
+
+      const nowMs = Date.now();
+      if (adRow.last_bookmark_message_at) {
+        const lastMsgMs = Date.parse(String(adRow.last_bookmark_message_at));
+        if (Number.isFinite(lastMsgMs) && lastMsgMs > nowMs - BOOKMARK_MSG_COOLDOWN_SEC * 1000) {
+          const nextAllowedIso = new Date(lastMsgMs + BOOKMARK_MSG_COOLDOWN_SEC * 1000).toISOString();
+          const remSec = Math.max(1, Math.ceil((lastMsgMs + BOOKMARK_MSG_COOLDOWN_SEC * 1000 - nowMs) / 1000));
+          setEdgeL1MessageCooldown(adId, nextAllowedIso);
+          await upstashPipeline([["SET", cdKey, nextAllowedIso, "EX", String(remSec)]]).catch(() => null);
+          return jsonResponse(
+            {
+              success: false,
+              code: "COOLDOWN_24H",
+              nextAllowedAt: nextAllowedIso,
+              error: "You can only send 1 bookmark sales message every 24 hours per ad.",
+            },
+            429,
+          );
+        }
+      }
+
+      const pendingDeltaRaw = Array.isArray(prePipe[2]?.result) ? prePipe[2].result[0] : 0;
+      const pendingDelta = Number(pendingDeltaRaw || 0);
+      let recipientCount = Math.max(
+        0,
+        Number(adRow.bookmark_count || 0) + (Number.isFinite(pendingDelta) ? pendingDelta : 0),
+      );
+      if (recipientCount <= 0) {
+        const { data: anyBm } = await supabaseReadOnly
+          .from("ad_bookmarks")
+          .select("ad_id")
+          .eq("ad_id", adId)
+          .limit(1);
+        if (!Array.isArray(anyBm) || anyBm.length === 0) {
+          return jsonResponse(
+            {
+              success: false,
+              code: "NO_BOOKMARKS",
+              error: "No users have bookmarked this ad yet.",
+            },
+            400,
+          );
+        }
+        recipientCount = 1;
+      }
+
+      const sentAt = new Date(nowMs).toISOString();
+      const nextAllowedAt = new Date(nowMs + BOOKMARK_MSG_COOLDOWN_SEC * 1000).toISOString();
+
+      const lockPipe = await upstashPipeline([
+        ["SET", cdKey, nextAllowedAt, "EX", String(BOOKMARK_MSG_COOLDOWN_SEC), "NX"],
+        ["LLEN", "queue:bookmark_messages"],
+      ]).catch(() => null);
+
+      if (Array.isArray(lockPipe) && lockPipe.length === 2) {
+        if (lockPipe[0]?.result !== "OK") {
+          setEdgeL1MessageCooldown(adId, nextAllowedAt);
+          return jsonResponse(
+            {
+              success: false,
+              code: "COOLDOWN_24H",
+              nextAllowedAt,
+              error: "You can only send 1 bookmark sales message every 24 hours per ad.",
+            },
+            429,
+          );
+        }
+
+        const queueLen = Number(lockPipe[1]?.result || 0);
+        if (queueLen > MAX_BOOKMARK_MSG_QUEUE_DEPTH) {
+          await upstashPipeline([["DEL", cdKey]]).catch(() => null);
+          return jsonResponse(
+            {
+              success: false,
+              code: "QUEUE_FULL",
+              error: "Bookmark reminder queue is temporarily full. Please try again shortly.",
+            },
+            503,
+            { "Retry-After": "30" },
+          );
+        }
+
+        const queuePayload = JSON.stringify({
+          adId,
+          advertiserEmail: cleanEmail,
+          message: validation.sanitized,
+          sentAt,
+        });
+        const pendingPayload = JSON.stringify({
+          message: validation.sanitized,
+          sentAt,
+        });
+
+        const enqueuePipe = await upstashPipeline([
+          ["RPUSH", "queue:bookmark_messages", queuePayload],
+          ["SET", bookmarkMsgPendingKey(adId), pendingPayload, "EX", "30"],
+          ["DEL", adKey],
+          ["DEL", `user:campaigns:${cleanEmail}`],
+        ]).catch(() => null);
+
+        if (Array.isArray(enqueuePipe)) {
+          setEdgeL1MessageCooldown(adId, nextAllowedAt);
+          return jsonResponse({
+            success: true,
+            queued: true,
+            adId,
+            message: validation.sanitized,
+            sentAt,
+            nextAllowedAt,
+            recipientCount,
+          });
+        }
+
+        // Rollback cooldown key if enqueue failed unexpectedly
+        await upstashPipeline([["DEL", cdKey]]).catch(() => null);
+      }
+    }
+  }
+
+  // Fallback to synchronous DB RPC when Upstash is offline/unreachable
+  const releaseWrite = !isEdgeDbCircuitOpen() ? tryAcquireEdgeDbSlot("write") : null;
+  if (!releaseWrite) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "DB_BUSY",
+        error: "Unable to send bookmark reminder right now. Please try again shortly.",
+      },
+      503,
+      { "Retry-After": "15", "X-Guard": "DB-SHED" },
+    );
+  }
+
+  try {
+    const { data, error } = await supabaseAdmin.rpc("send_ad_bookmark_message_atomic", {
+      p_advertiser_email: cleanEmail,
+      p_ad_id: adId,
+      p_message: validation.sanitized,
+    });
+    if (error || !data) {
+      recordEdgeDbFailure(error);
+      return errorResponse("Unable to send bookmark reminder right now.", 500);
+    }
+    recordEdgeDbSuccess();
+    const resObj = data as Record<string, unknown>;
+    if (resObj.success === false) {
+      if (resObj.code === "COOLDOWN_24H" && resObj.nextAllowedAt) {
+        setEdgeL1MessageCooldown(adId, String(resObj.nextAllowedAt));
+      }
+      return jsonResponse(
+        {
+          success: false,
+          code: resObj.code,
+          error: resObj.error,
+          ...(resObj.nextAllowedAt ? { nextAllowedAt: resObj.nextAllowedAt } : {}),
+        },
+        resObj.code === "COOLDOWN_24H" ? 429 : 400,
+      );
+    }
+    const sentAt = String(resObj.sentAt || new Date().toISOString());
+    const nextAllowedAt = new Date(
+      (Date.parse(sentAt) || Date.now()) + BOOKMARK_MSG_COOLDOWN_SEC * 1000,
+    ).toISOString();
+    setEdgeL1MessageCooldown(adId, nextAllowedAt);
+    return jsonResponse({
+      success: true,
+      adId,
+      message: validation.sanitized,
+      sentAt,
+      nextAllowedAt,
+      recipientCount: Number(resObj.recipientCount || 0),
+    });
+  } finally {
+    releaseWrite();
+  }
 }

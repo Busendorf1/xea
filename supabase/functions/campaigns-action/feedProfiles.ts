@@ -39,6 +39,13 @@ export async function getOpaquePublisherKeyEdge(email: string | null | undefined
   return `pub_${hex}`;
 }
 
+const MAX_EDGE_PROFILE_CACHE = 5000;
+const EDGE_PROFILE_CACHE_TTL_MS = 5 * 60 * 1000;
+const edgePublisherProfileCache = new Map<
+  string,
+  { profile: Record<string, unknown>; expiresAt: number }
+>();
+
 export async function hydrateEdgePublisherProfiles(
   // deno-lint-ignore no-explicit-any
   supabase: any,
@@ -50,13 +57,33 @@ export async function hydrateEdgePublisherProfiles(
   ).slice(0, 200);
   if (uniqueLower.length === 0) return profilesMap;
 
+  const now = Date.now();
+  const missingEmails: string[] = [];
+  for (const lower of uniqueLower) {
+    const cached = edgePublisherProfileCache.get(lower);
+    if (cached && cached.expiresAt > now) {
+      edgePublisherProfileCache.delete(lower);
+      edgePublisherProfileCache.set(lower, cached);
+      const pubKey = String(cached.profile.publisher_key || "");
+      if (pubKey) {
+        profilesMap[pubKey] = cached.profile;
+        continue;
+      }
+    } else if (cached) {
+      edgePublisherProfileCache.delete(lower);
+    }
+    missingEmails.push(lower);
+  }
+
+  if (missingEmails.length === 0) return profilesMap;
+
   const selectCols =
     'email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized, monetization_clicks, has_cancelled_monetization, is_career, is_affiliate, affiliate_role';
 
   const { data: exactRows } = await supabase
     .from("users")
     .select(selectCols)
-    .in("email", uniqueLower);
+    .in("email", missingEmails);
 
   for (const p of exactRows || []) {
     const lower = String(p.email || "").toLowerCase().trim();
@@ -81,7 +108,7 @@ export async function hydrateEdgePublisherProfiles(
       p.monetized === true ||
       ["true", "yes", "1", "t"].includes(String(p.monetized || "").toLowerCase().trim());
     const clicks = Number(p.monetization_clicks || 0);
-    profilesMap[pubKey] = {
+    const profileObj: Record<string, unknown> = {
       publisher_key: pubKey,
       username: safeUsername || fallbackHandle,
       business_name: safeBiz,
@@ -98,6 +125,18 @@ export async function hydrateEdgePublisherProfiles(
       affiliate_role: p.affiliate_role || null,
       isExemptFromBarriersAndInactivity: isExempt,
     };
+    profilesMap[pubKey] = profileObj;
+
+    if (edgePublisherProfileCache.has(lower)) {
+      edgePublisherProfileCache.delete(lower);
+    } else if (edgePublisherProfileCache.size >= MAX_EDGE_PROFILE_CACHE) {
+      const oldest = edgePublisherProfileCache.keys().next().value;
+      if (oldest) edgePublisherProfileCache.delete(oldest);
+    }
+    edgePublisherProfileCache.set(lower, {
+      profile: profileObj,
+      expiresAt: Date.now() + EDGE_PROFILE_CACHE_TTL_MS,
+    });
   }
 
   return profilesMap;

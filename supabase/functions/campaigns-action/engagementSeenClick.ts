@@ -354,38 +354,44 @@ export async function handleRecordClick(
     }
   }
 
-  // Atomic click counter increment via RPC with safe multi-table fallback
-  const { error: bulkErr } = await supabase.rpc("increment_ad_clicks_bulk", {
-    p_ad_id: adId,
-    p_click_type: canonicalClickType,
-    p_count: 1,
-  });
-
-  if (bulkErr) {
-    const { error: singleErr } = await supabase.rpc("increment_ad_click", {
-      p_ad_id: adId,
-      p_click_type: canonicalClickType,
-    });
-    if (singleErr) {
-      const currentCount = Math.max(0, Number((activeAd as Record<string, unknown>)[clickColumn] || 0));
-      const tables = isRecentlyCompleted ? ["completed_ads", "adds"] : ["addsactive", "adds"];
-      await Promise.allSettled(
-        tables.map((t) =>
-          supabase
-            .from(t)
-            .update({ [clickColumn]: currentCount + 1 })
-            .eq("id", adId),
-        ),
-      );
-    }
-  }
-
-  // Record per-user verified engagement click telemetry (Redis 500M+ write-behind with atomic RPC fallback)
-  const bufferedInRedis = await upstashPipeline([
+  // Record click counter + per-user engagement telemetry via Redis write-behind (zero extra round-trips)
+  const clickBufferKey = `buffer:clicks_${canonicalClickType}`;
+  const pipeRes = await upstashPipeline([
+    ["HINCRBY", clickBufferKey, adId, "1"],
     ["HINCRBY", "buffer:admin_ad_cta_clicks", `${adId}|${cleanEmail}|${canonicalClickType}`, "1"],
     ["HINCRBY", "buffer:user_cta_clicks_pending", cleanEmail, "1"],
   ]).catch(() => null);
+  const bufferedInRedis = Boolean(
+    Array.isArray(pipeRes) && pipeRes.length === 3 && !pipeRes[0]?.error,
+  );
+
+  // Fall back to DB RPCs ONLY when Redis write-behind failed/unavailable
   if (!bufferedInRedis) {
+    const { error: bulkErr } = await supabase.rpc("increment_ad_clicks_bulk", {
+      p_ad_id: adId,
+      p_click_type: canonicalClickType,
+      p_count: 1,
+    });
+
+    if (bulkErr) {
+      const { error: singleErr } = await supabase.rpc("increment_ad_click", {
+        p_ad_id: adId,
+        p_click_type: canonicalClickType,
+      });
+      if (singleErr) {
+        const currentCount = Math.max(0, Number((activeAd as Record<string, unknown>)[clickColumn] || 0));
+        const tables = isRecentlyCompleted ? ["completed_ads", "adds"] : ["addsactive", "adds"];
+        await Promise.allSettled(
+          tables.map((t) =>
+            supabase
+              .from(t)
+              .update({ [clickColumn]: currentCount + 1 })
+              .eq("id", adId),
+          ),
+        );
+      }
+    }
+
     await Promise.resolve(
       supabase.rpc("record_ad_cta_click_atomic", {
         p_ad_id: adId,

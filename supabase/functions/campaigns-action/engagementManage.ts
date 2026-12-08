@@ -4,6 +4,26 @@ import {
   checkAndInsertEdgeMilestoneNotifications,
   parseNumericAtwLevel,
 } from "../_shared/milestoneNotifications.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
+
+async function clearAdBookmarksEdge(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  adId: string,
+): Promise<void> {
+  const { data, error } = await supabase.rpc("clear_ad_bookmarks_atomic", {
+    p_ad_id: adId,
+    p_batch_limit: 5000,
+  });
+  if (!error && data && typeof data === "object" && (data as Record<string, unknown>).hasMore === true) {
+    await upstashPipeline([
+      ["SADD", "cleanup:deleted_bookmark_ads", adId],
+      ["DEL", "ad:detail:" + adId],
+    ]).catch(() => null);
+  } else {
+    await upstashPipeline([["DEL", "ad:detail:" + adId]]).catch(() => null);
+  }
+}
 
 export async function handlePauseOrCancel(
   // deno-lint-ignore no-explicit-any
@@ -61,7 +81,7 @@ export async function handlePauseOrCancel(
           supabase.from("completed_ads").delete().eq("id", adId).eq("user_email", cleanEmail),
           supabase.from("addscompleted").delete().eq("id", adId).eq("user_email", cleanEmail),
           supabase.from("bidded_ads").delete().eq("ad_id", adId),
-          supabase.rpc("clear_ad_bookmarks_atomic", { p_ad_id: adId }),
+          clearAdBookmarksEdge(supabase, adId),
         ]);
         return jsonResponse({ success: true, refunded: 0, message: "Campaign removed." });
       }
@@ -145,7 +165,7 @@ export async function handlePauseOrCancel(
       supabase.from("adds").delete().eq("id", adId).eq("user_email", cleanEmail),
       supabase.from("completed_ads").delete().eq("id", adId).eq("user_email", cleanEmail),
       supabase.from("addscompleted").delete().eq("id", adId).eq("user_email", cleanEmail),
-      supabase.rpc("clear_ad_bookmarks_atomic", { p_ad_id: adId }),
+      clearAdBookmarksEdge(supabase, adId),
     ]);
     return jsonResponse({ success: true, refunded: 0, message: "Campaign removed." });
   }
