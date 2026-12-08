@@ -1,0 +1,231 @@
+import { isEdgeUpstashConfigured } from "./bookmarkCostGuard.ts";
+import { upstashPipeline } from "./rateLimit.ts";
+
+export interface BookmarkRestrictionStatus {
+  restricted: boolean;
+  permanent: boolean;
+  restrictedUntil: string | null;
+  reason: string | null;
+  message?: string;
+}
+
+export const BOOKMARK_RESTRICT_KEY_PREFIX = "bookmark:restrict:";
+
+const L1_RESTRICT_MAX_ENTRIES = 5000;
+const L1_RESTRICT_TTL_MS = 30 * 1000;
+const REDIS_RESTRICT_TTL_SEC = 300;
+
+const UNRESTRICTED_STATUS: BookmarkRestrictionStatus = {
+  restricted: false,
+  permanent: false,
+  restrictedUntil: null,
+  reason: null,
+};
+
+interface L1RestrictionEntry {
+  status: BookmarkRestrictionStatus;
+  expiresAtMs: number;
+}
+
+const l1RestrictionCache = new Map<string, L1RestrictionEntry>();
+
+function normalizeEmailKey(emailLower: string): string {
+  return String(emailLower || "").toLowerCase().trim();
+}
+
+function buildRestrictionMessage(
+  permanent: boolean,
+  restrictedUntil: string | null,
+  reason: string | null,
+): string {
+  const base = permanent
+    ? "Your bookmark privileges have been permanently restricted."
+    : restrictedUntil
+    ? `Your bookmark privileges are temporarily restricted until ${restrictedUntil}.`
+    : "Your bookmark privileges are temporarily restricted.";
+  return reason ? `${base} Reason: ${reason}` : base;
+}
+
+function normalizeRestrictionStatus(
+  raw: Partial<BookmarkRestrictionStatus> | null | undefined,
+): { status: BookmarkRestrictionStatus; wasExpired: boolean } {
+  if (!raw || typeof raw !== "object") {
+    return { status: { ...UNRESTRICTED_STATUS }, wasExpired: false };
+  }
+
+  const permanent = Boolean(raw.permanent);
+  const reason =
+    typeof raw.reason === "string" && raw.reason.trim() ? raw.reason.trim() : null;
+  const rawUntil =
+    typeof raw.restrictedUntil === "string" && raw.restrictedUntil.trim()
+      ? raw.restrictedUntil.trim()
+      : null;
+
+  if (permanent) {
+    const restrictedUntil = rawUntil || "2099-12-31T23:59:59Z";
+    return {
+      status: {
+        restricted: true,
+        permanent: true,
+        restrictedUntil,
+        reason,
+        message: raw.message || buildRestrictionMessage(true, restrictedUntil, reason),
+      },
+      wasExpired: false,
+    };
+  }
+
+  if (rawUntil) {
+    const untilMs = Date.parse(rawUntil);
+    if (Number.isFinite(untilMs)) {
+      if (untilMs > Date.now()) {
+        return {
+          status: {
+            restricted: true,
+            permanent: false,
+            restrictedUntil: rawUntil,
+            reason,
+            message: raw.message || buildRestrictionMessage(false, rawUntil, reason),
+          },
+          wasExpired: false,
+        };
+      }
+      return {
+        status: { ...UNRESTRICTED_STATUS },
+        wasExpired: Boolean(raw.restricted),
+      };
+    }
+  }
+
+  return {
+    status: { ...UNRESTRICTED_STATUS },
+    wasExpired: Boolean(raw.restricted),
+  };
+}
+
+function setL1Restriction(emailKey: string, status: BookmarkRestrictionStatus): void {
+  if (!emailKey) return;
+  if (l1RestrictionCache.has(emailKey)) {
+    l1RestrictionCache.delete(emailKey);
+  } else if (l1RestrictionCache.size >= L1_RESTRICT_MAX_ENTRIES) {
+    const oldestKey = l1RestrictionCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      l1RestrictionCache.delete(oldestKey);
+    }
+  }
+  l1RestrictionCache.set(emailKey, {
+    status,
+    expiresAtMs: Date.now() + L1_RESTRICT_TTL_MS,
+  });
+}
+
+function getL1Restriction(emailKey: string): {
+  hit: BookmarkRestrictionStatus | null;
+  expiredRestriction: boolean;
+} {
+  const entry = l1RestrictionCache.get(emailKey);
+  if (!entry) return { hit: null, expiredRestriction: false };
+
+  if (Date.now() >= entry.expiresAtMs) {
+    l1RestrictionCache.delete(emailKey);
+    return { hit: null, expiredRestriction: false };
+  }
+
+  const { status, wasExpired } = normalizeRestrictionStatus(entry.status);
+  if (wasExpired) {
+    l1RestrictionCache.delete(emailKey);
+    return { hit: status, expiredRestriction: true };
+  }
+
+  l1RestrictionCache.delete(emailKey);
+  l1RestrictionCache.set(emailKey, entry);
+  return { hit: status, expiredRestriction: false };
+}
+
+export async function getBookmarkRestrictionStatusEdge(
+  // deno-lint-ignore no-explicit-any
+  supabaseReadOnly: any,
+  emailLower: string,
+): Promise<BookmarkRestrictionStatus> {
+  const emailKey = normalizeEmailKey(emailLower);
+  if (!emailKey) return { ...UNRESTRICTED_STATUS };
+
+  const hasUpstash = isEdgeUpstashConfigured();
+  const redisKey = `${BOOKMARK_RESTRICT_KEY_PREFIX}${emailKey}`;
+
+  const l1 = getL1Restriction(emailKey);
+  if (l1.expiredRestriction) {
+    if (hasUpstash) {
+      await upstashPipeline([["DEL", redisKey]]).catch(() => null);
+    }
+    setL1Restriction(emailKey, { ...UNRESTRICTED_STATUS });
+    return { ...UNRESTRICTED_STATUS };
+  }
+  if (l1.hit) {
+    return l1.hit;
+  }
+
+  if (hasUpstash) {
+    const pipeRes = await upstashPipeline([["GET", redisKey]]).catch(() => null);
+    const cachedRaw = pipeRes?.[0]?.result;
+    if (typeof cachedRaw === "string" && cachedRaw) {
+      try {
+        const parsed = JSON.parse(cachedRaw) as Partial<BookmarkRestrictionStatus>;
+        const { status, wasExpired } = normalizeRestrictionStatus(parsed);
+        if (wasExpired) {
+          await upstashPipeline([["DEL", redisKey]]).catch(() => null);
+        }
+        setL1Restriction(emailKey, status);
+        return status;
+      } catch {}
+    }
+  }
+
+  try {
+    if (!supabaseReadOnly || typeof supabaseReadOnly.from !== "function") {
+      return { ...UNRESTRICTED_STATUS };
+    }
+
+    const res = await supabaseReadOnly
+      .from("users")
+      .select("bookmark_perm_banned, bookmark_restricted_until, bookmark_restriction_reason")
+      .eq("email", emailKey)
+      .maybeSingle();
+
+    if (res?.error) {
+      return { ...UNRESTRICTED_STATUS };
+    }
+
+    const row = (res?.data as Record<string, unknown> | null) ?? null;
+    const { status } = normalizeRestrictionStatus(
+      row
+        ? {
+            restricted: Boolean(row.bookmark_perm_banned) || Boolean(row.bookmark_restricted_until),
+            permanent: Boolean(row.bookmark_perm_banned),
+            restrictedUntil:
+              typeof row.bookmark_restricted_until === "string"
+                ? row.bookmark_restricted_until
+                : null,
+            reason:
+              typeof row.bookmark_restriction_reason === "string"
+                ? row.bookmark_restriction_reason
+                : null,
+          }
+        : null,
+    );
+
+    setL1Restriction(emailKey, status);
+    if (hasUpstash) {
+      await upstashPipeline([
+        ["SET", redisKey, JSON.stringify(status), "EX", String(REDIS_RESTRICT_TTL_SEC)],
+      ]).catch(() => null);
+    }
+    return status;
+  } catch {
+    return { ...UNRESTRICTED_STATUS };
+  }
+}
+
+export function resetBookmarkRestrictionEdgeL1ForTest(): void {
+  l1RestrictionCache.clear();
+}

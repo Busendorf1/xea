@@ -13,6 +13,7 @@ import {
   bufferAdBookmarkCountDelta,
   getBufferedBookmarkLastViewed,
 } from "./bookmarkBuffers";
+import { getBookmarkRestrictionStatus } from "./bookmarkRestrictionGuard";
 
 export interface BookmarkSummary {
   unreadCount: number;
@@ -465,6 +466,39 @@ export async function toggleBookmarkForUser(
     return { success: false, code: "INVALID_INPUT", error: "Invalid ad identifier.", status: 400 };
   }
 
+  if (action !== "remove") {
+    const restriction = await getBookmarkRestrictionStatus(emailLower);
+    if (restriction.restricted) {
+      let isExistingBookmark = false;
+      if (action === "toggle") {
+        try {
+          const existingRes = await supabaseReadOnly
+            .from("ad_bookmarks")
+            .select("id")
+            .eq("user_email", emailLower)
+            .eq("ad_id", cleanAdId)
+            .maybeSingle();
+          isExistingBookmark = Boolean(existingRes?.data?.id);
+        } catch {
+          isExistingBookmark = false;
+        }
+      }
+
+      if (!isExistingBookmark) {
+        return {
+          success: false,
+          code: "BOOKMARK_RESTRICTED",
+          error:
+            restriction.message ||
+            (restriction.permanent
+              ? "Your bookmark privileges have been permanently restricted."
+              : "Your bookmark privileges are temporarily restricted."),
+          status: 403,
+        };
+      }
+    }
+  }
+
   if (isBookmarkDbCircuitOpen()) {
     return {
       success: false,
@@ -530,7 +564,12 @@ export async function toggleBookmarkForUser(
           success: false,
           code,
           error: String((rpcResult as any).error || "Unable to update bookmark."),
-          status: code === "AD_EXPIRED" ? 410 : code === "BOOKMARK_DISABLED" ? 403 : 400,
+          status:
+            code === "AD_EXPIRED"
+              ? 410
+              : code === "BOOKMARK_DISABLED" || code === "BOOKMARK_RESTRICTED"
+                ? 403
+                : 400,
         };
       }
       recordBookmarkDbSuccess();
