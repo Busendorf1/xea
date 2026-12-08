@@ -85,17 +85,18 @@ export async function GET(req: NextRequest) {
       query = query.eq("reference", reference);
     }
 
-    // 4. General Search (B-tree exact fast path for full emails/references; sanitized ilike for partial text)
+    // 4. General Search (B-tree exact fast path for UUIDs, emails, statuses, and references)
     if (cleanSearch && !reference && !normalizedEmail) {
       const lowerSearch = cleanSearch.toLowerCase();
-      if (lowerSearch.includes("@") && !lowerSearch.includes(" ")) {
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanSearch);
+      if (isUuid) {
+        query = query.eq("id", cleanSearch);
+      } else if (lowerSearch.includes("@") && !lowerSearch.includes(" ")) {
         query = query.eq("user_email", lowerSearch);
-      } else if (/^(wd_|trf_|pay_|ref_|boost_|ad_|hl_)[a-z0-9_-]{6,}$/i.test(cleanSearch)) {
-        query = query.eq("reference", cleanSearch);
+      } else if (/^(success|completed|paid|pending|processing|queued|failed|reversed|cancelled)$/i.test(lowerSearch)) {
+        query = query.eq("status", lowerSearch);
       } else {
-        query = query.or(
-          `user_email.ilike.%${cleanSearch}%,reference.ilike.%${cleanSearch}%,description.ilike.%${cleanSearch}%`
-        );
+        query = query.eq("reference", cleanSearch);
       }
     }
 

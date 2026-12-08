@@ -196,9 +196,18 @@ export async function POST(req: NextRequest) {
               userByHandle = row;
             }
           } else {
-            // Pre-migration fallback: exact casing / '@' variants, then escaped ILIKE (uses idx_users_username_trgm)
+            // Pre-migration fallback: exact casing / '@' / uppercase variants via indexed .in("username", ...)
             const variants = Array.from(
-              new Set([rawHandle, `@${cleanRecipientSearch}`, `@${rawHandle}`].filter((v) => v && v !== cleanRecipientSearch))
+              new Set(
+                [
+                  cleanRecipientSearch,
+                  `@${cleanRecipientSearch}`,
+                  rawHandle,
+                  `@${rawHandle}`,
+                  rawHandle.toUpperCase(),
+                  `@${rawHandle.toUpperCase()}`,
+                ].filter(Boolean)
+              )
             );
             if (variants.length > 0) {
               const varRes = await supabaseAdmin
@@ -209,24 +218,6 @@ export async function POST(req: NextRequest) {
                 .maybeSingle();
               if (!varRes.error && varRes.data) {
                 userByHandle = varRes.data;
-              }
-            }
-            if (!userByHandle) {
-              const escaped = cleanRecipientSearch.replace(/[\\%_]/g, "\\$&");
-              const ilikeRes = await supabaseAdmin
-                .from("users")
-                .select("id, email, username, firstName, lastName")
-                .or(`username.ilike.${escaped},username.ilike.@${escaped}`)
-                .limit(5);
-              if (!ilikeRes.error && Array.isArray(ilikeRes.data)) {
-                userByHandle =
-                  ilikeRes.data.find(
-                    (row: any) =>
-                      String(row?.username || "")
-                        .toLowerCase()
-                        .trim()
-                        .replace(/^@+/, "") === cleanRecipientSearch
-                  ) || null;
               }
             }
           }

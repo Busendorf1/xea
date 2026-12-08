@@ -46,9 +46,6 @@ export function escapeLikePattern(raw: string): string {
 }
 
 export function applyCaseInsensitiveEmailFilter(q: any, col: string, emailLower: string) {
-  if (typeof q?.ilike === "function") {
-    return q.ilike(col, escapeLikePattern(emailLower));
-  }
   return q.eq(col, emailLower);
 }
 

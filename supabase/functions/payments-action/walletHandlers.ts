@@ -107,7 +107,16 @@ export async function handleTransfer(
         }
       } else {
         const variants = Array.from(
-          new Set([rawUname, `@${lowerUname}`, `@${rawUname}`].filter((v) => v && v !== lowerUname)),
+          new Set(
+            [
+              lowerUname,
+              `@${lowerUname}`,
+              rawUname,
+              `@${rawUname}`,
+              rawUname.toUpperCase(),
+              `@${rawUname.toUpperCase()}`,
+            ].filter(Boolean),
+          ),
         );
         if (variants.length > 0) {
           const baseQ = supabase.from("users").select("email, username");
@@ -115,24 +124,6 @@ export async function handleTransfer(
             variants.length === 1 ? baseQ.eq("username", variants[0]) : baseQ.in("username", variants)
           ).limit(1).maybeSingle();
           recByUname = fallback.data;
-        }
-        if (!recByUname?.email) {
-          const escaped = lowerUname.replace(/[\\%_]/g, "\\$&");
-          const ilikeRes = await supabase
-            .from("users")
-            .select("email, username")
-            .or(`username.ilike.${escaped},username.ilike.@${escaped}`)
-            .limit(5);
-          if (!ilikeRes.error && Array.isArray(ilikeRes.data)) {
-            recByUname =
-              ilikeRes.data.find(
-                (row: Record<string, unknown>) =>
-                  String(row?.username || "")
-                    .toLowerCase()
-                    .trim()
-                    .replace(/^@+/, "") === lowerUname,
-              ) || null;
-          }
         }
       }
     }

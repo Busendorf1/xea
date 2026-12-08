@@ -3,6 +3,7 @@ import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { decryptSensitiveField } from "@/lib/security/piiCrypto";
+import { NGN_AD_RATES } from "@/lib/utils/currency";
 import {
   ADMIN_CAMPAIGNS_CACHE_PREFIX,
   CACHE_TTL_SECONDS,
@@ -117,20 +118,29 @@ export async function GET(req: NextRequest) {
     let query = dbClient.from(targetTable).select("*", { count: "exact" });
 
     if (search) {
+      const s = search.trim();
+      const lower = s.toLowerCase();
+      const isUuid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(rawSearch);
       if (isHighlight) {
-        query = query.or(
-          `title.ilike.%${search}%,content.ilike.%${search}%,user_email.ilike.%${search}%,interest.ilike.%${search}%`
-        );
-      } else {
-        const isUuid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(rawSearch);
         if (isUuid) {
-          query = query.or(
-            `id.eq.${rawSearch},ad_content.ilike.%${search}%,user_email.ilike.%${search}%,ad_type.ilike.%${search}%`
-          );
+          query = query.eq("id", rawSearch);
+        } else if (lower.includes("@") && !lower.includes(" ")) {
+          query = query.eq("user_email", lower);
         } else {
+          const safeQ = s.replace(/"/g, "");
           query = query.or(
-            `ad_content.ilike.%${search}%,user_email.ilike.%${search}%,ad_type.ilike.%${search}%`
+            `interest.eq."${safeQ}",title.eq."${safeQ}",and(title.gte."${safeQ}",title.lt."${safeQ}\uffff")`
           );
+        }
+      } else {
+        if (isUuid) {
+          query = query.eq("id", rawSearch);
+        } else if (lower.includes("@") && !lower.includes(" ")) {
+          query = query.eq("user_email", lower);
+        } else if (Object.prototype.hasOwnProperty.call(NGN_AD_RATES, lower)) {
+          query = query.or(`ad_type.eq.${lower},industry.eq.${lower}`);
+        } else {
+          query = query.gte("product_name", s).lt("product_name", `${s}\uffff`);
         }
       }
     }

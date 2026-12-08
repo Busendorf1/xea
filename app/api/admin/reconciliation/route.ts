@@ -176,7 +176,29 @@ export async function GET(req: NextRequest) {
         if (forfeitSearch) {
           const cleanForfeitSearch = forfeitSearch.replace(/[,()*%\\]/g, " ").replace(/\s+/g, " ").trim();
           if (cleanForfeitSearch) {
-            query = query.or(`user_email.ilike.%${cleanForfeitSearch}%,username.ilike.%${cleanForfeitSearch}%`);
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanForfeitSearch);
+            if (isUuid) {
+              query = query.eq("id", cleanForfeitSearch);
+            } else if (
+              cleanForfeitSearch.includes("@") &&
+              !cleanForfeitSearch.includes(" ") &&
+              !cleanForfeitSearch.startsWith("@")
+            ) {
+              query = query.eq("user_email", cleanForfeitSearch);
+            } else if (
+              cleanForfeitSearch === "pending" ||
+              cleanForfeitSearch === "resolved" ||
+              cleanForfeitSearch === "reversed"
+            ) {
+              query = query.eq("status", cleanForfeitSearch.toUpperCase());
+            } else {
+              const handle = cleanForfeitSearch.replace(/^@+/, "");
+              const variants = Array.from(new Set([cleanForfeitSearch, handle, `@${handle}`].filter(Boolean)));
+              query =
+                variants.length === 1
+                  ? query.eq("username", variants[0])
+                  : query.in("username", variants);
+            }
           }
         }
 

@@ -44,9 +44,17 @@ export async function GET(req: NextRequest) {
     if (search) {
       const cleanSearch = search.replace(/[,()*%\\]/g, " ").replace(/\s+/g, " ").trim();
       if (cleanSearch) {
-        query = query.or(
-          `user_email.ilike.%${cleanSearch}%,reference.ilike.%${cleanSearch}%,description.ilike.%${cleanSearch}%`
-        );
+        const lower = cleanSearch.toLowerCase();
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanSearch);
+        if (isUuid) {
+          query = query.eq("id", cleanSearch);
+        } else if (lower.includes("@") && !lower.includes(" ")) {
+          query = query.eq("user_email", lower);
+        } else if (/^(queued|failed|pending|processing|success|completed|paid)$/i.test(lower)) {
+          query = query.eq("status", lower);
+        } else {
+          query = query.eq("reference", cleanSearch);
+        }
       }
     }
 
