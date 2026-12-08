@@ -15,6 +15,7 @@ import {
   shouldThrottleEdgeLastViewedFallback,
   tryAcquireEdgeDbSlot,
 } from "../_shared/bookmarkCostGuard.ts";
+import { verifyBookmarkSendTokenEdge } from "../_shared/bookmarkSendToken.ts";
 import {
   hydrateEdgePublisherProfiles,
   sanitizeEdgePublicFeedItems,
@@ -22,14 +23,109 @@ import {
 } from "./feedProfiles.ts";
 
 const BOOKMARK_SUMMARY_TTL_SEC = 90;
-const MAX_BOOKMARK_MSG_QUEUE_DEPTH = 250_000;
 const BOOKMARK_MSG_COOLDOWN_SEC = 86_400;
+export const BOOKMARK_MSG_SHARD_COUNT = 16;
+export const BOOKMARK_MSG_SHARD_CAP = 100_000;
+export const BOOKMARK_MSG_BUCKET_MS = 10_000;
 
 const bookmarkSummaryCacheKey = (email: string) => `bookmark:summary:${email}`;
 const bookmarkLastViewedCacheKey = (email: string) => `bookmark:last_viewed:${email}`;
 const bookmarkMsgCooldownKey = (adId: string) => `bookmark:msg_cd:${adId}`;
 const bookmarkMsgPendingKey = (adId: string) => `bookmark:msg_pending:${adId}`;
 const adDetailCacheKey = (adId: string) => `ad:detail:${adId}`;
+
+export function getBookmarkMsgShard(adId: string): number {
+  const normalized = String(adId || "").trim().toLowerCase();
+  let h = 2166136261;
+  for (let i = 0; i < normalized.length; i++) {
+    h ^= normalized.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % BOOKMARK_MSG_SHARD_COUNT;
+}
+
+export function getBookmarkMsgShardKey(shard: number): string {
+  return `queue:bookmark_messages:${shard}`;
+}
+
+export function getPendingBookmarkMsgBucketKey(nowMs = Date.now()): string {
+  return `pending:bm_msg:${Math.floor(nowMs / BOOKMARK_MSG_BUCKET_MS)}`;
+}
+
+export function packBookmarkQueueEntry(payload: {
+  adId: string;
+  advertiserEmail: string;
+  message: string;
+  sentAt: string | number;
+}): string {
+  const cleanAdId = String(payload.adId || "").trim();
+  const cleanEmail = String(payload.advertiserEmail || "").toLowerCase().trim();
+  const parsedMs =
+    typeof payload.sentAt === "number"
+      ? payload.sentAt
+      : Date.parse(String(payload.sentAt || ""));
+  const epochSec = Math.floor((Number.isFinite(parsedMs) ? parsedMs : Date.now()) / 1000);
+  const safeMsg = String(payload.message || "")
+    .replace(/[\r\n|]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return `v1|${cleanAdId}|${cleanEmail}|${epochSec}|${safeMsg}`;
+}
+
+export const LUA_ATOMIC_ENQUEUE_BOOKMARK_MSG = `
+local existingCd = redis.call('GET', KEYS[1])
+if existingCd and existingCd ~= '' then
+  return {0, 'COOLDOWN', existingCd}
+end
+local cap = tonumber(ARGV[3]) or 100000
+local qlen = redis.call('LLEN', KEYS[2])
+if qlen >= cap then
+  return {0, 'QUEUE_FULL', tostring(qlen)}
+end
+local ok = redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]) or 86400, 'NX')
+if not ok then
+  local raceCd = redis.call('GET', KEYS[1])
+  return {0, 'COOLDOWN', raceCd or ARGV[1]}
+end
+local newLen = redis.call('RPUSH', KEYS[2], ARGV[4])
+redis.call('HSET', KEYS[3], ARGV[5], ARGV[6])
+redis.call('EXPIRE', KEYS[3], tonumber(ARGV[7]) or 30)
+redis.call('DEL', KEYS[4])
+redis.call('DEL', KEYS[5])
+return {1, 'OK', tostring(newLen)}
+`;
+
+function parsePendingBookmarkMessageEdge(
+  raw: unknown,
+): { message: string; sentAt: string } | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed?.message === "string" && parsed.message.trim()) {
+        return {
+          message: parsed.message.trim(),
+          sentAt: String(parsed.sentAt || new Date().toISOString()),
+        };
+      }
+    } catch {}
+    return null;
+  }
+  const sepIdx = trimmed.indexOf("|");
+  if (sepIdx > 0) {
+    const epochSec = Number(trimmed.slice(0, sepIdx).trim());
+    const message = trimmed.slice(sepIdx + 1).trim();
+    if (Number.isFinite(epochSec) && epochSec > 0 && message) {
+      return {
+        message,
+        sentAt: new Date(epochSec * 1000).toISOString(),
+      };
+    }
+  }
+  return null;
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_CHAR_WHITELIST_REGEX = /^[A-Za-z0-9\s.,?]+$/;
@@ -468,8 +564,12 @@ export async function handleGetBookmarks(
     }
 
     const candidateIds = rows.map((r) => String(r.ad_id || "")).filter(Boolean);
+    const nowBucket = Math.floor(Date.now() / BOOKMARK_MSG_BUCKET_MS);
     const pipelineCmds: Array<Array<string | number>> = [
       ["MGET", ...candidateIds.map(adDetailCacheKey)],
+      ["HMGET", `pending:bm_msg:${nowBucket}`, ...candidateIds],
+      ["HMGET", `pending:bm_msg:${nowBucket - 1}`, ...candidateIds],
+      ["HMGET", `pending:bm_msg:${nowBucket - 2}`, ...candidateIds],
       ["MGET", ...candidateIds.map(bookmarkMsgPendingKey)],
       ...candidateIds.map((id) => ["SISMEMBER", `seen:ads:${cleanEmail}`, id]),
       ...candidateIds.map((id) => ["SISMEMBER", `earned:ads:${cleanEmail}`, id]),
@@ -481,12 +581,19 @@ export async function handleGetBookmarks(
     const upstashOk = Array.isArray(pipeRes) && pipeRes.length === pipelineCmds.length;
 
     const adDetailArray = upstashOk && Array.isArray(pipeRes[0]?.result) ? (pipeRes[0].result as unknown[]) : [];
-    const pendingMsgArray = upstashOk && Array.isArray(pipeRes[1]?.result) ? (pipeRes[1].result as unknown[]) : [];
+    const bucket0Array = upstashOk && Array.isArray(pipeRes[1]?.result) ? (pipeRes[1].result as unknown[]) : [];
+    const bucket1Array = upstashOk && Array.isArray(pipeRes[2]?.result) ? (pipeRes[2].result as unknown[]) : [];
+    const bucket2Array = upstashOk && Array.isArray(pipeRes[3]?.result) ? (pipeRes[3].result as unknown[]) : [];
+    const pendingMsgArray = upstashOk && Array.isArray(pipeRes[4]?.result) ? (pipeRes[4].result as unknown[]) : [];
+    const seenOffset = 5;
+    const earnedOffset = 5 + candidateIds.length;
+    const deltaIdx = 5 + candidateIds.length * 2;
+    const summaryIdx = 6 + candidateIds.length * 2;
     const deltaArray =
-      upstashOk && Array.isArray(pipeRes[2 + candidateIds.length * 2]?.result)
-        ? (pipeRes[2 + candidateIds.length * 2].result as unknown[])
+      upstashOk && Array.isArray(pipeRes[deltaIdx]?.result)
+        ? (pipeRes[deltaIdx].result as unknown[])
         : [];
-    const cachedSummaryRaw = upstashOk ? pipeRes[3 + candidateIds.length * 2]?.result : null;
+    const cachedSummaryRaw = upstashOk ? pipeRes[summaryIdx]?.result : null;
 
     const cachedAdsById = new Map<string, Record<string, unknown>>();
     const missedIds: string[] = [];
@@ -514,8 +621,8 @@ export async function handleGetBookmarks(
     if (upstashOk) {
       for (let i = 0; i < candidateIds.length; i++) {
         const id = candidateIds[i];
-        const isSeen = Number(pipeRes[2 + i]?.result || 0) === 1;
-        const isEarned = Number(pipeRes[2 + candidateIds.length + i]?.result || 0) === 1;
+        const isSeen = Number(pipeRes[seenOffset + i]?.result || 0) === 1;
+        const isEarned = Number(pipeRes[earnedOffset + i]?.result || 0) === 1;
         if (isEarned) {
           earnedByAd.add(id);
           seenByAd.add(id);
@@ -583,17 +690,26 @@ export async function handleGetBookmarks(
     const pendingOverlayById = new Map<string, { message: string; sentAt: string }>();
     for (let i = 0; i < candidateIds.length; i++) {
       const id = candidateIds[i];
-      const rawPending = pendingMsgArray[i];
-      if (typeof rawPending === "string" && rawPending) {
-        try {
-          const parsed = JSON.parse(rawPending);
-          if (typeof parsed?.message === "string" && parsed.message.trim()) {
-            pendingOverlayById.set(id, {
-              message: parsed.message.trim(),
-              sentAt: String(parsed.sentAt || new Date().toISOString()),
-            });
-          }
-        } catch {}
+      const rawCandidates = [
+        bucket0Array[i],
+        bucket1Array[i],
+        bucket2Array[i],
+        pendingMsgArray[i],
+      ];
+      let bestPending: { message: string; sentAt: string; ms: number } | null = null;
+      for (const rawCandidate of rawCandidates) {
+        const parsed = parsePendingBookmarkMessageEdge(rawCandidate);
+        if (!parsed) continue;
+        const ms = Date.parse(parsed.sentAt) || 0;
+        if (!bestPending || ms > bestPending.ms) {
+          bestPending = { ...parsed, ms };
+        }
+      }
+      if (bestPending) {
+        pendingOverlayById.set(id, {
+          message: bestPending.message,
+          sentAt: bestPending.sentAt,
+        });
       }
     }
 
@@ -1015,6 +1131,182 @@ export async function handleToggleBookmark(
   }
 }
 
+async function atomicEnqueueBookmarkMessageEdge(params: {
+  adId: string;
+  cleanEmail: string;
+  message: string;
+  nowMs: number;
+  sentAt: string;
+  nextAllowedAt: string;
+}): Promise<
+  | { ok: true; queueDepth: number }
+  | { ok: false; reason: "cooldown"; nextAllowedAt: string }
+  | { ok: false; reason: "queue_full" }
+  | { ok: false; reason: "redis_offline" }
+> {
+  const { adId, cleanEmail, message, nowMs, sentAt, nextAllowedAt } = params;
+  const cdKey = bookmarkMsgCooldownKey(adId);
+  const shard = getBookmarkMsgShard(adId);
+  const shardKey = getBookmarkMsgShardKey(shard);
+  const bucketKey = getPendingBookmarkMsgBucketKey(nowMs);
+  const detailKey = adDetailCacheKey(adId);
+  const campaignsKey = `user:campaigns:${cleanEmail}`;
+  const epochSec = Math.floor(nowMs / 1000);
+  const packed = packBookmarkQueueEntry({
+    adId,
+    advertiserEmail: cleanEmail,
+    message,
+    sentAt,
+  });
+  const pendingVal = `${epochSec}|${message}`;
+
+  // Primary path: single-call atomic EVAL matching Node contract
+  const evalPipe = await upstashPipeline([
+    [
+      "EVAL",
+      LUA_ATOMIC_ENQUEUE_BOOKMARK_MSG,
+      5,
+      cdKey,
+      shardKey,
+      bucketKey,
+      detailKey,
+      campaignsKey,
+      nextAllowedAt,
+      String(BOOKMARK_MSG_COOLDOWN_SEC),
+      String(BOOKMARK_MSG_SHARD_CAP),
+      packed,
+      adId,
+      pendingVal,
+      "30",
+    ],
+  ]).catch(() => null);
+
+  if (Array.isArray(evalPipe) && evalPipe.length === 1) {
+    const evalItem = evalPipe[0];
+    if (!evalItem?.error && Array.isArray(evalItem?.result)) {
+      const arr = evalItem.result as unknown[];
+      const codeNum = Number(arr[0]);
+      const tag = String(arr[1] || "").toUpperCase();
+      if (tag === "COOLDOWN") {
+        return {
+          ok: false,
+          reason: "cooldown",
+          nextAllowedAt: String(arr[2] || nextAllowedAt),
+        };
+      }
+      if (tag === "QUEUE_FULL") {
+        return { ok: false, reason: "queue_full" };
+      }
+      if (codeNum === 1 || tag === "OK") {
+        return { ok: true, queueDepth: Math.max(1, Number(arr[2] || 1)) };
+      }
+    }
+  }
+
+  // Fallback to multi-command upstashPipeline if EVAL is unavailable on restricted Upstash tiers
+  const preCheck = await upstashPipeline([
+    ["GET", cdKey],
+    ["LLEN", shardKey],
+  ]).catch(() => null);
+  if (!Array.isArray(preCheck) || preCheck.length !== 2 || preCheck[0]?.error || preCheck[1]?.error) {
+    return { ok: false, reason: "redis_offline" };
+  }
+
+  const existingCd = typeof preCheck[0]?.result === "string" ? preCheck[0].result.trim() : "";
+  if (existingCd) {
+    return { ok: false, reason: "cooldown", nextAllowedAt: existingCd };
+  }
+  const currentLen = Number(preCheck[1]?.result || 0);
+  if (currentLen >= BOOKMARK_MSG_SHARD_CAP) {
+    return { ok: false, reason: "queue_full" };
+  }
+
+  const lockPipe = await upstashPipeline([
+    ["SET", cdKey, nextAllowedAt, "EX", String(BOOKMARK_MSG_COOLDOWN_SEC), "NX"],
+    ["LLEN", shardKey],
+  ]).catch(() => null);
+  if (!Array.isArray(lockPipe) || lockPipe.length !== 2 || lockPipe[0]?.error || lockPipe[1]?.error) {
+    return { ok: false, reason: "redis_offline" };
+  }
+
+  if (lockPipe[0]?.result !== "OK") {
+    const cdLookup = await upstashPipeline([["GET", cdKey]]).catch(() => null);
+    const raceCd =
+      typeof cdLookup?.[0]?.result === "string" && cdLookup[0].result.trim()
+        ? cdLookup[0].result.trim()
+        : nextAllowedAt;
+    return { ok: false, reason: "cooldown", nextAllowedAt: raceCd };
+  }
+
+  const lockedLen = Number(lockPipe[1]?.result || 0);
+  if (lockedLen >= BOOKMARK_MSG_SHARD_CAP) {
+    await upstashPipeline([["DEL", cdKey]]).catch(() => null);
+    return { ok: false, reason: "queue_full" };
+  }
+
+  const enqueuePipe = await upstashPipeline([
+    ["RPUSH", shardKey, packed],
+    ["HSET", bucketKey, adId, pendingVal],
+    ["EXPIRE", bucketKey, "30"],
+    ["DEL", detailKey],
+    ["DEL", campaignsKey],
+  ]).catch(() => null);
+
+  if (Array.isArray(enqueuePipe) && !enqueuePipe[0]?.error) {
+    return { ok: true, queueDepth: Math.max(1, Number(enqueuePipe[0]?.result || lockedLen + 1)) };
+  }
+
+  await upstashPipeline([["DEL", cdKey]]).catch(() => null);
+  return { ok: false, reason: "redis_offline" };
+}
+
+function buildEnqueueOutcomeResponseEdge(
+  enq:
+    | { ok: true; queueDepth: number }
+    | { ok: false; reason: "cooldown"; nextAllowedAt: string }
+    | { ok: false; reason: "queue_full" },
+  adId: string,
+  message: string,
+  sentAt: string,
+  nextAllowedAt: string,
+  recipientCount: number,
+): Response {
+  if (enq.ok) {
+    setEdgeL1MessageCooldown(adId, nextAllowedAt);
+    return jsonResponse({
+      success: true,
+      queued: true,
+      adId,
+      message,
+      sentAt,
+      nextAllowedAt,
+      recipientCount,
+    });
+  }
+  if (enq.reason === "cooldown") {
+    setEdgeL1MessageCooldown(adId, enq.nextAllowedAt);
+    return jsonResponse(
+      {
+        success: false,
+        code: "COOLDOWN_24H",
+        nextAllowedAt: enq.nextAllowedAt,
+        error: "You can only send 1 bookmark sales message every 24 hours per ad.",
+      },
+      429,
+    );
+  }
+  return jsonResponse(
+    {
+      success: false,
+      code: "QUEUE_FULL",
+      retryAfter: 15,
+      error: "Bookmark reminder queue is temporarily full. Please try again shortly.",
+    },
+    503,
+    { "Retry-After": "15" },
+  );
+}
+
 export async function handleSendBookmarkMessage(
   // deno-lint-ignore no-explicit-any
   supabaseAdmin: any,
@@ -1064,212 +1356,189 @@ export async function handleSendBookmarkMessage(
   const hasUpstash = isEdgeUpstashConfigured();
 
   if (hasUpstash) {
-    const prePipe = await upstashPipeline([
-      ["GET", cdKey],
-      ["GET", adKey],
-      ["HMGET", "buffer:ad_bookmark_deltas", adId],
-    ]).catch(() => null);
+    const rawSendToken = body?.sendToken || body?.bookmark_send_token;
+    const tokenCheck = await verifyBookmarkSendTokenEdge(rawSendToken, adId, cleanEmail);
 
-    if (Array.isArray(prePipe) && prePipe.length === 3) {
-      const existingCd = typeof prePipe[0]?.result === "string" ? prePipe[0].result.trim() : "";
-      if (existingCd) {
-        setEdgeL1MessageCooldown(adId, existingCd);
-        return jsonResponse(
-          {
-            success: false,
-            code: "COOLDOWN_24H",
-            nextAllowedAt: existingCd,
-            error: "You can only send 1 bookmark sales message every 24 hours per ad.",
-          },
-          429,
-        );
-      }
-
-      let adRow: Record<string, unknown> | null = null;
-      const rawAd = prePipe[1]?.result;
-      if (typeof rawAd === "string" && rawAd) {
-        try {
-          const parsed = JSON.parse(rawAd);
-          if (parsed && typeof parsed === "object" && parsed.id) {
-            adRow = parsed as Record<string, unknown>;
-          }
-        } catch {}
-      }
-
-      if (!adRow) {
-        const releaseRead = !isEdgeDbCircuitOpen() ? tryAcquireEdgeDbSlot("read") : null;
-        if (!releaseRead) {
-          return jsonResponse(
-            {
-              success: false,
-              code: "DB_BUSY",
-              error: "Unable to verify campaign status right now. Please try again.",
-            },
-            503,
-            { "Retry-After": "15", "X-Guard": "DB-SHED" },
-          );
-        }
-        try {
-          const { data: dbAd, error: dbAdErr } = await supabaseReadOnly
-            .from("addsactive")
-            .select(
-              "id, user_email, completed_at, is_paused, impressions, impression_count, last_bookmark_message_at, bookmark_count",
-            )
-            .eq("id", adId)
-            .maybeSingle();
-          if (dbAdErr) {
-            recordEdgeDbFailure(dbAdErr);
-            return jsonResponse(
-              { success: false, error: "Unable to verify campaign right now." },
-              503,
-              { "Retry-After": "15" },
-            );
-          }
-          recordEdgeDbSuccess();
-          adRow = (dbAd as Record<string, unknown> | null) || null;
-        } finally {
-          releaseRead();
-        }
-      }
-
-      if (!adRow || String(adRow.user_email || "").toLowerCase().trim() !== cleanEmail) {
-        return jsonResponse(
-          {
-            success: false,
-            code: "CAMPAIGN_NOT_ACTIVE",
-            error: "Only active campaigns you own can send bookmark reminders.",
-          },
-          400,
-        );
-      }
-
-      const target = Number(adRow.impressions || 0);
-      const count = Number(adRow.impression_count || 0);
-      if (adRow.completed_at || Boolean(adRow.is_paused) || (target > 0 && count >= target)) {
-        return jsonResponse(
-          {
-            success: false,
-            code: "CAMPAIGN_EXPIRED",
-            error: "This campaign is paused or completed. Active campaigns only.",
-          },
-          400,
-        );
-      }
-
+    if (tokenCheck.valid && tokenCheck.recipientCount > 0) {
       const nowMs = Date.now();
-      if (adRow.last_bookmark_message_at) {
-        const lastMsgMs = Date.parse(String(adRow.last_bookmark_message_at));
-        if (Number.isFinite(lastMsgMs) && lastMsgMs > nowMs - BOOKMARK_MSG_COOLDOWN_SEC * 1000) {
-          const nextAllowedIso = new Date(lastMsgMs + BOOKMARK_MSG_COOLDOWN_SEC * 1000).toISOString();
-          const remSec = Math.max(1, Math.ceil((lastMsgMs + BOOKMARK_MSG_COOLDOWN_SEC * 1000 - nowMs) / 1000));
-          setEdgeL1MessageCooldown(adId, nextAllowedIso);
-          await upstashPipeline([["SET", cdKey, nextAllowedIso, "EX", String(remSec)]]).catch(() => null);
+      const sentAt = new Date(nowMs).toISOString();
+      const nextAllowedAt = new Date(nowMs + BOOKMARK_MSG_COOLDOWN_SEC * 1000).toISOString();
+      const enq = await atomicEnqueueBookmarkMessageEdge({
+        adId,
+        cleanEmail,
+        message: validation.sanitized,
+        nowMs,
+        sentAt,
+        nextAllowedAt,
+      });
+      if (enq.ok || enq.reason !== "redis_offline") {
+        return buildEnqueueOutcomeResponseEdge(
+          enq,
+          adId,
+          validation.sanitized,
+          sentAt,
+          nextAllowedAt,
+          tokenCheck.recipientCount,
+        );
+      }
+    } else {
+      const prePipe = await upstashPipeline([
+        ["GET", cdKey],
+        ["GET", adKey],
+        ["HMGET", "buffer:ad_bookmark_deltas", adId],
+      ]).catch(() => null);
+
+      if (Array.isArray(prePipe) && prePipe.length === 3) {
+        const existingCd = typeof prePipe[0]?.result === "string" ? prePipe[0].result.trim() : "";
+        if (existingCd) {
+          setEdgeL1MessageCooldown(adId, existingCd);
           return jsonResponse(
             {
               success: false,
               code: "COOLDOWN_24H",
-              nextAllowedAt: nextAllowedIso,
+              nextAllowedAt: existingCd,
               error: "You can only send 1 bookmark sales message every 24 hours per ad.",
             },
             429,
           );
         }
-      }
 
-      const pendingDeltaRaw = Array.isArray(prePipe[2]?.result) ? prePipe[2].result[0] : 0;
-      const pendingDelta = Number(pendingDeltaRaw || 0);
-      let recipientCount = Math.max(
-        0,
-        Number(adRow.bookmark_count || 0) + (Number.isFinite(pendingDelta) ? pendingDelta : 0),
-      );
-      if (recipientCount <= 0) {
-        const { data: anyBm } = await supabaseReadOnly
-          .from("ad_bookmarks")
-          .select("ad_id")
-          .eq("ad_id", adId)
-          .limit(1);
-        if (!Array.isArray(anyBm) || anyBm.length === 0) {
+        let adRow: Record<string, unknown> | null = null;
+        const rawAd = prePipe[1]?.result;
+        if (typeof rawAd === "string" && rawAd) {
+          try {
+            const parsed = JSON.parse(rawAd);
+            if (parsed && typeof parsed === "object" && parsed.id) {
+              adRow = parsed as Record<string, unknown>;
+            }
+          } catch {}
+        }
+
+        if (!adRow) {
+          const releaseRead = !isEdgeDbCircuitOpen() ? tryAcquireEdgeDbSlot("read") : null;
+          if (!releaseRead) {
+            return jsonResponse(
+              {
+                success: false,
+                code: "DB_BUSY",
+                error: "Unable to verify campaign status right now. Please try again.",
+              },
+              503,
+              { "Retry-After": "15", "X-Guard": "DB-SHED" },
+            );
+          }
+          try {
+            const { data: dbAd, error: dbAdErr } = await supabaseReadOnly
+              .from("addsactive")
+              .select(
+                "id, user_email, completed_at, is_paused, impressions, impression_count, last_bookmark_message_at, bookmark_count",
+              )
+              .eq("id", adId)
+              .maybeSingle();
+            if (dbAdErr) {
+              recordEdgeDbFailure(dbAdErr);
+              return jsonResponse(
+                { success: false, error: "Unable to verify campaign right now." },
+                503,
+                { "Retry-After": "15" },
+              );
+            }
+            recordEdgeDbSuccess();
+            adRow = (dbAd as Record<string, unknown> | null) || null;
+          } finally {
+            releaseRead();
+          }
+        }
+
+        if (!adRow || String(adRow.user_email || "").toLowerCase().trim() !== cleanEmail) {
           return jsonResponse(
             {
               success: false,
-              code: "NO_BOOKMARKS",
-              error: "No users have bookmarked this ad yet.",
+              code: "CAMPAIGN_NOT_ACTIVE",
+              error: "Only active campaigns you own can send bookmark reminders.",
             },
             400,
           );
         }
-        recipientCount = 1;
-      }
 
-      const sentAt = new Date(nowMs).toISOString();
-      const nextAllowedAt = new Date(nowMs + BOOKMARK_MSG_COOLDOWN_SEC * 1000).toISOString();
-
-      const lockPipe = await upstashPipeline([
-        ["SET", cdKey, nextAllowedAt, "EX", String(BOOKMARK_MSG_COOLDOWN_SEC), "NX"],
-        ["LLEN", "queue:bookmark_messages"],
-      ]).catch(() => null);
-
-      if (Array.isArray(lockPipe) && lockPipe.length === 2) {
-        if (lockPipe[0]?.result !== "OK") {
-          setEdgeL1MessageCooldown(adId, nextAllowedAt);
+        const target = Number(adRow.impressions || 0);
+        const count = Number(adRow.impression_count || 0);
+        if (adRow.completed_at || Boolean(adRow.is_paused) || (target > 0 && count >= target)) {
           return jsonResponse(
             {
               success: false,
-              code: "COOLDOWN_24H",
-              nextAllowedAt,
-              error: "You can only send 1 bookmark sales message every 24 hours per ad.",
+              code: "CAMPAIGN_EXPIRED",
+              error: "This campaign is paused or completed. Active campaigns only.",
             },
-            429,
+            400,
           );
         }
 
-        const queueLen = Number(lockPipe[1]?.result || 0);
-        if (queueLen > MAX_BOOKMARK_MSG_QUEUE_DEPTH) {
-          await upstashPipeline([["DEL", cdKey]]).catch(() => null);
-          return jsonResponse(
-            {
-              success: false,
-              code: "QUEUE_FULL",
-              error: "Bookmark reminder queue is temporarily full. Please try again shortly.",
-            },
-            503,
-            { "Retry-After": "30" },
-          );
+        const nowMs = Date.now();
+        if (adRow.last_bookmark_message_at) {
+          const lastMsgMs = Date.parse(String(adRow.last_bookmark_message_at));
+          if (Number.isFinite(lastMsgMs) && lastMsgMs > nowMs - BOOKMARK_MSG_COOLDOWN_SEC * 1000) {
+            const nextAllowedIso = new Date(lastMsgMs + BOOKMARK_MSG_COOLDOWN_SEC * 1000).toISOString();
+            const remSec = Math.max(1, Math.ceil((lastMsgMs + BOOKMARK_MSG_COOLDOWN_SEC * 1000 - nowMs) / 1000));
+            setEdgeL1MessageCooldown(adId, nextAllowedIso);
+            await upstashPipeline([["SET", cdKey, nextAllowedIso, "EX", String(remSec)]]).catch(() => null);
+            return jsonResponse(
+              {
+                success: false,
+                code: "COOLDOWN_24H",
+                nextAllowedAt: nextAllowedIso,
+                error: "You can only send 1 bookmark sales message every 24 hours per ad.",
+              },
+              429,
+            );
+          }
         }
 
-        const queuePayload = JSON.stringify({
+        const pendingDeltaRaw = Array.isArray(prePipe[2]?.result) ? prePipe[2].result[0] : 0;
+        const pendingDelta = Number(pendingDeltaRaw || 0);
+        let recipientCount = Math.max(
+          0,
+          Number(adRow.bookmark_count || 0) + (Number.isFinite(pendingDelta) ? pendingDelta : 0),
+        );
+        if (recipientCount <= 0) {
+          const { data: anyBm } = await supabaseReadOnly
+            .from("ad_bookmarks")
+            .select("ad_id")
+            .eq("ad_id", adId)
+            .limit(1);
+          if (!Array.isArray(anyBm) || anyBm.length === 0) {
+            return jsonResponse(
+              {
+                success: false,
+                code: "NO_BOOKMARKS",
+                error: "No users have bookmarked this ad yet.",
+              },
+              400,
+            );
+          }
+          recipientCount = 1;
+        }
+
+        const sentAt = new Date(nowMs).toISOString();
+        const nextAllowedAt = new Date(nowMs + BOOKMARK_MSG_COOLDOWN_SEC * 1000).toISOString();
+        const enq = await atomicEnqueueBookmarkMessageEdge({
           adId,
-          advertiserEmail: cleanEmail,
+          cleanEmail,
           message: validation.sanitized,
+          nowMs,
           sentAt,
+          nextAllowedAt,
         });
-        const pendingPayload = JSON.stringify({
-          message: validation.sanitized,
-          sentAt,
-        });
-
-        const enqueuePipe = await upstashPipeline([
-          ["RPUSH", "queue:bookmark_messages", queuePayload],
-          ["SET", bookmarkMsgPendingKey(adId), pendingPayload, "EX", "30"],
-          ["DEL", adKey],
-          ["DEL", `user:campaigns:${cleanEmail}`],
-        ]).catch(() => null);
-
-        if (Array.isArray(enqueuePipe)) {
-          setEdgeL1MessageCooldown(adId, nextAllowedAt);
-          return jsonResponse({
-            success: true,
-            queued: true,
+        if (enq.ok || enq.reason !== "redis_offline") {
+          return buildEnqueueOutcomeResponseEdge(
+            enq,
             adId,
-            message: validation.sanitized,
+            validation.sanitized,
             sentAt,
             nextAllowedAt,
             recipientCount,
-          });
+          );
         }
-
-        // Rollback cooldown key if enqueue failed unexpectedly
-        await upstashPipeline([["DEL", cdKey]]).catch(() => null);
       }
     }
   }

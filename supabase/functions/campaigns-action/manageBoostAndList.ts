@@ -1,4 +1,5 @@
 import { errorResponse, isAdminEmail, jsonResponse } from "../_shared/cors.ts";
+import { signBookmarkSendTokenEdge } from "../_shared/bookmarkSendToken.ts";
 import { deductWalletAtomic, refundWalletAtomic } from "../_shared/paymentActivation.ts";
 import { initializePayment } from "../_shared/payoutProvider.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
@@ -410,60 +411,82 @@ export async function handleListCampaigns(
     }
   }
 
-  const attachStats = (list: Record<string, unknown>[], isHighlight = false) =>
-    list.map((item) => {
-      const id = String(item.id || "");
-      const boost = boostTotals.get(id);
-      const targetImps = Math.max(0, Number(item.impressions || 0));
-      const deliveredImps = Math.max(0, Number(item.impression_count ?? item.views ?? 0));
-      const progressPct = targetImps > 0 ? Math.min(100, Math.round((deliveredImps / targetImps) * 100)) : 0;
-      const staleReset =
-        item.last_reset_date &&
-        String(item.last_reset_date).slice(0, 10) < todayUtc &&
-        Number(item.daily_impression_count || 0) > 0;
-      const pollOpts = isHighlight ? [] : normalizePollOptionsEdge(item.poll_options);
-      const hasPoll = pollOpts.length >= 2;
-      const pollCounts = hasPoll ? normalizePollCountsEdge(item.poll_vote_counts, pollOpts.length) : [];
-      const pollSum = pollCounts.reduce((s, n) => s + n, 0);
-      const pollTotal = hasPoll
-        ? Math.max(pollSum, Math.max(0, Math.floor(Number(item.poll_total_votes) || 0)))
-        : 0;
-      const rawStyle = String(item.post_style || "").trim().toLowerCase();
-      const postStyle = rawStyle === "plain" || rawStyle === "branded" ? rawStyle : "standard";
+  const attachStats = async (
+    list: Record<string, unknown>[],
+    isHighlight = false,
+    includeBookmarkSendToken = false,
+  ) =>
+    Promise.all(
+      list.map(async (item) => {
+        const id = String(item.id || "");
+        const boost = boostTotals.get(id);
+        const targetImps = Math.max(0, Number(item.impressions || 0));
+        const deliveredImps = Math.max(0, Number(item.impression_count ?? item.views ?? 0));
+        const progressPct = targetImps > 0 ? Math.min(100, Math.round((deliveredImps / targetImps) * 100)) : 0;
+        const staleReset =
+          item.last_reset_date &&
+          String(item.last_reset_date).slice(0, 10) < todayUtc &&
+          Number(item.daily_impression_count || 0) > 0;
+        const pollOpts = isHighlight ? [] : normalizePollOptionsEdge(item.poll_options);
+        const hasPoll = pollOpts.length >= 2;
+        const pollCounts = hasPoll ? normalizePollCountsEdge(item.poll_vote_counts, pollOpts.length) : [];
+        const pollSum = pollCounts.reduce((s, n) => s + n, 0);
+        const pollTotal = hasPoll
+          ? Math.max(pollSum, Math.max(0, Math.floor(Number(item.poll_total_votes) || 0)))
+          : 0;
+        const rawStyle = String(item.post_style || "").trim().toLowerCase();
+        const postStyle = rawStyle === "plain" || rawStyle === "branded" ? rawStyle : "standard";
+        const bookmarkCount = Math.max(0, Number(item.bookmark_count || 0));
+        const isActiveForBookmarkSend =
+          !isHighlight &&
+          includeBookmarkSendToken &&
+          !item.completed_at &&
+          !item.is_paused &&
+          (targetImps <= 0 || deliveredImps < targetImps) &&
+          bookmarkCount > 0;
+        const bookmarkSendToken = isActiveForBookmarkSend
+          ? await signBookmarkSendTokenEdge(id, cleanEmail, bookmarkCount)
+          : null;
 
-      const normalized = {
-        ...item,
-        ...(staleReset ? { daily_impression_count: 0 } : {}),
-        impression_count: deliveredImps,
-        ...(isHighlight ? { views: deliveredImps } : { seen: deliveredImps }),
-        ...(!isHighlight
-          ? {
-              clicks_poll: Math.max(0, Number(item.clicks_poll || 0)),
-              poll_question: hasPoll && typeof item.poll_question === "string" ? item.poll_question.trim() : null,
-              poll_options: hasPoll ? pollOpts : [],
-              poll_vote_counts: hasPoll ? pollCounts : [],
-              poll_total_votes: pollTotal,
-            }
-          : {}),
-        post_style: postStyle,
-        remaining_impressions: Math.max(0, targetImps - deliveredImps),
-        progress_percent: progressPct,
-        fraud_intercepted_count: Math.max(0, Number(item.fraud_intercepted_count || 0)),
-        bookmark_count: Math.max(0, Number(item.bookmark_count || 0)),
-        ...(boost ? { is_boosted: true, ...boost } : {}),
-      };
-      const { total_spend, effective_cpc, total_clicks, ctr } = computeAdSpendMetricsEdge(normalized);
-      return {
-        ...normalized,
-        total_spend,
-        effective_cpc,
-        total_clicks,
-        ctr,
-      };
-    });
+        const normalized = {
+          ...item,
+          ...(staleReset ? { daily_impression_count: 0 } : {}),
+          impression_count: deliveredImps,
+          ...(isHighlight ? { views: deliveredImps } : { seen: deliveredImps }),
+          ...(!isHighlight
+            ? {
+                clicks_poll: Math.max(0, Number(item.clicks_poll || 0)),
+                poll_question: hasPoll && typeof item.poll_question === "string" ? item.poll_question.trim() : null,
+                poll_options: hasPoll ? pollOpts : [],
+                poll_vote_counts: hasPoll ? pollCounts : [],
+                poll_total_votes: pollTotal,
+              }
+            : {}),
+          post_style: postStyle,
+          remaining_impressions: Math.max(0, targetImps - deliveredImps),
+          progress_percent: progressPct,
+          fraud_intercepted_count: Math.max(0, Number(item.fraud_intercepted_count || 0)),
+          bookmark_count: bookmarkCount,
+          ...(bookmarkSendToken ? { bookmark_send_token: bookmarkSendToken } : {}),
+          ...(boost ? { is_boosted: true, ...boost } : {}),
+        };
+        const { total_spend, effective_cpc, total_clicks, ctr } = computeAdSpendMetricsEdge(normalized);
+        return {
+          ...normalized,
+          total_spend,
+          effective_cpc,
+          total_clicks,
+          ctr,
+        };
+      }),
+    );
 
-  const sanitizedAdsQueue = attachStats(adsQueueRes.data || []);
-  const sanitizedAdsActive = attachStats(combinedAds);
+  const [sanitizedAdsQueue, sanitizedAdsActive, highlightsQueue, highlightsActive] = await Promise.all([
+    attachStats(adsQueueRes.data || [], false, false),
+    attachStats(combinedAds, false, true),
+    attachStats(highlightsQueueRes.data || [], true, false),
+    attachStats(highlightsActiveRes.data || [], true, false),
+  ]);
   const { analyticsSeries, analyticsSummary, adAnalyticsMap } = await buildEdgeCampaignAnalyticsPayload({
     supabase,
     adIds,
@@ -474,8 +497,8 @@ export async function handleListCampaigns(
   return jsonResponse({
     adsQueue: sanitizedAdsQueue,
     adsActive: sanitizedAdsActive,
-    highlightsQueue: attachStats(highlightsQueueRes.data || [], true),
-    highlightsActive: attachStats(highlightsActiveRes.data || [], true),
+    highlightsQueue,
+    highlightsActive,
     ratedAdIds: (ratingsRes.data || []).map((r: { ad_id: string }) => r.ad_id),
     reportsMap,
     dismissalsMap,
