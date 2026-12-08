@@ -592,3 +592,93 @@
 :global([data-theme='dark']) .metricValAmber { color: #fbbf24; }
 
 .perAdChartSection { padding: 0 1.25rem 0.85rem; }
+
+.bookmarkModerationBanner {
+  margin: 0.45rem 0;
+  padding: 0.7rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  font-size: var(--font-size-sm, 0.8125rem);
+  line-height: var(--line-height-normal, 1.5);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.bookmarkModerationBannerDanger {
+  background: rgba(239, 68, 68, 0.09);
+  border-color: rgba(239, 68, 68, 0.38);
+  color: var(--foreground);
+}
+
+.bookmarkModerationBannerWarning {
+  background: rgba(245, 158, 11, 0.09);
+  border-color: rgba(245, 158, 11, 0.38);
+  color: var(--foreground);
+}
+
+.bookmarkModerationHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.bookmarkModerationTitleWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bookmarkModerationBannerDanger .statusReasonIcon {
+  color: #ef4444;
+}
+
+.bookmarkModerationBannerWarning .statusReasonIcon {
+  color: #f59e0b;
+}
+
+.bookmarkModerationBadge {
+  font-size: var(--font-size-2xs, 0.6875rem);
+  font-weight: var(--font-weight-bold, 700);
+  padding: 0.15rem 0.55rem;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid currentColor;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.bookmarkModerationBannerDanger .bookmarkModerationBadge {
+  color: #ef4444;
+}
+
+.bookmarkModerationBannerWarning .bookmarkModerationBadge {
+  color: #d97706;
+}
+
+.bookmarkModerationMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.9rem;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--text-muted);
+}
+
+.bookmarkModerationReason {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 380px) {
+  .bookmarkModerationBanner {
+    padding: 0.6rem 0.7rem;
+  }
+
+  .bookmarkModerationMeta {
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+}

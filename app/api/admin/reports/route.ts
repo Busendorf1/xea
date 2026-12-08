@@ -118,6 +118,24 @@ export async function POST(req: NextRequest) {
     if (action === "deactivate_ad") {
       if (!adId) return NextResponse.json({ error: "Missing adId" }, { status: 400 });
 
+      try {
+        const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
+        const { data: preBids } = await supabaseAdmin
+          .from("bidded_ads")
+          .select("*")
+          .eq("ad_id", adId)
+          .limit(500);
+        if (Array.isArray(preBids) && preBids.length > 0) {
+          await archiveRowsToRecoveryTrash({
+            actionType: "report_deactivate_ad",
+            sourceTable: "bidded_ads",
+            rows: preBids,
+            deletedBy: `admin:${adminEmail}`,
+            reason: adminStatement,
+          });
+        }
+      } catch {}
+
       const updateData = {
         completed_at: now,
         is_paused: true,
@@ -181,6 +199,33 @@ export async function POST(req: NextRequest) {
         .select("id")
         .eq("user_email", targetEmail)
         .limit(500);
+
+      try {
+        const [{ data: targetUserRows }, { data: preUserBids }] = await Promise.all([
+          supabaseAdmin
+            .from("users")
+            .select("id, email, ad_account_status, ad_ban_until, ad_ban_reason")
+            .eq("email", targetEmail)
+            .limit(1),
+          supabaseAdmin.from("bidded_ads").select("*").eq("user_email", targetEmail).limit(500),
+        ]);
+        const targetUserPre = Array.isArray(targetUserRows) ? targetUserRows[0] : null;
+        if (targetUserPre) {
+          const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
+          await archiveRowsToRecoveryTrash({
+            actionType: "report_ban_advertiser",
+            sourceTable: "users",
+            rows: [targetUserPre],
+            restoreMode: "update_fields",
+            deletedBy: `admin:${adminEmail}`,
+            reason: adminStatement,
+            relatedRowsBySourceId:
+              Array.isArray(preUserBids) && preUserBids.length > 0
+                ? { [String(targetUserPre.id)]: [{ table: "bidded_ads", rows: preUserBids }] }
+                : undefined,
+          });
+        }
+      } catch {}
 
       await Promise.all([
         supabaseAdmin.from("addsactive").update(updateData).eq("user_email", targetEmail),

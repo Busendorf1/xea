@@ -610,6 +610,7 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     vi.doMock("@/lib/payment/payoutProvider", () => ({ PayoutProvider: {} }));
     vi.doMock("@/lib/redis", () => ({
       default: { get: vi.fn(), set: vi.fn(), del: vi.fn() },
+      isRedisReady: () => false,
     }));
 
     const { POST: initPost } = await import("../../app/api/payments/initialize/route");
@@ -702,6 +703,7 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     vi.doMock("@/lib/payment/payoutProvider", () => ({ PayoutProvider: {} }));
     vi.doMock("@/lib/redis", () => ({
       default: { get: vi.fn(), set: vi.fn(), del: vi.fn() },
+      isRedisReady: () => false,
     }));
     vi.doMock("@/lib/security/walletPinHelper", () => ({
       verifyTransactionPin: vi.fn().mockResolvedValue({ valid: true }),

@@ -245,7 +245,7 @@ describe("500M+ Scale, Migration Cleanup, Admin Security, Agent Aliases & 30-Day
     expect(guidelinesSrc).not.toMatch(/never sales/i);
     expect(guidelinesSrc).toMatch(/measurable,\s+predictable sales/i);
     expect(termsSrc).not.toMatch(/never sales/i);
-    expect(termsSrc).toMatch(/measurable,\s+predictable sales/i);
+    expect(termsSrc).toMatch(/verified human attention delivery/i);
     expect(promoterSrc).toMatch(/measurable and predictable sales/i);
     expect(setupSrc).not.toMatch(/no email addresses/i);
     expect(step5Src).toContain("isCheckingCapacity");

@@ -177,6 +177,23 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "delete") {
+      const { data: ticketSnapshot } = await supabaseAdmin
+        .from("help_tickets")
+        .select("*")
+        .eq("id", ticketId)
+        .maybeSingle();
+
+      if (ticketSnapshot) {
+        const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
+        await archiveRowsToRecoveryTrash({
+          actionType: "admin_delete_ticket",
+          sourceTable: "help_tickets",
+          rows: [ticketSnapshot],
+          deletedBy: `admin:${adminEmail}`,
+          reason: "Support ticket deleted by admin",
+        });
+      }
+
       const { error: deleteErr } = await supabaseAdmin
         .from("help_tickets")
         .delete()

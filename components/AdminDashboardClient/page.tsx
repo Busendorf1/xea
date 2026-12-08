@@ -27,6 +27,7 @@ const AdminQueuesTab = dynamic(() => import("./AdminQueuesTab"), { ssr: false })
 const AdminCampaignInsightsTab = dynamic(() => import("./AdminCampaignInsightsTab"), { ssr: false });
 const AdminMarketIntelligenceTab = dynamic(() => import("./AdminMarketIntelligenceTab"), { ssr: false });
 const AdminBookmarkMessagesTab = dynamic(() => import("./AdminBookmarkMessagesTab"), { ssr: false });
+const AdminRecoveryTab = dynamic(() => import("./AdminRecoveryTab"), { ssr: false });
 const AdminAdIntelligenceModal = dynamic(() => import("./AdminAdIntelligenceModal"), { ssr: false });
 const AdminMetricChartModal = dynamic(() => import("./AdminMetricChartModal"), { ssr: false });
 
@@ -316,6 +317,8 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
               onSelectUser={s.handleSelectUserByEmail}
             />
           )}
+
+          {s.activeTab === "recovery" && <AdminRecoveryTab />}
 
           {s.activeTab === "queues" && (
             <AdminQueuesTab

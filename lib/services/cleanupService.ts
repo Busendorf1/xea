@@ -1,6 +1,8 @@
+import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { purgeStorageMedia } from "@/lib/utils/storageCleaner";
+import { archiveRowsToRecoveryTrash } from "@/lib/services/recoveryService";
 
 const CLEANUP_THROTTLE_KEY = "cron:last_approved_cleanup";
 const CLEANUP_INTERVAL_SECONDS = 300; // Run at most once every 5 minutes during traffic
@@ -31,6 +33,7 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
   }
 
   const seventyTwoHoursAgo = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
+  const batchId = crypto.randomUUID();
   let adsPurged = 0;
   let newsPurged = 0;
 
@@ -38,12 +41,13 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
     // 2. Find expired approved ads (filter directly in SQL to avoid full-table scans)
     const { data: pendingAds, error: adsFetchErr } = await supabaseAdmin
       .from("adds")
-      .select("id, ad_media, ad_media_url, admin_statement, user_email, created_at")
+      .select("*")
       .like("admin_statement", "APPROVED:%")
       .limit(500);
 
     if (!adsFetchErr && pendingAds && pendingAds.length > 0) {
       const expiredAdIds: string[] = [];
+      const expiredAdRows: any[] = [];
       const mediaToPurge: string[] = [];
 
       for (const ad of pendingAds) {
@@ -60,12 +64,22 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
 
         if (isExpired) {
           expiredAdIds.push(ad.id);
+          expiredAdRows.push(ad);
           if (ad.ad_media) mediaToPurge.push(ad.ad_media);
           if (ad.ad_media_url) mediaToPurge.push(ad.ad_media_url);
         }
       }
 
       if (expiredAdIds.length > 0) {
+        await archiveRowsToRecoveryTrash({
+          actionType: "cron_expired_approved_ad",
+          sourceTable: "adds",
+          rows: expiredAdRows,
+          batchId,
+          deletedBy: "cron:cleanupExpiredApprovedCampaigns",
+          reason: "Approved campaign not published within 72h",
+        });
+
         // Purge media
         if (mediaToPurge.length > 0) {
           await purgeStorageMedia(mediaToPurge, "ad-media").catch((err) =>
@@ -85,12 +99,13 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
     // 3. Find expired approved highlights (news) — filter directly in SQL
     const { data: pendingNews, error: newsFetchErr } = await supabaseAdmin
       .from("news")
-      .select("id, image_url, admin_statement, user_email, created_at")
+      .select("*")
       .like("admin_statement", "APPROVED:%")
       .limit(500);
 
     if (!newsFetchErr && pendingNews && pendingNews.length > 0) {
       const expiredNewsIds: string[] = [];
+      const expiredNewsRows: any[] = [];
       const newsMediaToPurge: string[] = [];
 
       for (const item of pendingNews) {
@@ -105,11 +120,21 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
 
         if (isExpired) {
           expiredNewsIds.push(item.id);
+          expiredNewsRows.push(item);
           if (item.image_url) newsMediaToPurge.push(item.image_url);
         }
       }
 
       if (expiredNewsIds.length > 0) {
+        await archiveRowsToRecoveryTrash({
+          actionType: "cron_expired_approved_highlight",
+          sourceTable: "news",
+          rows: expiredNewsRows,
+          batchId,
+          deletedBy: "cron:cleanupExpiredApprovedCampaigns",
+          reason: "Approved highlight not published within 72h",
+        });
+
         if (newsMediaToPurge.length > 0) {
           await purgeStorageMedia(newsMediaToPurge, "news").catch((err) =>
             console.warn("News media purge notice:", err)

@@ -1,5 +1,6 @@
 import { errorResponse, isAdminEmail, jsonResponse } from "../_shared/cors.ts";
 import { signBookmarkSendTokenEdge } from "../_shared/bookmarkSendToken.ts";
+import { getBookmarkRestrictionStatusEdge } from "../_shared/bookmarkRestrictionGuard.ts";
 import { deductWalletAtomic, refundWalletAtomic } from "../_shared/paymentActivation.ts";
 import { initializePayment } from "../_shared/payoutProvider.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
@@ -481,11 +482,12 @@ export async function handleListCampaigns(
       }),
     );
 
-  const [sanitizedAdsQueue, sanitizedAdsActive, highlightsQueue, highlightsActive] = await Promise.all([
+  const [sanitizedAdsQueue, sanitizedAdsActive, highlightsQueue, highlightsActive, bookmarkRestriction] = await Promise.all([
     attachStats(adsQueueRes.data || [], false, false),
     attachStats(combinedAds, false, true),
     attachStats(highlightsQueueRes.data || [], true, false),
     attachStats(highlightsActiveRes.data || [], true, false),
+    getBookmarkRestrictionStatusEdge(supabase, cleanEmail).catch(() => null),
   ]);
   const { analyticsSeries, analyticsSummary, adAnalyticsMap } = await buildEdgeCampaignAnalyticsPayload({
     supabase,
@@ -503,6 +505,7 @@ export async function handleListCampaigns(
     reportsMap,
     dismissalsMap,
     advertiserBlockCount,
+    bookmarkRestriction,
     analyticsSeries,
     analyticsSummary,
     adAnalyticsMap,

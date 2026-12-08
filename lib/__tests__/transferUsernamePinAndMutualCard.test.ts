@@ -36,9 +36,11 @@ describe("Transfer username lookup, Wallet PIN efficiency & Mutual button hiding
     );
 
     expect(webTransferSrc).toContain('rpc("resolve_transfer_recipient"');
-    expect(webTransferSrc).toContain("replace(/[\\\\%_]/g");
+    expect(webTransferSrc).toContain('.in("username", variants)');
+    expect(webTransferSrc.toLowerCase()).not.toContain(".ilike(");
     expect(edgeTransferSrc).toContain('rpc("resolve_transfer_recipient"');
-    expect(edgeTransferSrc).toContain("replace(/[\\\\%_]/g");
+    expect(edgeTransferSrc).toContain('.in("username", variants)');
+    expect(edgeTransferSrc.toLowerCase()).not.toContain(".ilike(");
     expect(migrationSrc).toContain("idx_users_lower_username");
     expect(migrationSrc).toContain("WHERE lower(u.username) IN (v_clean, '@' || v_clean)");
     expect(migrationSrc).toContain("GRANT EXECUTE ON FUNCTION public.resolve_transfer_recipient(TEXT) TO service_role");

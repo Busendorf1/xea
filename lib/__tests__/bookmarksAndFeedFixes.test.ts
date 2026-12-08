@@ -703,4 +703,45 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
     expect(active.insertedTables).toContain("completed_ads");
     expect(active.clearBookmarksSpy).not.toHaveBeenCalled();
   });
+
+  it("enforces ETag 304, DB-SHED 503/Retry-After, cursor pagination, middleware bypass, and 5000-entry L1 caps", async () => {
+    const middlewareSrc = fs.readFileSync(path.join(root, "middleware.ts"), "utf8");
+    const publisherProfilesSrc = fs.readFileSync(path.join(root, "lib/feed/publisherProfiles.ts"), "utf8");
+    const feedRouteSrc = fs.readFileSync(path.join(root, "app/api/feed/route.ts"), "utf8");
+    const useBookmarksSrc = fs.readFileSync(path.join(root, "lib/hooks/useBookmarks.ts"), "utf8");
+    const useDashboardSyncSrc = fs.readFileSync(
+      path.join(root, "components/DashboardClient/useDashboardSync.ts"),
+      "utf8"
+    );
+    const bookmarksFeedSrc = fs.readFileSync(path.join(root, "components/Feed/BookmarksFeed.tsx"), "utf8");
+    const bookmarksStatesSrc = fs.readFileSync(
+      path.join(root, "components/Feed/BookmarksFeedStates.tsx"),
+      "utf8"
+    );
+    const actionBarSrc = fs.readFileSync(path.join(root, "components/ui/AdCardActionBar.tsx"), "utf8");
+    const modalsSrc = fs.readFileSync(path.join(root, "components/ui/AdCardModals.tsx"), "utf8");
+    const readerSrc = fs.readFileSync(
+      path.join(root, "components/ui/ad-card/AdTextReaderModal.tsx"),
+      "utf8"
+    );
+
+    expect(middlewareSrc).toContain('pathname.startsWith("/api/bookmarks")');
+    expect(middlewareSrc).toContain('pathname.startsWith("/api/campaigns/bookmark-message")');
+    expect(publisherProfilesSrc).toContain("MAX_L1_PUBLISHER_CACHE_ENTRIES = 5000");
+    expect(feedRouteSrc).toContain("isBookmarkDbCircuitOpen");
+    expect(feedRouteSrc).toContain("is_bookmarked");
+
+    expect(useBookmarksSrc).toContain('"If-None-Match"');
+    expect(useBookmarksSrc).toContain("res.status === 304");
+    expect(useBookmarksSrc).toContain("getNextBookmarkPollDelayMs");
+    expect(useBookmarksSrc).toContain("resolveIsAdBookmarked");
+    expect(useBookmarksSrc).toContain("totalBookmarks");
+    expect(useDashboardSyncSrc).toContain("BOOKMARK_SUMMARY_POLL_MS = 60_000");
+    expect(bookmarksFeedSrc).toContain("/api/bookmarks?limit=20");
+    expect(bookmarksFeedSrc).toContain("BookmarksLoadMoreFooter");
+    expect(bookmarksStatesSrc).toContain("Load More Bookmarks");
+    expect(actionBarSrc).toContain("resolveIsAdBookmarked");
+    expect(modalsSrc).toContain("resolveIsAdBookmarked");
+    expect(readerSrc).toContain("resolveIsAdBookmarked");
+  });
 });

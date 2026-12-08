@@ -242,6 +242,27 @@ export async function POST(req: NextRequest) {
 
     // 2b. Zero-Downtime Fallback: Execute comprehensive direct table deletions if RPC is not yet applied
     if (!rpcSucceeded) {
+      if (userProfile) {
+        try {
+          const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
+          const { createHmac } = await import("crypto");
+          const amlSalt = process.env.PII_ENCRYPTION_KEY || process.env.AUTH0_SECRET || "paayh-aml-pseudonym-salt";
+          const pseudo = `deleted_${createHmac("sha256", amlSalt).update(emailLower).digest("hex").slice(0, 32)}`;
+          await archiveRowsToRecoveryTrash({
+            actionType: "user_deactivate",
+            sourceTable: "users",
+            rows: [{ ...userProfile, _recovery_ledger_pseudonym: pseudo }],
+            deletedBy: `user:${emailLower}`,
+            reason: "User self-deactivation fallback",
+            extraStorageObjects: [
+              ...(avatarPathToRemove ? [{ bucket: "dp", path: avatarPathToRemove }] : []),
+              ...adFilesToRemove.map((p) => ({ bucket: "ad-media", path: p })),
+              ...newsFilesToRemove.map((p) => ({ bucket: "news", path: p })),
+            ],
+          });
+        } catch {}
+      }
+
       // Capture graph edges before deletion so caches can be purged precisely
       const [upRow, downRows, mutualRows] = await Promise.all([
         supabaseAdmin.from("referrals").select("referrer_email").eq("referee_email", emailLower).maybeSingle(),

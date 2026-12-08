@@ -1517,7 +1517,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
         addsactive: [
           {
             id: "adv-ad-1",
-            user_email: "Brand@Example.COM",
+            user_email: "brand@example.com",
             ad_type: "business",
             is_admin_post: false,
             cost_per_impression: 50,
@@ -1562,7 +1562,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
           {
             // Older completed ad outside 30d window with null created_at (fallback to completed_at)
             id: "adv-ad-old",
-            user_email: "BRAND@example.com",
+            user_email: "brand@example.com",
             ad_type: "product_sales",
             is_admin_post: false,
             total_cost: 15000,
@@ -1586,7 +1586,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
         newsactive: [
           {
             id: "adv-hl-1",
-            user_email: "Brand@Example.com",
+            user_email: "brand@example.com",
             is_admin_post: false,
             total_cost: 3000,
             boosted_amount: 500,
@@ -1637,12 +1637,12 @@ describe("Admin Market & Financial Intelligence Suite", () => {
 
       const { GET } = await import("../../app/api/admin/timeseries/route");
 
-      // 1. advertiser_spend in 30d window:
+      // 1. advertiser_spend in 30d window (mixed-case entityId normalized to B-tree lowercase eq):
       //    active adv-ad-1 (12000) + legacy adv-ad-legacy (5000) + newsactive adv-hl-1 (3500) + news adv-hl-2 (2000) = 22500
       //    allTimeTotal adds older completed adv-ad-old (15000) => 37500
       const spendRes = await GET(
         new NextRequest(
-          "http://localhost/api/admin/timeseries?metric=advertiser_spend&entityId=brand@example.com&granularity=days&fresh=true"
+          "http://localhost/api/admin/timeseries?metric=advertiser_spend&entityId=Brand@Example.COM&granularity=days&fresh=true"
         )
       );
       expect(spendRes.status).toBe(200);
@@ -1654,7 +1654,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
       // 2. advertiser_ads_count in 30d window = 2 (adv-ad-1 + adv-ad-legacy), allTimeTotal = 3 (including adv-ad-old)
       const adsRes = await GET(
         new NextRequest(
-          "http://localhost/api/admin/timeseries?metric=advertiser_ads_count&entityId=brand@example.com&granularity=days&fresh=true"
+          "http://localhost/api/admin/timeseries?metric=advertiser_ads_count&entityId=Brand@Example.COM&granularity=days&fresh=true"
         )
       );
       const adsJson = await adsRes.json();
@@ -1664,7 +1664,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
       // 3. advertiser_highlights_count in 30d window = 2 (newsactive + news)
       const hlRes = await GET(
         new NextRequest(
-          "http://localhost/api/admin/timeseries?metric=advertiser_highlights_count&entityId=brand@example.com&granularity=days&fresh=true"
+          "http://localhost/api/admin/timeseries?metric=advertiser_highlights_count&entityId=Brand@Example.COM&granularity=days&fresh=true"
         )
       );
       const hlJson = await hlRes.json();
@@ -1674,7 +1674,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
       // 4. advertiser_views in 30d window = 14, allTimeTotal = 54 (14 + 40)
       const viewsRes = await GET(
         new NextRequest(
-          "http://localhost/api/admin/timeseries?metric=advertiser_views&entityId=brand@example.com&granularity=days&fresh=true"
+          "http://localhost/api/admin/timeseries?metric=advertiser_views&entityId=Brand@Example.COM&granularity=days&fresh=true"
         )
       );
       const viewsJson = await viewsRes.json();
@@ -1758,7 +1758,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
         addsactive: [
           {
             id: "u-ad-1",
-            user_email: "Sales_Team@Brand.com",
+            user_email: "sales_team@brand.com",
             ad_type: "business",
             is_admin_post: false,
             total_cost: 8000,
@@ -1862,7 +1862,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
       //    8000 (active) + 4000 (completed) + 3000 (pending adds) = 15000 (NOT 77000 from salesXteam)
       const spendRes = await GET(
         new NextRequest(
-          "http://localhost/api/admin/timeseries?metric=advertiser_spend&entityId=sales_team@brand.com&granularity=days&fresh=true"
+          "http://localhost/api/admin/timeseries?metric=advertiser_spend&entityId=Sales_Team@Brand.com&granularity=days&fresh=true"
         )
       );
       expect(spendRes.status).toBe(200);
@@ -1873,7 +1873,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
       // 3. Per-ad fallback on advertiser_views: 15 (ad_impressions for u-ad-1) + 250 (seen fallback for u-ad-2) = 265
       const viewsRes = await GET(
         new NextRequest(
-          "http://localhost/api/admin/timeseries?metric=advertiser_views&entityId=sales_team@brand.com&granularity=days&fresh=true"
+          "http://localhost/api/admin/timeseries?metric=advertiser_views&entityId=Sales_Team@Brand.com&granularity=days&fresh=true"
         )
       );
       const viewsJson = await viewsRes.json();

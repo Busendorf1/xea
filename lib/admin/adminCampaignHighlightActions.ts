@@ -1,6 +1,8 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
 import supabaseAdmin from "../utils/dbAdmin";
 import { purgeStorageMedia } from "../utils/storageCleaner";
+import { archiveRowsToRecoveryTrash } from "../services/recoveryService";
 import { dispatchNotificationWebhook } from "../webhookDispatcher";
 import { invalidateUserNotificationCaches } from "../notifications/notificationCache";
 import {
@@ -239,9 +241,40 @@ export async function handleAdminHighlightCampaignAction(
     if (!id) return NextResponse.json({ error: "Highlight ID is required" }, { status: 400 });
 
     const [{ data: activeHl }, { data: pendingHl }] = await Promise.all([
-      supabaseAdmin.from("newsactive").select("image_url, user_email").eq("id", id).maybeSingle(),
-      supabaseAdmin.from("news").select("image_url, user_email").eq("id", id).maybeSingle(),
+      supabaseAdmin.from("newsactive").select("*").eq("id", id).maybeSingle(),
+      supabaseAdmin.from("news").select("*").eq("id", id).maybeSingle(),
     ]);
+
+    const batchId = crypto.randomUUID();
+    const deleteReason = payload?.statement || payload?.reason || "Highlight deleted permanently by admin";
+    const archiveJobs: Promise<unknown>[] = [];
+    if (activeHl) {
+      archiveJobs.push(
+        archiveRowsToRecoveryTrash({
+          actionType: "admin_delete_highlight",
+          sourceTable: "newsactive",
+          rows: [activeHl],
+          batchId,
+          deletedBy: `admin:${adminEmail}`,
+          reason: deleteReason,
+        })
+      );
+    }
+    if (pendingHl) {
+      archiveJobs.push(
+        archiveRowsToRecoveryTrash({
+          actionType: "admin_delete_highlight",
+          sourceTable: "news",
+          rows: [pendingHl],
+          batchId,
+          deletedBy: `admin:${adminEmail}`,
+          reason: deleteReason,
+        })
+      );
+    }
+    if (archiveJobs.length > 0) {
+      await Promise.allSettled(archiveJobs);
+    }
 
     const targetEmail = activeHl?.user_email || pendingHl?.user_email;
     const imgUrl = activeHl?.image_url || pendingHl?.image_url;

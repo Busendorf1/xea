@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useMemo, useRef, useCallback } from "react";
-import { Ad, AnalyticsSeriesPoint, AnalyticsSummary, Session } from "./types";
+import { Ad, AnalyticsSeriesPoint, AnalyticsSummary, BookmarkRestrictionInfo, Session } from "./types";
 import {
   fetchUserCampaignsShared,
   clearUserCampaignsCache,
@@ -53,6 +53,9 @@ export function useMyAdsDashboard(session: Session) {
   const [reportsMap, setReportsMap] = useState<Record<string, number>>(() => initialCached?.reportsMap || {});
   const [dismissalsMap, setDismissalsMap] = useState<Record<string, number>>(() => initialCached?.dismissalsMap || {});
   const [advertiserBlockCount, setAdvertiserBlockCount] = useState<number>(() => initialCached?.advertiserBlockCount || 0);
+  const [bookmarkRestriction, setBookmarkRestriction] = useState<BookmarkRestrictionInfo | null>(
+    () => initialCached?.bookmarkRestriction ?? null
+  );
   const [apiAnalyticsSeries, setApiAnalyticsSeries] = useState<AnalyticsSeriesPoint[] | null>(
     () => (Array.isArray(initialCached?.analyticsSeries) ? initialCached.analyticsSeries : null)
   );
@@ -98,7 +101,12 @@ export function useMyAdsDashboard(session: Session) {
     setExpandedSpecsMap((prev) => ({ ...prev, [adId]: !prev[adId] }));
   }, []);
 
-  const hasCompletedCountdown = useMemo(() => activeAds.some((ad) => !!ad.completed_at), [activeAds]);
+  const hasCompletedCountdown = useMemo(
+    () =>
+      activeAds.some((ad) => !!ad.completed_at || ad.bookmark_moderation_notice?.action === "suspended") ||
+      Boolean(bookmarkRestriction?.restricted && !bookmarkRestriction?.permanent),
+    [activeAds, bookmarkRestriction]
+  );
 
   useEffect(() => {
     if (!hasCompletedCountdown) return;
@@ -164,6 +172,7 @@ export function useMyAdsDashboard(session: Session) {
         setReportsMap(campaignsRes.reportsMap || {});
         setDismissalsMap(campaignsRes.dismissalsMap || {});
         setAdvertiserBlockCount(campaignsRes.advertiserBlockCount || 0);
+        setBookmarkRestriction(campaignsRes.bookmarkRestriction ?? null);
         setApiAnalyticsSeries(
           Array.isArray(campaignsRes.analyticsSeries) ? campaignsRes.analyticsSeries : null
         );
@@ -507,6 +516,7 @@ export function useMyAdsDashboard(session: Session) {
     reportsMap,
     dismissalsMap,
     advertiserBlockCount,
+    bookmarkRestriction,
     expandedSpecsMap,
     toggleSpecsDrawer,
     boosterAd,

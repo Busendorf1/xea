@@ -315,13 +315,13 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
       expect(statementSrc).toContain("#10b981");
       expect(statementSrc).not.toContain("Ad Earnings");
 
-      const termsSrc = readRepoFile("components/Terms/TermsSafetyAndLegalSections.tsx");
-      expect(termsSrc).toContain("Campaign Rollover Policy");
-      expect(termsSrc).toContain("Performance Reports");
+      const termsSrc = readRepoFile("components/Terms/TermsEligibilityAndEarnSections.tsx");
+      expect(termsSrc).toContain("5.3 Rollover and Gradual Audience Broadening");
+      expect(termsSrc).toContain("72 hours for performance review or continuation");
 
-      const policySrc = readRepoFile("components/Policy/page.tsx");
-      expect(policySrc).toContain("Campaign Rollover");
-      expect(policySrc).toContain("outcome tables");
+      const policySrc = readRepoFile("components/Policy/page.tsx").replace(/\s+/g, " ");
+      expect(policySrc).toContain("7.4 Campaign Outcome Records");
+      expect(policySrc).toContain("72 hours for review or continuation");
 
       const insightsApiSrc = readRepoFile("app/api/admin/campaign-insights/route.ts");
       expect(insightsApiSrc.toLowerCase()).not.toContain(".ilike(");

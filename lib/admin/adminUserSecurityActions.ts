@@ -263,6 +263,28 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
   await supabaseAdmin.from("bidded_ads").delete().eq("user_email", emailLower).then(() => {}, () => {});
 
   if (!rpcSucceeded) {
+    try {
+      const { archiveRowsToRecoveryTrash } = await import("../services/recoveryService");
+      const { createHash } = await import("crypto");
+      const pseudo = `deleted_${createHash("sha384").update(emailLower).digest("hex").slice(0, 32)}`;
+      const dpPaths =
+        previousUser.profileImage && String(previousUser.profileImage).includes("/dp/")
+          ? [{ bucket: "dp", path: String(previousUser.profileImage).split("/dp/")[1].split("?")[0] }]
+          : [];
+      await archiveRowsToRecoveryTrash({
+        actionType: "admin_delete_user",
+        sourceTable: "users",
+        rows: [{ ...previousUser, _recovery_ledger_pseudonym: pseudo }],
+        deletedBy: `admin:${adminEmail}`,
+        reason: "Admin permanent account deletion fallback",
+        extraStorageObjects: [
+          ...dpPaths,
+          ...adFilesToRemove.map((p) => ({ bucket: "ad-media", path: p })),
+          ...newsFilesToRemove.map((p) => ({ bucket: "news", path: p })),
+        ],
+      });
+    } catch {}
+
     const [upRow, downRows, mutualRows] = await Promise.all([
       supabaseAdmin.from("referrals").select("referrer_email").eq("referee_email", emailLower).maybeSingle(),
       supabaseAdmin.from("referrals").select("referee_email").eq("referrer_email", emailLower),

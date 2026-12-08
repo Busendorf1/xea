@@ -148,13 +148,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, action: "archived", id });
     }
 
+    // Archive insight record + media coordinates for 30-day rollback before permanent delete
+    const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
+    const mediaUrls = [existing.ad_media_url, (existing.raw_payload as any)?.ad_media].filter(Boolean);
+    await archiveRowsToRecoveryTrash({
+      actionType: "admin_delete_insight",
+      sourceTable: table,
+      rows: [existing],
+      deletedBy: `admin:${String((isAdmin as any)?.email || "admin").toLowerCase()}`,
+      reason: "Permanent delete of campaign insight by admin",
+    });
+
     // Permanent delete from insight/archive table (+ clean orphaned storage media)
     const { error: delErr } = await supabaseAdmin.from(table).delete().eq("id", id);
     if (delErr) {
       return NextResponse.json({ error: delErr.message }, { status: 500 });
     }
 
-    const mediaUrls = [existing.ad_media_url, (existing.raw_payload as any)?.ad_media].filter(Boolean);
     if (mediaUrls.length > 0) {
       const { purgeStorageMedia } = await import("@/lib/utils/storageCleaner");
       purgeStorageMedia(mediaUrls, "ad-media").catch(() => {});

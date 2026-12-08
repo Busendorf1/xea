@@ -10,6 +10,7 @@ import { flushPendingAffiliateYield } from "@/lib/affiliateEngine";
 import { flushAtwScoreBufferToDB } from "@/lib/atwBuffer";
 import { flushImpressionBuffersToDB } from "@/lib/impressionBuffer";
 import { flushBookmarkBuffersToDB } from "@/lib/bookmarks/bookmarkBuffers";
+import { archiveRowsToRecoveryTrash, purgeExpiredRecoveryTrash } from "@/lib/services/recoveryService";
 
 const CRON_DELETE_BATCH_SIZE = 500;
 const CRON_DELETE_MAX_BATCHES = 5;
@@ -26,11 +27,12 @@ async function deleteTableRowsInBoundedBatches(
   table: string,
   applyFilters: (query: any) => any,
   batchSize = CRON_DELETE_BATCH_SIZE,
-  maxBatches = CRON_DELETE_MAX_BATCHES
+  maxBatches = CRON_DELETE_MAX_BATCHES,
+  archiveMeta?: { actionType: string; reason: string; batchId: string }
 ): Promise<number> {
   let totalDeleted = 0;
   for (let batch = 0; batch < maxBatches; batch++) {
-    let selectQ = supabaseAdmin.from(table).select("id");
+    let selectQ = supabaseAdmin.from(table).select(archiveMeta ? "*" : "id");
     selectQ = applyFilters(selectQ);
     const { data: rows, error: selectErr } = await selectQ.limit(batchSize);
     if (selectErr || !Array.isArray(rows) || rows.length === 0) {
@@ -38,6 +40,17 @@ async function deleteTableRowsInBoundedBatches(
     }
     const ids = rows.map((r: any) => r?.id).filter(Boolean);
     if (ids.length === 0) break;
+
+    if (archiveMeta) {
+      await archiveRowsToRecoveryTrash({
+        actionType: archiveMeta.actionType,
+        sourceTable: table,
+        rows: rows as Record<string, any>[],
+        batchId: archiveMeta.batchId,
+        deletedBy: "cron:database-cleanup",
+        reason: archiveMeta.reason,
+      });
+    }
 
     const { error: delErr } = await supabaseAdmin.from(table).delete().in("id", ids);
     if (delErr) {
@@ -87,6 +100,7 @@ async function handleCron(req: NextRequest) {
       lockAcquired = true;
     }
 
+    const cronBatchId = crypto.randomUUID();
     console.log("🧹 Cron: Starting database-cleanup task...");
 
     // Flush buffered impressions/clicks, ATW deltas, bookmark buffers, agent commission shards & affiliate yield shards
@@ -219,6 +233,19 @@ async function handleCron(req: NextRequest) {
             break;
           }
 
+          const verifiedSet = new Set(verifiedArchivedIds);
+          const rowsToArchive = batchRows.filter((r: any) => verifiedSet.has(String(r?.id || "").trim()));
+          if (rowsToArchive.length > 0) {
+            await archiveRowsToRecoveryTrash({
+              actionType: "cron_expired_completed_ad",
+              sourceTable,
+              rows: rowsToArchive,
+              batchId: cronBatchId,
+              deletedBy: "cron:database-cleanup",
+              reason: "Completed campaign exceeded 72h archive window",
+            });
+          }
+
           const { error: delErr } = await supabaseAdmin
             .from(sourceTable)
             .delete()
@@ -268,7 +295,7 @@ async function handleCron(req: NextRequest) {
         const nowMs = Date.now();
         const { data: activeNews } = await supabaseAdmin
           .from("newsactive")
-          .select("id, image_url, expires_at, scheduled_end_at, scheduled_start_at, created_at, campaign_days")
+          .select("*")
           .limit(1000);
 
         const expiredRows = (activeNews || []).filter((n: any) => {
@@ -286,6 +313,14 @@ async function handleCron(req: NextRequest) {
         });
 
         if (expiredRows.length > 0) {
+          await archiveRowsToRecoveryTrash({
+            actionType: "cron_expired_highlight",
+            sourceTable: "newsactive",
+            rows: expiredRows,
+            batchId: cronBatchId,
+            deletedBy: "cron:database-cleanup",
+            reason: "Active highlight exceeded campaign duration",
+          });
           const imgList = expiredRows.map((n: any) => n.image_url).filter(Boolean);
           await purgeStorageMedia(imgList, "news");
           const expiredIds = expiredRows.map((n: any) => n.id).filter(Boolean);
@@ -367,8 +402,16 @@ async function handleCron(req: NextRequest) {
       if (errTickets) {
         console.warn("⚠️ Cron: RPC delete_resolved_help_tickets failed, executing direct fallback deletion:", errTickets.message);
         const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-        await deleteTableRowsInBoundedBatches("help_tickets", (q) =>
-          q.not("resolved_at", "is", null).lt("resolved_at", twentyFourHoursAgo)
+        await deleteTableRowsInBoundedBatches(
+          "help_tickets",
+          (q) => q.not("resolved_at", "is", null).lt("resolved_at", twentyFourHoursAgo),
+          CRON_DELETE_BATCH_SIZE,
+          CRON_DELETE_MAX_BATCHES,
+          {
+            actionType: "cron_resolved_ticket",
+            reason: "Auto-deleted resolved help ticket (>24h)",
+            batchId: cronBatchId,
+          }
         );
       } else {
         console.log("✅ Cron: Resolved help tickets purged successfully.");
@@ -386,8 +429,23 @@ async function handleCron(req: NextRequest) {
       if (errNotifs) {
         console.warn("⚠️ Cron: RPC delete_expired_notifications failed, executing direct fallback deletion:", errNotifs.message);
         await Promise.all([
-          deleteTableRowsInBoundedBatches("notifications", (q) => q.lt("created_at", fifteenDaysAgo)),
-          deleteTableRowsInBoundedBatches("global_announcements", (q) => q.lt("created_at", fifteenDaysAgo)),
+          deleteTableRowsInBoundedBatches(
+            "notifications",
+            (q) => q.lt("created_at", fifteenDaysAgo),
+            CRON_DELETE_BATCH_SIZE,
+            CRON_DELETE_MAX_BATCHES
+          ),
+          deleteTableRowsInBoundedBatches(
+            "global_announcements",
+            (q) => q.lt("created_at", fifteenDaysAgo),
+            CRON_DELETE_BATCH_SIZE,
+            CRON_DELETE_MAX_BATCHES,
+            {
+              actionType: "cron_expired_announcement",
+              reason: "Auto-expired global announcement (>15d)",
+              batchId: cronBatchId,
+            }
+          ),
         ]);
       } else {
         console.log("✅ Cron: Expired notifications purged successfully.");
@@ -425,16 +483,24 @@ async function handleCron(req: NextRequest) {
         const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
         const { data: candidates } = await supabaseAdmin
           .from("users")
-          .select("id, email, is_affiliate, is_career")
+          .select("id, email, is_affiliate, is_career, monetized, monetized_at, monetization_clicks, atw_tier, attention_worth_score, last_active_at")
           .lt("last_active_at", thirtyDaysAgo)
           .or("monetized.eq.true,monetized.eq.yes,monetization_clicks.gt.0")
           .limit(500);
 
-        const resetIds = (candidates || [])
-          .filter((u: any) => !isExemptFromBarriersAndInactivity(u.email, u))
-          .map((u: any) => u.id);
+        const resetRows = (candidates || []).filter((u: any) => !isExemptFromBarriersAndInactivity(u.email, u));
+        const resetIds = resetRows.map((u: any) => u.id);
 
         if (resetIds.length > 0) {
+          await archiveRowsToRecoveryTrash({
+            actionType: "cron_inactivity_reset",
+            sourceTable: "users",
+            rows: resetRows,
+            batchId: cronBatchId,
+            restoreMode: "update_fields",
+            deletedBy: "cron:database-cleanup",
+            reason: "30-day inactivity monetization & ATW reset",
+          });
           await supabaseAdmin
             .from("users")
             .update({
@@ -477,7 +543,7 @@ async function handleCron(req: NextRequest) {
         const sixtyDaysAgo = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
         const { data: candidateUsers } = await supabaseAdmin
           .from("users")
-          .select("id, email, username, balance, is_affiliate, is_career, ad_account_status")
+          .select("*")
           .lt("last_active_at", sixtyDaysAgo)
           .neq("ad_account_status", "deactivated")
           .limit(500);
@@ -491,6 +557,15 @@ async function handleCron(req: NextRequest) {
         for (const u of eligibleUsers) {
           const emailLower = String(u.email || "").toLowerCase().trim();
           const bal = Number(u.balance || 0);
+          await archiveRowsToRecoveryTrash({
+            actionType: "cron_dormancy_forfeiture",
+            sourceTable: "users",
+            rows: [u],
+            batchId: cronBatchId,
+            restoreMode: "update_fields",
+            deletedBy: "cron:database-cleanup",
+            reason: `60-day dormant inactivity forfeiture & deactivation (pre-forfeit balance: ${bal})`,
+          });
           if (bal > 0) {
             await supabaseAdmin.from("forfeited_balances").insert({
               user_email: emailLower,
@@ -554,6 +629,17 @@ async function handleCron(req: NextRequest) {
     } catch (err: any) {
       console.warn("⚠️ Cron: Idempotency pruning warning:", err?.message || err);
     }
+
+    // 11. Permanently purge recovery_trash entries past their 30-day retention window
+    // Uses O(1) expired weekly partition drops + bounded SKIP LOCKED multi-batch draining
+    try {
+      const trashRes = await purgeExpiredRecoveryTrash(2000, 10);
+      if (trashRes.purgedCount > 0 || trashRes.partitionsDropped > 0) {
+        console.log(
+          `🗑️ Cron: Purged ${trashRes.partitionsDropped} partition(s) and ${trashRes.purgedCount} recovery_trash record(s) (hasMore=${trashRes.hasMore}).`
+        );
+      }
+    } catch {}
 
     console.log("🧹 Cron: Database-cleanup task completed successfully.");
 

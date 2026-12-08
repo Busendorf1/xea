@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { purgeStorageMedia } from "@/lib/utils/storageCleaner";
+import { archiveRowsToRecoveryTrash } from "@/lib/services/recoveryService";
 import { invalidateAllHighlights, invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +25,7 @@ async function handleDeleteHighlight(req: NextRequest, explicitId?: string | nul
     // 1. Try finding in 'news' table
     const { data: item } = await supabaseAdmin
       .from("news")
-      .select("id, image_url, user_email")
+      .select("*")
       .eq("id", id)
       .maybeSingle();
 
@@ -32,6 +33,14 @@ async function handleDeleteHighlight(req: NextRequest, explicitId?: string | nul
       if (item.user_email?.toLowerCase() !== emailLower) {
         return NextResponse.json({ error: "Forbidden: You do not own this highlight" }, { status: 403 });
       }
+
+      await archiveRowsToRecoveryTrash({
+        actionType: "user_delete_highlight",
+        sourceTable: "news",
+        rows: [item],
+        deletedBy: `user:${emailLower}`,
+        reason: "Publisher deleted highlight draft",
+      });
 
       if (item.image_url) {
         await purgeStorageMedia(item.image_url, "news").catch(() => {});
@@ -46,7 +55,7 @@ async function handleDeleteHighlight(req: NextRequest, explicitId?: string | nul
     // 2. Fallback to 'newsactive' table
     const { data: activeItem } = await supabaseAdmin
       .from("newsactive")
-      .select("id, image_url, user_email")
+      .select("*")
       .eq("id", id)
       .maybeSingle();
 
@@ -54,6 +63,14 @@ async function handleDeleteHighlight(req: NextRequest, explicitId?: string | nul
       if (activeItem.user_email?.toLowerCase() !== emailLower) {
         return NextResponse.json({ error: "Forbidden: You do not own this highlight" }, { status: 403 });
       }
+
+      await archiveRowsToRecoveryTrash({
+        actionType: "user_delete_highlight",
+        sourceTable: "newsactive",
+        rows: [activeItem],
+        deletedBy: `user:${emailLower}`,
+        reason: "Publisher deleted active highlight",
+      });
 
       if (activeItem.image_url) {
         await purgeStorageMedia(activeItem.image_url, "news").catch(() => {});

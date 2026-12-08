@@ -17,6 +17,7 @@ import {
   overlayCampaignBookmarkCounts,
 } from "@/lib/bookmarks/bookmarkService";
 import { signBookmarkSendToken } from "@/lib/bookmarks/sendToken";
+import { getBookmarkRestrictionStatus } from "@/lib/bookmarks/bookmarkRestrictionGuard";
 import { buildCampaignAnalyticsPayload } from "@/lib/ads/campaignAnalytics";
 
 export const dynamic = "force-dynamic";
@@ -96,9 +97,11 @@ async function applyLiveOverlaysAndAnalytics(base: {
     const [
       finalAdsQueue,
       finalAdsActive,
+      bookmarkRestriction,
     ] = await Promise.all([
       overlayCampaignBookmarkCounts(stripInternalFlags(overlaidAdsQueue)),
       overlayCampaignBookmarkCounts(stripInternalFlags(overlaidAdsActive)),
+      ownerEmail ? getBookmarkRestrictionStatus(ownerEmail).catch(() => null) : Promise.resolve(null),
     ]);
 
   const adsActiveWithSendTokens = ownerEmail
@@ -126,6 +129,7 @@ async function applyLiveOverlaysAndAnalytics(base: {
     reportsMap: base.reportsMap,
     dismissalsMap: base.dismissalsMap,
     advertiserBlockCount: base.advertiserBlockCount,
+    bookmarkRestriction,
     analyticsSeries,
     analyticsSummary,
     adAnalyticsMap,

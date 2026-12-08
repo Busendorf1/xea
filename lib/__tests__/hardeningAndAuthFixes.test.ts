@@ -98,29 +98,31 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
       default: { status: "end" },
       isRedisReady: () => false,
     }));
+    const mockReportDb = {
+      from: vi.fn((table: string) => {
+        const chain: any = {
+          select: vi.fn(() => chain),
+          eq: vi.fn(() => chain),
+          gte: vi.fn(() => chain),
+          limit: vi.fn(async () => ({
+            data: Array.from({ length: recentReportsCount }, (_, i) => ({ id: `r-${i}` })),
+            error: null,
+          })),
+          maybeSingle: vi.fn(async () => {
+            if (table === "addsactive") {
+              return { data: { user_email: "owner@paayh.com" }, error: null };
+            }
+            return { data: null, error: null };
+          }),
+          insert: vi.fn(async () => ({ error: null })),
+          upsert: vi.fn(async () => ({ error: null })),
+        };
+        return chain;
+      }),
+    };
     vi.doMock("@/lib/utils/dbAdmin", () => ({
-      default: {
-        from: vi.fn((table: string) => {
-          const chain: any = {
-            select: vi.fn(() => chain),
-            eq: vi.fn(() => chain),
-            gte: vi.fn(() => chain),
-            limit: vi.fn(async () => ({
-              data: Array.from({ length: recentReportsCount }, (_, i) => ({ id: `r-${i}` })),
-              error: null,
-            })),
-            maybeSingle: vi.fn(async () => {
-              if (table === "addsactive") {
-                return { data: { user_email: "owner@paayh.com" }, error: null };
-              }
-              return { data: null, error: null };
-            }),
-            insert: vi.fn(async () => ({ error: null })),
-            upsert: vi.fn(async () => ({ error: null })),
-          };
-          return chain;
-        }),
-      },
+      default: mockReportDb,
+      supabaseReadOnly: mockReportDb,
     }));
 
     const { POST } = await import("../../app/api/campaigns/report/route");
@@ -150,30 +152,32 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
       default: {},
       isRedisReady: () => false,
     }));
+    const mockBoostDb = {
+      from: vi.fn((table: string) => {
+        const chain: any = {
+          select: vi.fn(() => chain),
+          eq: vi.fn(() => chain),
+          in: vi.fn(() => chain),
+          limit: vi.fn(async () => ({ data: table === "ad_reports" ? reportRows : [], error: null })),
+          maybeSingle: vi.fn(async () => {
+            if (table === "newsactive") {
+              return {
+                data: { id: "hl-1", user_email: "owner@paayh.com", campaign_days: 3, bid_price: 1000 },
+                error: null,
+              };
+            }
+            if (table === "users") {
+              return { data: { country: "Nigeria", wallet_pin_hash: "h" }, error: null };
+            }
+            return { data: null, error: null };
+          }),
+        };
+        return chain;
+      }),
+    };
     vi.doMock("@/lib/utils/dbAdmin", () => ({
-      default: {
-        from: vi.fn((table: string) => {
-          const chain: any = {
-            select: vi.fn(() => chain),
-            eq: vi.fn(() => chain),
-            in: vi.fn(() => chain),
-            limit: vi.fn(async () => ({ data: table === "ad_reports" ? reportRows : [], error: null })),
-            maybeSingle: vi.fn(async () => {
-              if (table === "newsactive") {
-                return {
-                  data: { id: "hl-1", user_email: "owner@paayh.com", campaign_days: 3, bid_price: 1000 },
-                  error: null,
-                };
-              }
-              if (table === "users") {
-                return { data: { country: "Nigeria", wallet_pin_hash: "h" }, error: null };
-              }
-              return { data: null, error: null };
-            }),
-          };
-          return chain;
-        }),
-      },
+      default: mockBoostDb,
+      supabaseReadOnly: mockBoostDb,
     }));
 
     const { resolveBoostTargetAndContext, computeBoostPricingAndPayload } = await import(
@@ -228,6 +232,7 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
 
       vi.doMock("@/lib/redis", () => ({
         default: { get: vi.fn(async () => null), set: vi.fn(async () => "OK"), del: vi.fn(async () => 1) },
+        isRedisReady: () => false,
       }));
       vi.doMock("@/lib/payment/processPayment", () => ({
         processSuccessfulPayment: vi.fn(async () => ({ success: true })),

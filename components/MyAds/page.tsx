@@ -51,6 +51,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
     reportsMap,
     dismissalsMap,
     advertiserBlockCount,
+    bookmarkRestriction,
     expandedSpecsMap,
     toggleSpecsDrawer,
     boosterAd,
@@ -250,6 +251,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
                         reportsCount={reportsMap[ad.id] || 0}
                         dismissalsCount={dismissalsMap[ad.id] || 0}
                         advertiserBlockCount={advertiserBlockCount}
+                        bookmarkRestriction={bookmarkRestriction}
                         analyticsSeries={adAnalyticsMap[ad.id]}
                         isSpecsOpen={!!expandedSpecsMap[ad.id]}
                         onToggleSpecs={() => toggleSpecsDrawer(ad.id)}
@@ -335,6 +337,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
                         reportsCount={reportsMap[ad.id] || 0}
                         dismissalsCount={dismissalsMap[ad.id] || 0}
                         advertiserBlockCount={advertiserBlockCount}
+                        bookmarkRestriction={bookmarkRestriction}
                         analyticsSeries={adAnalyticsMap[ad.id]}
                         isSpecsOpen={!!expandedSpecsMap[ad.id]}
                         onToggleSpecs={() => toggleSpecsDrawer(ad.id)}
@@ -413,6 +416,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
 
       <BookmarkReminderModal
         ad={bookmarkReminderAd}
+        bookmarkRestriction={bookmarkRestriction}
         onClose={() => setBookmarkReminderAd(null)}
         onSent={handleBookmarkMessageSent}
       />

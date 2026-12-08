@@ -3,7 +3,7 @@ import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 
-const ALLOWED_BUCKETS = new Set(["ad-media", "news", "avatars"]);
+const ALLOWED_BUCKETS = new Set(["ad-media", "news", "dp"]);
 const ALLOWED_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "gif"]);
 const VIDEO_EXTENSIONS = new Set(["mp4", "webm", "mov", "avi", "mkv", "m4v", "3gp"]);
 

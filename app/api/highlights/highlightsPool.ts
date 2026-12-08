@@ -141,6 +141,20 @@ export async function loadActiveHighlightsPool(): Promise<any[]> {
         lastExpiredHighlightCleanupMs = nowMs;
         Promise.resolve()
           .then(async () => {
+            const { data: fullExpired } = await supabaseAdmin
+              .from("newsactive")
+              .select("*")
+              .in("id", expiredIds);
+            if (Array.isArray(fullExpired) && fullExpired.length > 0) {
+              const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
+              await archiveRowsToRecoveryTrash({
+                actionType: "live_expired_highlight",
+                sourceTable: "newsactive",
+                rows: fullExpired,
+                deletedBy: "pool:loadActiveHighlightsPool",
+                reason: "Highlight expired during live feed read",
+              });
+            }
             if (expiredMediaUrls.length > 0) {
               const { purgeStorageMedia } = await import("@/lib/utils/storageCleaner");
               await purgeStorageMedia(expiredMediaUrls, "news").catch(() => {});

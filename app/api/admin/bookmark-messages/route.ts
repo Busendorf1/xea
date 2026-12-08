@@ -3,20 +3,41 @@ import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { verifyAdminUser } from "@/lib/authHelper";
 import { isAdminEmail } from "@/lib/adminHelper";
 import redisConnection, { scanDeletePattern } from "@/lib/redis";
-import { evictAdFromL1FeedCaches, invalidateCachedProfile } from "@/lib/utils/cache";
+import {
+  evictAdFromL1FeedCaches,
+  invalidateCachedProfile,
+  invalidateCachedUserCampaigns,
+} from "@/lib/utils/cache";
 import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 import { BOOKMARK_MSG_BUCKET_MS } from "@/lib/bookmarks/bookmarkBuffers";
 import { setBookmarkRestrictionCache } from "@/lib/bookmarks/bookmarkRestrictionGuard";
 
 export const dynamic = "force-dynamic";
 
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 50;
 const FALLBACK_FETCH_LIMIT = 500;
 const PERM_BAN_UNTIL_ISO = "2099-12-31T23:59:59Z";
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate",
 };
+
+export interface BookmarkModerationNotice {
+  action: "message_deleted" | "suspended" | "perm_banned";
+  banType: "message_deleted" | "temporary_suspension" | "permanent_ban";
+  durationDays: number | null;
+  restrictedUntil: string | null;
+  reason: string;
+  actionedAt: string;
+  messageDeleted?: boolean;
+}
+
+export interface AdminBookmarkMessageLeanItem {
+  id: string;
+  ad_id: string;
+  message: string;
+  created_at: string;
+}
 
 export interface AdminBookmarkMessageItem {
   id: string;
@@ -30,6 +51,7 @@ export interface AdminBookmarkMessageItem {
   bookmark_restricted_until: string | null;
   bookmark_perm_banned: boolean;
   bookmark_restriction_reason: string | null;
+  bookmark_moderation_notice?: BookmarkModerationNotice | null;
 }
 
 function parseSafeInt(raw: string | null, fallback: number): number {
@@ -41,33 +63,23 @@ function normalizeEmail(email: unknown): string {
   return String(email || "").trim().toLowerCase();
 }
 
-function isUserCurrentlyRestricted(row: {
-  bookmark_perm_banned?: boolean | null;
-  bookmark_restricted_until?: string | null;
-}): boolean {
-  if (row.bookmark_perm_banned === true) return true;
-  if (!row.bookmark_restricted_until) return false;
-  const untilMs = Date.parse(row.bookmark_restricted_until);
-  return Number.isFinite(untilMs) && untilMs > Date.now();
-}
-
-function dedupBookmarkMessages(rows: AdminBookmarkMessageItem[]): AdminBookmarkMessageItem[] {
+function dedupLeanBookmarkMessages(rows: unknown[]): AdminBookmarkMessageLeanItem[] {
   const seen = new Set<string>();
-  const out: AdminBookmarkMessageItem[] = [];
-  for (const row of rows) {
-    if (!row || !row.ad_id) continue;
-    const emailLower = normalizeEmail(row.advertiser_email);
-    const msgLower = String(row.message || "").trim().toLowerCase();
-    const key = `${row.ad_id}::${emailLower}::${msgLower}`;
+  const out: AdminBookmarkMessageLeanItem[] = [];
+  for (const raw of rows) {
+    if (!raw || typeof raw !== "object") continue;
+    const row = raw as Record<string, unknown>;
+    const adId = String(row.ad_id || "").trim();
+    const message = String(row.message || "");
+    if (!adId || !message.trim()) continue;
+    const key = `${adId}::${message.trim().toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({
-      ...row,
-      advertiser_email: emailLower,
-      bookmark_count: Number(row.bookmark_count || 0),
-      bookmark_perm_banned: Boolean(row.bookmark_perm_banned),
-      bookmark_restricted_until: row.bookmark_restricted_until || null,
-      bookmark_restriction_reason: row.bookmark_restriction_reason || null,
+      id: String(row.id || ""),
+      ad_id: adId,
+      message,
+      created_at: String(row.created_at || ""),
     });
   }
   return out;
@@ -76,6 +88,9 @@ function dedupBookmarkMessages(rows: AdminBookmarkMessageItem[]): AdminBookmarkM
 function resolveAdStatus(adRow: Record<string, any> | undefined, fromCompleted: boolean): string | null {
   if (!adRow) return null;
   if (fromCompleted || adRow.completed_at) return "completed";
+  const targetImps = Number(adRow.impressions || 0);
+  const deliveredImps = Number(adRow.impression_count || 0);
+  if (targetImps > 0 && deliveredImps >= targetImps) return "completed";
   if (adRow.is_paused) return "paused";
   return "active";
 }
@@ -104,6 +119,37 @@ async function bustBookmarkMessageCaches(adId?: string | null): Promise<void> {
   await Promise.allSettled(tasks);
 }
 
+async function stampAdBookmarkModerationNotice(
+  adId: string | null | undefined,
+  notice: BookmarkModerationNotice | null
+): Promise<void> {
+  const targetAdId = String(adId || "").trim();
+  if (!targetAdId) return;
+  const patch = { bookmark_moderation_notice: notice };
+  await Promise.allSettled([
+    Promise.resolve(supabaseAdmin.from("addsactive").update(patch).eq("id", targetAdId)),
+    Promise.resolve(supabaseAdmin.from("completed_ads").update(patch).eq("id", targetAdId)),
+    Promise.resolve(supabaseAdmin.from("adds").update(patch).eq("id", targetAdId)),
+    Promise.resolve(supabaseAdmin.from("addscompleted").update(patch).eq("id", targetAdId)),
+  ]);
+}
+
+async function resolveTargetAdIdFromMessageId(messageId: unknown): Promise<string | null> {
+  const cleanId = String(messageId || "").trim();
+  if (!cleanId) return null;
+  try {
+    const { data } = await supabaseAdmin
+      .from("ad_bookmark_messages")
+      .select("ad_id")
+      .eq("id", cleanId)
+      .maybeSingle();
+    const resolved = String((data as any)?.ad_id || "").trim();
+    return resolved || null;
+  } catch {
+    return null;
+  }
+}
+
 async function deleteBookmarkMessageAndSyncLatest(params: {
   messageId?: string | null;
   adId?: string | null;
@@ -116,7 +162,7 @@ async function deleteBookmarkMessageAndSyncLatest(params: {
   message: string | null;
   remainingLatestAt: string | null;
 }> {
-  let targetId = params.messageId ? String(params.messageId).trim() : "";
+  const targetId = params.messageId ? String(params.messageId).trim() : "";
   let targetAdId = params.adId ? String(params.adId).trim() : "";
   let targetEmail = normalizeEmail(params.advertiserEmail);
   let targetMsg = params.message ? String(params.message).trim() : "";
@@ -125,13 +171,39 @@ async function deleteBookmarkMessageAndSyncLatest(params: {
     try {
       const { data: existingRow } = await supabaseAdmin
         .from("ad_bookmark_messages")
-        .select("id, ad_id, advertiser_email, message")
+        .select("*")
         .eq("id", targetId)
         .maybeSingle();
       if (existingRow) {
         targetAdId = targetAdId || String((existingRow as any).ad_id || "").trim();
         targetEmail = targetEmail || normalizeEmail((existingRow as any).advertiser_email);
         targetMsg = targetMsg || String((existingRow as any).message || "").trim();
+        try {
+          const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
+          await archiveRowsToRecoveryTrash({
+            actionType: "admin_delete_bookmark_msg",
+            sourceTable: "ad_bookmark_messages",
+            rows: [existingRow as Record<string, any>],
+            deletedBy: "admin",
+            reason: "Bookmark sales message deleted by moderation",
+          });
+        } catch {}
+      }
+    } catch {}
+  } else if (targetId || (targetAdId && targetEmail && targetMsg)) {
+    try {
+      const msgSnapshotRes = targetId
+        ? await supabaseAdmin.from("ad_bookmark_messages").select("*").eq("id", targetId).maybeSingle()
+        : { data: null };
+      if (msgSnapshotRes?.data) {
+        const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
+        await archiveRowsToRecoveryTrash({
+          actionType: "admin_delete_bookmark_msg",
+          sourceTable: "ad_bookmark_messages",
+          rows: [msgSnapshotRes.data as Record<string, any>],
+          deletedBy: "admin",
+          reason: "Bookmark sales message deleted by moderation",
+        });
       }
     } catch {}
   }
@@ -227,18 +299,121 @@ async function deleteBookmarkMessageAndSyncLatest(params: {
   };
 }
 
-async function fetchFallbackBookmarkMessages(params: {
+async function fetchAdPointDetail(
+  dbClient: typeof supabaseAdmin,
+  table: "addsactive" | "completed_ads",
+  adId: string
+): Promise<Record<string, any> | undefined> {
+  const fullSelect =
+    "id, ad_content, completed_at, is_paused, bookmark_count, bookmark_moderation_notice";
+  const res = await dbClient.from(table).select(fullSelect).eq("id", adId).maybeSingle();
+  if (!res?.error) {
+    return (res?.data as Record<string, any> | null) || undefined;
+  }
+  const errMsg = String(res.error?.message || "").toLowerCase();
+  if (errMsg.includes("bookmark_moderation_notice") || res.error?.code === "42703") {
+    const legacyRes = await dbClient
+      .from(table)
+      .select("id, ad_content, completed_at, is_paused, bookmark_count")
+      .eq("id", adId)
+      .maybeSingle();
+    if (!legacyRes?.error && legacyRes?.data) {
+      return legacyRes.data as Record<string, any>;
+    }
+  }
+  return undefined;
+}
+
+async function fetchBookmarkMessageDetail(params: {
+  dbClient: typeof supabaseAdmin;
+  messageId: string;
+  adId: string;
+}): Promise<AdminBookmarkMessageItem | null> {
+  const { dbClient, messageId, adId } = params;
+  let msgRow: Record<string, any> | null = null;
+
+  if (messageId) {
+    const { data, error } = await dbClient
+      .from("ad_bookmark_messages")
+      .select("id, ad_id, advertiser_email, message, created_at")
+      .eq("id", messageId)
+      .maybeSingle();
+    if (!error && data) {
+      msgRow = data as Record<string, any>;
+    }
+  }
+
+  if (!msgRow && adId) {
+    const { data, error } = await dbClient
+      .from("ad_bookmark_messages")
+      .select("id, ad_id, advertiser_email, message, created_at")
+      .eq("ad_id", adId)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (!error && data) {
+      msgRow = data as Record<string, any>;
+    }
+  }
+
+  if (!msgRow) return null;
+
+  const resolvedAdId = String(msgRow.ad_id || adId || "").trim();
+  const advertiserEmail = normalizeEmail(msgRow.advertiser_email);
+
+  const [userRes, activeAdRes, completedAdRes] = await Promise.allSettled([
+    advertiserEmail
+      ? dbClient
+          .from("users")
+          .select(
+            "email, bookmark_restricted_until, bookmark_perm_banned, bookmark_restriction_reason"
+          )
+          .eq("email", advertiserEmail)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    resolvedAdId ? fetchAdPointDetail(dbClient, "addsactive", resolvedAdId) : Promise.resolve(undefined),
+    resolvedAdId ? fetchAdPointDetail(dbClient, "completed_ads", resolvedAdId) : Promise.resolve(undefined),
+  ]);
+
+  const userRow =
+    userRes.status === "fulfilled" && !userRes.value?.error
+      ? ((userRes.value?.data as Record<string, any> | null) ?? undefined)
+      : undefined;
+  const activeAd = activeAdRes.status === "fulfilled" ? activeAdRes.value : undefined;
+  const completedAd = completedAdRes.status === "fulfilled" ? completedAdRes.value : undefined;
+  const ad = activeAd || completedAd;
+  const content = ad?.ad_content ? String(ad.ad_content).trim() : "";
+
+  return {
+    id: String(msgRow.id || messageId || ""),
+    ad_id: resolvedAdId,
+    advertiser_email: advertiserEmail,
+    message: String(msgRow.message || ""),
+    created_at: String(msgRow.created_at || ""),
+    ad_status: resolveAdStatus(ad, Boolean(!activeAd && completedAd)),
+    ad_content_preview: content ? content.slice(0, 200) : null,
+    bookmark_count: Number(ad?.bookmark_count || 0),
+    bookmark_restricted_until: userRow?.bookmark_restricted_until || null,
+    bookmark_perm_banned: Boolean(userRow?.bookmark_perm_banned),
+    bookmark_restriction_reason: userRow?.bookmark_restriction_reason || null,
+    bookmark_moderation_notice:
+      (ad?.bookmark_moderation_notice as BookmarkModerationNotice | null | undefined) ?? null,
+  };
+}
+
+async function fetchFallbackLeanBookmarkMessages(params: {
   dbClient: typeof supabaseAdmin;
   page: number;
   search: string;
   isUuid: boolean;
   searchEmail: string | null;
   restrictedOnly: boolean;
-}): Promise<{ items: AdminBookmarkMessageItem[]; total: number; hasMore: boolean }> {
+}): Promise<{ items: AdminBookmarkMessageLeanItem[]; hasMore: boolean }> {
   const { dbClient, page, search, isUuid, searchEmail, restrictedOnly } = params;
 
   if (search && !isUuid && !searchEmail) {
-    return { items: [], total: 0, hasMore: false };
+    return { items: [], hasMore: false };
   }
 
   let preFilteredEmails: string[] | null = null;
@@ -256,7 +431,7 @@ async function fetchFallbackBookmarkMessages(params: {
           .map((u: any) => normalizeEmail(u.email))
           .filter(Boolean);
         if (preFilteredEmails.length === 0) {
-          return { items: [], total: 0, hasMore: false };
+          return { items: [], hasMore: false };
         }
       }
     } catch {}
@@ -264,7 +439,7 @@ async function fetchFallbackBookmarkMessages(params: {
 
   let msgQuery = dbClient
     .from("ad_bookmark_messages")
-    .select("id, ad_id, advertiser_email, message, created_at");
+    .select("id, ad_id, message, created_at");
 
   if (isUuid) {
     msgQuery = msgQuery.eq("ad_id", search);
@@ -283,107 +458,16 @@ async function fetchFallbackBookmarkMessages(params: {
     throw msgErr;
   }
 
-  const baseRows: AdminBookmarkMessageItem[] = (Array.isArray(rawMsgs) ? rawMsgs : []).map(
-    (m: any) => ({
-      id: String(m.id || ""),
-      ad_id: String(m.ad_id || ""),
-      advertiser_email: normalizeEmail(m.advertiser_email),
-      message: String(m.message || ""),
-      created_at: String(m.created_at || ""),
-      ad_status: null,
-      ad_content_preview: null,
-      bookmark_count: 0,
-      bookmark_restricted_until: null,
-      bookmark_perm_banned: false,
-      bookmark_restriction_reason: null,
-    })
-  );
-
-  const deduped = dedupBookmarkMessages(baseRows);
-  if (deduped.length === 0) {
-    return { items: [], total: 0, hasMore: false };
-  }
-
-  const uniqueEmails = Array.from(new Set(deduped.map((r) => r.advertiser_email).filter(Boolean)));
-  const uniqueAdIds = Array.from(new Set(deduped.map((r) => r.ad_id).filter(Boolean)));
-
-  const usersMap = new Map<string, Record<string, any>>();
-  const activeAdsMap = new Map<string, Record<string, any>>();
-  const completedAdsMap = new Map<string, Record<string, any>>();
-
-  const [usersRes, activeRes, completedRes] = await Promise.allSettled([
-    uniqueEmails.length > 0
-      ? dbClient
-          .from("users")
-          .select(
-            "email, bookmark_restricted_until, bookmark_perm_banned, bookmark_restriction_reason"
-          )
-          .in("email", uniqueEmails)
-      : Promise.resolve({ data: [], error: null }),
-    uniqueAdIds.length > 0
-      ? dbClient
-          .from("addsactive")
-          .select("id, ad_content, completed_at, is_paused, bookmark_count")
-          .in("id", uniqueAdIds)
-      : Promise.resolve({ data: [], error: null }),
-    uniqueAdIds.length > 0
-      ? dbClient
-          .from("completed_ads")
-          .select("id, ad_content, completed_at, is_paused, bookmark_count")
-          .in("id", uniqueAdIds)
-      : Promise.resolve({ data: [], error: null }),
-  ]);
-
-  if (usersRes.status === "fulfilled" && !usersRes.value?.error && Array.isArray(usersRes.value?.data)) {
-    for (const u of usersRes.value.data as any[]) {
-      const em = normalizeEmail(u.email);
-      if (em) usersMap.set(em, u);
-    }
-  }
-  if (activeRes.status === "fulfilled" && !activeRes.value?.error && Array.isArray(activeRes.value?.data)) {
-    for (const a of activeRes.value.data as any[]) {
-      if (a?.id) activeAdsMap.set(String(a.id), a);
-    }
-  }
-  if (
-    completedRes.status === "fulfilled" &&
-    !completedRes.value?.error &&
-    Array.isArray(completedRes.value?.data)
-  ) {
-    for (const c of completedRes.value.data as any[]) {
-      if (c?.id) completedAdsMap.set(String(c.id), c);
-    }
-  }
-
-  const enriched = deduped
-    .map((row) => {
-      const u = usersMap.get(row.advertiser_email);
-      const activeAd = activeAdsMap.get(row.ad_id);
-      const completedAd = completedAdsMap.get(row.ad_id);
-      const ad = activeAd || completedAd;
-      const content = ad?.ad_content ? String(ad.ad_content).trim() : "";
-
-      return {
-        ...row,
-        ad_status: resolveAdStatus(ad, Boolean(!activeAd && completedAd)),
-        ad_content_preview: content ? content.slice(0, 140) : null,
-        bookmark_count: Number(ad?.bookmark_count || 0),
-        bookmark_restricted_until: u?.bookmark_restricted_until || null,
-        bookmark_perm_banned: Boolean(u?.bookmark_perm_banned),
-        bookmark_restriction_reason: u?.bookmark_restriction_reason || null,
-      };
-    })
-    .filter((row) => (restrictedOnly ? isUserCurrentlyRestricted(row) : true));
-
-  const total = enriched.length;
+  const deduped = dedupLeanBookmarkMessages(Array.isArray(rawMsgs) ? rawMsgs : []);
   const offset = page * PAGE_SIZE;
-  const items = enriched.slice(offset, offset + PAGE_SIZE);
-  const hasMore = offset + items.length < total;
+  const items = deduped.slice(offset, offset + PAGE_SIZE);
+  const hasMore = deduped.length > offset + PAGE_SIZE;
 
-  return { items, total, hasMore };
+  return { items, hasMore };
 }
 
 // GET /api/admin/bookmark-messages?page=0&search=&filter=all&fresh=false
+// or  /api/admin/bookmark-messages?mode=detail&id=<msgId>&adId=<adId>&fresh=false
 export async function GET(req: NextRequest) {
   try {
     const admin = await verifyAdminUser(req);
@@ -395,12 +479,60 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
+    const mode = searchParams.get("mode");
+    const fresh = searchParams.get("fresh") === "true";
+    const dbClient = fresh ? supabaseAdmin : supabaseReadOnly || supabaseAdmin;
+
+    if (mode === "detail") {
+      const messageId = String(searchParams.get("id") || searchParams.get("messageId") || "").trim();
+      const adId = String(searchParams.get("adId") || searchParams.get("ad_id") || "").trim();
+
+      if (!messageId && !adId) {
+        return NextResponse.json(
+          { error: "Missing id or adId for bookmark message detail" },
+          { status: 400, headers: NO_STORE_HEADERS }
+        );
+      }
+
+      const detailCacheKey = `admin:bookmark_messages:detail:v1:${messageId || adId}`;
+      if (!fresh) {
+        try {
+          const cachedDetail = await redisConnection.get(detailCacheKey);
+          if (cachedDetail) {
+            return NextResponse.json(
+              { ...JSON.parse(cachedDetail), cached: true },
+              {
+                headers: {
+                  ...NO_STORE_HEADERS,
+                  "X-Cache": "HIT",
+                },
+              }
+            );
+          }
+        } catch {}
+      }
+
+      const item = await fetchBookmarkMessageDetail({ dbClient, messageId, adId });
+      if (!item) {
+        return NextResponse.json(
+          { error: "Bookmark message not found" },
+          { status: 404, headers: NO_STORE_HEADERS }
+        );
+      }
+
+      const detailPayload = { item };
+      try {
+        await redisConnection.set(detailCacheKey, JSON.stringify(detailPayload), "EX", 15);
+      } catch {}
+
+      return NextResponse.json(detailPayload, { headers: NO_STORE_HEADERS });
+    }
+
     const page = Math.max(0, parseSafeInt(searchParams.get("page"), 0));
     const search = (searchParams.get("search") || "").trim();
     const filter = searchParams.get("filter") === "restricted" ? "restricted" : "all";
-    const fresh = searchParams.get("fresh") === "true";
 
-    const cacheKey = `admin:bookmark_messages:v1:${page}:${filter}:${search.toLowerCase()}`;
+    const cacheKey = `admin:bookmark_messages:lean:v1:${page}:${filter}:${search.toLowerCase()}`;
 
     if (!fresh) {
       try {
@@ -421,19 +553,27 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const dbClient = fresh ? supabaseAdmin : supabaseReadOnly || supabaseAdmin;
     const isUuid = UUID_REGEX.test(search);
     const searchEmail = search.includes("@") ? search.toLowerCase() : null;
 
-    let items: AdminBookmarkMessageItem[] = [];
-    let total = 0;
+    if (search && !isUuid && !searchEmail) {
+      const emptyPayload = {
+        items: [],
+        hasMore: false,
+        page,
+        pageSize: PAGE_SIZE,
+      };
+      return NextResponse.json(emptyPayload, { headers: NO_STORE_HEADERS });
+    }
+
+    let items: AdminBookmarkMessageLeanItem[] = [];
     let hasMore = false;
     let usedFallback = false;
 
     try {
       if (typeof (dbClient as any).rpc === "function") {
         const { data: rpcData, error: rpcError } = await (dbClient as any).rpc(
-          "admin_list_bookmark_messages_dedup",
+          "admin_list_bookmark_messages_lean",
           {
             p_limit: PAGE_SIZE,
             p_offset: page * PAGE_SIZE,
@@ -444,9 +584,8 @@ export async function GET(req: NextRequest) {
         );
 
         if (!rpcError && rpcData && Array.isArray((rpcData as any).items)) {
-          items = dedupBookmarkMessages((rpcData as any).items);
-          total = Number((rpcData as any).total ?? items.length);
-          hasMore = Boolean((rpcData as any).hasMore ?? page * PAGE_SIZE + items.length < total);
+          items = dedupLeanBookmarkMessages((rpcData as any).items).slice(0, PAGE_SIZE);
+          hasMore = Boolean((rpcData as any).hasMore);
         } else {
           usedFallback = true;
         }
@@ -458,7 +597,7 @@ export async function GET(req: NextRequest) {
     }
 
     if (usedFallback) {
-      const fallback = await fetchFallbackBookmarkMessages({
+      const fallback = await fetchFallbackLeanBookmarkMessages({
         dbClient,
         page,
         search,
@@ -467,13 +606,11 @@ export async function GET(req: NextRequest) {
         restrictedOnly: filter === "restricted",
       });
       items = fallback.items;
-      total = fallback.total;
       hasMore = fallback.hasMore;
     }
 
     const payload = {
       items,
-      total,
       hasMore,
       page,
       pageSize: PAGE_SIZE,
@@ -507,12 +644,16 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const action = String(body?.action || "").trim();
     const adminEmail = normalizeEmail(admin.email);
+    const nowIso = new Date().toISOString();
 
     if (action === "delete_message") {
       const messageId = body?.messageId || body?.id || null;
       const adId = body?.adId || body?.ad_id || null;
       const advertiserEmail = body?.advertiserEmail || body?.advertiser_email || null;
       const message = body?.message || null;
+      const deleteReason =
+        String(body?.reason || "").trim() ||
+        "Your bookmark sales message was removed by moderation for violating platform policies.";
 
       if (!messageId && (!adId || !advertiserEmail || !message)) {
         return NextResponse.json(
@@ -528,12 +669,33 @@ export async function POST(req: NextRequest) {
         message,
       });
 
+      const deleteNotice: BookmarkModerationNotice = {
+        action: "message_deleted",
+        banType: "message_deleted",
+        durationDays: null,
+        restrictedUntil: null,
+        reason: deleteReason,
+        actionedAt: nowIso,
+        messageDeleted: true,
+      };
+
+      const postDeleteTasks: Promise<unknown>[] = [];
+      if (deletedResult.adId) {
+        postDeleteTasks.push(stampAdBookmarkModerationNotice(deletedResult.adId, deleteNotice));
+      }
+      if (deletedResult.advertiserEmail) {
+        postDeleteTasks.push(invalidateCachedUserCampaigns(deletedResult.advertiserEmail));
+      }
+      if (postDeleteTasks.length > 0) {
+        await Promise.allSettled(postDeleteTasks);
+      }
+
       await recordAdminAuditTrail({
         adminEmail,
         action: "delete_bookmark_message",
         targetId: String(deletedResult.adId || messageId),
         targetType: "ad_bookmark_message",
-        reason: String(body?.reason || "").trim() || "Deleted bookmark sales message by admin",
+        reason: deleteReason,
         previousState: {
           messageId,
           adId: deletedResult.adId,
@@ -543,6 +705,7 @@ export async function POST(req: NextRequest) {
         newState: {
           deleted: deletedResult.deleted,
           remainingLatestAt: deletedResult.remainingLatestAt,
+          notice: deleteNotice,
         },
         req,
       });
@@ -552,6 +715,7 @@ export async function POST(req: NextRequest) {
           success: true,
           message: "Bookmark sales message deleted.",
           adId: deletedResult.adId,
+          notice: deleteNotice,
         },
         { headers: NO_STORE_HEADERS }
       );
@@ -607,17 +771,35 @@ export async function POST(req: NextRequest) {
       ]);
 
       let messageDeleted = false;
+      let resolvedAdId = body?.adId || body?.ad_id ? String(body?.adId || body?.ad_id).trim() : null;
       if (body?.alsoDeleteMessage === true) {
         const delRes = await deleteBookmarkMessageAndSyncLatest({
           messageId: body?.messageId || body?.id || null,
-          adId: body?.adId || body?.ad_id || null,
+          adId: resolvedAdId,
           advertiserEmail: targetEmail,
           message: body?.message || null,
         });
         messageDeleted = delRes.deleted;
-      } else {
-        await bustBookmarkMessageCaches(null);
+        resolvedAdId = resolvedAdId || delRes.adId;
+      } else if (!resolvedAdId && (body?.messageId || body?.id)) {
+        resolvedAdId = await resolveTargetAdIdFromMessageId(body?.messageId || body?.id);
       }
+
+      const suspendNotice: BookmarkModerationNotice = {
+        action: "suspended",
+        banType: "temporary_suspension",
+        durationDays: days,
+        restrictedUntil,
+        reason,
+        actionedAt: nowIso,
+        messageDeleted,
+      };
+
+      await Promise.allSettled([
+        resolvedAdId ? stampAdBookmarkModerationNotice(resolvedAdId, suspendNotice) : Promise.resolve(),
+        invalidateCachedUserCampaigns(targetEmail),
+        bustBookmarkMessageCaches(resolvedAdId || null),
+      ]);
 
       await recordAdminAuditTrail({
         adminEmail,
@@ -629,8 +811,10 @@ export async function POST(req: NextRequest) {
           days,
           restrictedUntil,
           permanent: false,
+          adId: resolvedAdId,
           alsoDeleteMessage: Boolean(body?.alsoDeleteMessage),
           messageDeleted,
+          notice: suspendNotice,
         },
         req,
       });
@@ -641,6 +825,7 @@ export async function POST(req: NextRequest) {
           message: `Bookmark privileges suspended for ${targetEmail} for ${days} day${days === 1 ? "" : "s"}.`,
           restrictedUntil,
           messageDeleted,
+          notice: suspendNotice,
         },
         { headers: NO_STORE_HEADERS }
       );
@@ -693,17 +878,35 @@ export async function POST(req: NextRequest) {
       ]);
 
       let messageDeleted = false;
+      let resolvedAdId = body?.adId || body?.ad_id ? String(body?.adId || body?.ad_id).trim() : null;
       if (body?.alsoDeleteMessage === true) {
         const delRes = await deleteBookmarkMessageAndSyncLatest({
           messageId: body?.messageId || body?.id || null,
-          adId: body?.adId || body?.ad_id || null,
+          adId: resolvedAdId,
           advertiserEmail: targetEmail,
           message: body?.message || null,
         });
         messageDeleted = delRes.deleted;
-      } else {
-        await bustBookmarkMessageCaches(null);
+        resolvedAdId = resolvedAdId || delRes.adId;
+      } else if (!resolvedAdId && (body?.messageId || body?.id)) {
+        resolvedAdId = await resolveTargetAdIdFromMessageId(body?.messageId || body?.id);
       }
+
+      const permBanNotice: BookmarkModerationNotice = {
+        action: "perm_banned",
+        banType: "permanent_ban",
+        durationDays: null,
+        restrictedUntil: PERM_BAN_UNTIL_ISO,
+        reason,
+        actionedAt: nowIso,
+        messageDeleted,
+      };
+
+      await Promise.allSettled([
+        resolvedAdId ? stampAdBookmarkModerationNotice(resolvedAdId, permBanNotice) : Promise.resolve(),
+        invalidateCachedUserCampaigns(targetEmail),
+        bustBookmarkMessageCaches(resolvedAdId || null),
+      ]);
 
       await recordAdminAuditTrail({
         adminEmail,
@@ -714,8 +917,10 @@ export async function POST(req: NextRequest) {
         newState: {
           permanent: true,
           restrictedUntil: PERM_BAN_UNTIL_ISO,
+          adId: resolvedAdId,
           alsoDeleteMessage: Boolean(body?.alsoDeleteMessage),
           messageDeleted,
+          notice: permBanNotice,
         },
         req,
       });
@@ -726,6 +931,7 @@ export async function POST(req: NextRequest) {
           message: `Bookmark privileges permanently banned for ${targetEmail}.`,
           restrictedUntil: PERM_BAN_UNTIL_ISO,
           messageDeleted,
+          notice: permBanNotice,
         },
         { headers: NO_STORE_HEADERS }
       );
@@ -740,6 +946,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const targetAdId = body?.adId || body?.ad_id ? String(body?.adId || body?.ad_id).trim() : null;
       const reason =
         String(body?.reason || "").trim() || "Bookmark restriction lifted by admin.";
 
@@ -768,7 +975,9 @@ export async function POST(req: NextRequest) {
           reason: null,
         }),
         invalidateCachedProfile(targetEmail),
-        bustBookmarkMessageCaches(null),
+        targetAdId ? stampAdBookmarkModerationNotice(targetAdId, null) : Promise.resolve(),
+        invalidateCachedUserCampaigns(targetEmail),
+        bustBookmarkMessageCaches(targetAdId || null),
       ]);
 
       await recordAdminAuditTrail({
@@ -780,6 +989,7 @@ export async function POST(req: NextRequest) {
         newState: {
           permanent: false,
           restrictedUntil: null,
+          adId: targetAdId,
         },
         req,
       });

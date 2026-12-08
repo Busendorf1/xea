@@ -1,4 +1,4 @@
-import { Ad, AnalyticsSeriesPoint, AnalyticsSummary } from "./types";
+import { Ad, AnalyticsSeriesPoint, AnalyticsSummary, BookmarkRestrictionInfo } from "./types";
 import { NGN_AD_RATES } from "@/lib/utils/currency";
 
 export function getActionHref(type: string, value: string): string {
@@ -363,4 +363,144 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+}
+
+export interface AdBookmarkModerationBanner {
+  severity: "danger" | "warning";
+  title: string;
+  banTypeLabel: string;
+  durationLabel: string | null;
+  untilLabel: string | null;
+  remainingLabel: string | null;
+  reason: string;
+}
+
+export function formatBookmarkRestrictionRemaining(
+  untilIso: string | null | undefined,
+  nowMs: number = Date.now()
+): string | null {
+  if (!untilIso) return null;
+  const untilMs = Date.parse(untilIso);
+  if (!Number.isFinite(untilMs) || untilMs <= nowMs) return null;
+  const diffMs = untilMs - nowMs;
+  const days = Math.floor(diffMs / 86_400_000);
+  const hours = Math.floor((diffMs % 86_400_000) / 3_600_000);
+  const mins = Math.max(1, Math.floor((diffMs % 3_600_000) / 60_000));
+  if (days > 0) return `${days}d ${hours}h remaining`;
+  if (hours > 0) return `${hours}h ${mins}m remaining`;
+  return `${mins}m remaining`;
+}
+
+export function resolveActiveAccountBookmarkRestriction(
+  bookmarkRestriction: BookmarkRestrictionInfo | null | undefined,
+  nowMs: number = Date.now()
+): AdBookmarkModerationBanner | null {
+  if (!bookmarkRestriction?.restricted) return null;
+  if (bookmarkRestriction.permanent) {
+    return {
+      severity: "danger",
+      title: "Bookmarks Permanently Banned",
+      banTypeLabel: "Permanent Ban",
+      durationLabel: null,
+      untilLabel: null,
+      remainingLabel: null,
+      reason:
+        bookmarkRestriction.reason ||
+        "Your bookmark privileges have been permanently restricted due to policy violations.",
+    };
+  }
+
+  const untilIso = bookmarkRestriction.restrictedUntil;
+  const untilMs = untilIso ? Date.parse(untilIso) : NaN;
+  if (!Number.isFinite(untilMs) || untilMs <= nowMs) {
+    return null;
+  }
+
+  return {
+    severity: "warning",
+    title: "Bookmarks Temporarily Suspended",
+    banTypeLabel: "Temporary Suspension",
+    durationLabel: null,
+    untilLabel: formatAdTimestamp(untilIso),
+    remainingLabel: formatBookmarkRestrictionRemaining(untilIso, nowMs),
+    reason:
+      bookmarkRestriction.reason ||
+      "Your bookmark privileges are temporarily suspended due to policy violations.",
+  };
+}
+
+export function resolveAdBookmarkModerationBanner(
+  ad: Ad,
+  bookmarkRestriction: BookmarkRestrictionInfo | null | undefined,
+  nowMs: number = Date.now()
+): AdBookmarkModerationBanner | null {
+  const notice = ad.bookmark_moderation_notice;
+  const explicitlyLifted = Boolean(bookmarkRestriction && bookmarkRestriction.restricted === false);
+
+  if (notice) {
+    if (notice.action === "perm_banned") {
+      if (explicitlyLifted) return null;
+      return {
+        severity: "danger",
+        title: "Bookmarks Permanently Banned",
+        banTypeLabel: "Permanent Ban",
+        durationLabel: null,
+        untilLabel: null,
+        remainingLabel: null,
+        reason:
+          notice.reason ||
+          bookmarkRestriction?.reason ||
+          "Your bookmark privileges have been permanently restricted due to policy violations.",
+      };
+    }
+
+    if (notice.action === "suspended") {
+      if (explicitlyLifted) return null;
+      const untilIso = notice.restrictedUntil;
+      const untilMs = untilIso ? Date.parse(untilIso) : NaN;
+      if (Number.isFinite(untilMs) && untilMs <= nowMs) {
+        return Number(ad.bookmark_count || 0) > 0 || Boolean(ad.last_bookmark_message)
+          ? resolveActiveAccountBookmarkRestriction(bookmarkRestriction, nowMs)
+          : null;
+      }
+
+      const durationDays =
+        typeof notice.durationDays === "number" && Number.isFinite(notice.durationDays) && notice.durationDays > 0
+          ? Math.floor(notice.durationDays)
+          : null;
+
+      return {
+        severity: "warning",
+        title: "Bookmarks Temporarily Suspended",
+        banTypeLabel: "Temporary Suspension",
+        durationLabel: durationDays ? `${durationDays} ${durationDays === 1 ? "day" : "days"}` : null,
+        untilLabel: untilIso ? formatAdTimestamp(untilIso) : null,
+        remainingLabel: formatBookmarkRestrictionRemaining(untilIso, nowMs),
+        reason:
+          notice.reason ||
+          bookmarkRestriction?.reason ||
+          "Your bookmark privileges are temporarily suspended due to policy violations.",
+      };
+    }
+
+    if (notice.action === "message_deleted") {
+      return {
+        severity: "warning",
+        title: "Bookmark Message Removed",
+        banTypeLabel: "Message Removed",
+        durationLabel: null,
+        untilLabel: null,
+        remainingLabel: null,
+        reason:
+          notice.reason ||
+          "Your bookmark sales reminder message was removed for violating platform policies.",
+      };
+    }
+  }
+
+  if (Number(ad.bookmark_count || 0) > 0 || Boolean(ad.last_bookmark_message)) {
+    return resolveActiveAccountBookmarkRestriction(bookmarkRestriction, nowMs);
+  }
+
+  return null;
 }

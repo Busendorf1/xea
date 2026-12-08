@@ -2,12 +2,19 @@
 
 import React from "react";
 import { motion } from "framer-motion";
-import { Info, AlertTriangle, BarChart2 } from "lucide-react";
+import { Info, AlertTriangle, BarChart2, Ban, Clock } from "lucide-react";
 import { formatCurrency, NGN_AD_RATES } from "@/lib/utils/currency";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
 import { buildCampaignPerformanceReport } from "@/lib/ads/campaignReport";
 import { BOOKMARK_EXPLANATION_TEXT } from "@/lib/bookmarks/messageValidation";
-import { Ad, AnalyticsSeriesPoint, parseTargetingList, formatAgeRange, parseMyAdPollBreakdown } from "./types";
+import {
+  Ad,
+  AnalyticsSeriesPoint,
+  BookmarkRestrictionInfo,
+  parseTargetingList,
+  formatAgeRange,
+  parseMyAdPollBreakdown,
+} from "./types";
 import {
   formatAdTimestamp,
   getCampaignDaysInfo,
@@ -18,6 +25,7 @@ import {
   getTotalAdClicks,
   getCampaignSpend,
   getCampaignEffectiveCpc,
+  resolveAdBookmarkModerationBanner,
 } from "./adUtils";
 import MultimediaCarousel from "./MultimediaCarousel";
 import AdPerformanceChart from "./AdPerformanceChart";
@@ -34,6 +42,7 @@ interface MyAdCardProps {
   reportsCount: number;
   dismissalsCount: number;
   advertiserBlockCount: number;
+  bookmarkRestriction?: BookmarkRestrictionInfo | null;
   analyticsSeries?: AnalyticsSeriesPoint[];
   isSpecsOpen: boolean;
   onToggleSpecs: () => void;
@@ -58,6 +67,7 @@ function MyAdCard({
   reportsCount,
   dismissalsCount,
   advertiserBlockCount,
+  bookmarkRestriction,
   analyticsSeries,
   isSpecsOpen,
   onToggleSpecs,
@@ -89,6 +99,7 @@ function MyAdCard({
   const isRejected = !!(ad.admin_statement && ad.admin_statement.startsWith("REJECTED:"));
   const rejectionFeedback = isRejected ? ad.admin_statement?.replace("REJECTED:", "").trim() : null;
   const adminCustomNote = getAdminCustomNote(ad.admin_statement);
+  const bookmarkModBanner = resolveAdBookmarkModerationBanner(ad, bookmarkRestriction, timeNow);
 
   const seenCount = getAdSeenCount(ad);
   const phoneClicks = ad.clicks_phone ?? 0;
@@ -243,6 +254,50 @@ function MyAdCard({
               <div>
                 <strong className={styles.statusReasonLabel}>Admin Note: </strong>
                 <span className={styles.statusReasonText}>{adminCustomNote}</span>
+              </div>
+            </div>
+          )}
+
+          {bookmarkModBanner && (
+            <div
+              className={`${styles.bookmarkModerationBanner} ${
+                bookmarkModBanner.severity === "danger"
+                  ? styles.bookmarkModerationBannerDanger
+                  : styles.bookmarkModerationBannerWarning
+              }`}
+              role="status"
+            >
+              <div className={styles.bookmarkModerationHeader}>
+                <span className={styles.bookmarkModerationTitleWrap}>
+                  {bookmarkModBanner.severity === "danger" ? (
+                    <Ban size={15} className={styles.statusReasonIcon} />
+                  ) : (
+                    <Clock size={15} className={styles.statusReasonIcon} />
+                  )}
+                  <strong className={styles.statusReasonLabel}>{bookmarkModBanner.title}</strong>
+                </span>
+                <span className={styles.bookmarkModerationBadge}>
+                  {bookmarkModBanner.banTypeLabel}
+                </span>
+              </div>
+              {(bookmarkModBanner.durationLabel ||
+                bookmarkModBanner.remainingLabel ||
+                bookmarkModBanner.untilLabel) && (
+                <div className={styles.bookmarkModerationMeta}>
+                  {bookmarkModBanner.durationLabel && (
+                    <span>Duration: {bookmarkModBanner.durationLabel}</span>
+                  )}
+                  {bookmarkModBanner.remainingLabel && (
+                    <span>Time left: {bookmarkModBanner.remainingLabel}</span>
+                  )}
+                  {bookmarkModBanner.untilLabel && (
+                    <span>Until: {bookmarkModBanner.untilLabel}</span>
+                  )}
+                </div>
+              )}
+              <div className={styles.bookmarkModerationReason}>
+                <strong>Reason: </strong>
+                <span>{bookmarkModBanner.reason}</span>
               </div>
             </div>
           )}

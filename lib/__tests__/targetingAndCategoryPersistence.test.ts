@@ -207,10 +207,13 @@ describe("Targeting & Category Persistence + Matching Regression", () => {
           };
         }
         if (table === "news") {
+          const selectChain: any = {
+            eq: () => selectChain,
+            limit: async () => ({ data: [], error: null }),
+            then: (resolve: (val: any) => void) => resolve({ data: [], error: null }),
+          };
           return {
-            select: () => ({
-              eq: async () => ({ data: [], error: null }),
-            }),
+            select: () => selectChain,
             insert: vi.fn((rows: Record<string, any>[]) => {
               insertedRows.push(...rows);
               return {

@@ -6,6 +6,7 @@ import {
   parseNumericAtwLevel,
 } from "../_shared/milestoneNotifications.ts";
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+import { archiveRowsToRecoveryTrashEdge } from "../_shared/recovery.ts";
 
 // deno-lint-ignore no-explicit-any
 let cachedEdgeReadOnly: any = null;
@@ -105,6 +106,25 @@ export async function handlePauseOrCancel(
         body?.permanent === true;
 
       if (isAlreadyCompleted) {
+        const [{ data: bids }, { data: bookmarks }] = await Promise.all([
+          supabase.from("bidded_ads").select("*").eq("ad_id", adId),
+          supabase.from("ad_bookmarks").select("*").eq("ad_id", adId),
+        ]);
+        await archiveRowsToRecoveryTrashEdge(supabase, {
+          actionType: "mobile_user_cancel_ad",
+          sourceTable: "addsactive",
+          rows: [activeAd],
+          deletedBy: `user:${cleanEmail}`,
+          reason: "Advertiser removed completed campaign (mobile)",
+          relatedRowsBySourceId: {
+            [adId]: [
+              ...(Array.isArray(bids) && bids.length > 0 ? [{ table: "bidded_ads", rows: bids }] : []),
+              ...(Array.isArray(bookmarks) && bookmarks.length > 0
+                ? [{ table: "ad_bookmarks", rows: bookmarks }]
+                : []),
+            ],
+          },
+        });
         await Promise.allSettled([
           supabase.from("addsactive").delete().eq("id", adId).eq("user_email", cleanEmail),
           supabase.from("adds").delete().eq("id", adId).eq("user_email", cleanEmail),
@@ -191,6 +211,28 @@ export async function handlePauseOrCancel(
       });
     }
 
+    const [{ data: draftRow }, { data: completedRow }] = await Promise.all([
+      supabase.from("adds").select("*").eq("id", adId).eq("user_email", cleanEmail).maybeSingle(),
+      supabase.from("completed_ads").select("*").eq("id", adId).eq("user_email", cleanEmail).maybeSingle(),
+    ]);
+    if (draftRow) {
+      await archiveRowsToRecoveryTrashEdge(supabase, {
+        actionType: "mobile_user_cancel_ad",
+        sourceTable: "adds",
+        rows: [draftRow],
+        deletedBy: `user:${cleanEmail}`,
+        reason: "Advertiser removed draft campaign (mobile)",
+      });
+    } else if (completedRow) {
+      await archiveRowsToRecoveryTrashEdge(supabase, {
+        actionType: "mobile_user_cancel_ad",
+        sourceTable: "completed_ads",
+        rows: [completedRow],
+        deletedBy: `user:${cleanEmail}`,
+        reason: "Advertiser removed completed campaign (mobile)",
+      });
+    }
+
     await Promise.allSettled([
       supabase.from("adds").delete().eq("id", adId).eq("user_email", cleanEmail),
       supabase.from("completed_ads").delete().eq("id", adId).eq("user_email", cleanEmail),
@@ -202,8 +244,8 @@ export async function handlePauseOrCancel(
 
   const highlightId = String(body?.highlightId || "").trim();
   const [newsLookup, activeLookup] = await Promise.all([
-    supabase.from("news").select("id, image_url, user_email").eq("id", highlightId).maybeSingle(),
-    supabase.from("newsactive").select("id, image_url, user_email").eq("id", highlightId).maybeSingle(),
+    supabase.from("news").select("*").eq("id", highlightId).maybeSingle(),
+    supabase.from("newsactive").select("*").eq("id", highlightId).maybeSingle(),
   ]);
   const targetHl = newsLookup.data || activeLookup.data;
   if (!targetHl) {
@@ -212,6 +254,13 @@ export async function handlePauseOrCancel(
   if (String(targetHl.user_email || "").toLowerCase().trim() !== cleanEmail) {
     return errorResponse("Forbidden: You do not own this highlight.", 403);
   }
+  await archiveRowsToRecoveryTrashEdge(supabase, {
+    actionType: "mobile_user_delete_highlight",
+    sourceTable: newsLookup.data ? "news" : "newsactive",
+    rows: [targetHl],
+    deletedBy: `user:${cleanEmail}`,
+    reason: "Publisher removed highlight (mobile)",
+  });
   const imgUrl = String(targetHl.image_url || "").trim();
   if (imgUrl) {
     const marker = "/storage/v1/object/public/news/";

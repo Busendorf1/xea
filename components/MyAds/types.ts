@@ -1,3 +1,21 @@
+export interface BookmarkModerationNotice {
+  action: "message_deleted" | "suspended" | "perm_banned";
+  banType: "message_deleted" | "temporary_suspension" | "permanent_ban";
+  durationDays: number | null;
+  restrictedUntil: string | null;
+  reason: string;
+  actionedAt: string;
+  messageDeleted?: boolean;
+}
+
+export interface BookmarkRestrictionInfo {
+  restricted: boolean;
+  permanent: boolean;
+  restrictedUntil: string | null;
+  reason: string | null;
+  message?: string;
+}
+
 export type Ad = {
   id: string;
   ad_media?: string | null;
@@ -84,6 +102,7 @@ export type Ad = {
   last_bookmark_message_at?: string | null;
   last_bookmark_message?: string | null;
   bookmark_send_token?: string | null;
+  bookmark_moderation_notice?: BookmarkModerationNotice | null;
 };
 
 export interface AnalyticsSeriesPoint {

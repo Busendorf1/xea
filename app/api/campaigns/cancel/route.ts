@@ -1,7 +1,9 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { purgeStorageMedia } from "@/lib/utils/storageCleaner";
+import { archiveRowsToRecoveryTrash } from "@/lib/services/recoveryService";
 
 export async function POST(request: NextRequest) {
   try {
@@ -31,9 +33,19 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Forbidden: You do not own this campaign" }, { status: 403 });
       }
 
-      // Purge storage media if any
-      if (draftAd.ad_media) {
-        await purgeStorageMedia(draftAd.ad_media, "adds").catch(() => {});
+      // Archive draft + media coordinates before deletion
+      await archiveRowsToRecoveryTrash({
+        actionType: "user_cancel_ad",
+        sourceTable: "adds",
+        rows: [draftAd],
+        deletedBy: `user:${emailLower}`,
+        reason: "Advertiser deleted campaign draft",
+      });
+
+      // Purge storage media if any (fixed bucket: ad-media)
+      const draftMedia = draftAd.ad_media || draftAd.ad_media_url;
+      if (draftMedia) {
+        await purgeStorageMedia(draftMedia, "ad-media").catch(() => {});
       }
 
       // Permanently remove the draft from adds
@@ -74,8 +86,32 @@ export async function POST(request: NextRequest) {
         body?.permanent === true;
 
       if (isAlreadyCompleted) {
-        if (activeAd.ad_media) {
-          await purgeStorageMedia(activeAd.ad_media, "adds").catch(() => {});
+        try {
+          const batchId = crypto.randomUUID();
+          const [{ data: bids }, { data: bookmarks }] = await Promise.all([
+            supabaseAdmin.from("bidded_ads").select("*").eq("ad_id", adId),
+            supabaseAdmin.from("ad_bookmarks").select("*").eq("ad_id", adId),
+          ]);
+          await archiveRowsToRecoveryTrash({
+            actionType: "user_cancel_ad",
+            sourceTable: "addsactive",
+            rows: [activeAd],
+            batchId,
+            deletedBy: `user:${emailLower}`,
+            reason: "Advertiser permanently removed completed campaign",
+            relatedRowsBySourceId: {
+              [adId]: [
+                ...(Array.isArray(bids) && bids.length > 0 ? [{ table: "bidded_ads", rows: bids }] : []),
+                ...(Array.isArray(bookmarks) && bookmarks.length > 0
+                  ? [{ table: "ad_bookmarks", rows: bookmarks }]
+                  : []),
+              ],
+            },
+          });
+        } catch {}
+        const activeMedia = activeAd.ad_media || activeAd.ad_media_url;
+        if (activeMedia) {
+          await purgeStorageMedia(activeMedia, "ad-media").catch(() => {});
         }
         await Promise.allSettled([
           supabaseAdmin.from("addsactive").delete().eq("id", adId).eq("user_email", emailLower),
@@ -124,13 +160,38 @@ export async function POST(request: NextRequest) {
 
     // 3. Check in 'completed_ads' or 'addscompleted' tables
     const [{ data: completedAd }, { data: addsCompletedAd }] = await Promise.all([
-      supabaseAdmin.from("completed_ads").select("id, user_email").eq("id", adId).maybeSingle(),
-      supabaseAdmin.from("addscompleted").select("id, user_email").eq("id", adId).maybeSingle(),
+      supabaseAdmin.from("completed_ads").select("*").eq("id", adId).maybeSingle(),
+      supabaseAdmin.from("addscompleted").select("*").eq("id", adId).maybeSingle(),
     ]);
 
     const ownedCompleted = completedAd || addsCompletedAd;
     if (ownedCompleted) {
       if (ownedCompleted.user_email?.toLowerCase() === emailLower) {
+        try {
+          const [{ data: bids }, { data: bookmarks }] = await Promise.all([
+            supabaseAdmin.from("bidded_ads").select("*").eq("ad_id", adId),
+            supabaseAdmin.from("ad_bookmarks").select("*").eq("ad_id", adId),
+          ]);
+          await archiveRowsToRecoveryTrash({
+            actionType: "user_cancel_ad",
+            sourceTable: completedAd ? "completed_ads" : "addscompleted",
+            rows: [ownedCompleted],
+            deletedBy: `user:${emailLower}`,
+            reason: "Advertiser removed completed campaign",
+            relatedRowsBySourceId: {
+              [adId]: [
+                ...(Array.isArray(bids) && bids.length > 0 ? [{ table: "bidded_ads", rows: bids }] : []),
+                ...(Array.isArray(bookmarks) && bookmarks.length > 0
+                  ? [{ table: "ad_bookmarks", rows: bookmarks }]
+                  : []),
+              ],
+            },
+          });
+        } catch {}
+        const compMedia = ownedCompleted.ad_media || ownedCompleted.ad_media_url;
+        if (compMedia) {
+          await purgeStorageMedia(compMedia, "ad-media").catch(() => {});
+        }
         await Promise.allSettled([
           supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", emailLower),
           supabaseAdmin.from("completed_ads").delete().eq("id", adId).eq("user_email", emailLower),

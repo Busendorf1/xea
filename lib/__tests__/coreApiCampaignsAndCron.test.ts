@@ -413,7 +413,7 @@ describe("Core API Campaigns, Boost, Cron & Real-Time Buffers", () => {
           in: vi.fn(() => chain),
           gte: vi.fn(() => chain),
           order: vi.fn(() => chain),
-          limit: vi.fn(async () => ({ data: [], error: null })),
+          limit: vi.fn(() => chain),
           then: (resolve: (val: any) => void) => {
             if (table === "addsactive") {
               return resolve({

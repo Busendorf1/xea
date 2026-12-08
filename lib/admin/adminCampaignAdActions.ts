@@ -1,6 +1,8 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
 import supabaseAdmin from "../utils/dbAdmin";
 import { purgeStorageMedia } from "../utils/storageCleaner";
+import { archiveRowsToRecoveryTrash } from "../services/recoveryService";
 import { dispatchFeedDropWebhook, dispatchNotificationWebhook } from "../webhookDispatcher";
 import { invalidateUserNotificationCaches } from "../notifications/notificationCache";
 import {
@@ -259,13 +261,75 @@ export async function handleAdminAdCampaignAction(
   if (action === "delete_ad") {
     if (!id) return NextResponse.json({ error: "Ad ID is required" }, { status: 400 });
 
-    const [{ data: activeAd }, { data: pendingAd }] = await Promise.all([
-      supabaseAdmin.from("addsactive").select("ad_media, ad_media_url, user_email").eq("id", id).maybeSingle(),
-      supabaseAdmin.from("adds").select("ad_media, ad_media_url, user_email").eq("id", id).maybeSingle(),
-    ]);
+    const [{ data: activeAd }, { data: pendingAd }, { data: completedAd }, { data: addsCompletedAd }, { data: bids }] =
+      await Promise.all([
+        supabaseAdmin.from("addsactive").select("*").eq("id", id).maybeSingle(),
+        supabaseAdmin.from("adds").select("*").eq("id", id).maybeSingle(),
+        supabaseAdmin.from("completed_ads").select("*").eq("id", id).maybeSingle(),
+        supabaseAdmin.from("addscompleted").select("*").eq("id", id).maybeSingle(),
+        supabaseAdmin.from("bidded_ads").select("*").eq("ad_id", id),
+      ]);
 
-    const targetEmail = activeAd?.user_email || pendingAd?.user_email;
-    const mediaUrls = activeAd?.ad_media || activeAd?.ad_media_url || pendingAd?.ad_media || pendingAd?.ad_media_url;
+    const targetEmail =
+      activeAd?.user_email || pendingAd?.user_email || completedAd?.user_email || addsCompletedAd?.user_email;
+    const batchId = crypto.randomUUID();
+    const deleteReason = payload?.statement || payload?.reason || "Deleted permanently by admin";
+    const archiveBatches: Promise<unknown>[] = [];
+    if (activeAd) {
+      archiveBatches.push(
+        archiveRowsToRecoveryTrash({
+          actionType: "admin_delete_ad",
+          sourceTable: "addsactive",
+          rows: [activeAd],
+          batchId,
+          deletedBy: `admin:${adminEmail}`,
+          reason: deleteReason,
+          relatedRowsBySourceId:
+            Array.isArray(bids) && bids.length > 0 ? { [id]: [{ table: "bidded_ads", rows: bids }] } : undefined,
+        })
+      );
+    }
+    if (pendingAd) {
+      archiveBatches.push(
+        archiveRowsToRecoveryTrash({
+          actionType: "admin_delete_ad",
+          sourceTable: "adds",
+          rows: [pendingAd],
+          batchId,
+          deletedBy: `admin:${adminEmail}`,
+          reason: deleteReason,
+        })
+      );
+    }
+    if (completedAd) {
+      archiveBatches.push(
+        archiveRowsToRecoveryTrash({
+          actionType: "admin_delete_ad",
+          sourceTable: "completed_ads",
+          rows: [completedAd],
+          batchId,
+          deletedBy: `admin:${adminEmail}`,
+          reason: deleteReason,
+        })
+      );
+    }
+    if (addsCompletedAd) {
+      archiveBatches.push(
+        archiveRowsToRecoveryTrash({
+          actionType: "admin_delete_ad",
+          sourceTable: "addscompleted",
+          rows: [addsCompletedAd],
+          batchId,
+          deletedBy: `admin:${adminEmail}`,
+          reason: deleteReason,
+        })
+      );
+    }
+    if (archiveBatches.length > 0) {
+      await Promise.allSettled(archiveBatches);
+    }
+
+    const mediaUrls = activeAd?.ad_media || activeAd?.ad_media_url || pendingAd?.ad_media || pendingAd?.ad_media_url || completedAd?.ad_media || completedAd?.ad_media_url;
     if (mediaUrls) {
       await purgeStorageMedia(mediaUrls, "ad-media").catch(() => {});
     }

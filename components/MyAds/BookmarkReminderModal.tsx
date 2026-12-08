@@ -2,8 +2,9 @@
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Bookmark, Send, XCircle, Clock, AlertCircle } from "lucide-react";
-import { Ad } from "./types";
+import { Ban, Bookmark, Send, XCircle, Clock, AlertCircle } from "lucide-react";
+import { Ad, BookmarkRestrictionInfo } from "./types";
+import { resolveActiveAccountBookmarkRestriction } from "./adUtils";
 import {
   BOOKMARK_EXPLANATION_TEXT,
   BOOKMARK_MESSAGE_COOLDOWN_MS,
@@ -15,6 +16,7 @@ import styles from "./CampaignDialogs.module.css";
 
 interface BookmarkReminderModalProps {
   ad: Ad | null;
+  bookmarkRestriction?: BookmarkRestrictionInfo | null;
   onClose: () => void;
   onSent: (adId: string, message: string, sentAt: string, recipientCount: number) => void;
 }
@@ -57,6 +59,7 @@ function isQueueBusyResponse(res: Response, data: { code?: unknown }): boolean {
 
 export default function BookmarkReminderModal({
   ad,
+  bookmarkRestriction,
   onClose,
   onSent,
 }: BookmarkReminderModalProps) {
@@ -114,11 +117,20 @@ export default function BookmarkReminderModal({
   );
 
   const bookmarkedCount = Math.max(0, Number(ad?.bookmark_count ?? 0));
+  const restrictionBanner = useMemo(
+    () => resolveActiveAccountBookmarkRestriction(bookmarkRestriction),
+    [bookmarkRestriction]
+  );
+  const isBookmarkRestricted = Boolean(restrictionBanner);
   const validation = useMemo(() => validateBookmarkSalesMessage(message), [message]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ad || submitting) return;
+    if (isBookmarkRestricted && restrictionBanner) {
+      setErrorMsg(`${restrictionBanner.title}: ${restrictionBanner.reason}`);
+      return;
+    }
     if (bookmarkedCount <= 0) {
       setErrorMsg("No users have bookmarked this ad yet.");
       return;
@@ -270,6 +282,31 @@ export default function BookmarkReminderModal({
                 )}
               </div>
 
+              {restrictionBanner && (
+                <div className={styles.bookmarkErrorBox} role="alert">
+                  {restrictionBanner.severity === "danger" ? (
+                    <Ban size={15} className={styles.bookmarkErrorIcon} />
+                  ) : (
+                    <Clock size={15} className={styles.bookmarkErrorIcon} />
+                  )}
+                  <div>
+                    <strong>
+                      {restrictionBanner.title} ({restrictionBanner.banTypeLabel})
+                    </strong>
+                    {(restrictionBanner.remainingLabel || restrictionBanner.untilLabel) && (
+                      <div>
+                        {restrictionBanner.remainingLabel
+                          ? `Time left: ${restrictionBanner.remainingLabel}`
+                          : ""}
+                        {restrictionBanner.remainingLabel && restrictionBanner.untilLabel ? " · " : ""}
+                        {restrictionBanner.untilLabel ? `Until: ${restrictionBanner.untilLabel}` : ""}
+                      </div>
+                    )}
+                    <div>Reason: {restrictionBanner.reason}</div>
+                  </div>
+                </div>
+              )}
+
               {ad.last_bookmark_message && (
                 <div className={styles.bookmarkLastSent}>
                   <strong className={styles.bookmarkLastSentStrong}>Last message sent:</strong> {ad.last_bookmark_message}
@@ -283,7 +320,7 @@ export default function BookmarkReminderModal({
                   </label>
                   <button
                     type="button"
-                    disabled={submitting || cooldownInfo.isOnCooldown}
+                    disabled={submitting || cooldownInfo.isOnCooldown || isBookmarkRestricted}
                     onClick={() => {
                       setMessage(DEFAULT_BOOKMARK_REMINDER_MESSAGE);
                       setErrorMsg(null);
@@ -299,7 +336,12 @@ export default function BookmarkReminderModal({
                   rows={3}
                   maxLength={MAX_BOOKMARK_MESSAGE_LENGTH}
                   value={message}
-                  disabled={submitting || cooldownInfo.isOnCooldown || bookmarkedCount <= 0}
+                  disabled={
+                    submitting ||
+                    cooldownInfo.isOnCooldown ||
+                    bookmarkedCount <= 0 ||
+                    isBookmarkRestricted
+                  }
                   onChange={(e) => {
                     setMessage(e.target.value);
                     if (errorMsg) setErrorMsg(null);
@@ -342,7 +384,13 @@ export default function BookmarkReminderModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting || cooldownInfo.isOnCooldown || bookmarkedCount <= 0 || !message.trim()}
+                  disabled={
+                    submitting ||
+                    cooldownInfo.isOnCooldown ||
+                    bookmarkedCount <= 0 ||
+                    isBookmarkRestricted ||
+                    !message.trim()
+                  }
                   className={`${styles.boostBtn} ${styles.gotItBtn} ${styles.bookmarkSendBtn}`}
                 >
                   <Send size={13} />

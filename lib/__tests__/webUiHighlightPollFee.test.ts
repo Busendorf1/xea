@@ -643,21 +643,19 @@ describe("Web UI: Unmonetized Earn Removal, Poll Styling, Highlight Labels & 15%
   });
 
   describe("3. Reframe 15% Fee Copy as Charge on Value Created / Booked For", () => {
-    const feeFiles = [
+    const feePercentFiles = [
       "app/about/page.tsx",
       "components/AdvertiserGuidelines/page.tsx",
       "components/AffiliateSystem/AffiliateCommissionBreakdown.tsx",
       "components/AffiliateSystem/AffiliateYieldCard.tsx",
       "components/AffiliateSystem/AffiliateRoleEditorModal.tsx",
       "components/ModalLanding/flowPromoterNodes.ts",
-      "components/Policy/page.tsx",
-      "components/Terms/TermsEligibilityAndEarnSections.tsx",
       "components/FaqAccordion.tsx",
       "components/ui/RoleStarBadges.tsx",
     ];
 
-    it("reframes all 10 Web files to describe 15% as charge on value created / booked for while preserving 15% & 1.5% math", () => {
-      for (const relPath of feeFiles) {
+    it("reframes fee copy as charge on value created / booked for while preserving 15% / 15 percent & 1.5% math", () => {
+      for (const relPath of feePercentFiles) {
         const src = readRepoFile(relPath);
         expect(src, `${relPath} should retain 15%`).toContain("15%");
         expect(src.toLowerCase(), `${relPath} should remove 'platform fee'`).not.toContain("platform fee");
@@ -666,6 +664,15 @@ describe("Web UI: Unmonetized Earn Removal, Poll Styling, Highlight Labels & 15%
           `${relPath} should frame 15% as charge on value created / booked for`
         ).toBe(true);
       }
+
+      const termsSrc = readRepoFile("components/Terms/TermsEligibilityAndEarnSections.tsx");
+      expect(termsSrc).toContain("15 percent");
+      expect(termsSrc).toContain("promotional value created");
+      expect(termsSrc.toLowerCase()).not.toContain("platform fee");
+
+      const policySrc = readRepoFile("components/Policy/page.tsx");
+      expect(policySrc.toLowerCase()).not.toContain("platform fee");
+      expect(policySrc).toContain('href="/terms"');
 
       // Verify affiliate 1.5% math copy remains intact in AffiliateSystem components
       expect(readRepoFile("components/AffiliateSystem/AffiliateCommissionBreakdown.tsx")).toContain("1.5%");

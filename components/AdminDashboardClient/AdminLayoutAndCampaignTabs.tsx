@@ -24,6 +24,7 @@ import {
   CheckCircle,
   Network,
   Bookmark,
+  RotateCcw,
 } from "lucide-react";
 import styles from "./adminStyles";
 import campaignStyles from "./AdminCampaignsExtras.module.css";
@@ -44,6 +45,7 @@ export type AdminTab =
   | "send-notifications"
   | "reported-ads"
   | "bookmark-messages"
+  | "recovery"
   | "queues"
   | "payout-management"
   | "master-statement"
@@ -206,6 +208,11 @@ export const AdminSidebar = React.memo(function AdminSidebar({
       <button onClick={() => handleTabChange("bookmark-messages")} className={`${styles.tabButton} ${activeTab === "bookmark-messages" ? styles.tabButtonActive : ""}`}>
         <Bookmark size={16} />
         <span>Bookmark Messages</span>
+      </button>
+
+      <button onClick={() => handleTabChange("recovery")} className={`${styles.tabButton} ${activeTab === "recovery" ? styles.tabButtonActive : ""}`}>
+        <RotateCcw size={16} />
+        <span>Recovery (30d Trash)</span>
       </button>
 
       <button onClick={() => handleTabChange("queues")} className={`${styles.tabButton} ${activeTab === "queues" ? styles.tabButtonActive : ""}`}>
