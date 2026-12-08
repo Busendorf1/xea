@@ -2,6 +2,10 @@ import crypto from "crypto";
 import { getClickHouseClient } from "../clickhouse";
 import { flushAtwScoreBufferToDB } from "../atwBuffer";
 import { flushImpressionBuffersToDB } from "../impressionBuffer";
+import {
+  flushBookmarkMessageQueueToDB,
+  flushBookmarkStateBuffersToDB,
+} from "../bookmarks/bookmarkBuffers";
 import redisConnection, { isRedisReady } from "../redis";
 import supabaseAdmin from "../utils/dbAdmin";
 import { feedWorker, flushBatch } from "./feedWorker";
@@ -12,6 +16,8 @@ const CLICKHOUSE_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const ATW_FLUSH_INTERVAL_MS = 10 * 1000;
 const IMPRESSION_FLUSH_INTERVAL_MS = 10 * 1000;
 const SHARD_FLUSH_INTERVAL_MS = 15 * 1000;
+const BOOKMARK_MSG_FLUSH_INTERVAL_MS = 2 * 1000;
+const BOOKMARK_STATE_FLUSH_INTERVAL_MS = 15 * 1000;
 
 async function runWithDistributedFlushLock(
   jobName: string,
@@ -78,6 +84,8 @@ let clickhouseHeartbeatTimer: NodeJS.Timeout | null = null;
 let atwFlushTimer: NodeJS.Timeout | null = null;
 let impressionFlushTimer: NodeJS.Timeout | null = null;
 let shardFlushTimer: NodeJS.Timeout | null = null;
+let bookmarkMsgFlushTimer: NodeJS.Timeout | null = null;
+let bookmarkStateFlushTimer: NodeJS.Timeout | null = null;
 
 if (process.env.NODE_ENV !== "test") {
   setTimeout(() => {
@@ -103,6 +111,18 @@ if (process.env.NODE_ENV !== "test") {
   shardFlushTimer = setInterval(() => {
     runWithDistributedFlushLock("shards", () => flushPendingCommissionAndYieldShards()).catch(() => {});
   }, SHARD_FLUSH_INTERVAL_MS);
+
+  bookmarkMsgFlushTimer = setInterval(() => {
+    runWithDistributedFlushLock("bookmark_messages", () => flushBookmarkMessageQueueToDB()).catch((err) => {
+      console.warn("⚠️ [Write-Behind] Bookmark message queue flush interval warning:", err?.message || err);
+    });
+  }, BOOKMARK_MSG_FLUSH_INTERVAL_MS);
+
+  bookmarkStateFlushTimer = setInterval(() => {
+    runWithDistributedFlushLock("bookmark_state", () => flushBookmarkStateBuffersToDB()).catch((err) => {
+      console.warn("⚠️ [Write-Behind] Bookmark state flush interval warning:", err?.message || err);
+    });
+  }, BOOKMARK_STATE_FLUSH_INTERVAL_MS);
 }
 
 export async function shutdownWorkers(): Promise<void> {
@@ -123,10 +143,20 @@ export async function shutdownWorkers(): Promise<void> {
     clearInterval(shardFlushTimer);
     shardFlushTimer = null;
   }
+  if (bookmarkMsgFlushTimer) {
+    clearInterval(bookmarkMsgFlushTimer);
+    bookmarkMsgFlushTimer = null;
+  }
+  if (bookmarkStateFlushTimer) {
+    clearInterval(bookmarkStateFlushTimer);
+    bookmarkStateFlushTimer = null;
+  }
   await Promise.all([
     flushAtwScoreBufferToDB().catch(() => {}),
     flushImpressionBuffersToDB().catch(() => {}),
     flushPendingCommissionAndYieldShards().catch(() => {}),
+    flushBookmarkMessageQueueToDB().catch(() => {}),
+    flushBookmarkStateBuffersToDB().catch(() => {}),
   ]);
 
   try {
