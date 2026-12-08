@@ -1,4 +1,5 @@
 import { evaluateAccountBlockRows, getVerifiedUserEmail } from "../_shared/auth.ts";
+import { isEdgeDbCircuitOpen } from "../_shared/bookmarkCostGuard.ts";
 import { jsonResponse } from "../_shared/cors.ts";
 import {
   type CampaignCandidate,
@@ -436,29 +437,56 @@ export async function handleGetFeed(
   const servedAt = Date.now();
   const sliced = combined.slice(offset, offset + limit).map(({ _relevanceScore, ...rest }) => rest);
 
-  // Single batched poll-vote lookup (zero N+1!)
+  // Single batched poll-vote + O(pageSize) bookmark lookup (zero N+1!)
+  const pageAdIds = sliced
+    .map((ad) => String(ad.id || ""))
+    .filter(Boolean);
   const pollAdIds = sliced
     .filter((ad) => normalizePollOptionsEdge(ad.poll_options).length >= 2)
     .map((ad) => String(ad.id || ""))
     .filter(Boolean);
 
   const userPollVotes = new Map<string, number>();
-  if (viewerEmail && pollAdIds.length > 0) {
-    try {
-      const { data: voteRows } = await supabase
-        .from("ad_poll_votes")
-        .select("ad_id, option_index")
-        .eq("user_email", viewerEmail)
-        .in("ad_id", pollAdIds.slice(0, 200))
-        .limit(200);
-      for (const row of voteRows || []) {
-        const vAdId = String(row?.ad_id || "");
-        const optIdx = Number(row?.option_index);
-        if (vAdId && Number.isFinite(optIdx) && optIdx >= 0 && optIdx < 5) {
-          userPollVotes.set(vAdId, optIdx);
-        }
-      }
-    } catch {}
+  const bookmarkedAdIdSet = new Set<string>();
+  if (viewerEmail && pageAdIds.length > 0) {
+    await Promise.all([
+      pollAdIds.length > 0
+        ? Promise.resolve(
+            supabase
+              .from("ad_poll_votes")
+              .select("ad_id, option_index")
+              .eq("user_email", viewerEmail)
+              .in("ad_id", pollAdIds.slice(0, 200))
+              .limit(200),
+          )
+            .then(({ data: voteRows }) => {
+              for (const row of voteRows || []) {
+                const vAdId = String(row?.ad_id || "");
+                const optIdx = Number(row?.option_index);
+                if (vAdId && Number.isFinite(optIdx) && optIdx >= 0 && optIdx < 5) {
+                  userPollVotes.set(vAdId, optIdx);
+                }
+              }
+            })
+            .catch(() => {})
+        : Promise.resolve(),
+      !isEdgeDbCircuitOpen()
+        ? Promise.resolve(
+            supabase
+              .from("ad_bookmarks")
+              .select("ad_id")
+              .eq("user_email", viewerEmail)
+              .in("ad_id", pageAdIds.slice(0, 100)),
+          )
+            .then(({ data: bmRows }) => {
+              for (const bm of bmRows || []) {
+                const bmAdId = String(bm?.ad_id || "");
+                if (bmAdId) bookmarkedAdIdSet.add(bmAdId);
+              }
+            })
+            .catch(() => {})
+        : Promise.resolve(),
+    ]);
   }
 
   const hydratedSliced = sliced.map((ad) => {
@@ -494,6 +522,7 @@ export async function handleGetFeed(
       custom_brand_name: customBrandName,
       custom_logo_url: customLogoUrl,
       is_admin_post: Boolean(ad.is_admin_post),
+      is_bookmarked: bookmarkedAdIdSet.has(adId),
     };
   });
 
