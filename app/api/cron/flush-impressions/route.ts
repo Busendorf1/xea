@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { flushImpressionBuffersToDB } from "@/lib/impressionBuffer";
 import { flushAtwScoreBufferToDB } from "@/lib/atwBuffer";
 import { flushMarketTelemetryBuffersToDB } from "@/lib/admin/marketTelemetryBuffer";
+import { flushBookmarkBuffersToDB } from "@/lib/bookmarks/bookmarkBuffers";
 import { isAdminEmail } from "@/lib/adminHelper";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import redisConnection, * as redisModule from "@/lib/redis";
@@ -60,12 +61,18 @@ export async function GET(request: NextRequest) {
       lockAcquired = true;
     }
 
-    const [result, atwResult, marketTelemetry] = await Promise.all([
+    const [result, atwResult, marketTelemetry, bookmarkResult] = await Promise.all([
       flushImpressionBuffersToDB(),
       flushAtwScoreBufferToDB().catch(() => ({ flushedUsers: 0, totalScoreFlushed: 0 })),
       flushMarketTelemetryBuffersToDB().catch(() => ({
         flushedCtaClicks: 0,
         flushedImpressions: 0,
+      })),
+      flushBookmarkBuffersToDB().catch(() => ({
+        flushedMessages: 0,
+        flushedCounts: 0,
+        flushedViews: 0,
+        cleanedBookmarkRows: 0,
       })),
       supabaseAdmin
         .rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 })
@@ -94,6 +101,10 @@ export async function GET(request: NextRequest) {
       flushedAtwUsers: atwResult.flushedUsers,
       flushedMarketCtaClicks: marketTelemetry.flushedCtaClicks,
       flushedMarketImpressions: marketTelemetry.flushedImpressions,
+      flushedBookmarkMessages: bookmarkResult.flushedMessages,
+      flushedBookmarkCounts: bookmarkResult.flushedCounts,
+      flushedBookmarkViews: bookmarkResult.flushedViews,
+      cleanedBookmarkRows: bookmarkResult.cleanedBookmarkRows,
     });
   } catch (error: any) {
     console.error("❌ Cron flush impressions error:", error);

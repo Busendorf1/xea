@@ -9,6 +9,7 @@ import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import { flushPendingAffiliateYield } from "@/lib/affiliateEngine";
 import { flushAtwScoreBufferToDB } from "@/lib/atwBuffer";
 import { flushImpressionBuffersToDB } from "@/lib/impressionBuffer";
+import { flushBookmarkBuffersToDB } from "@/lib/bookmarks/bookmarkBuffers";
 
 const CRON_DELETE_BATCH_SIZE = 500;
 const CRON_DELETE_MAX_BATCHES = 5;
@@ -88,10 +89,11 @@ async function handleCron(req: NextRequest) {
 
     console.log("🧹 Cron: Starting database-cleanup task...");
 
-    // Flush buffered impressions/clicks, ATW deltas, agent commission shards & affiliate yield shards
+    // Flush buffered impressions/clicks, ATW deltas, bookmark buffers, agent commission shards & affiliate yield shards
     await Promise.allSettled([
       flushImpressionBuffersToDB(),
       flushAtwScoreBufferToDB(),
+      flushBookmarkBuffersToDB(),
       flushPendingAffiliateYield(),
       supabaseAdmin.rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null }),
       supabaseAdmin.rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 }),

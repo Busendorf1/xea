@@ -30,15 +30,26 @@ const JOBS: Record<string, JobDefinition> = {
     maxIntervalSeconds: 10, // 10 seconds fail-safe
     lockTtlMs: 8000,
     run: async () => {
-      const [{ flushImpressionBuffersToDB }, { flushAtwScoreBufferToDB }, { default: supabaseAdmin }] =
-        await Promise.all([
-          import("@/lib/impressionBuffer"),
-          import("@/lib/atwBuffer"),
-          import("@/lib/utils/dbAdmin"),
-        ]);
-      const [impRes, atwRes] = await Promise.all([
+      const [
+        { flushImpressionBuffersToDB },
+        { flushAtwScoreBufferToDB },
+        { flushBookmarkBuffersToDB },
+        { default: supabaseAdmin },
+      ] = await Promise.all([
+        import("@/lib/impressionBuffer"),
+        import("@/lib/atwBuffer"),
+        import("@/lib/bookmarks/bookmarkBuffers"),
+        import("@/lib/utils/dbAdmin"),
+      ]);
+      const [impRes, atwRes, bookmarkRes] = await Promise.all([
         flushImpressionBuffersToDB(),
         flushAtwScoreBufferToDB().catch(() => ({ flushedUsers: 0, totalScoreFlushed: 0 })),
+        flushBookmarkBuffersToDB().catch(() => ({
+          flushedMessages: 0,
+          flushedCounts: 0,
+          flushedViews: 0,
+          cleanedBookmarkRows: 0,
+        })),
         supabaseAdmin
           .rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 })
           .then(() => {}, () => {}),
@@ -46,7 +57,7 @@ const JOBS: Record<string, JobDefinition> = {
           .rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null })
           .then(() => {}, () => {}),
       ]);
-      return { impRes, atwRes };
+      return { impRes, atwRes, bookmarkRes };
     },
   },
   "approved-campaigns-cleanup": {
@@ -76,8 +87,10 @@ const JOBS: Record<string, JobDefinition> = {
       const { runRolloverSweep } = await import("./rolloverService");
       const { cleanupExpiredApprovedCampaigns } = await import("./cleanupService");
       const { flushAtwScoreBufferToDB } = await import("@/lib/atwBuffer");
+      const { flushBookmarkBuffersToDB } = await import("@/lib/bookmarks/bookmarkBuffers");
       await Promise.allSettled([
         flushAtwScoreBufferToDB(),
+        flushBookmarkBuffersToDB(),
         supabaseAdmin.rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 }),
         supabaseAdmin.rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null }),
       ]);
