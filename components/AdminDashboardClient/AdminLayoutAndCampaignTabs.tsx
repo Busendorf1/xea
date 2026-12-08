@@ -23,6 +23,7 @@ import {
   RefreshCw,
   CheckCircle,
   Network,
+  Bookmark,
 } from "lucide-react";
 import styles from "./adminStyles";
 import campaignStyles from "./AdminCampaignsExtras.module.css";
@@ -42,6 +43,7 @@ export type AdminTab =
   | "help-center"
   | "send-notifications"
   | "reported-ads"
+  | "bookmark-messages"
   | "queues"
   | "payout-management"
   | "master-statement"
@@ -199,6 +201,11 @@ export const AdminSidebar = React.memo(function AdminSidebar({
       <button onClick={() => handleTabChange("reported-ads")} className={`${styles.tabButton} ${activeTab === "reported-ads" ? styles.tabButtonActive : ""}`}>
         <ShieldAlert size={16} />
         <span suppressHydrationWarning>Ad Guard ({reportedAdsCount})</span>
+      </button>
+
+      <button onClick={() => handleTabChange("bookmark-messages")} className={`${styles.tabButton} ${activeTab === "bookmark-messages" ? styles.tabButtonActive : ""}`}>
+        <Bookmark size={16} />
+        <span>Bookmark Messages</span>
       </button>
 
       <button onClick={() => handleTabChange("queues")} className={`${styles.tabButton} ${activeTab === "queues" ? styles.tabButtonActive : ""}`}>
