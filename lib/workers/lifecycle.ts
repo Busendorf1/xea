@@ -3,7 +3,9 @@ import { getClickHouseClient } from "../clickhouse";
 import { flushAtwScoreBufferToDB } from "../atwBuffer";
 import { flushImpressionBuffersToDB } from "../impressionBuffer";
 import {
+  BOOKMARK_MSG_SHARD_COUNT,
   flushBookmarkMessageQueueToDB,
+  flushBookmarkMessageShardToDB,
   flushBookmarkStateBuffersToDB,
 } from "../bookmarks/bookmarkBuffers";
 import redisConnection, { isRedisReady } from "../redis";
@@ -18,6 +20,31 @@ const IMPRESSION_FLUSH_INTERVAL_MS = 10 * 1000;
 const SHARD_FLUSH_INTERVAL_MS = 15 * 1000;
 const BOOKMARK_MSG_FLUSH_INTERVAL_MS = 2 * 1000;
 const BOOKMARK_STATE_FLUSH_INTERVAL_MS = 15 * 1000;
+const BOOKMARK_MSG_SHARDS: Array<number | "legacy"> = [
+  ...Array.from({ length: BOOKMARK_MSG_SHARD_COUNT }, (_, i) => i),
+  "legacy",
+];
+const BOOKMARK_MSG_WORKER_CONCURRENCY = 4;
+
+async function flushBookmarkMessageShardsParallel(): Promise<void> {
+  let cursor = 0;
+  const workerCount = Math.min(BOOKMARK_MSG_WORKER_CONCURRENCY, BOOKMARK_MSG_SHARDS.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < BOOKMARK_MSG_SHARDS.length) {
+        const shard = BOOKMARK_MSG_SHARDS[cursor++];
+        await runWithDistributedFlushLock(`bookmark-messages:${shard}`, () =>
+          flushBookmarkMessageShardToDB(shard)
+        ).catch((err) => {
+          console.warn(
+            `⚠️ [Write-Behind] Bookmark message shard ${shard} flush warning:`,
+            err?.message || err
+          );
+        });
+      }
+    })
+  );
+}
 
 async function runWithDistributedFlushLock(
   jobName: string,
@@ -113,7 +140,7 @@ if (process.env.NODE_ENV !== "test") {
   }, SHARD_FLUSH_INTERVAL_MS);
 
   bookmarkMsgFlushTimer = setInterval(() => {
-    runWithDistributedFlushLock("bookmark_messages", () => flushBookmarkMessageQueueToDB()).catch((err) => {
+    flushBookmarkMessageShardsParallel().catch((err) => {
       console.warn("⚠️ [Write-Behind] Bookmark message queue flush interval warning:", err?.message || err);
     });
   }, BOOKMARK_MSG_FLUSH_INTERVAL_MS);
