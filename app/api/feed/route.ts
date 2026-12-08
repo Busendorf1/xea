@@ -27,6 +27,7 @@ import { UserImpressionInfo } from "../../../lib/feed/feedRankerAndInterleaver";
 import { resolveSharedAdForFeed } from "../../../lib/feed/sharedAdResolver";
 import { hydrateFeedPollAndStyleMetadata } from "../../../lib/feed/pollVoteCache";
 import { getL1UserAdImpressions } from "@/lib/impressionBuffer";
+import { isBookmarkDbCircuitOpen } from "@/lib/bookmarks/bookmarkCostGuard";
 import {
   createImpressionDbVerifier,
   raceWithTimeout,
@@ -35,6 +36,35 @@ import {
 } from "./feedCandidateResolver";
 
 export const dynamic = "force-dynamic";
+
+async function annotateItemsWithBookmarkState<T extends Record<string, any>>(
+  items: T[],
+  emailKey: string
+): Promise<T[]> {
+  if (!Array.isArray(items) || items.length === 0 || !emailKey) return items;
+  if (isBookmarkDbCircuitOpen()) return items;
+  const pageAdIds = Array.from(
+    new Set(items.map((item) => String(item?.id || "").trim()).filter(Boolean))
+  );
+  if (pageAdIds.length === 0) return items;
+  try {
+    const { data: bmRows, error: bmErr } = await supabaseReadOnly
+      .from("ad_bookmarks")
+      .select("ad_id")
+      .eq("user_email", emailKey)
+      .in("ad_id", pageAdIds);
+    if (bmErr || !Array.isArray(bmRows)) return items;
+    const bookmarkedSet = new Set(
+      bmRows.map((row: any) => String(row?.ad_id || "")).filter(Boolean)
+    );
+    return items.map((item) => ({
+      ...item,
+      is_bookmarked: bookmarkedSet.has(String(item?.id || "")),
+    }));
+  } catch {
+    return items;
+  }
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -208,9 +238,13 @@ export async function GET(req: NextRequest) {
         viewerEmail: emailKey,
         viewerMutuals: sharedViewerMutuals,
       });
+      const annotatedSharedItems = await annotateItemsWithBookmarkState(
+        sanitizedShared.items,
+        emailKey
+      );
       return NextResponse.json(
         {
-          ads: sanitizedShared.items,
+          ads: annotatedSharedItems,
           profiles: sanitizedShared.profiles,
           sharedAdMode: true,
           ...(sharedResult.sharedAdUnavailable ? { sharedAdUnavailable: true } : {}),
@@ -637,10 +671,11 @@ export async function GET(req: NextRequest) {
       viewerEmail: emailKey,
       viewerMutuals: normalizeViewerMutualsList((viewerProfile as any)?.mutuals),
     });
+    const annotatedFeedItems = await annotateItemsWithBookmarkState(sanitizedFeed.items, emailKey);
 
     return NextResponse.json(
       {
-        ads: sanitizedFeed.items,
+        ads: annotatedFeedItems,
         profiles: sanitizedFeed.profiles,
         ...(!locationEnabled ? { locationRequired: true } : {}),
       },

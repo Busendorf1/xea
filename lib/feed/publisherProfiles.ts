@@ -181,6 +181,8 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
   return { items: sanitizedItems, profiles: publicProfiles };
 }
 
+const MAX_L1_PUBLISHER_CACHE_ENTRIES = 5000;
+
 export const l1PublisherProfilesCache = new Map<
   string,
   { profile: AdvertiserProfile; expiresAt: number }
@@ -190,6 +192,21 @@ const l1BlockedPublishersCache = new Map<
   string,
   { blocked: boolean; expiresAt: number }
 >();
+
+function setL1BoundedCache<V>(
+  cache: Map<string, V>,
+  key: string,
+  value: V,
+  maxEntries = MAX_L1_PUBLISHER_CACHE_ENTRIES
+): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= maxEntries) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, value);
+}
 
 export function formatPublisherProfile(p: any): AdvertiserProfile {
   const rawFirst =
@@ -229,8 +246,17 @@ export function formatPublisherProfile(p: any): AdvertiserProfile {
 
 export function isPublisherAccountBlocked(email: string | null | undefined): boolean {
   if (!email) return false;
-  const cached = l1BlockedPublishersCache.get(email.toLowerCase().trim());
-  return Boolean(cached && Date.now() < cached.expiresAt && cached.blocked);
+  const lower = email.toLowerCase().trim();
+  const cached = l1BlockedPublishersCache.get(lower);
+  if (!cached) return false;
+  if (Date.now() >= cached.expiresAt) {
+    l1BlockedPublishersCache.delete(lower);
+    return false;
+  }
+  // Refresh LRU position
+  l1BlockedPublishersCache.delete(lower);
+  l1BlockedPublishersCache.set(lower, cached);
+  return Boolean(cached.blocked);
 }
 
 export async function hydratePublisherProfiles(
@@ -247,8 +273,11 @@ export async function hydratePublisherProfiles(
     lowerRequested.add(lower);
     const cachedPub = l1PublisherProfilesCache.get(lower);
     if (cachedPub && Date.now() < cachedPub.expiresAt) {
+      l1PublisherProfilesCache.delete(lower);
+      l1PublisherProfilesCache.set(lower, cachedPub);
       profilesMap[lower] = cachedPub.profile;
     } else {
+      if (cachedPub) l1PublisherProfilesCache.delete(lower);
       emailLookupSet.add(trimmed);
       emailLookupSet.add(lower);
     }
@@ -286,13 +315,13 @@ export async function hydratePublisherProfiles(
       if (p?.email) {
         const lower = String(p.email).toLowerCase().trim();
         const status = String(p.ad_account_status || "active").toLowerCase().trim();
-        l1BlockedPublishersCache.set(lower, {
+        setL1BoundedCache(l1BlockedPublishersCache, lower, {
           blocked: status === "deactivated" || status === "perm_banned",
           expiresAt: pubExp,
         });
         const formatted = formatPublisherProfile(p);
         profilesMap[lower] = formatted;
-        l1PublisherProfilesCache.set(lower, {
+        setL1BoundedCache(l1PublisherProfilesCache, lower, {
           profile: formatted,
           expiresAt: pubExp,
         });

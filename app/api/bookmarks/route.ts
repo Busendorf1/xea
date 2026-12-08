@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
+import { computeWeakEtag, isIfNoneMatchHit } from "@/lib/notifications/notificationCache";
 import {
   getBookmarkedFeedForUser,
   getBookmarkSummaryForUser,
@@ -12,6 +13,8 @@ export const dynamic = "force-dynamic";
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
 };
+
+const SUMMARY_CACHE_CONTROL = "private, no-cache, must-revalidate";
 
 export async function GET(request: NextRequest) {
   try {
@@ -34,11 +37,47 @@ export async function GET(request: NextRequest) {
     const mode = url.searchParams.get("mode");
     if (mode === "summary" || url.searchParams.get("summary") === "1") {
       const summary = await getBookmarkSummaryForUser(email);
-      return NextResponse.json({ success: true, ...summary }, { headers: NO_STORE_HEADERS });
+      const etag =
+        summary.etag ||
+        computeWeakEtag({
+          unreadCount: summary.unreadCount,
+          totalBookmarks: summary.totalBookmarks,
+          bookmarkedAdIds: summary.bookmarkedAdIds,
+        });
+      const xCache = summary.cacheState || "MISS";
+      const ifNoneMatch = request.headers.get("if-none-match");
+
+      if (!summary.degraded && isIfNoneMatchHit(ifNoneMatch, etag)) {
+        return new NextResponse(null, {
+          status: 304,
+          headers: {
+            ETag: etag,
+            "Cache-Control": SUMMARY_CACHE_CONTROL,
+            "X-Cache": xCache,
+          },
+        });
+      }
+
+      const headers: Record<string, string> = {
+        ETag: etag,
+        "Cache-Control": SUMMARY_CACHE_CONTROL,
+        "X-Cache": xCache,
+      };
+      if (summary.degraded) {
+        headers["Retry-After"] = "60";
+        headers["X-Guard"] = "DB-SHED";
+      }
+
+      return NextResponse.json({ success: true, ...summary, etag }, { headers });
     }
 
     const markViewed = url.searchParams.get("peek") !== "1";
-    const feed = await getBookmarkedFeedForUser(email, { markViewed });
+    const rawLimit = url.searchParams.get("limit");
+    const parsedLimit = rawLimit ? parseInt(rawLimit, 10) : 20;
+    const limit = Number.isFinite(parsedLimit) ? Math.max(1, Math.min(50, parsedLimit)) : 20;
+    const cursor = url.searchParams.get("cursor") || null;
+
+    const feed = await getBookmarkedFeedForUser(email, { markViewed, limit, cursor });
     return NextResponse.json({ success: true, ...feed }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     console.error("❌ Unexpected error in GET /api/bookmarks:", err);
@@ -74,9 +113,14 @@ export async function POST(request: NextRequest) {
 
     const result = await toggleBookmarkForUser(email, adId, action);
     if (!result.success) {
+      const status = result.status || 400;
+      const headers: Record<string, string> = {
+        ...NO_STORE_HEADERS,
+        ...(status === 503 ? { "Retry-After": "15" } : {}),
+      };
       return NextResponse.json(
         { success: false, code: result.code, error: result.error },
-        { status: result.status || 400, headers: NO_STORE_HEADERS }
+        { status, headers }
       );
     }
 
