@@ -8,7 +8,7 @@ export default function AdvertiserGuidelinesPage() {
       <main className={styles.main}>
         <h1 className={styles.title}>Paayh Advertising &amp; Content Guidelines</h1>
         <p className={styles.updatedDate}>
-          <em>Last Updated: November 19, 2026 | Effective Date: November 19, 2026</em>
+          <em>Last Updated: December 8, 2026 | Effective Date: December 8, 2026</em>
         </p>
 
         <div className={styles.noticeBox}>
@@ -238,6 +238,14 @@ export default function AdvertiserGuidelinesPage() {
               Earn+ is evenly spaced across 24 hours (<code>24h / X</code>) and the 8-hour cap scales to{" "}
               <code>2 * X</code> (e.g., 6 per CTA channel and seen impression). Excess clicks or views beyond the cap
               are ignored.
+            </li>
+            <li className={styles.listItem}>
+              <strong>Bookmark Sales Reminders Conduct &amp; Restriction Policy:</strong> Bookmark reminders are strictly
+              limited to respectful, plain-text sales follow-ups. Abusive, offensive, profane, harassing, threatening, or
+              deceptive words are strictly prohibited in bookmark reminders. Paayh enforces zero-tolerance moderation on
+              bookmark reminders: violating messages are subject to immediate deletion, and offending advertisers or users
+              may receive a temporary suspension or permanent ban from sending bookmark reminders or using bookmarks
+              entirely (alongside account termination for severe or repeated violations).
             </li>
           </ul>
         </section>

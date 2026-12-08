@@ -157,7 +157,10 @@ export default function TermsEligibilityAndEarnSections() {
         <p>
           <strong>5.4 Highlights and Bookmark Reminders:</strong> Promoters may publish timed Highlights lasting from 1
           to 90 days and may send at most one plain text reminder every 24 hours to members who bookmarked an active
-          campaign. Links, scripts, and deceptive language are strictly prohibited in bookmark reminders.
+          campaign. Links, scripts, deceptive language, and any abusive, offensive, profane, harassing, or threatening
+          words are strictly forbidden in bookmark reminders. As detailed in Section 6.4, Paayh may immediately delete
+          violating reminder messages and impose a temporary suspension or permanent ban from sending reminders or
+          using bookmarks.
         </p>
         <p>
           <strong>5.5 Artificial Intelligence Content Disclosure:</strong> Promoters who publish synthetic,

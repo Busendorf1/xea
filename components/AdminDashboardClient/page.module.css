@@ -290,3 +290,58 @@
       gap: 0.65rem;
     }
 }
+
+@media (horizontal-viewport-segments: 2) {
+  .adminWrapper :global([class*="modalOverlay"]) {
+    justify-content: flex-start;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .adminWrapper :global([role="dialog"]),
+  .adminWrapper :global([class*="modalContent"]) {
+    max-width: calc(env(viewport-segment-width 0 0) - 24px);
+    margin-left: 0;
+  }
+
+  .edRunRateGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (vertical-viewport-segments: 2) {
+  .adminWrapper :global([role="dialog"]),
+  .adminWrapper :global([class*="modalContent"]) {
+    max-height: calc(env(viewport-segment-height 0 0) - 24px);
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 380px) {
+  .adminWrapper {
+    padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
+    overflow-x: clip;
+  }
+
+  .header {
+    height: calc(52px + var(--safe-top, env(safe-area-inset-top, 0px)));
+    padding: var(--safe-top, env(safe-area-inset-top, 0px))
+      max(0.65rem, var(--safe-right, env(safe-area-inset-right, 0px)))
+      0
+      max(0.65rem, var(--safe-left, env(safe-area-inset-left, 0px)));
+  }
+
+  .edTabItem {
+    padding: 0.65rem 0.75rem;
+    font-size: var(--font-size-sm);
+  }
+
+  .edRunRateGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .adminWrapper :global(button) {
+    max-width: 100%;
+    white-space: normal;
+  }
+}

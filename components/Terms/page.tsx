@@ -10,7 +10,7 @@ export default function TermsPage() {
       <main className={styles.main}>
         <h1 className={styles.title}>Paayh Terms of Service</h1>
         <p className={styles.updatedDate}>
-          <em>Last Updated: December 7, 2026 | Effective Date: December 7, 2026</em>
+          <em>Last Updated: December 8, 2026 | Effective Date: December 8, 2026</em>
         </p>
 
         <div className={styles.noticeBox}>

@@ -8,7 +8,7 @@ export default function PolicyPage() {
       <main className={styles.main}>
         <h1 className={styles.title}>Paayh Privacy and Data Protection Policy</h1>
         <p className={styles.updatedDate}>
-          <em>Last Updated: December 7, 2026 | Effective Date: December 7, 2026</em>
+          <em>Last Updated: December 8, 2026 | Effective Date: December 8, 2026</em>
         </p>
 
         <div className={styles.policyBanner}>
@@ -96,6 +96,16 @@ export default function PolicyPage() {
             <strong>3.3 Public Handle Separation:</strong> Your public username is what others see on the feed. Your
             email address remains private and is never published on public cards, profiles, or invite lists.
           </p>
+          <p>
+            <strong>3.4 AI and Superintelligence (SI) Era Security Awareness and Voluntary Use:</strong> We want to be
+            open and honest with you: nothing on the internet or online in this Artificial Intelligence (AI) and
+            Superintelligence (SI) era is 100% secure. While we apply strong encryption and access controls, emerging
+            AI and SI threats mean no digital service can guarantee absolute immunity from unauthorized intrusion. You
+            access and use Paayh strictly at your own discretion as a voluntary service. As set out in Section 9.5 of
+            our Terms of Service, Paayh and East Sixties Limited are released and removed from liability to the fullest
+            extent permitted by law for any AI/SI-era cyber risk or breach; if you do not accept this risk and these
+            terms, you must not access or use our Services.
+          </p>
         </section>
 
         <section id="section4">
@@ -106,12 +116,15 @@ export default function PolicyPage() {
             protect wallet transfers and withdrawals, and provide performance analytics.
           </p>
           <p>
-            <strong>4.2 Safety, Fraud Defense, and Legal Compliance:</strong> We process activity and payment records
-            to enforce fair engagement limits, honor your block and report requests, prevent fraud, and comply with
-            applicable Nigerian financial and data protection laws. When an account enters a mandatory 24 hour security
-            hold after a Wallet PIN change, Wallet PIN reset, phone number update, or safety review, Paayh pauses both
-            outgoing and incoming wallet transfers and displays only a neutral temporary unavailability notice to
-            prospective senders so your private security status is never disclosed to third parties while helping alert
+            <strong>4.2 Safety, Fraud Defense, Bookmark Moderation, and Legal Compliance:</strong> We process activity
+            and payment records to enforce fair engagement limits, prevent bookmark view farming, moderate bookmark
+            reminder messages, honor your block and report requests, prevent fraud, and comply with applicable Nigerian
+            financial and data protection laws. Bookmark reminders containing abusive, offensive, profane, harassing, or
+            deceptive words are subject to immediate message deletion, and offending accounts may face temporary
+            suspension or permanent ban from sending or using bookmarks. When an account enters a mandatory 24 hour
+            security hold after a Wallet PIN change, Wallet PIN reset, phone number update, or safety review, Paayh
+            pauses both outgoing and incoming wallet transfers and displays only a neutral temporary unavailability notice
+            to prospective senders so your private security status is never disclosed to third parties while helping alert
             you to unauthorized account activity.
           </p>
           <p>

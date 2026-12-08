@@ -542,3 +542,61 @@
   .productSalesActionBar,
   .actionButtons { gap: 0.45rem; }
 }
+@media (horizontal-viewport-segments: 2) {
+  .card,
+  .pollCard {
+    max-width: calc(env(viewport-segment-width 0 0) - 24px);
+    margin-left: 0;
+  }
+  .card :global([role="dialog"]) {
+    max-width: calc(env(viewport-segment-width 0 0) - 24px);
+    margin-left: 0;
+  }
+  .toastHud {
+    left: calc(env(viewport-segment-width 0 0) / 2);
+    max-width: calc(env(viewport-segment-width 0 0) - 24px);
+  }
+}
+@media (vertical-viewport-segments: 2) {
+  .card :global([role="dialog"]) {
+    max-height: calc(env(viewport-segment-height 0 0) - 24px);
+    overflow-y: auto;
+  }
+  .pollCard {
+    max-height: calc(env(viewport-segment-height 0 0) - 24px);
+    overflow-y: auto;
+  }
+}
+@media (max-width: 380px) {
+  .card {
+    padding: 0.7rem 0.5rem calc(0.85rem + var(--safe-bottom, env(safe-area-inset-bottom, 0px))) 0.5rem;
+    overflow-x: clip;
+  }
+  .avatarCol { margin-right: 0.45rem; }
+  .avatar {
+    width: 34px;
+    height: 34px;
+    min-width: 34px;
+    min-height: 34px;
+  }
+  .actionButtons,
+  .ctaButtonsGroup,
+  .interactionButtonGroup,
+  .productSalesActionBar,
+  .productRightGroup {
+    gap: 0.3rem;
+    flex-wrap: wrap;
+  }
+  .productCtaButton {
+    padding: 3px 8px;
+    height: auto;
+    min-height: 26px;
+    white-space: normal;
+  }
+  .toastHud {
+    bottom: calc(16px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+    max-width: calc(100vw - 24px);
+    white-space: normal;
+    text-align: center;
+  }
+}

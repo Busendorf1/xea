@@ -21,6 +21,13 @@ export default function TermsSafetyAndLegalSections() {
           directly from the feed. Paayh may suspend, permanently ban, or remove any account or campaign that breaches
           these Terms, threatens platform integrity, or creates legal exposure.
         </p>
+        <p>
+          <strong>6.4 Bookmark Messaging Conduct and Enforcement:</strong> Promoters and members are strictly
+          prohibited from including abusive, offensive, profane, harassing, threatening, or deceptive words in bookmark
+          reminder messages. Paayh actively moderates bookmark reminders and may immediately delete any violating
+          message without prior notice and temporarily suspend or permanently ban offending users or advertisers from
+          sending bookmark reminders or using bookmarks, in addition to terminating accounts where warranted.
+        </p>
       </section>
 
       <section id="inactivity">
@@ -89,6 +96,18 @@ export default function TermsSafetyAndLegalSections() {
           fundamental element of the agreement between you and Paayh, and that Paayh would not provide access to the
           Social Attention Network and Services without these limitations.
         </p>
+        <p>
+          <strong>9.5 AI and Superintelligence (SI) Era Security Notice and Strictly Voluntary Service:</strong> We
+          want to be completely transparent with every member: nothing online or on the internet in this Artificial
+          Intelligence (AI) and Superintelligence (SI) era is 100% secure. Despite continuous encryption, monitoring,
+          and defensive engineering, evolving AI and SI capabilities create inherent cybersecurity risks that no online
+          platform can eliminate entirely. You acknowledge this reality openly and access and use Paayh strictly at
+          your own discretion and risk. To the fullest extent permitted by applicable law, you release and remove
+          Paayh and East Sixties Limited (including our directors, officers, employees, affiliates, and partners) from
+          any and all liability for any AI-era or SI-era cyber risk, data exposure, security breach, or unauthorized
+          third-party intrusion. Paayh is a strictly voluntary service—if you do not accept this risk and these terms,
+          you must not access or use our Services.
+        </p>
       </section>
 
       <section id="section10">
@@ -114,9 +133,9 @@ export default function TermsSafetyAndLegalSections() {
         </p>
         <p>
           <strong>11.3 Mandatory Individual Arbitration:</strong> Any unresolved dispute shall be settled by final and
-          binding individual arbitration in Lagos, Nigeria under the Arbitration and Mediation Act 2023. You and Paayh
-          expressly waive any right to bring or participate in any class action, collective proceeding, or
-          representative lawsuit.
+          binding individual arbitration in Abuja, Federal Capital Territory, Nigeria under the Arbitration and
+          Mediation Act 2023. You and Paayh expressly waive any right to bring or participate in any class action,
+          collective proceeding, or representative lawsuit.
         </p>
       </section>
 
@@ -137,9 +156,13 @@ export default function TermsSafetyAndLegalSections() {
           East Sixties Limited at support@paayh.com or privacy@paayh.com.
         </p>
         <div className={`${styles.noticeBox} ${styles.noticeBoxMargin}`}>
-          <strong>Summary Notice:</strong> By using Paayh, you confirm that you are at least 18 years old, agree to the
-          maximum aggregate liability cap of One United States Dollar ($1.00 USD) or One Thousand Naira (₦1,000.00 NGN)
-          in Section 9.3, and agree to mandatory individual arbitration and the class action waiver in Section 11.3.
+          <strong>Summary Notice:</strong> Paayh is a strictly voluntary service. By using Paayh, you confirm that you
+          are at least 18 years old, acknowledge and accept the Artificial Intelligence (AI) and Superintelligence (SI)
+          era security notice and liability release in Section 9.5 (understanding that nothing online is 100% secure),
+          agree to the maximum aggregate liability cap of One United States Dollar ($1.00 USD) or One Thousand Naira
+          (₦1,000.00 NGN) in Section 9.3, and agree to mandatory individual arbitration in Abuja, Federal Capital
+          Territory, Nigeria and the class action waiver in Section 11.3. If you do not accept these terms, you must
+          not access or use our Services.
         </div>
       </section>
     </>
