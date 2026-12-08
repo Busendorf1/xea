@@ -910,12 +910,15 @@ export async function handleToggleBookmark(
     let baseIds: string[] = [];
     let baseUnread = 0;
     let baseTotal = 0;
+    let hasCachedSummary = false;
+    let summaryFromPostWriteDb = false;
 
     const l1 = getEdgeL1Summary(cleanEmail);
     if (l1?.summary) {
       baseIds = [...l1.summary.bookmarkedAdIds];
       baseUnread = l1.summary.unreadCount;
       baseTotal = l1.summary.totalBookmarks;
+      hasCachedSummary = true;
     } else if (hasUpstash) {
       const cached = await upstashPipeline([["GET", cacheKey]]).catch(() => null);
       const raw = cached?.[0]?.result;
@@ -926,12 +929,13 @@ export async function handleToggleBookmark(
             baseIds = parsed.bookmarkedAdIds.map((id: unknown) => String(id));
             baseUnread = Math.max(0, Number(parsed.unreadCount || 0));
             baseTotal = Math.max(baseIds.length, Number(parsed.totalBookmarks ?? baseIds.length));
+            hasCachedSummary = true;
           }
         } catch {}
       }
     }
 
-    if (!l1 && baseIds.length === 0) {
+    if (!hasCachedSummary) {
       const { data: summary } = await Promise.resolve(
         supabaseReadOnly.rpc("get_user_bookmark_summary_atomic", { p_user_email: cleanEmail }),
       ).catch(() => ({ data: null }));
@@ -940,8 +944,22 @@ export async function handleToggleBookmark(
         baseIds = Array.isArray(sObj.bookmarkedAdIds) ? sObj.bookmarkedAdIds.map(String) : [];
         baseUnread = Math.max(0, Number(sObj.unreadCount || 0));
         baseTotal = Math.max(baseIds.length, Number(sObj.totalBookmarks ?? baseIds.length));
+        summaryFromPostWriteDb = true;
       }
     }
+
+    const alreadyReflected = isBookmarked ? baseIds.includes(adId) : !baseIds.includes(adId);
+    const totalDelta = summaryFromPostWriteDb
+      ? alreadyReflected
+        ? 0
+        : isBookmarked
+        ? 1
+        : -1
+      : changed
+      ? isBookmarked
+        ? 1
+        : -1
+      : 0;
 
     const bookmarkedAdIds = isBookmarked
       ? baseIds.includes(adId)
@@ -950,7 +968,7 @@ export async function handleToggleBookmark(
       : baseIds.filter((id) => id !== adId);
     const totalBookmarks = Math.max(
       bookmarkedAdIds.length,
-      baseTotal + (changed ? (isBookmarked ? 1 : -1) : 0),
+      baseTotal + totalDelta,
     );
     const unreadCount = Math.max(0, baseUnread);
 
