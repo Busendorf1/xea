@@ -16,6 +16,7 @@ import {
   tryAcquireEdgeDbSlot,
 } from "../_shared/bookmarkCostGuard.ts";
 import { verifyBookmarkSendTokenEdge } from "../_shared/bookmarkSendToken.ts";
+import { getBookmarkRestrictionStatusEdge } from "../_shared/bookmarkRestrictionGuard.ts";
 import {
   hydrateEdgePublisherProfiles,
   sanitizeEdgePublicFeedItems,
@@ -895,6 +896,41 @@ export async function handleToggleBookmark(
     return errorResponse("Invalid ad identifier.", 400);
   }
 
+  if (action !== "remove") {
+    const restriction = await getBookmarkRestrictionStatusEdge(supabaseReadOnly, cleanEmail);
+    if (restriction.restricted) {
+      let isExistingBookmark = false;
+      if (action === "toggle") {
+        try {
+          const existingRes = await supabaseReadOnly
+            .from("ad_bookmarks")
+            .select("id")
+            .eq("user_email", cleanEmail)
+            .eq("ad_id", adId)
+            .maybeSingle();
+          isExistingBookmark = Boolean(existingRes?.data?.id);
+        } catch {
+          isExistingBookmark = false;
+        }
+      }
+
+      if (!isExistingBookmark) {
+        return jsonResponse(
+          {
+            success: false,
+            code: "BOOKMARK_RESTRICTED",
+            error:
+              restriction.message ||
+              (restriction.permanent
+                ? "Your bookmark privileges have been permanently restricted."
+                : "Your bookmark privileges are temporarily restricted."),
+          },
+          403,
+        );
+      }
+    }
+  }
+
   const releaseSlot = !isEdgeDbCircuitOpen() ? tryAcquireEdgeDbSlot("write") : null;
   if (!releaseSlot) {
     return jsonResponse(
@@ -940,7 +976,11 @@ export async function handleToggleBookmark(
       if (resObj.success === false) {
         return jsonResponse(
           { success: false, code: resObj.code, error: resObj.error },
-          resObj.code === "AD_EXPIRED" ? 410 : 400,
+          resObj.code === "AD_EXPIRED"
+            ? 410
+            : resObj.code === "BOOKMARK_DISABLED" || resObj.code === "BOOKMARK_RESTRICTED"
+            ? 403
+            : 400,
         );
       }
       isBookmarked = Boolean(resObj.bookmarked);
@@ -1324,6 +1364,22 @@ export async function handleSendBookmarkMessage(
     return errorResponse(validation.error || "Invalid sales message.", 400);
   }
 
+  const restriction = await getBookmarkRestrictionStatusEdge(supabaseReadOnly, cleanEmail);
+  if (restriction.restricted) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "BOOKMARK_RESTRICTED",
+        error:
+          restriction.message ||
+          (restriction.permanent
+            ? "Your bookmark privileges have been permanently restricted."
+            : "Your bookmark privileges are temporarily restricted."),
+      },
+      403,
+    );
+  }
+
   const rate = await checkEdgeRateLimit(`bookmark_msg:${cleanEmail}`, 20, 60);
   if (!rate.allowed) {
     return jsonResponse(
@@ -1580,7 +1636,11 @@ export async function handleSendBookmarkMessage(
           error: resObj.error,
           ...(resObj.nextAllowedAt ? { nextAllowedAt: resObj.nextAllowedAt } : {}),
         },
-        resObj.code === "COOLDOWN_24H" ? 429 : 400,
+        resObj.code === "COOLDOWN_24H"
+          ? 429
+          : resObj.code === "BOOKMARK_RESTRICTED"
+          ? 403
+          : 400,
       );
     }
     const sentAt = String(resObj.sentAt || new Date().toISOString());

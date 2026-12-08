@@ -18,6 +18,7 @@ import {
 } from "./bookmarkBuffers";
 import { verifyBookmarkSendToken } from "./sendToken";
 import { isMissingRpcError, normalizeEmail, UUID_REGEX } from "./bookmarkSummaryAndToggle";
+import { getBookmarkRestrictionStatus } from "./bookmarkRestrictionGuard";
 
 const COOLDOWN_ERROR_MSG = "You can only send 1 bookmark sales message every 24 hours per ad.";
 
@@ -51,6 +52,20 @@ export async function sendBookmarkSalesMessage(
       code: "INVALID_MESSAGE",
       error: validation.error || "Invalid sales message.",
       status: 400,
+    };
+  }
+
+  const restriction = await getBookmarkRestrictionStatus(emailLower);
+  if (restriction.restricted) {
+    return {
+      success: false,
+      code: "BOOKMARK_RESTRICTED",
+      error:
+        restriction.message ||
+        (restriction.permanent
+          ? "Your bookmark privileges have been permanently restricted."
+          : "Your bookmark privileges are temporarily restricted."),
+      status: 403,
     };
   }
 
@@ -323,7 +338,7 @@ export async function sendBookmarkSalesMessage(
         code,
         nextAllowedAt: (rpcData as any).nextAllowedAt,
         error: String((rpcData as any).error || "Unable to send bookmark message."),
-        status: code === "COOLDOWN_24H" ? 429 : 400,
+        status: code === "COOLDOWN_24H" ? 429 : code === "BOOKMARK_RESTRICTED" ? 403 : 400,
       };
     }
 
