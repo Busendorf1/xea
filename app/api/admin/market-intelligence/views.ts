@@ -1,4 +1,5 @@
 import { overlayPendingCampaignMetrics } from "@/lib/impressionBuffer";
+import { NGN_AD_RATES } from "@/lib/utils/currency";
 import {
   computeAdFinancials,
   dedupeCampaignRows,
@@ -46,12 +47,8 @@ export async function handleAdvertisersView(
         q = q.contains("categories", [opts.category]);
       }
       if (search) {
-        const cleanSearch = search.trim().toLowerCase();
-        if (cleanSearch.includes("@") && !cleanSearch.includes(" ")) {
-          q = q.eq("user_email", cleanSearch);
-        } else {
-          q = q.ilike("user_email", `%${cleanSearch}%`);
-        }
+        const lower = search.trim().toLowerCase();
+        q = q.eq("user_email", lower);
       }
 
       const res = await q.range(from, to);
@@ -196,9 +193,18 @@ export async function handleCampaignsView(
       q = q.eq("ad_type", opts.category);
     }
     if (search) {
-      q = q.or(
-        `product_name.ilike.%${search}%,user_email.ilike.%${search}%,ad_content.ilike.%${search}%`
-      );
+      const s = search.trim();
+      const lower = s.toLowerCase();
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+      if (isUuid) {
+        q = q.eq("id", s);
+      } else if (lower.includes("@") && !lower.includes(" ")) {
+        q = q.eq("user_email", lower);
+      } else if (Object.prototype.hasOwnProperty.call(NGN_AD_RATES, lower)) {
+        q = q.or(`ad_type.eq.${lower},industry.eq.${lower}`);
+      } else {
+        q = q.gte("product_name", s).lt("product_name", `${s}\uffff`);
+      }
     }
     if (!countOnly) {
       if (opts.sort === "views") {
@@ -308,12 +314,8 @@ export async function handleListenersView(
         q = q.eq("is_monetized", false);
       }
       if (search) {
-        const cleanSearch = search.trim().toLowerCase();
-        if (cleanSearch.includes("@") && !cleanSearch.includes(" ")) {
-          q = q.eq("user_email", cleanSearch);
-        } else {
-          q = q.ilike("user_email", `%${cleanSearch}%`);
-        }
+        const lower = search.trim().toLowerCase();
+        q = q.eq("user_email", lower);
       }
       if (opts.sort === "time") {
         q = q.order("total_focus_seconds", { ascending: false });

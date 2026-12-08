@@ -140,7 +140,21 @@ export async function GET(req: NextRequest) {
       }
 
       if (search) {
-        query = query.or(`requested_by.ilike.%${search}%,target_identifier.ilike.%${search}%,reason.ilike.%${search}%`);
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search);
+        if (isUuid) {
+          query = query.eq("id", search);
+        } else if (search.includes("@") && !search.includes(" ")) {
+          query = query.or(`requested_by.eq.${search},target_identifier.eq.${search}`);
+        } else if (
+          search === "pending" ||
+          search === "approved" ||
+          search === "executed" ||
+          search === "rejected"
+        ) {
+          query = query.eq("status", search.toUpperCase());
+        } else {
+          query = query.eq("target_identifier", search);
+        }
       }
 
       const { data: dbRequests, count, error } = await query

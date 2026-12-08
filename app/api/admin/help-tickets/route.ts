@@ -64,9 +64,23 @@ export async function GET(req: NextRequest) {
       .select("*", { count: "exact" });
 
     if (search) {
-      query = query.or(
-        `user_email.ilike.%${search}%,subject.ilike.%${search}%,category.ilike.%${search}%`
-      );
+      const lower = search.toLowerCase();
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search);
+      if (isUuid) {
+        query = query.eq("id", search);
+      } else if (lower.includes("@") && !lower.includes(" ")) {
+        query = query.eq("user_email", lower);
+      } else if (
+        lower === "open" ||
+        lower === "closed" ||
+        lower === "replied" ||
+        lower === "pending" ||
+        lower === "resolved"
+      ) {
+        query = query.eq("status", lower);
+      } else {
+        query = query.or(`user_email.eq.${lower},category.eq.${lower}`);
+      }
     }
 
     const { data, count, error } = await query

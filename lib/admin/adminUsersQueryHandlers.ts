@@ -321,12 +321,16 @@ export async function handleGetUsersList(searchParams: URLSearchParams) {
     }
 
     if (cleanSearch) {
-      // Only search indexed plaintext columns (never .ilike against AES-256-GCM ciphertexts firstName/lastName/phone)
+      // Only search indexed plaintext columns via exact B-tree equality (never scan AES-256-GCM ciphertexts)
+      const lower = cleanSearch.toLowerCase();
+      const upper = cleanSearch.toUpperCase();
+      const cleanHandle = lower.replace(/^@+/, "");
       const searchClauses = [
-        `email.ilike.%${cleanSearch}%`,
-        `username.ilike.%${cleanSearch}%`,
-        `business_name.ilike.%${cleanSearch}%`,
-        `referral_code.ilike.%${cleanSearch}%`,
+        `email.eq.${lower}`,
+        `username.eq.${cleanHandle}`,
+        `username.eq.@${cleanHandle}`,
+        `business_name.eq.${cleanSearch}`,
+        `referral_code.eq.${upper}`,
       ];
 
       const phoneCandidate = search.replace(/[\s\-()]/g, "");

@@ -52,12 +52,26 @@ export async function GET(req: NextRequest) {
     const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
     let query = dbClient
       .from("ad_reports")
-      .select("*", { count: "exact" });
+      .select("*", { count: !search ? "planned" : "exact" });
 
     if (search) {
-      query = query.or(
-        `ad_id.ilike.%${search}%,reporter_email.ilike.%${search}%,advertiser_email.ilike.%${search}%,reason.ilike.%${search}%`
-      );
+      const lower = search.toLowerCase();
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search);
+      const isStatusKeyword =
+        lower === "pending" ||
+        lower === "action_taken" ||
+        lower === "dismissed" ||
+        lower === "reviewed" ||
+        lower === "resolved";
+      if (isUuid) {
+        query = query.eq("ad_id", search);
+      } else if (lower.includes("@") && !lower.includes(" ")) {
+        query = query.or(`reporter_email.eq.${lower},advertiser_email.eq.${lower}`);
+      } else if (isStatusKeyword) {
+        query = query.eq("status", lower);
+      } else {
+        query = query.or(`reporter_email.eq.${lower},advertiser_email.eq.${lower}`);
+      }
     }
 
     const { data, count, error } = await query
@@ -127,7 +141,6 @@ export async function POST(req: NextRequest) {
           redisConnection.del("attention:market_rates"),
           redisConnection.del("admin:overview:stats"),
           redisConnection.del("admin:overview:stats:v2"),
-          scanDeletePattern("feed:ads:*"),
           scanDeletePattern("admin:campaigns:*"),
           scanDeletePattern("admin:reports:*"),
           scanDeletePattern("admin:users:list:*"),
@@ -166,7 +179,8 @@ export async function POST(req: NextRequest) {
       const { data: userAds } = await supabaseAdmin
         .from("addsactive")
         .select("id")
-        .eq("user_email", targetEmail);
+        .eq("user_email", targetEmail)
+        .limit(500);
 
       await Promise.all([
         supabaseAdmin.from("addsactive").update(updateData).eq("user_email", targetEmail),
@@ -203,7 +217,6 @@ export async function POST(req: NextRequest) {
           redisConnection.del("attention:market_rates"),
           redisConnection.del("admin:overview:stats"),
           redisConnection.del("admin:overview:stats:v2"),
-          scanDeletePattern("feed:ads:*"),
           scanDeletePattern("admin:campaigns:*"),
           scanDeletePattern("admin:reports:*"),
           scanDeletePattern("admin:users:list:*"),

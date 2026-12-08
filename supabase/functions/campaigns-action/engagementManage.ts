@@ -1,10 +1,40 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { computeAtwTierDetails, getScoreIncrementForStars } from "../_shared/atwEngine.ts";
 import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.ts";
 import {
   checkAndInsertEdgeMilestoneNotifications,
   parseNumericAtwLevel,
 } from "../_shared/milestoneNotifications.ts";
-import { upstashPipeline } from "../_shared/rateLimit.ts";
+import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+
+// deno-lint-ignore no-explicit-any
+let cachedEdgeReadOnly: any = null;
+// deno-lint-ignore no-explicit-any
+function getEdgeReadOnlyClient(fallbackSupabase: any): any {
+  if (typeof Deno === "undefined") return fallbackSupabase;
+  const roUrl = (Deno.env.get("SUPABASE_READONLY_URL") || "").trim();
+  const roKey = (Deno.env.get("SUPABASE_READONLY_SERVICE_ROLE_KEY") || "").trim();
+  if (!roUrl || !roKey) return fallbackSupabase;
+  if (!cachedEdgeReadOnly) {
+    cachedEdgeReadOnly = createClient(roUrl, roKey);
+  }
+  return cachedEdgeReadOnly;
+}
+
+function isMissingEdgeReportRpcError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as Record<string, unknown>;
+  const code = String(rec.code || "");
+  const msg = String(rec.message || "").toLowerCase();
+  return (
+    code === "42883" ||
+    code === "PGRST202" ||
+    code === "22P02" ||
+    msg.includes("could not find the function") ||
+    msg.includes("does not exist") ||
+    msg.includes("submit_ad_report_atomic")
+  );
+}
 
 async function clearAdBookmarksEdge(
   // deno-lint-ignore no-explicit-any
@@ -331,6 +361,8 @@ export async function handleReportAd(
   supabase: any,
   cleanEmail: string,
   body: Record<string, unknown>,
+  // deno-lint-ignore no-explicit-any
+  supabaseReadOnlyArg?: any,
 ): Promise<Response> {
   const adId = String(body?.adId || body?.ad_id || "").trim();
   const rawType = String(body?.reportType || body?.type || "").toLowerCase().trim();
@@ -349,83 +381,187 @@ export async function handleReportAd(
     return errorResponse("Valid adId and reportType (ad, advertiser, dont_show) are required.", 400);
   }
 
-  const [{ data: adRow }, { data: hlRow }] = await Promise.all([
-    supabase.from("addsactive").select("user_email").eq("id", adId).maybeSingle(),
-    supabase.from("newsactive").select("user_email").eq("id", adId).maybeSingle(),
-  ]);
-  let targetAdvertiser = String(adRow?.user_email || hlRow?.user_email || "").toLowerCase().trim();
-  if (!targetAdvertiser) {
-    const { data: fallbackAd } = await supabase
-      .from("adds")
-      .select("user_email")
-      .eq("id", adId)
-      .maybeSingle();
-    if (fallbackAd?.user_email) {
-      targetAdvertiser = String(fallbackAd.user_email).toLowerCase().trim();
-    }
+  const burstRl = await checkEdgeRateLimit("report_burst:" + cleanEmail, 15, 60);
+  if (!burstRl.allowed) {
+    return errorResponse("Too many report requests. Please try again shortly.", 429);
   }
-  if (!targetAdvertiser && normalizedType === "advertiser") {
-    return errorResponse("Campaign not found for advertiser report.", 404);
+
+  let targetAdvertiser = "";
+  const detailRes = await upstashPipeline([["GET", "ad:detail:" + adId]]).catch(() => null);
+  const cachedDetailRaw = detailRes?.[0]?.result;
+  if (typeof cachedDetailRaw === "string" && cachedDetailRaw) {
+    try {
+      const parsed = JSON.parse(cachedDetailRaw);
+      if (parsed?.user_email) {
+        targetAdvertiser = String(parsed.user_email).toLowerCase().trim();
+      }
+    } catch {}
+  }
+
+  if (!targetAdvertiser) {
+    const supabaseReadOnly = supabaseReadOnlyArg || getEdgeReadOnlyClient(supabase);
+    const [{ data: adRow }, { data: hlRow }] = await Promise.all([
+      supabaseReadOnly.from("addsactive").select("user_email").eq("id", adId).maybeSingle(),
+      supabaseReadOnly.from("newsactive").select("user_email").eq("id", adId).maybeSingle(),
+    ]);
+    targetAdvertiser = String(adRow?.user_email || hlRow?.user_email || "").toLowerCase().trim();
+    if (!targetAdvertiser) {
+      const [{ data: fallbackAd }, { data: fallbackCompleted }, { data: fallbackNews }] = await Promise.all([
+        supabaseReadOnly.from("adds").select("user_email").eq("id", adId).maybeSingle(),
+        supabaseReadOnly.from("completed_ads").select("user_email").eq("id", adId).maybeSingle(),
+        supabaseReadOnly.from("news").select("user_email").eq("id", adId).maybeSingle(),
+      ]);
+      const resolvedEmail =
+        fallbackAd?.user_email || fallbackCompleted?.user_email || fallbackNews?.user_email;
+      if (resolvedEmail) {
+        targetAdvertiser = String(resolvedEmail).toLowerCase().trim();
+      }
+    }
   }
 
   if (normalizedType === "advertiser" && !targetAdvertiser) {
     return errorResponse("Advertiser not found for this campaign.", 404);
   }
 
-  let alreadyReported = false;
-  if (normalizedType === "ad" || normalizedType === "advertiser") {
-    const { data: existingReport } = await supabase
-      .from("ad_reports")
-      .select("id")
-      .eq("reporter_email", cleanEmail)
-      .eq("ad_id", adId)
-      .eq("report_type", normalizedType)
-      .maybeSingle();
+  const reportRateKey = `ratelimit:report:${cleanEmail}`;
+  let upstashCounterIncremented = false;
+  const rollbackUpstashCounter = async () => {
+    if (upstashCounterIncremented) {
+      upstashCounterIncremented = false;
+      await upstashPipeline([["DECR", reportRateKey]]).catch(() => null);
+    }
+  };
 
-    if (existingReport?.id) {
-      alreadyReported = true;
-    } else {
-      const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      const { data: recentReports } = await supabase
+  if (normalizedType === "ad" || normalizedType === "advertiser") {
+    const incrOut = await upstashPipeline([["INCR", reportRateKey]]).catch(() => null);
+    const newCount = Number(incrOut?.[0]?.result ?? 0);
+    if (newCount > 0) {
+      if (newCount === 1) {
+        await upstashPipeline([["EXPIRE", reportRateKey, 86400]]).catch(() => null);
+      }
+      if (newCount > 4) {
+        await upstashPipeline([["DECR", reportRateKey]]).catch(() => null);
+        return errorResponse("Limit reached, try again later.", 429);
+      }
+      upstashCounterIncremented = true;
+    }
+  }
+
+  let alreadyReported = false;
+  let handledByRpc = false;
+
+  if (typeof supabase?.rpc === "function") {
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc("submit_ad_report_atomic", {
+        p_reporter_email: cleanEmail,
+        p_ad_id: adId,
+        p_advertiser_email: targetAdvertiser || null,
+        p_report_type: normalizedType,
+        p_reason: reason,
+        p_daily_limit: 4,
+      });
+
+      if (!rpcErr && rpcData && typeof rpcData === "object") {
+        handledByRpc = true;
+        const resObj = rpcData as Record<string, unknown>;
+        if (resObj.rateLimited) {
+          await rollbackUpstashCounter();
+          return errorResponse("Limit reached, try again later.", 429);
+        }
+        if (resObj.success === false && !resObj.alreadyReported) {
+          await rollbackUpstashCounter();
+          return errorResponse(
+            String(resObj.error || "Unable to submit report right now. Please try again."),
+            500,
+          );
+        }
+        alreadyReported = Boolean(resObj.alreadyReported);
+        if (alreadyReported) {
+          await rollbackUpstashCounter();
+        }
+      } else if (rpcErr && !isMissingEdgeReportRpcError(rpcErr)) {
+        await rollbackUpstashCounter();
+        return errorResponse("Unable to submit report right now. Please try again.", 500);
+      }
+    } catch {
+      // Fallback to direct queries below
+    }
+  }
+
+  if (!handledByRpc) {
+    if (normalizedType === "ad" || normalizedType === "advertiser") {
+      const { data: existingReport } = await supabase
         .from("ad_reports")
         .select("id")
         .eq("reporter_email", cleanEmail)
-        .gte("created_at", sinceIso)
-        .limit(4);
-      if (Array.isArray(recentReports) && recentReports.length >= 4) {
-        return errorResponse("Limit reached, try again later.", 429);
-      }
+        .eq("ad_id", adId)
+        .eq("report_type", normalizedType)
+        .maybeSingle();
 
-      const { error: reportErr } = await supabase.from("ad_reports").insert({
-        reporter_email: cleanEmail,
-        ad_id: adId,
-        advertiser_email: targetAdvertiser || null,
-        report_type: normalizedType,
-        reason,
-        status: "pending",
-      });
-      if (reportErr) {
-        if (reportErr.code === "23505") {
-          alreadyReported = true;
-        } else {
-          return errorResponse("Unable to submit report right now. Please try again.", 500);
+      if (existingReport?.id) {
+        alreadyReported = true;
+        await rollbackUpstashCounter();
+      } else {
+        if (!upstashCounterIncremented) {
+          const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+          const { data: recentReports } = await supabase
+            .from("ad_reports")
+            .select("id")
+            .eq("reporter_email", cleanEmail)
+            .gte("created_at", sinceIso)
+            .limit(4);
+          if (Array.isArray(recentReports) && recentReports.length >= 4) {
+            return errorResponse("Limit reached, try again later.", 429);
+          }
+        }
+
+        const { error: reportErr } = await supabase.from("ad_reports").insert({
+          reporter_email: cleanEmail,
+          ad_id: adId,
+          advertiser_email: targetAdvertiser || null,
+          report_type: normalizedType,
+          reason,
+          status: "pending",
+        });
+        if (reportErr) {
+          if (reportErr.code === "23505") {
+            alreadyReported = true;
+            await rollbackUpstashCounter();
+          } else {
+            await rollbackUpstashCounter();
+            return errorResponse("Unable to submit report right now. Please try again.", 500);
+          }
         }
       }
+    }
+
+    if (normalizedType === "ad" || normalizedType === "dont_show") {
+      const { error: blockErr } = await supabase.from("blocked_ads").upsert(
+        { reporter_email: cleanEmail, ad_id: adId },
+        { onConflict: "reporter_email,ad_id" },
+      );
+      if (blockErr) return errorResponse("Failed to save ad block preference.", 500);
+    } else if (normalizedType === "advertiser" && targetAdvertiser) {
+      const { error: blockAdvErr } = await supabase.from("blocked_advertisers").upsert(
+        { reporter_email: cleanEmail, advertiser_email: targetAdvertiser },
+        { onConflict: "reporter_email,advertiser_email" },
+      );
+      if (blockAdvErr) return errorResponse("Failed to save advertiser block preference.", 500);
     }
   }
 
   if (normalizedType === "ad" || normalizedType === "dont_show") {
-    const { error: blockErr } = await supabase.from("blocked_ads").upsert(
-      { reporter_email: cleanEmail, ad_id: adId },
-      { onConflict: "reporter_email,ad_id" },
-    );
-    if (blockErr) return errorResponse("Failed to save ad block preference.", 500);
+    await upstashPipeline([
+      ["SADD", `blocked:ads:${cleanEmail}`, adId],
+      ["EXPIRE", `blocked:ads:${cleanEmail}`, 86400 * 90],
+      ["DEL", `feed:ad_ids:${cleanEmail}`, `feed:profiles:${cleanEmail}`],
+    ]).catch(() => null);
   } else if (normalizedType === "advertiser" && targetAdvertiser) {
-    const { error: blockAdvErr } = await supabase.from("blocked_advertisers").upsert(
-      { reporter_email: cleanEmail, advertiser_email: targetAdvertiser },
-      { onConflict: "reporter_email,advertiser_email" },
-    );
-    if (blockAdvErr) return errorResponse("Failed to save advertiser block preference.", 500);
+    await upstashPipeline([
+      ["SADD", `blocked:advertisers:${cleanEmail}`, targetAdvertiser],
+      ["EXPIRE", `blocked:advertisers:${cleanEmail}`, 86400 * 90],
+      ["DEL", `feed:ad_ids:${cleanEmail}`, `feed:profiles:${cleanEmail}`],
+    ]).catch(() => null);
   }
 
   return jsonResponse({
