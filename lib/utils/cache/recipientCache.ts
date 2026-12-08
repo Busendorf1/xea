@@ -119,11 +119,27 @@ export async function setCachedRecipient(
   }
 }
 
-export async function invalidateCachedRecipient(email: string): Promise<void> {
-  if (!email || !isRedisReady()) return;
-  const emailLower = email.toLowerCase().trim();
+export async function invalidateCachedRecipient(
+  email?: string | null,
+  username?: string | null
+): Promise<void> {
+  if (!isRedisReady()) return;
+  const keys: string[] = [];
+  if (email) {
+    const emailLower = email.toLowerCase().trim();
+    if (emailLower) {
+      keys.push(`user:recipient:email:${emailLower}`, `user:recipient:${emailLower}`);
+    }
+  }
+  if (username) {
+    const cleanUsername = username.toLowerCase().trim().replace(/^@+/, "");
+    if (cleanUsername) {
+      keys.push(`user:recipient:username:${cleanUsername}`, `user:recipient:${cleanUsername}`);
+    }
+  }
+  if (keys.length === 0) return;
   try {
-    await redisConnection.del(`user:recipient:${emailLower}`);
+    await redisConnection.del(...keys);
   } catch (err: any) {
     if (err?.message !== "Connection is closed.") {
       console.warn("⚠️ Redis invalidateCachedRecipient notice:", err.message || err);

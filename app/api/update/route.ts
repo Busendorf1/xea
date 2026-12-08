@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
-import { invalidateCachedProfile } from "@/lib/utils/cache";
+import { invalidateCachedProfile, invalidateCachedRecipient } from "@/lib/utils/cache";
 
 const RESERVED_USERNAMES = new Set([
   "admin",
@@ -486,8 +486,11 @@ export async function POST(req: NextRequest) {
       } catch {}
     }
 
-    // Invalidate cached profile and feed targeting caches in L1 & L2 Redis
-    await invalidateCachedProfile(emailLower);
+    // Invalidate cached profile, recipient cache, and feed targeting caches in L1 & L2 Redis
+    await Promise.all([
+      invalidateCachedProfile(emailLower),
+      invalidateCachedRecipient(emailLower, cleanUsername),
+    ]);
 
     // Auto-bind referral code if present in cookie or payload
     try {

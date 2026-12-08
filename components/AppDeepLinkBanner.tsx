@@ -23,12 +23,18 @@ export function shouldShowAppBanner({
   pathname,
   userAgent,
   dismissed,
+  viewportWidth,
+  hasFinePointer,
 }: {
   pathname?: string | null;
   userAgent?: string | null;
   dismissed?: boolean;
+  viewportWidth?: number | null;
+  hasFinePointer?: boolean | null;
 }): boolean {
   if (dismissed) return false;
+  if (typeof viewportWidth === "number" && viewportWidth >= 900) return false;
+  if (hasFinePointer === true) return false;
   const ua = String(userAgent || "");
   if (!/Android|iPhone|iPad|iPod/i.test(ua)) return false;
   // Never show inside an embedded native Paayh WebView if tagged
@@ -86,14 +92,34 @@ export default function AppDeepLinkBanner() {
     setUserAgent(ua);
     setOrigin(window.location?.origin || DEFAULT_CANONICAL_ORIGIN);
 
-    let dismissed = false;
-    try {
-      dismissed = sessionStorage.getItem(STORAGE_DISMISS_KEY) === "1";
-    } catch {
-      dismissed = false;
-    }
+    const evaluateVisibility = () => {
+      let dismissed = false;
+      try {
+        dismissed = sessionStorage.getItem(STORAGE_DISMISS_KEY) === "1";
+      } catch {
+        dismissed = false;
+      }
 
-    setShow(shouldShowAppBanner({ pathname, userAgent: ua, dismissed }));
+      const viewportWidth = typeof window.innerWidth === "number" ? window.innerWidth : undefined;
+      const hasFinePointer =
+        typeof window.matchMedia === "function"
+          ? window.matchMedia("(hover: hover) and (pointer: fine)").matches
+          : false;
+
+      setShow(
+        shouldShowAppBanner({
+          pathname,
+          userAgent: ua,
+          dismissed,
+          viewportWidth,
+          hasFinePointer,
+        })
+      );
+    };
+
+    evaluateVisibility();
+    window.addEventListener("resize", evaluateVisibility);
+    return () => window.removeEventListener("resize", evaluateVisibility);
   }, [pathname]);
 
   if (!show) return null;

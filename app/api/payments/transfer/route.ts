@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
-import { invalidateCachedProfile, getCachedRecipient, setCachedRecipient } from "@/lib/utils/cache";
+import { invalidateCachedProfile } from "@/lib/utils/cache";
+import { resolveTransferRecipientAccount } from "@/lib/payments/recipientResolver";
 import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
 import { paymentQueue } from "@/lib/queue";
 import {
@@ -115,125 +116,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const rawRecipient = (recipientEmail || "").trim();
-    const isEmailInput = rawRecipient.includes("@") && rawRecipient.includes(".") && !rawRecipient.startsWith("@");
-    const rawHandle = isEmailInput ? rawRecipient : rawRecipient.replace(/^@+/, "").trim();
-    const cleanRecipientSearch = isEmailInput ? rawRecipient.toLowerCase() : rawHandle.toLowerCase();
-
-    // Quick syntax verification for username searches (alphanumeric, underscore, hyphen, dot; 2-30 chars)
-    if (!isEmailInput && !/^[a-zA-Z0-9_.-]{2,30}$/.test(cleanRecipientSearch)) {
+    // 1. Verify Recipient Account Existence (Sub-millisecond Read-Through Cache + O(log N) B-Tree/RPC)
+    const recipientRes = await resolveTransferRecipientAccount({
+      dbClient: supabaseAdmin,
+      rawInput: recipientEmail,
+    });
+    if (!recipientRes.ok) {
       return NextResponse.json(
-        { error: "Invalid username format. Usernames must be 2-30 alphanumeric characters." },
-        { status: 400 }
+        {
+          error: recipientRes.error,
+          code: recipientRes.code,
+          suggestEmail: recipientRes.suggestEmail,
+        },
+        { status: recipientRes.status }
       );
     }
-
-    // 1. Verify Recipient Account Existence (Sub-millisecond Read-Through Cache + Exact B-Tree Match)
-    let recipientUser: { id: string; email: string; username?: string | null; firstName?: string | null; lastName?: string | null } | null = null;
-
-    const cachedRecipient = await getCachedRecipient(cleanRecipientSearch);
-    if (cachedRecipient === "NOT_FOUND") {
-      return NextResponse.json(
-        { error: isEmailInput ? "User with this email does not exist." : "User with this username does not exist." },
-        { status: 404 }
-      );
-    } else if (cachedRecipient) {
-      recipientUser = cachedRecipient;
-    } else {
-      if (isEmailInput) {
-        let exactUser: { id: string; email: string; username?: string | null; firstName?: string | null; lastName?: string | null } | null = null;
-        let recipientFetchErr: any = null;
-        const emailExactRes = await supabaseAdmin
-          .from("users")
-          .select("id, email, username, firstName, lastName")
-          .eq("email", cleanRecipientSearch)
-          .maybeSingle();
-        exactUser = emailExactRes.data;
-        recipientFetchErr = emailExactRes.error;
-
-        if (!recipientFetchErr && !exactUser && typeof supabaseAdmin.rpc === "function") {
-          const rpcEmailLookup = await supabaseAdmin.rpc("resolve_transfer_recipient", {
-            p_identifier: cleanRecipientSearch,
-          });
-          if (!rpcEmailLookup.error) {
-            const row = Array.isArray(rpcEmailLookup.data) ? rpcEmailLookup.data[0] : rpcEmailLookup.data;
-            if (row && row.email) {
-              exactUser = row;
-            }
-          }
-        }
-
-        if (!recipientFetchErr && exactUser) {
-          recipientUser = exactUser;
-          await setCachedRecipient(cleanRecipientSearch, recipientUser);
-        } else if (!recipientFetchErr && !exactUser) {
-          await setCachedRecipient(cleanRecipientSearch, null);
-          return NextResponse.json({ error: "User with this email does not exist." }, { status: 404 });
-        } else {
-          return NextResponse.json({ error: "Failed to verify recipient account. Please try again." }, { status: 500 });
-        }
-      } else {
-        // Fast path 1: exact lowercase B-tree lookup on username
-        let userByHandle: { id: string; email: string; username?: string | null; firstName?: string | null; lastName?: string | null } | null = null;
-        let handleErr: any = null;
-
-        const exactRes = await supabaseAdmin
-          .from("users")
-          .select("id, email, username, firstName, lastName")
-          .eq("username", cleanRecipientSearch)
-          .maybeSingle();
-        userByHandle = exactRes.data;
-        handleErr = exactRes.error;
-
-        // Fast path 2: indexed lower(username) RPC (handles mixed-case & leading '@' stored usernames in O(log N))
-        if (!handleErr && !userByHandle && typeof supabaseAdmin.rpc === "function") {
-          const rpcLookup = await supabaseAdmin.rpc("resolve_transfer_recipient", {
-            p_identifier: cleanRecipientSearch,
-          });
-          if (!rpcLookup.error) {
-            const row = Array.isArray(rpcLookup.data) ? rpcLookup.data[0] : rpcLookup.data;
-            if (row && row.email) {
-              userByHandle = row;
-            }
-          } else {
-            // Pre-migration fallback: exact casing / '@' / uppercase variants via indexed .in("username", ...)
-            const variants = Array.from(
-              new Set(
-                [
-                  cleanRecipientSearch,
-                  `@${cleanRecipientSearch}`,
-                  rawHandle,
-                  `@${rawHandle}`,
-                  rawHandle.toUpperCase(),
-                  `@${rawHandle.toUpperCase()}`,
-                ].filter(Boolean)
-              )
-            );
-            if (variants.length > 0) {
-              const varRes = await supabaseAdmin
-                .from("users")
-                .select("id, email, username, firstName, lastName")
-                .in("username", variants)
-                .limit(1)
-                .maybeSingle();
-              if (!varRes.error && varRes.data) {
-                userByHandle = varRes.data;
-              }
-            }
-          }
-        }
-
-        if (!handleErr && userByHandle) {
-          recipientUser = userByHandle;
-          await setCachedRecipient(cleanRecipientSearch, recipientUser);
-        } else if (!handleErr && !userByHandle) {
-          await setCachedRecipient(cleanRecipientSearch, null);
-          return NextResponse.json({ error: "User with this username does not exist." }, { status: 404 });
-        } else {
-          return NextResponse.json({ error: "Failed to verify recipient account. Please try again." }, { status: 500 });
-        }
-      }
-    }
+    const recipientUser = recipientRes.user;
 
     const cleanRecipient = recipientUser.email.toLowerCase().trim();
 

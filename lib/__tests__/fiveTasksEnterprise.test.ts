@@ -259,6 +259,22 @@ describe("Mobile Web App Modal & Paayh Deep Links", () => {
     ).toBe(false);
     expect(
       shouldShowAppBanner({
+        pathname: "/logged-in",
+        userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+        dismissed: false,
+        viewportWidth: 1280,
+      })
+    ).toBe(false);
+    expect(
+      shouldShowAppBanner({
+        pathname: "/logged-in",
+        userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9)",
+        dismissed: false,
+        hasFinePointer: true,
+      })
+    ).toBe(false);
+    expect(
+      shouldShowAppBanner({
         pathname: "/auth/callback",
         userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
         dismissed: false,

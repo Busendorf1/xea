@@ -21,9 +21,17 @@ describe("Transfer username lookup, Wallet PIN efficiency & Mutual button hiding
     expect(transferApiSchema.safeParse({ recipientEmail: "bad user!", amount: 500 }).success).toBe(false);
   });
 
-  it("2. Transfer route & edge walletHandlers use resolve_transfer_recipient RPC and escaped fallback for mixed-case / @-prefixed usernames", () => {
+  it("2. Transfer route, recipientResolver & edge walletHandlers use resolve_transfer_recipient RPC and escaped fallback for mixed-case / @-prefixed usernames", () => {
     const webTransferSrc = fs.readFileSync(
       path.join(process.cwd(), "app/api/payments/transfer/route.ts"),
+      "utf8"
+    );
+    const webResolverSrc = fs.readFileSync(
+      path.join(process.cwd(), "lib/payments/recipientResolver.ts"),
+      "utf8"
+    );
+    const webResolveRouteSrc = fs.readFileSync(
+      path.join(process.cwd(), "app/api/payments/resolve-recipient/route.ts"),
       "utf8"
     );
     const edgeTransferSrc = fs.readFileSync(
@@ -35,9 +43,12 @@ describe("Transfer username lookup, Wallet PIN efficiency & Mutual button hiding
       "utf8"
     );
 
-    expect(webTransferSrc).toContain('rpc("resolve_transfer_recipient"');
-    expect(webTransferSrc).toContain('.in("username", variants)');
+    expect(webTransferSrc).toContain("resolveTransferRecipientAccount");
+    expect(webResolveRouteSrc).toContain("resolveTransferRecipientAccount");
+    expect(webResolverSrc).toContain('rpc("resolve_transfer_recipient"');
+    expect(webResolverSrc).toContain('.in("username", variants)');
     expect(webTransferSrc.toLowerCase()).not.toContain(".ilike(");
+    expect(webResolverSrc.toLowerCase()).not.toContain(".ilike(");
     expect(edgeTransferSrc).toContain('rpc("resolve_transfer_recipient"');
     expect(edgeTransferSrc).toContain('.in("username", variants)');
     expect(edgeTransferSrc.toLowerCase()).not.toContain(".ilike(");
@@ -122,5 +133,126 @@ describe("Transfer username lookup, Wallet PIN efficiency & Mutual button hiding
 
     expect(derivedMeta).toContain("if (mutualEventMatched || ad.is_mutual === true || isMutualTarget) return true;");
     expect(stagesView).toContain("ad.display_mutual_button !== false && !isAlreadyMutual && !isMutualTarget");
+  });
+
+  it("6. GET /api/payments/resolve-recipient resolves handles without leaking email and suggests email on unknown usernames", async () => {
+    vi.resetModules();
+    const { NextRequest } = await import("next/server");
+    let lookupTarget = "";
+    let cachedMap = new Map<string, any>();
+
+    const mockDb = {
+      from: vi.fn(() => {
+        const b: any = {
+          select: vi.fn(() => b),
+          eq: vi.fn((_col: string, val: string) => {
+            lookupTarget = val;
+            return b;
+          }),
+          in: vi.fn((_col: string, vals: string[]) => {
+            lookupTarget = vals[0] || "";
+            return b;
+          }),
+          limit: vi.fn(() => b),
+          maybeSingle: vi.fn(async () => {
+            if (lookupTarget === "lad") {
+              return {
+                data: {
+                  id: "u-lad",
+                  email: "lad@example.com",
+                  username: "lad",
+                  firstName: "Ladi",
+                  lastName: "Ade",
+                },
+                error: null,
+              };
+            }
+            if (lookupTarget === "vimxea@gmail.com") {
+              return {
+                data: {
+                  id: "u-zod",
+                  email: "vimxea@gmail.com",
+                  username: "vimxea@gmail.com",
+                  firstName: "Vim",
+                  lastName: "User",
+                },
+                error: null,
+              };
+            }
+            return { data: null, error: null };
+          }),
+        };
+        return b;
+      }),
+      rpc: vi.fn(async () => ({ data: [], error: null })),
+    };
+
+    vi.doMock("@/lib/authHelper", () => ({
+      getAuthenticatedEmail: vi.fn(async () => "sender@paayh.com"),
+    }));
+    vi.doMock("@/lib/edgeRateLimit", () => ({
+      checkRateLimit: vi.fn(async () => ({ allowed: true })),
+    }));
+    vi.doMock("@/lib/utils/dbAdmin", () => ({
+      __esModule: true,
+      default: mockDb,
+      supabaseReadOnly: mockDb,
+    }));
+    vi.doMock("@/lib/utils/cache", () => ({
+      getCachedRecipient: vi.fn(async (k: string) => cachedMap.get(k) ?? null),
+      setCachedRecipient: vi.fn(async (k: string, v: any) => {
+        cachedMap.set(k, v === null ? "NOT_FOUND" : v);
+      }),
+    }));
+
+    const { GET } = await import("../../app/api/payments/resolve-recipient/route");
+
+    // 1. Valid @username -> 200 with displayName & handle, never leaking raw email
+    const okReq = new NextRequest("https://paayh.com/api/payments/resolve-recipient?recipient=%40lad");
+    const okRes = await GET(okReq);
+    const okJson = await okRes.json();
+    expect(okRes.status).toBe(200);
+    expect(okJson).toEqual({
+      found: true,
+      inputType: "username",
+      displayName: "Ladi",
+      handle: "@lad",
+      hasUsername: true,
+    });
+    expect(JSON.stringify(okJson)).not.toContain("lad@example.com");
+
+    // 2. Non-existent username (e.g. zod16 when business_name is Zod16 but username is email) -> 404 suggesting email
+    const missReq = new NextRequest("https://paayh.com/api/payments/resolve-recipient?recipient=zod16");
+    const missRes = await GET(missReq);
+    const missJson = await missRes.json();
+    expect(missRes.status).toBe(404);
+    expect(missJson.found).toBe(false);
+    expect(missJson.suggestEmail).toBe(true);
+    expect(missJson.error.toLowerCase()).toContain("email");
+
+    // 3. Same user looked up by email -> 200 with hasUsername=false and handle=null
+    const emailReq = new NextRequest("https://paayh.com/api/payments/resolve-recipient?recipient=vimxea%40gmail.com");
+    const emailRes = await GET(emailReq);
+    const emailJson = await emailRes.json();
+    expect(emailRes.status).toBe(200);
+    expect(emailJson).toEqual({
+      found: true,
+      inputType: "email",
+      displayName: "Vim",
+      handle: null,
+      hasUsername: false,
+    });
+
+    // 4. Self-transfer -> 400
+    cachedMap.set("sender@paayh.com", {
+      id: "u-self",
+      email: "sender@paayh.com",
+      username: "sender_u",
+      firstName: "Sender",
+      lastName: "One",
+    });
+    const selfReq = new NextRequest("https://paayh.com/api/payments/resolve-recipient?recipient=sender%40paayh.com");
+    const selfRes = await GET(selfReq);
+    expect(selfRes.status).toBe(400);
   });
 });

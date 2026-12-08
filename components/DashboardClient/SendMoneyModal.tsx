@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X } from "lucide-react";
 import { sendMoneySchema } from "@/lib/validationSchemas";
@@ -39,24 +39,136 @@ export default function SendMoneyModal({
   const [walletPin, setWalletPin] = useState("");
   const [submittingSend, setSubmittingSend] = useState(false);
   const [sendMoneyError, setSendMoneyError] = useState("");
+  const [recipientLookup, setRecipientLookup] = useState<{
+    status: "idle" | "resolving" | "resolved" | "not_found" | "error";
+    key: string;
+    displayName?: string;
+    handle?: string | null;
+    inputType?: "username" | "email";
+    error?: string;
+  }>({ status: "idle", key: "" });
+  const lookupAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setWalletPin(defaultPin || "");
       setSendMoneyError("");
+    } else {
+      lookupAbortRef.current?.abort();
     }
   }, [isOpen, defaultPin]);
+
+  const isSyntacticallyResolvableRecipient = useCallback((rawValue: string): boolean => {
+    const trimmed = rawValue.trim();
+    if (!trimmed || trimmed.length < 2) return false;
+    const isEmail = trimmed.includes("@") && trimmed.includes(".") && !trimmed.startsWith("@");
+    if (isEmail) {
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed.toLowerCase());
+    }
+    return /^@[a-zA-Z0-9_.-]{2,30}$/.test(trimmed) || /^[a-zA-Z0-9_]{2,30}$/.test(trimmed);
+  }, []);
+
+  const resolveRecipientNow = useCallback(
+    async (rawValue: string, signal?: AbortSignal) => {
+      const trimmed = rawValue.trim();
+      const lowerKey = trimmed.toLowerCase();
+      if (!trimmed || !isSyntacticallyResolvableRecipient(trimmed)) {
+        setRecipientLookup({ status: "idle", key: lowerKey });
+        return null;
+      }
+
+      const ownEmail = currentUserEmail.toLowerCase().trim();
+      const ownHandle = (user?.username || "").toLowerCase().trim().replace(/^@+/, "");
+      const cleanSearch = lowerKey.replace(/^@+/, "");
+      if (lowerKey === ownEmail || (ownHandle && cleanSearch === ownHandle)) {
+        const selfResult = {
+          status: "error" as const,
+          key: lowerKey,
+          error: "You cannot send money to your own account.",
+        };
+        setRecipientLookup(selfResult);
+        return selfResult;
+      }
+
+      setRecipientLookup({ status: "resolving", key: lowerKey });
+      try {
+        const res = await fetch(
+          `/api/payments/resolve-recipient?recipient=${encodeURIComponent(trimmed)}`,
+          { method: "GET", signal, cache: "no-store" }
+        );
+        const data = await res.json().catch(() => null);
+        if (signal?.aborted) return null;
+
+        if (res.ok && data?.found) {
+          const okResult = {
+            status: "resolved" as const,
+            key: lowerKey,
+            displayName: String(data.displayName || "").trim(),
+            handle: data.handle ? String(data.handle) : null,
+            inputType: data.inputType as "username" | "email",
+          };
+          setRecipientLookup(okResult);
+          return okResult;
+        }
+
+        const errMsg = toClientFriendlyApiError(
+          res.status,
+          data,
+          res.status === 404 && !trimmed.includes("@")
+            ? "Username not found. Try their email instead."
+            : "Could not verify recipient account."
+        );
+        const failResult = {
+          status: (res.status === 404 ? "not_found" : "error") as "not_found" | "error",
+          key: lowerKey,
+          inputType: (data?.inputType || (trimmed.includes("@") && !trimmed.startsWith("@") ? "email" : "username")) as
+            | "username"
+            | "email",
+          error: errMsg,
+        };
+        setRecipientLookup(failResult);
+        return failResult;
+      } catch (err: any) {
+        if (err?.name === "AbortError" || signal?.aborted) return null;
+        setRecipientLookup({ status: "idle", key: lowerKey });
+        return null;
+      }
+    },
+    [currentUserEmail, user?.username, isSyntacticallyResolvableRecipient]
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    lookupAbortRef.current?.abort();
+    const trimmed = sendRecipientEmail.trim();
+    if (!trimmed || !isSyntacticallyResolvableRecipient(trimmed)) {
+      setRecipientLookup({ status: "idle", key: trimmed.toLowerCase() });
+      return;
+    }
+
+    const controller = new AbortController();
+    lookupAbortRef.current = controller;
+    const timer = setTimeout(() => {
+      void resolveRecipientNow(trimmed, controller.signal);
+    }, 350);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isOpen, sendRecipientEmail, isSyntacticallyResolvableRecipient, resolveRecipientNow]);
 
   const handleSendMoneySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submittingSend) return;
     setSendMoneyError("");
 
-    const cleanEmail = sendRecipientEmail.trim().toLowerCase();
+    const rawRecipient = sendRecipientEmail.trim();
+    const cleanEmail = rawRecipient.toLowerCase();
     const amountNum = parseFloat(sendAmount);
 
     const validation = sendMoneySchema.safeParse({
-      recipientEmail: cleanEmail,
+      recipientEmail: rawRecipient,
       amount: amountNum,
     });
 
@@ -92,8 +204,22 @@ export default function SendMoneyModal({
       return;
     }
 
+    if (recipientLookup.key === cleanEmail && (recipientLookup.status === "not_found" || recipientLookup.status === "error")) {
+      setSendMoneyError(recipientLookup.error || "Recipient account could not be verified.");
+      return;
+    }
+
     setSubmittingSend(true);
     try {
+      if (recipientLookup.key !== cleanEmail || recipientLookup.status !== "resolved") {
+        const precheck = await resolveRecipientNow(rawRecipient);
+        if (precheck && (precheck.status === "not_found" || precheck.status === "error")) {
+          setSendMoneyError(precheck.error || "Recipient account could not be verified.");
+          setSubmittingSend(false);
+          return;
+        }
+      }
+
       const idempotencyKey =
         typeof crypto !== "undefined" && crypto.randomUUID
           ? `trf_web_${crypto.randomUUID()}`
@@ -106,7 +232,7 @@ export default function SendMoneyModal({
           "x-idempotency-key": idempotencyKey,
         },
         body: JSON.stringify({
-          recipientEmail: cleanEmail,
+          recipientEmail: rawRecipient,
           amount: amountNum,
           idempotencyKey,
           pin: cleanPin,
@@ -203,13 +329,38 @@ export default function SendMoneyModal({
                   type="text"
                   placeholder="Enter exact @username or email"
                   value={sendRecipientEmail}
-                  onChange={(e) => setSendRecipientEmail(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSendRecipientEmail(nextVal);
+                    setRecipientLookup({ status: "idle", key: nextVal.trim().toLowerCase() });
+                    if (sendMoneyError) setSendMoneyError("");
+                  }}
                   required
                   autoComplete="off"
                   autoCorrect="off"
                   spellCheck={false}
                   className={styles.formInput}
                 />
+                {recipientLookup.status === "resolving" && (
+                  <div className={styles.resolvingPill}>Verifying recipient...</div>
+                )}
+                {recipientLookup.status === "resolved" && (
+                  <div className={styles.resolvedPill}>
+                    <span className={styles.resolvedNameCheck}>✓</span>
+                    <span className={styles.resolvedName}>
+                      {recipientLookup.displayName}
+                      {recipientLookup.handle &&
+                      recipientLookup.handle.toLowerCase() !==
+                        (recipientLookup.displayName || "").toLowerCase()
+                        ? ` (${recipientLookup.handle})`
+                        : ""}
+                    </span>
+                  </div>
+                )}
+                {(recipientLookup.status === "not_found" || recipientLookup.status === "error") &&
+                  recipientLookup.error && (
+                    <div className={styles.errorText}>{recipientLookup.error}</div>
+                  )}
                 <span className={styles.formHintSmall}>Enter the exact @username (e.g. @alex) or registered email of the recipient.</span>
               </div>
 
@@ -254,7 +405,13 @@ export default function SendMoneyModal({
 
               <button
                 type="submit"
-                disabled={submittingSend || user.balance <= 0 || !/^\d{4}$/.test(walletPin)}
+                disabled={
+                  submittingSend ||
+                  user.balance <= 0 ||
+                  !/^\d{4}$/.test(walletPin) ||
+                  recipientLookup.status === "resolving" ||
+                  recipientLookup.status === "not_found"
+                }
                 className={styles.submitBtn}
               >
                 {submittingSend ? "Processing Transfer..." : "Send Funds Instantly"}

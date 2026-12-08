@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { shouldShowAppBanner } from "@/components/AppDeepLinkBanner";
 import AdCard, { type Ad as CardAd } from "@/components/ui/AdCard";
 import type { AdvertiserProfileData } from "@/components/ui/AdvertiserHoverCard";
 import type { AdReportType } from "@/components/ui/AdOptionsMenu";
@@ -26,6 +27,31 @@ export default function PublicSharedAdView({
   adId,
 }: PublicSharedAdViewProps) {
   const [notice, setNotice] = useState<string | null>(null);
+  const [showOpenInApp, setShowOpenInApp] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const checkMobile = () => {
+      const ua = navigator.userAgent || "";
+      const viewportWidth = typeof window.innerWidth === "number" ? window.innerWidth : undefined;
+      const hasFinePointer =
+        typeof window.matchMedia === "function"
+          ? window.matchMedia("(hover: hover) and (pointer: fine)").matches
+          : false;
+      setShowOpenInApp(
+        shouldShowAppBanner({
+          pathname: "/ad",
+          userAgent: ua,
+          dismissed: false,
+          viewportWidth,
+          hasFinePointer,
+        })
+      );
+    };
+    checkMobile();
+    window.addEventListener("resize", checkMobile);
+    return () => window.removeEventListener("resize", checkMobile);
+  }, []);
 
   const loginReturnTo = useMemo(() => {
     const subject = ad ? { ...ad, id: ad.id || adId } : adId;
@@ -144,7 +170,7 @@ export default function PublicSharedAdView({
           </Link>
 
           <div className={styles.headerActions}>
-            {!unavailable && ad?.id && (
+            {showOpenInApp && !unavailable && ad?.id && (
               <a href={appDeepLink} className={styles.openAppBtn}>
                 Open in App
               </a>

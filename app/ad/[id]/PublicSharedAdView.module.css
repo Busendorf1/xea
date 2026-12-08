@@ -147,3 +147,9 @@
   color: var(--text-muted);
   padding-left: 4px;
 }
+
+@media (min-width: 900px), (hover: hover) and (pointer: fine) {
+  .openAppBtn {
+    display: none;
+  }
+}

@@ -1,4 +1,5 @@
 import { errorResponse, isAdminEmail, jsonResponse } from "../_shared/cors.ts";
+import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
 import {
   activatePaidResource,
   deductWalletAtomic,
@@ -6,6 +7,254 @@ import {
   validatePayableResource,
 } from "../_shared/paymentActivation.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{2,30}$/;
+
+function isEmailLikeEdge(val: unknown): boolean {
+  if (typeof val !== "string") return false;
+  const clean = val.trim().replace(/^@+/, "");
+  return Boolean(clean && (clean.includes("@") || EMAIL_PATTERN.test(clean)));
+}
+
+function buildRecipientNotFoundMessageEdge(isEmailInput: boolean): string {
+  if (isEmailInput) {
+    return "User with this email does not exist. Please check the email address and try again.";
+  }
+  return "Username not found. Try their email instead.";
+}
+
+async function resolveTransferRecipientEdge(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  recipientInputRaw: string,
+  includeName = false,
+): Promise<
+  | {
+      ok: true;
+      email: string;
+      username: string | null;
+      firstName: string | null;
+      isEmailInput: boolean;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      isEmailInput: boolean;
+      suggestEmail: boolean;
+      error: string;
+    }
+> {
+  const trimmed = String(recipientInputRaw || "").trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_RECIPIENT",
+      isEmailInput: false,
+      suggestEmail: true,
+      error: "Recipient email or username is required.",
+    };
+  }
+
+  const isEmailInput =
+    trimmed.includes("@") && trimmed.includes(".") && !trimmed.startsWith("@");
+  const selectCols = includeName ? 'email, username, "firstName"' : "email, username";
+
+  if (isEmailInput) {
+    const cleanEmailTarget = trimmed.toLowerCase();
+    if (!EMAIL_PATTERN.test(cleanEmailTarget)) {
+      return {
+        ok: false,
+        status: 400,
+        code: "INVALID_RECIPIENT",
+        isEmailInput: true,
+        suggestEmail: false,
+        error: "Please enter a valid recipient email address.",
+      };
+    }
+
+    let { data: recByEmail } = await supabase
+      .from("users")
+      .select(selectCols)
+      .eq("email", cleanEmailTarget)
+      .maybeSingle();
+
+    if (!recByEmail?.email && typeof supabase.rpc === "function") {
+      const rpcLookup = await supabase.rpc("resolve_transfer_recipient", {
+        p_identifier: cleanEmailTarget,
+      });
+      if (!rpcLookup.error) {
+        const row = Array.isArray(rpcLookup.data) ? rpcLookup.data[0] : rpcLookup.data;
+        if (row?.email) {
+          recByEmail = row;
+        }
+      }
+    }
+
+    if (!recByEmail?.email) {
+      return {
+        ok: false,
+        status: 404,
+        code: "RECIPIENT_NOT_FOUND",
+        isEmailInput: true,
+        suggestEmail: false,
+        error: buildRecipientNotFoundMessageEdge(true),
+      };
+    }
+
+    return {
+      ok: true,
+      email: String(recByEmail.email).toLowerCase().trim(),
+      username: recByEmail.username ? String(recByEmail.username) : null,
+      firstName: recByEmail.firstName ? String(recByEmail.firstName) : null,
+      isEmailInput: true,
+    };
+  }
+
+  const rawUname = trimmed.replace(/^@+/, "").trim();
+  const lowerUname = rawUname.toLowerCase();
+  if (!USERNAME_PATTERN.test(lowerUname)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_RECIPIENT",
+      isEmailInput: false,
+      suggestEmail: true,
+      error: "Invalid username format. Usernames must be 2-30 alphanumeric characters.",
+    };
+  }
+
+  let { data: recByUname } = await supabase
+    .from("users")
+    .select(selectCols)
+    .eq("username", lowerUname)
+    .maybeSingle();
+
+  if (!recByUname?.email && typeof supabase.rpc === "function") {
+    const rpcLookup = await supabase.rpc("resolve_transfer_recipient", {
+      p_identifier: lowerUname,
+    });
+    if (!rpcLookup.error) {
+      const row = Array.isArray(rpcLookup.data) ? rpcLookup.data[0] : rpcLookup.data;
+      if (row?.email) {
+        recByUname = row;
+      }
+    } else {
+      const variants = Array.from(
+        new Set(
+          [
+            lowerUname,
+            `@${lowerUname}`,
+            rawUname,
+            `@${rawUname}`,
+            rawUname.toUpperCase(),
+            `@${rawUname.toUpperCase()}`,
+          ].filter(Boolean),
+        ),
+      );
+      if (variants.length > 0) {
+        const baseQ = supabase.from("users").select(selectCols);
+        const fallback = await (
+          variants.length === 1 ? baseQ.eq("username", variants[0]) : baseQ.in("username", variants)
+        )
+          .limit(1)
+          .maybeSingle();
+        recByUname = fallback.data;
+      }
+    }
+  }
+
+  if (!recByUname?.email) {
+    return {
+      ok: false,
+      status: 404,
+      code: "RECIPIENT_NOT_FOUND",
+      isEmailInput: false,
+      suggestEmail: true,
+      error: buildRecipientNotFoundMessageEdge(false),
+    };
+  }
+
+  return {
+    ok: true,
+    email: String(recByUname.email).toLowerCase().trim(),
+    username: recByUname.username ? String(recByUname.username) : lowerUname,
+    firstName: recByUname.firstName ? String(recByUname.firstName) : null,
+    isEmailInput: false,
+  };
+}
+
+export async function handleResolveRecipient(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  cleanEmail: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const recipientInputRaw = String(
+    body?.recipient ??
+      body?.recipientEmail ??
+      body?.recipient_username ??
+      body?.recipient_email ??
+      body?.q ??
+      "",
+  ).trim();
+
+  const res = await resolveTransferRecipientEdge(supabase, recipientInputRaw, true);
+  if (!res.ok) {
+    return errorResponse(res.error, res.status, {
+      found: false,
+      code: res.code,
+      inputType: res.isEmailInput ? "email" : "username",
+      suggestEmail: res.suggestEmail,
+    });
+  }
+
+  if (res.email === cleanEmail) {
+    return errorResponse("You cannot send money to your own account.", 400, {
+      found: false,
+      code: "SELF_TRANSFER",
+      inputType: res.isEmailInput ? "email" : "username",
+      suggestEmail: false,
+    });
+  }
+
+  const rawUname = res.username ? res.username.trim().replace(/^@+/, "") : "";
+  const hasUsername = Boolean(rawUname && !isEmailLikeEdge(rawUname));
+  const handle = hasUsername ? `@${rawUname}` : null;
+
+  let first = "";
+  if (res.firstName) {
+    try {
+      const dec = /^enc:v[12]:/i.test(res.firstName)
+        ? await decryptSensitiveFieldEdge(res.firstName)
+        : res.firstName;
+      const cleanFirst = String(dec || "").trim();
+      if (
+        cleanFirst &&
+        !/^enc:v[12]:/i.test(cleanFirst) &&
+        !isEmailLikeEdge(cleanFirst) &&
+        cleanFirst.toLowerCase() !== "user"
+      ) {
+        first = cleanFirst;
+      }
+    } catch {
+      first = "";
+    }
+  }
+
+  const displayName =
+    first || handle || (res.isEmailInput ? "Verified Paayh User" : "Paayh User");
+
+  return jsonResponse({
+    found: true,
+    inputType: res.isEmailInput ? "email" : "username",
+    displayName,
+    handle,
+    hasUsername,
+  });
+}
 
 export async function handleTransfer(
   // deno-lint-ignore no-explicit-any
@@ -86,62 +335,15 @@ export async function handleTransfer(
     );
   }
 
-  let recipientEmail = recipientRaw;
-  let recipientUsername: string | null = null;
-  if (!recipientRaw.includes("@") || recipientRaw.startsWith("@")) {
-    const rawUname = recipientInputRaw.replace(/^@+/, "").trim();
-    const lowerUname = rawUname.toLowerCase();
-    let { data: recByUname } = await supabase
-      .from("users")
-      .select("email, username")
-      .eq("username", lowerUname)
-      .maybeSingle();
-    if (!recByUname?.email) {
-      const rpcLookup = await supabase.rpc("resolve_transfer_recipient", {
-        p_identifier: lowerUname,
-      });
-      if (!rpcLookup.error) {
-        const row = Array.isArray(rpcLookup.data) ? rpcLookup.data[0] : rpcLookup.data;
-        if (row?.email) {
-          recByUname = row;
-        }
-      } else {
-        const variants = Array.from(
-          new Set(
-            [
-              lowerUname,
-              `@${lowerUname}`,
-              rawUname,
-              `@${rawUname}`,
-              rawUname.toUpperCase(),
-              `@${rawUname.toUpperCase()}`,
-            ].filter(Boolean),
-          ),
-        );
-        if (variants.length > 0) {
-          const baseQ = supabase.from("users").select("email, username");
-          const fallback = await (
-            variants.length === 1 ? baseQ.eq("username", variants[0]) : baseQ.in("username", variants)
-          ).limit(1).maybeSingle();
-          recByUname = fallback.data;
-        }
-      }
-    }
-    if (!recByUname?.email) {
-      return errorResponse("Recipient user not found.", 404);
-    }
-    recipientEmail = String(recByUname.email).toLowerCase().trim();
-    recipientUsername = recByUname.username ? String(recByUname.username) : lowerUname;
-  } else {
-    const { data: recByEmail } = await supabase
-      .from("users")
-      .select("username")
-      .eq("email", recipientEmail)
-      .maybeSingle();
-    if (recByEmail?.username) {
-      recipientUsername = String(recByEmail.username);
-    }
+  const recipientRes = await resolveTransferRecipientEdge(supabase, recipientInputRaw, false);
+  if (!recipientRes.ok) {
+    return errorResponse(recipientRes.error, recipientRes.status, {
+      code: recipientRes.code,
+      suggestEmail: recipientRes.suggestEmail,
+    });
   }
+  const recipientEmail = recipientRes.email;
+  const recipientUsername = recipientRes.username;
 
   if (recipientEmail === cleanEmail) {
     return errorResponse("You cannot transfer funds to yourself.", 400);
