@@ -9,6 +9,7 @@ import {
   clearGlobalBookmarkUnreadBadge,
   setGlobalBookmarkSummary,
   toggleAdBookmarkShared,
+  useBookmarkSummary,
 } from "@/lib/hooks/useBookmarks";
 import FeedSkeleton from "@/components/ui/FeedSkeleton";
 import styles from "./BookmarksFeed.module.css";
@@ -17,6 +18,7 @@ import {
   BookmarksEmptyState,
   BookmarksErrorState,
   BookmarksHeader,
+  BookmarksLoadMoreFooter,
 } from "./BookmarksFeedStates";
 
 interface BookmarksFeedProps {
@@ -91,8 +93,19 @@ export default function BookmarksFeed({
   const [profiles, setProfiles] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+
+  const loadMoreInFlightRef = useRef(false);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const { bookmarkedIds: summaryBookmarkedIds, totalBookmarks: summaryTotalBookmarks } =
+    useBookmarkSummary();
+  const totalCount =
+    summaryTotalBookmarks > 0 ? Math.max(summaryTotalBookmarks, ads.length) : ads.length;
 
   const {
     viewerProfile,
@@ -125,34 +138,69 @@ export default function BookmarksFeed({
     onMutualSuccess,
   });
 
-  const loadBookmarks = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/bookmarks", {
-        cache: "no-store",
-        credentials: "same-origin",
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.success === false) {
-        throw new Error(data?.error || "Unable to load your bookmarks.");
-      }
-      const nextAds: BookmarkedAdRecord[] = Array.isArray(data.ads) ? data.ads : [];
-      const preSeen = nextAds.filter((a: any) => a?.is_seen || a?.is_earned).map((a) => String(a.id));
-      const preEarned = nextAds.filter((a: any) => a?.is_earned).map((a) => String(a.id));
+  const markAdSeenAndEarnedState = useCallback(
+    (items: BookmarkedAdRecord[]) => {
+      const preSeen = items.filter((a: any) => a?.is_seen || a?.is_earned).map((a) => String(a.id));
+      const preEarned = items.filter((a: any) => a?.is_earned).map((a) => String(a.id));
       if (preSeen.length > 0) {
         setSeenAds((prev) => Array.from(new Set([...prev, ...preSeen])));
       }
       if (preEarned.length > 0) {
         setEarnedAds((prev) => Array.from(new Set([...prev, ...preEarned])));
       }
+    },
+    [setEarnedAds, setSeenAds]
+  );
+
+  const loadBookmarks = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    setLoadMoreError(null);
+    try {
+      const res = await fetch("/api/bookmarks?limit=20", {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) {
+        const fallbackMsg =
+          res.status === 429 || res.status === 503
+            ? "Bookmarks are temporarily busy. Please try again."
+            : "Unable to load your bookmarks.";
+        throw new Error(data?.error || fallbackMsg);
+      }
+      const rawAds: BookmarkedAdRecord[] = Array.isArray(data.ads) ? data.ads : [];
+      const seenPageIds = new Set<string>();
+      const nextAds = rawAds.filter((item) => {
+        const idStr = String(item.id);
+        if (seenPageIds.has(idStr)) return false;
+        seenPageIds.add(idStr);
+        return true;
+      });
+      markAdSeenAndEarnedState(nextAds);
       setAds(nextAds);
       setProfiles(data.profiles && typeof data.profiles === "object" ? data.profiles : {});
+      const pageNextCursor =
+        typeof data.nextCursor === "string" && data.nextCursor ? data.nextCursor : null;
+      const pageHasMore = Boolean(data.hasMore && pageNextCursor);
+      setNextCursor(pageNextCursor);
+      setHasMore(pageHasMore);
+
       const ids = Array.isArray(data.bookmarkedAdIds)
         ? data.bookmarkedAdIds.map((id: unknown) => String(id))
         : nextAds.map((a) => String(a.id));
-      setGlobalBookmarkSummary(ids, 0);
+      const resolvedTotal =
+        typeof data.totalBookmarks === "number"
+          ? Math.max(0, Number(data.totalBookmarks))
+          : pageHasMore
+          ? Math.max(summaryTotalBookmarks, nextAds.length)
+          : nextAds.length;
+      const nextSummaryIds =
+        !pageHasMore || summaryBookmarkedIds.size === 0
+          ? ids
+          : Array.from(new Set([...Array.from(summaryBookmarkedIds), ...ids]));
+      setGlobalBookmarkSummary(nextSummaryIds, 0, resolvedTotal);
       clearGlobalBookmarkUnreadBadge();
     } catch (err: any) {
       setError(err?.message || "Unable to load your bookmarks.");
@@ -160,11 +208,95 @@ export default function BookmarksFeed({
       setLoading(false);
       setRefreshing(false);
     }
-  }, [setEarnedAds, setSeenAds]);
+  }, [markAdSeenAndEarnedState, summaryBookmarkedIds, summaryTotalBookmarks]);
+
+  const loadMoreBookmarks = useCallback(async () => {
+    if (
+      loading ||
+      refreshing ||
+      loadingMore ||
+      loadMoreInFlightRef.current ||
+      !hasMore ||
+      !nextCursor
+    ) {
+      return;
+    }
+    loadMoreInFlightRef.current = true;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      const res = await fetch(
+        `/api/bookmarks?limit=20&cursor=${encodeURIComponent(nextCursor)}`,
+        {
+          cache: "no-store",
+          credentials: "same-origin",
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) {
+        const fallbackMsg =
+          res.status === 429 || res.status === 503
+            ? "Bookmarks are temporarily busy. Tap Load More Bookmarks to retry."
+            : "Unable to load more bookmarks.";
+        setLoadMoreError(data?.error || fallbackMsg);
+        return;
+      }
+      const pageAds: BookmarkedAdRecord[] = Array.isArray(data.ads) ? data.ads : [];
+      markAdSeenAndEarnedState(pageAds);
+      setAds((prev) => {
+        const existingIds = new Set(prev.map((item) => String(item.id)));
+        const uniqueNew = pageAds.filter((item) => {
+          const idStr = String(item.id);
+          if (existingIds.has(idStr)) return false;
+          existingIds.add(idStr);
+          return true;
+        });
+        return [...prev, ...uniqueNew];
+      });
+      if (data.profiles && typeof data.profiles === "object") {
+        setProfiles((prev) => ({ ...prev, ...data.profiles }));
+      }
+      const pageNextCursor =
+        typeof data.nextCursor === "string" && data.nextCursor ? data.nextCursor : null;
+      setNextCursor(pageNextCursor);
+      setHasMore(Boolean(data.hasMore && pageNextCursor));
+    } catch (err: any) {
+      setLoadMoreError(err?.message || "Unable to load more bookmarks.");
+    } finally {
+      loadMoreInFlightRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [hasMore, loading, loadingMore, markAdSeenAndEarnedState, nextCursor, refreshing]);
 
   useEffect(() => {
     void loadBookmarks(false);
-  }, [loadBookmarks]);
+    // Initial mount load only; summary updates must not re-fetch page 1 automatically
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!hasMore || !nextCursor || loading || refreshing || loadingMore || loadMoreError) {
+      return;
+    }
+    const el = sentinelRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const mainRoot = el.closest("main");
+    const isScrollable = Boolean(
+      mainRoot &&
+        typeof window !== "undefined" &&
+        /(auto|scroll)/i.test(window.getComputedStyle(mainRoot).overflowY || "")
+    );
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreBookmarks();
+        }
+      },
+      { root: isScrollable ? mainRoot : null, rootMargin: "200px 0px", threshold: 0.01 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMore, nextCursor, loading, refreshing, loadingMore, loadMoreError, loadMoreBookmarks]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -266,7 +398,7 @@ export default function BookmarksFeed({
     <div className={`${feedStyles.feedContainer} ${styles.container}`}>
       <BookmarksHeader
         subtitle="Action Required!"
-        count={ads.length}
+        count={totalCount}
         refreshing={refreshing}
         onRefresh={() => void loadBookmarks(true)}
         onBackToFeed={onBackToFeed}
@@ -282,34 +414,45 @@ export default function BookmarksFeed({
       ) : ads.length === 0 ? (
         <BookmarksEmptyState onBackToFeed={onBackToFeed} />
       ) : (
-        <div className={feedStyles.adGrid}>
-          {ads.map((ad, idx) => (
-            <RevealOnScrollBookmarkItem key={ad.id} index={idx}>
-              <div className={styles.bookmarkCardWrapper}>
-                <AdCard
-                  ad={ad}
-                  userEmail={userEmail}
-                  advertiserProfiles={profiles}
-                  isBookmarkView={true}
-                  viewerProfile={viewerProfile}
-                  seenAds={seenAds}
-                  earnedAds={earnedAds}
-                  processingAds={processingAds}
-                  onAdEarn={handleAdEarn}
-                  onAdMutual={handleAdMutual}
-                  onMarkSeen={handleAdSeen}
-                  onShare={handleShare}
-                  onDismiss={handleDismiss}
-                />
-                <BookmarkItemFooter
-                  ad={ad}
-                  isRemoving={removingId === ad.id}
-                  onRemoveBookmark={(id) => void handleRemoveBookmark(id)}
-                />
-              </div>
-            </RevealOnScrollBookmarkItem>
-          ))}
-        </div>
+        <>
+          <div className={feedStyles.adGrid}>
+            {ads.map((ad, idx) => (
+              <RevealOnScrollBookmarkItem key={ad.id} index={idx}>
+                <div className={styles.bookmarkCardWrapper}>
+                  <AdCard
+                    ad={ad}
+                    userEmail={userEmail}
+                    advertiserProfiles={profiles}
+                    isBookmarkView={true}
+                    viewerProfile={viewerProfile}
+                    seenAds={seenAds}
+                    earnedAds={earnedAds}
+                    processingAds={processingAds}
+                    onAdEarn={handleAdEarn}
+                    onAdMutual={handleAdMutual}
+                    onMarkSeen={handleAdSeen}
+                    onShare={handleShare}
+                    onDismiss={handleDismiss}
+                  />
+                  <BookmarkItemFooter
+                    ad={ad}
+                    isRemoving={removingId === ad.id}
+                    onRemoveBookmark={(id) => void handleRemoveBookmark(id)}
+                  />
+                </div>
+              </RevealOnScrollBookmarkItem>
+            ))}
+          </div>
+          {hasMore && !loadMoreError && (
+            <div ref={sentinelRef} aria-hidden="true" style={{ height: 1 }} />
+          )}
+          <BookmarksLoadMoreFooter
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            loadMoreError={loadMoreError}
+            onLoadMore={() => void loadMoreBookmarks()}
+          />
+        </>
       )}
     </div>
   );

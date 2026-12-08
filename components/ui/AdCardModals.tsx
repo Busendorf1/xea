@@ -63,8 +63,8 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal(
   const lightboxSwipeAxisRef = useRef<"x" | "y" | null>(null);
   const lightboxWheelCooldownRef = useRef<number>(0);
   const [lightboxSwipeOffsetX, setLightboxSwipeOffsetX] = useState(0);
-  const { bookmarkedIds, toggleBookmark } = useBookmarkSummary();
-  const isBookmarked = bookmarkedIds.has(String(ad.id));
+  const { bookmarkedIds: _bookmarkedIds, toggleBookmark, resolveIsAdBookmarked } = useBookmarkSummary();
+  const isBookmarked = resolveIsAdBookmarked(String(ad.id), Boolean((ad as any).is_bookmarked));
 
   useLayoutEffect(() => {
     const stageEl = stageRef.current;

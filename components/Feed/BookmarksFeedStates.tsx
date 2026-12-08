@@ -105,3 +105,45 @@ export function BookmarksEmptyState({
     </div>
   );
 }
+
+export function BookmarksLoadMoreFooter({
+  hasMore,
+  loadingMore,
+  loadMoreError,
+  onLoadMore,
+}: {
+  hasMore: boolean;
+  loadingMore: boolean;
+  loadMoreError: string | null;
+  onLoadMore: () => void;
+}) {
+  if (!hasMore && !loadingMore && !loadMoreError) return null;
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: "10px",
+        padding: "20px 16px 8px",
+      }}
+    >
+      {loadMoreError && (
+        <p className={styles.errorText} role="alert" style={{ margin: 0 }}>
+          {loadMoreError}
+        </p>
+      )}
+      {hasMore && (
+        <button
+          type="button"
+          onClick={onLoadMore}
+          disabled={loadingMore}
+          className={`${styles.primaryPillBtn} ${styles.primaryPillBtnLg}`}
+        >
+          {loadingMore ? "Loading more..." : "Load More Bookmarks"}
+        </button>
+      )}
+    </div>
+  );
+}

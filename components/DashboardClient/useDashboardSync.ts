@@ -9,10 +9,15 @@ import {
   isExplicitlyDisabledMonetized,
   isMonetizedFlag,
 } from "@/lib/utils/monetizationStatus";
-import { refreshBookmarkSummaryShared, useBookmarkSummary } from "@/lib/hooks/useBookmarks";
+import {
+  getNextBookmarkPollDelayMs,
+  refreshBookmarkSummaryShared,
+  useBookmarkSummary,
+} from "@/lib/hooks/useBookmarks";
 import type { UserProfile } from "./types";
 
 const DASHBOARD_LIVE_POLL_MS = 25_000;
+const BOOKMARK_SUMMARY_POLL_MS = 60_000;
 
 /**
  * Manages live profile, balance, monetization cache, and notification synchronization
@@ -25,7 +30,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
   const [notifications, setNotifications] = useState<any[]>([]);
   const [showEarnFeedback, setShowEarnFeedback] = useState(false);
   const [showMutualFeedback, setShowMutualFeedback] = useState(false);
-  const { unreadCount: bookmarkUnreadCount } = useBookmarkSummary();
+  const { unreadCount: bookmarkUnreadCount, totalBookmarks: bookmarkTotalCount } = useBookmarkSummary();
 
   const earnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mutualTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -209,16 +214,19 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
   }, [triggerMutualFeedback]);
 
   // Initial fetch + visibility-gated 25s conditional ETag polling (stopped when hidden)
+  // plus decoupled 60s+jitter visibility-gated bookmark summary polling with backoff awareness
   useEffect(() => {
     fetchNotifications();
 
     const initialQuietTimeout = setTimeout(() => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       refreshProfileQuietly();
-      void refreshBookmarkSummaryShared(true);
     }, 3000);
 
     let interval: ReturnType<typeof setInterval> | null = null;
+    let bookmarkPollTimer: ReturnType<typeof setTimeout> | null = null;
+    let isDisposed = false;
+
     const startPolling = () => {
       if (interval) clearInterval(interval);
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
@@ -226,29 +234,56 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
         if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
         fetchNotifications();
         refreshProfileQuietly();
-        void refreshBookmarkSummaryShared(true);
       }, DASHBOARD_LIVE_POLL_MS);
     };
 
+    const scheduleNextBookmarkPoll = () => {
+      if (isDisposed) return;
+      if (bookmarkPollTimer) {
+        clearTimeout(bookmarkPollTimer);
+        bookmarkPollTimer = null;
+      }
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      const jitterMs = Math.floor(Math.random() * 15_000);
+      const backoffMs = getNextBookmarkPollDelayMs();
+      const delayMs = Math.max(BOOKMARK_SUMMARY_POLL_MS + jitterMs, backoffMs);
+      bookmarkPollTimer = setTimeout(async () => {
+        if (isDisposed) return;
+        if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+        await refreshBookmarkSummaryShared(getNextBookmarkPollDelayMs() <= 0);
+        scheduleNextBookmarkPoll();
+      }, delayMs);
+    };
+
     startPolling();
+    scheduleNextBookmarkPoll();
 
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         fetchNotifications();
         refreshProfileQuietly();
-        void refreshBookmarkSummaryShared(true);
+        void refreshBookmarkSummaryShared(getNextBookmarkPollDelayMs() <= 0);
         startPolling();
-      } else if (interval) {
-        clearInterval(interval);
-        interval = null;
+        scheduleNextBookmarkPoll();
+      } else {
+        if (interval) {
+          clearInterval(interval);
+          interval = null;
+        }
+        if (bookmarkPollTimer) {
+          clearTimeout(bookmarkPollTimer);
+          bookmarkPollTimer = null;
+        }
       }
     };
 
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
+      isDisposed = true;
       clearTimeout(initialQuietTimeout);
       if (interval) clearInterval(interval);
+      if (bookmarkPollTimer) clearTimeout(bookmarkPollTimer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [fetchNotifications, refreshProfileQuietly]);
@@ -554,6 +589,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
     showEarnFeedback,
     showMutualFeedback,
     bookmarkUnreadCount,
+    bookmarkTotalCount,
     refreshProfileQuietly,
     fetchNotifications,
     handleEarnSuccess,

@@ -85,8 +85,8 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
   getIcon,
   getHref,
 }) {
-  const { bookmarkedIds, toggleBookmark } = useBookmarkSummary();
-  const isBookmarked = bookmarkedIds.has(String(ad.id));
+  const { bookmarkedIds: _bookmarkedIds, toggleBookmark, resolveIsAdBookmarked } = useBookmarkSummary();
+  const isBookmarked = resolveIsAdBookmarked(String(ad.id), Boolean((ad as any).is_bookmarked));
 
   if (String(ad.post_style || "").toLowerCase() === "plain") {
     return null;
