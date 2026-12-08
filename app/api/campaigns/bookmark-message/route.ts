@@ -24,17 +24,23 @@ export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => ({}));
   const adId = String(body?.adId || body?.ad_id || "").trim();
   const message = body?.message;
+  const sendToken = body?.sendToken || body?.bookmark_send_token;
 
-  const result = await sendBookmarkSalesMessage(email, adId, message);
+  const result = await sendBookmarkSalesMessage(email, adId, message, sendToken);
   if (!result.success) {
+    const status = result.status || 400;
     return NextResponse.json(
       {
         success: false,
         code: result.code,
         error: result.error,
         ...(result.nextAllowedAt ? { nextAllowedAt: result.nextAllowedAt } : {}),
+        ...(status === 503 ? { retryAfter: 15 } : {}),
       },
-      { status: result.status || 400 }
+      {
+        status,
+        ...(status === 503 ? { headers: { "Retry-After": "15" } } : {}),
+      }
     );
   }
 

@@ -12,10 +12,11 @@ import {
   tryAcquireBookmarkDbSlot,
 } from "./bookmarkCostGuard";
 import {
-  enqueueBookmarkSalesMessage,
+  atomicEnqueueBookmarkSalesMessage,
   enqueueDeletedAdBookmarkCleanup,
   getPendingBookmarkCountDeltas,
 } from "./bookmarkBuffers";
+import { verifyBookmarkSendToken } from "./sendToken";
 import { isMissingRpcError, normalizeEmail, UUID_REGEX } from "./bookmarkSummaryAndToggle";
 
 const COOLDOWN_ERROR_MSG = "You can only send 1 bookmark sales message every 24 hours per ad.";
@@ -23,7 +24,8 @@ const COOLDOWN_ERROR_MSG = "You can only send 1 bookmark sales message every 24 
 export async function sendBookmarkSalesMessage(
   advertiserEmail: string,
   adId: string,
-  rawMessage: unknown
+  rawMessage: unknown,
+  sendToken?: unknown
 ): Promise<{
   success: boolean;
   queued?: boolean;
@@ -65,205 +67,208 @@ export async function sendBookmarkSalesMessage(
 
   const cdKey = `bookmark:msg_cd:${cleanAdId}`;
   const redisReady = isRedisReady();
-  if (redisReady) {
-    try {
-      const existingCd = await redisConnection.get(cdKey);
-      if (existingCd) {
-        setL1MessageCooldown(cleanAdId, existingCd);
-        return {
-          success: false,
-          code: "COOLDOWN_24H",
-          nextAllowedAt: existingCd,
-          error: COOLDOWN_ERROR_MSG,
-          status: 429,
-        };
-      }
-    } catch {}
-  }
 
   if (redisReady) {
-    let adRow: Record<string, any> | null = null;
-    try {
-      const cachedAdRaw = await redisConnection.get(`ad:detail:${cleanAdId}`);
-      if (cachedAdRaw) {
-        const parsed = JSON.parse(cachedAdRaw);
-        if (parsed && parsed.id) {
-          adRow = parsed;
+    const tokenCheck = verifyBookmarkSendToken(sendToken, cleanAdId, emailLower);
+    let recipientCount = 0;
+
+    if (tokenCheck.valid && tokenCheck.recipientCount > 0) {
+      recipientCount = tokenCheck.recipientCount;
+    } else {
+      try {
+        const existingCd = await redisConnection.get(cdKey);
+        if (existingCd) {
+          setL1MessageCooldown(cleanAdId, existingCd);
+          return {
+            success: false,
+            code: "COOLDOWN_24H",
+            nextAllowedAt: existingCd,
+            error: COOLDOWN_ERROR_MSG,
+            status: 429,
+          };
         }
-      }
-    } catch {}
+      } catch {}
 
-    if (!adRow) {
-      if (isBookmarkDbCircuitOpen()) {
+      let adRow: Record<string, any> | null = null;
+      try {
+        const cachedAdRaw = await redisConnection.get(`ad:detail:${cleanAdId}`);
+        if (cachedAdRaw) {
+          const parsed = JSON.parse(cachedAdRaw);
+          if (parsed && parsed.id) {
+            adRow = parsed;
+          }
+        }
+      } catch {}
+
+      if (!adRow) {
+        if (isBookmarkDbCircuitOpen()) {
+          return {
+            success: false,
+            code: "SERVICE_UNAVAILABLE",
+            error: "Bookmark message service is temporarily busy. Please retry shortly.",
+            status: 503,
+          };
+        }
+        const { data, error } = await supabaseReadOnly
+          .from("addsactive")
+          .select(
+            "id, user_email, is_admin_post, post_style, cost_per_impression, created_at, completed_at, is_paused, impressions, impression_count, campaign_days, bookmark_count, last_bookmark_message_at"
+          )
+          .eq("id", cleanAdId)
+          .maybeSingle();
+
+        if (error) {
+          recordBookmarkDbFailure(error);
+          return {
+            success: false,
+            code: "SEND_FAILED",
+            error: error.message || "Unable to verify campaign right now.",
+            status: 503,
+          };
+        }
+        recordBookmarkDbSuccess();
+        adRow = (data as Record<string, any> | null) ?? null;
+      }
+
+      if (!adRow || normalizeEmail(String(adRow.user_email || "")) !== emailLower) {
         return {
           success: false,
-          code: "SERVICE_UNAVAILABLE",
-          error: "Bookmark message service is temporarily busy. Please retry shortly.",
-          status: 503,
-        };
-      }
-      const { data, error } = await supabaseReadOnly
-        .from("addsactive")
-        .select(
-          "id, user_email, is_admin_post, post_style, cost_per_impression, created_at, completed_at, is_paused, impressions, impression_count, campaign_days, bookmark_count, last_bookmark_message_at"
-        )
-        .eq("id", cleanAdId)
-        .maybeSingle();
-
-      if (error) {
-        recordBookmarkDbFailure(error);
-        return {
-          success: false,
-          code: "SEND_FAILED",
-          error: error.message || "Unable to verify campaign right now.",
-          status: 503,
-        };
-      }
-      recordBookmarkDbSuccess();
-      adRow = (data as Record<string, any> | null) ?? null;
-    }
-
-    if (!adRow || normalizeEmail(String(adRow.user_email || "")) !== emailLower) {
-      return {
-        success: false,
-        code: "CAMPAIGN_NOT_ACTIVE",
-        error: "Only active campaigns you own can send bookmark reminders.",
-        status: 400,
-      };
-    }
-
-    const nowMs = Date.now();
-    const target = Number(adRow.impressions || 0);
-    const count = Number(adRow.impression_count || 0);
-    const plan = computeCampaignBroadeningPlan(adRow as any, nowMs);
-    if (
-      Boolean(adRow.completed_at) ||
-      Boolean(adRow.is_paused) ||
-      plan.isExpiredPlatformPost ||
-      (target > 0 && count >= target)
-    ) {
-      return {
-        success: false,
-        code: "CAMPAIGN_EXPIRED",
-        error: "This campaign is paused or completed. Active campaigns only.",
-        status: 400,
-      };
-    }
-
-    if (adRow.last_bookmark_message_at) {
-      const lastSentMs = new Date(adRow.last_bookmark_message_at).getTime();
-      if (Number.isFinite(lastSentMs) && lastSentMs > nowMs - BOOKMARK_MESSAGE_COOLDOWN_MS) {
-        const nextAllowedAt = new Date(lastSentMs + BOOKMARK_MESSAGE_COOLDOWN_MS).toISOString();
-        const remainingSec = Math.max(
-          1,
-          Math.ceil((lastSentMs + BOOKMARK_MESSAGE_COOLDOWN_MS - nowMs) / 1000)
-        );
-        setL1MessageCooldown(cleanAdId, nextAllowedAt);
-        await redisConnection.set(cdKey, nextAllowedAt, "EX", remainingSec).catch(() => {});
-        return {
-          success: false,
-          code: "COOLDOWN_24H",
-          nextAllowedAt,
-          error: COOLDOWN_ERROR_MSG,
-          status: 429,
-        };
-      }
-    }
-
-    const pendingDeltas = await getPendingBookmarkCountDeltas([cleanAdId]).catch(
-      () => ({} as Record<string, number>)
-    );
-    const delta = Number(pendingDeltas[cleanAdId] || 0);
-    let recipientCount = Math.max(0, Number(adRow.bookmark_count || 0) + delta);
-
-    if (recipientCount <= 0) {
-      if (isBookmarkDbCircuitOpen()) {
-        return {
-          success: false,
-          code: "SERVICE_UNAVAILABLE",
-          error: "Bookmark message service is temporarily busy. Please retry shortly.",
-          status: 503,
-        };
-      }
-      const { data: hasAnyRow, error: probeErr } = await supabaseReadOnly
-        .from("ad_bookmarks")
-        .select("ad_id")
-        .eq("ad_id", cleanAdId)
-        .limit(1);
-
-      if (probeErr) {
-        recordBookmarkDbFailure(probeErr);
-        return {
-          success: false,
-          code: "SEND_FAILED",
-          error: probeErr.message || "Unable to verify campaign bookmarks right now.",
-          status: 503,
-        };
-      }
-      recordBookmarkDbSuccess();
-      if (!Array.isArray(hasAnyRow) || hasAnyRow.length === 0) {
-        return {
-          success: false,
-          code: "NO_BOOKMARKS",
-          error: "No users have bookmarked this ad yet.",
+          code: "CAMPAIGN_NOT_ACTIVE",
+          error: "Only active campaigns you own can send bookmark reminders.",
           status: 400,
         };
       }
-      recipientCount = 1;
+
+      const nowMs = Date.now();
+      const target = Number(adRow.impressions || 0);
+      const count = Number(adRow.impression_count || 0);
+      const plan = computeCampaignBroadeningPlan(adRow as any, nowMs);
+      if (
+        Boolean(adRow.completed_at) ||
+        Boolean(adRow.is_paused) ||
+        plan.isExpiredPlatformPost ||
+        (target > 0 && count >= target)
+      ) {
+        return {
+          success: false,
+          code: "CAMPAIGN_EXPIRED",
+          error: "This campaign is paused or completed. Active campaigns only.",
+          status: 400,
+        };
+      }
+
+      if (adRow.last_bookmark_message_at) {
+        const lastSentMs = new Date(adRow.last_bookmark_message_at).getTime();
+        if (Number.isFinite(lastSentMs) && lastSentMs > nowMs - BOOKMARK_MESSAGE_COOLDOWN_MS) {
+          const nextAllowedAt = new Date(lastSentMs + BOOKMARK_MESSAGE_COOLDOWN_MS).toISOString();
+          const remainingSec = Math.max(
+            1,
+            Math.ceil((lastSentMs + BOOKMARK_MESSAGE_COOLDOWN_MS - nowMs) / 1000)
+          );
+          setL1MessageCooldown(cleanAdId, nextAllowedAt);
+          await redisConnection.set(cdKey, nextAllowedAt, "EX", remainingSec).catch(() => {});
+          return {
+            success: false,
+            code: "COOLDOWN_24H",
+            nextAllowedAt,
+            error: COOLDOWN_ERROR_MSG,
+            status: 429,
+          };
+        }
+      }
+
+      const pendingDeltas = await getPendingBookmarkCountDeltas([cleanAdId]).catch(
+        () => ({} as Record<string, number>)
+      );
+      const delta = Number(pendingDeltas[cleanAdId] || 0);
+      recipientCount = Math.max(0, Number(adRow.bookmark_count || 0) + delta);
+
+      if (recipientCount <= 0) {
+        if (isBookmarkDbCircuitOpen()) {
+          return {
+            success: false,
+            code: "SERVICE_UNAVAILABLE",
+            error: "Bookmark message service is temporarily busy. Please retry shortly.",
+            status: 503,
+          };
+        }
+        const { data: hasAnyRow, error: probeErr } = await supabaseReadOnly
+          .from("ad_bookmarks")
+          .select("ad_id")
+          .eq("ad_id", cleanAdId)
+          .limit(1);
+
+        if (probeErr) {
+          recordBookmarkDbFailure(probeErr);
+          return {
+            success: false,
+            code: "SEND_FAILED",
+            error: probeErr.message || "Unable to verify campaign bookmarks right now.",
+            status: 503,
+          };
+        }
+        recordBookmarkDbSuccess();
+        if (!Array.isArray(hasAnyRow) || hasAnyRow.length === 0) {
+          return {
+            success: false,
+            code: "NO_BOOKMARKS",
+            error: "No users have bookmarked this ad yet.",
+            status: 400,
+          };
+        }
+        recipientCount = 1;
+      }
     }
 
     const sentAtMs = Date.now();
     const sentAt = new Date(sentAtMs).toISOString();
     const nextAllowedAt = new Date(sentAtMs + BOOKMARK_MESSAGE_COOLDOWN_MS).toISOString();
 
-    const lockAcquired = await redisConnection
-      .set(cdKey, nextAllowedAt, "EX", 86400, "NX")
-      .catch(() => null);
-    if (lockAcquired !== "OK") {
-      const currentCd = (await redisConnection.get(cdKey).catch(() => null)) || nextAllowedAt;
-      setL1MessageCooldown(cleanAdId, currentCd);
+    const enq = await atomicEnqueueBookmarkSalesMessage({
+      adId: cleanAdId,
+      advertiserEmail: emailLower,
+      message: validation.sanitized,
+      sentAt,
+      nextAllowedAt,
+    }).catch(() => ({ ok: false as const, reason: "redis_offline" as const }));
+
+    if (enq.ok) {
+      setL1MessageCooldown(cleanAdId, nextAllowedAt);
+      await invalidateCachedUserCampaigns(emailLower).catch(() => {});
+
+      return {
+        success: true,
+        queued: true,
+        adId: cleanAdId,
+        message: validation.sanitized,
+        sentAt,
+        nextAllowedAt,
+        recipientCount,
+      };
+    }
+
+    if (enq.reason === "cooldown") {
+      const cdNext = enq.nextAllowedAt || nextAllowedAt;
+      setL1MessageCooldown(cleanAdId, cdNext);
       return {
         success: false,
         code: "COOLDOWN_24H",
-        nextAllowedAt: currentCd,
+        nextAllowedAt: cdNext,
         error: COOLDOWN_ERROR_MSG,
         status: 429,
       };
     }
 
-    const enq = await enqueueBookmarkSalesMessage({
-      adId: cleanAdId,
-      advertiserEmail: emailLower,
-      message: validation.sanitized,
-      sentAt,
-    }).catch(() => ({ ok: false, reason: "redis_offline" as const }));
-
-    if (!enq.ok) {
-      await redisConnection.del(cdKey).catch(() => {});
+    if (enq.reason === "queue_full") {
       return {
         success: false,
-        code: enq.reason === "queue_full" ? "QUEUE_FULL" : "SERVICE_UNAVAILABLE",
-        error:
-          enq.reason === "queue_full"
-            ? "Bookmark message queue is currently at capacity. Please retry shortly."
-            : "Bookmark message service is temporarily busy. Please retry shortly.",
+        code: "QUEUE_FULL",
+        error: "Bookmark message queue is temporarily full. Please retry shortly.",
         status: 503,
       };
     }
 
-    setL1MessageCooldown(cleanAdId, nextAllowedAt);
-    await redisConnection.del(`ad:detail:${cleanAdId}`).catch(() => {});
-    await invalidateCachedUserCampaigns(emailLower).catch(() => {});
-
-    return {
-      success: true,
-      queued: true,
-      adId: cleanAdId,
-      message: validation.sanitized,
-      sentAt,
-      nextAllowedAt,
-      recipientCount,
-    };
+    // enq.reason === "redis_offline": fall through to synchronous primary RPC fallback
   }
 
   // Redis offline fallback: guarded primary RPC

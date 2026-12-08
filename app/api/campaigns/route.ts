@@ -16,6 +16,7 @@ import {
 import {
   overlayCampaignBookmarkCounts,
 } from "@/lib/bookmarks/bookmarkService";
+import { signBookmarkSendToken } from "@/lib/bookmarks/sendToken";
 import { buildCampaignAnalyticsPayload } from "@/lib/ads/campaignAnalytics";
 
 export const dynamic = "force-dynamic";
@@ -63,7 +64,7 @@ async function applyLiveOverlaysAndAnalytics(base: {
   dismissalsMap: Record<string, number>;
   advertiserBlockCount: number;
   adIds: string[];
-}) {
+}, ownerEmail?: string) {
   const todayUtc = new Date().toISOString().slice(0, 10);
   const [
     overlaidAdsQueue,
@@ -100,9 +101,25 @@ async function applyLiveOverlaysAndAnalytics(base: {
       overlayCampaignBookmarkCounts(stripInternalFlags(overlaidAdsActive)),
     ]);
 
+  const adsActiveWithSendTokens = ownerEmail
+    ? finalAdsActive.map((ad: any) => {
+        if (!ad || !ad.id) return ad;
+        const bookmarkCount = Number(ad.bookmark_count || 0);
+        const targetImps = Number(ad.impressions || 0);
+        const deliveredImps = Number(ad.impression_count || 0);
+        const isActive =
+          !ad.completed_at &&
+          !ad.is_paused &&
+          (targetImps <= 0 || deliveredImps < targetImps);
+        if (!isActive || bookmarkCount <= 0) return ad;
+        const token = signBookmarkSendToken(String(ad.id), ownerEmail, bookmarkCount);
+        return token ? { ...ad, bookmark_send_token: token } : ad;
+      })
+    : finalAdsActive;
+
   return {
     adsQueue: finalAdsQueue,
-    adsActive: finalAdsActive,
+    adsActive: adsActiveWithSendTokens,
     highlightsQueue: overlaidHighlightsQueue,
     highlightsActive: overlaidHighlightsActive,
     ratedAdIds: base.ratedAdIds,
@@ -143,7 +160,7 @@ export async function GET(req: NextRequest) {
       const cachedData: any = await getCachedUserCampaigns(emailLower);
       if (cachedData) {
         const livePayload = cachedData.__rawCampaignCacheV2
-          ? await applyLiveOverlaysAndAnalytics(cachedData.base)
+          ? await applyLiveOverlaysAndAnalytics(cachedData.base, emailLower)
           : cachedData;
         const etag = computeWeakEtag(livePayload);
         if (ifNoneMatch && ifNoneMatch === etag) {
@@ -363,7 +380,7 @@ export async function GET(req: NextRequest) {
       adIds,
     };
 
-    const result = await applyLiveOverlaysAndAnalytics(baseSnapshot);
+    const result = await applyLiveOverlaysAndAnalytics(baseSnapshot, emailLower);
 
     // 3. Cache the pre-overlay DB snapshot in Redis (30s TTL) so subsequent HITs re-overlay fresh Redis/L1 deltas
     setCachedUserCampaigns(emailLower, {
