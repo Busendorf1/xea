@@ -83,6 +83,7 @@ export type Ad = {
   bookmark_count?: number | null;
   last_bookmark_message_at?: string | null;
   last_bookmark_message?: string | null;
+  bookmark_send_token?: string | null;
 };
 
 export interface AnalyticsSeriesPoint {

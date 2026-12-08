@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Bookmark, Send, XCircle, Clock, AlertCircle } from "lucide-react";
 import { Ad } from "./types";
@@ -36,6 +36,25 @@ function getCooldownRemainingText(lastSentIso?: string | null): {
   };
 }
 
+const MAX_QUEUE_RETRIES = 3;
+const MIN_RETRY_WAIT_MS = 3_000;
+const MAX_RETRY_WAIT_MS = 25_000;
+
+function computeRetryWaitMs(res: Response, data: { retryAfter?: unknown }): number {
+  const rawRetryAfter = Number(res.headers.get("Retry-After") || data?.retryAfter || 5);
+  const retryAfterSec = Number.isFinite(rawRetryAfter) && rawRetryAfter > 0 ? rawRetryAfter : 5;
+  const jitterMs = Math.floor(Math.random() * 5000);
+  return Math.min(MAX_RETRY_WAIT_MS, Math.max(MIN_RETRY_WAIT_MS, retryAfterSec * 1000 + jitterMs));
+}
+
+function isQueueBusyResponse(res: Response, data: { code?: unknown }): boolean {
+  return (
+    res.status === 503 ||
+    data?.code === "QUEUE_FULL" ||
+    data?.code === "SERVICE_UNAVAILABLE"
+  );
+}
+
 export default function BookmarkReminderModal({
   ad,
   onClose,
@@ -43,15 +62,51 @@ export default function BookmarkReminderModal({
 }: BookmarkReminderModalProps) {
   const [message, setMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [retryAttempt, setRetryAttempt] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const isMountedRef = useRef(true);
+  const activeAdIdRef = useRef<string | null>(ad?.id ?? null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryCancelRef = useRef<(() => void) | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const clearPendingRetry = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    if (retryCancelRef.current) {
+      const cancel = retryCancelRef.current;
+      retryCancelRef.current = null;
+      cancel();
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
-    if (ad) {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearPendingRetry();
+    };
+  }, [clearPendingRetry]);
+
+  const currentAdId = ad?.id ?? null;
+
+  useEffect(() => {
+    activeAdIdRef.current = currentAdId;
+    clearPendingRetry();
+    setRetryAttempt(0);
+    setSubmitting(false);
+    if (currentAdId) {
       setMessage("");
       setErrorMsg(null);
-      setSubmitting(false);
     }
-  }, [ad?.id]);
+  }, [currentAdId, clearPendingRetry]);
 
   const cooldownInfo = useMemo(
     () => getCooldownRemainingText(ad?.last_bookmark_message_at),
@@ -77,30 +132,88 @@ export default function BookmarkReminderModal({
       return;
     }
 
+    const targetAdId = ad.id;
+    const sendToken = ad.bookmark_send_token || undefined;
+    const sanitizedMessage = validation.sanitized;
+
     setSubmitting(true);
+    setRetryAttempt(0);
     setErrorMsg(null);
+
     try {
-      const res = await fetch("/api/campaigns/bookmark-message", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({ adId: ad.id, message: validation.sanitized }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.success === false) {
-        setErrorMsg(data?.error || "Failed to send bookmark reminder.");
+      for (let attempt = 0; attempt <= MAX_QUEUE_RETRIES; attempt++) {
+        if (!isMountedRef.current || activeAdIdRef.current !== targetAdId) return;
+
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+
+        const res = await fetch("/api/campaigns/bookmark-message", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          signal: controller.signal,
+          body: JSON.stringify({
+            adId: targetAdId,
+            message: sanitizedMessage,
+            sendToken,
+          }),
+        });
+
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        if (!isMountedRef.current || activeAdIdRef.current !== targetAdId) return;
+
+        const data = await res.json().catch(() => ({}));
+        if (!isMountedRef.current || activeAdIdRef.current !== targetAdId) return;
+
+        if (isQueueBusyResponse(res, data)) {
+          if (attempt < MAX_QUEUE_RETRIES) {
+            const waitMs = computeRetryWaitMs(res, data);
+            setRetryAttempt(attempt + 1);
+            const cancelled = await new Promise<boolean>((resolve) => {
+              retryCancelRef.current = () => resolve(true);
+              retryTimerRef.current = setTimeout(() => {
+                retryTimerRef.current = null;
+                retryCancelRef.current = null;
+                resolve(!isMountedRef.current || activeAdIdRef.current !== targetAdId);
+              }, waitMs);
+            });
+            if (cancelled) return;
+            continue;
+          }
+
+          setErrorMsg(
+            data?.error || "Server is busy handling high volume. Please try again in a moment."
+          );
+          return;
+        }
+
+        if (!res.ok || data?.success === false) {
+          setErrorMsg(data?.error || "Failed to send bookmark reminder.");
+          return;
+        }
+
+        onSent(
+          targetAdId,
+          data.message || sanitizedMessage,
+          data.sentAt || new Date().toISOString(),
+          Number(data.recipientCount || bookmarkedCount)
+        );
         return;
       }
-      onSent(
-        ad.id,
-        data.message || validation.sanitized,
-        data.sentAt || new Date().toISOString(),
-        Number(data.recipientCount || bookmarkedCount)
-      );
-    } catch {
-      setErrorMsg("Network error. Please try again.");
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      if (isMountedRef.current && activeAdIdRef.current === targetAdId) {
+        setErrorMsg("Network error. Please try again.");
+      }
     } finally {
-      setSubmitting(false);
+      if (isMountedRef.current && activeAdIdRef.current === targetAdId) {
+        setSubmitting(false);
+        setRetryAttempt(0);
+      }
     }
   };
 
@@ -113,7 +226,7 @@ export default function BookmarkReminderModal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
           className={`${styles.modalOverlay} ${styles.modalOverlayTop}`}
-          onClick={submitting ? undefined : onClose}
+          onClick={submitting && retryAttempt === 0 ? undefined : onClose}
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: 12 }}
@@ -131,8 +244,8 @@ export default function BookmarkReminderModal({
               <button
                 type="button"
                 className={styles.modalClose}
-                onClick={submitting ? undefined : onClose}
-                disabled={submitting}
+                onClick={submitting && retryAttempt === 0 ? undefined : onClose}
+                disabled={submitting && retryAttempt === 0}
                 aria-label="Close modal"
               >
                 <XCircle size={22} />
@@ -205,6 +318,12 @@ export default function BookmarkReminderModal({
                 </div>
               </div>
 
+              {retryAttempt > 0 && !errorMsg && (
+                <div className={styles.bookmarkLastSent} role="status" aria-live="polite">
+                  High demand right now. Retrying automatically ({retryAttempt}/{MAX_QUEUE_RETRIES})...
+                </div>
+              )}
+
               {errorMsg && (
                 <div className={styles.bookmarkErrorBox}>
                   <AlertCircle size={14} className={styles.bookmarkErrorIcon} />
@@ -215,7 +334,7 @@ export default function BookmarkReminderModal({
               <div className={`${styles.modalActionBtns} ${styles.modalActionBtnsMt}`}>
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting && retryAttempt === 0}
                   className={styles.modalCancelBtn}
                   onClick={onClose}
                 >
@@ -227,7 +346,13 @@ export default function BookmarkReminderModal({
                   className={`${styles.boostBtn} ${styles.gotItBtn} ${styles.bookmarkSendBtn}`}
                 >
                   <Send size={13} />
-                  <span>{submitting ? "Sending..." : "Send Reminder"}</span>
+                  <span>
+                    {retryAttempt > 0
+                      ? "Queue busy, retrying..."
+                      : submitting
+                        ? "Sending..."
+                        : "Send Reminder"}
+                  </span>
                 </button>
               </div>
             </form>
