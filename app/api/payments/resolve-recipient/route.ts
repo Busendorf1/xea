@@ -33,6 +33,7 @@ export async function GET(req: NextRequest) {
     const dbClient = supabaseReadOnly || supabaseAdmin;
     const resolution = await resolveTransferRecipientAccount({
       dbClient,
+      fallbackDbClient: supabaseReadOnly && supabaseReadOnly !== supabaseAdmin ? supabaseAdmin : undefined,
       rawInput: rawRecipient,
     });
 
@@ -49,7 +50,7 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const cleanRecipient = resolution.user.email.toLowerCase().trim();
+    const cleanRecipient = String(resolution.user.email || "").toLowerCase().trim();
     if (cleanRecipient === cleanSender) {
       return NextResponse.json(
         {

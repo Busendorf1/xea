@@ -41,14 +41,20 @@ export async function getCachedRecipient(
     const raw = await redisConnection.get(specificKey);
     if (raw) {
       if (raw === "__NOT_FOUND__") return "NOT_FOUND";
-      return JSON.parse(raw) as CachedRecipientInfo;
+      const parsed = JSON.parse(raw) as CachedRecipientInfo;
+      if (parsed && typeof parsed.email === "string" && parsed.email.includes("@")) {
+        return parsed;
+      }
     }
 
     // Check legacy key: user:recipient:${clean}
     const legacyRaw = await redisConnection.get(`user:recipient:${clean}`);
     if (legacyRaw) {
       if (legacyRaw === "__NOT_FOUND__") return "NOT_FOUND";
-      return JSON.parse(legacyRaw) as CachedRecipientInfo;
+      const parsedLegacy = JSON.parse(legacyRaw) as CachedRecipientInfo;
+      if (parsedLegacy && typeof parsedLegacy.email === "string" && parsedLegacy.email.includes("@")) {
+        return parsedLegacy;
+      }
     }
 
     // Secondary cache hit: check if the full profile is already cached in Redis (by email)

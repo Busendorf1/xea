@@ -139,7 +139,7 @@ describe("Transfer username lookup, Wallet PIN efficiency & Mutual button hiding
     vi.resetModules();
     const { NextRequest } = await import("next/server");
     let lookupTarget = "";
-    let cachedMap = new Map<string, any>();
+    const cachedMap = new Map<string, any>();
 
     const mockDb = {
       from: vi.fn(() => {
@@ -254,5 +254,96 @@ describe("Transfer username lookup, Wallet PIN efficiency & Mutual button hiding
     const selfReq = new NextRequest("https://paayh.com/api/payments/resolve-recipient?recipient=sender%40paayh.com");
     const selfRes = await GET(selfReq);
     expect(selfRes.status).toBe(400);
+  });
+
+  it("7. resolveTransferRecipientAccount falls back to RPC and fallbackDbClient when direct table query errors", async () => {
+    vi.resetModules();
+    vi.doMock("@/lib/utils/cache", () => ({
+      getCachedRecipient: vi.fn(async () => null),
+      setCachedRecipient: vi.fn(async () => undefined),
+    }));
+
+    const { resolveTransferRecipientAccount } = await import("../payments/recipientResolver");
+
+    const failingDb = {
+      from: vi.fn(() => {
+        const b: any = {
+          select: vi.fn(() => b),
+          eq: vi.fn(() => b),
+          in: vi.fn(() => b),
+          limit: vi.fn(() => b),
+          maybeSingle: vi.fn(async () => ({
+            data: null,
+            error: { code: "PGRST116", message: "multiple rows" },
+          })),
+        };
+        return b;
+      }),
+      rpc: vi.fn(async () => ({
+        data: [
+          {
+            id: "u-rpc",
+            email: "rpcuser@example.com",
+            username: "RpcUser",
+            firstName: "Ada",
+            lastName: "Obi",
+          },
+        ],
+        error: null,
+      })),
+    };
+
+    const resUser = await resolveTransferRecipientAccount({
+      dbClient: failingDb,
+      rawInput: "@rpcuser",
+    });
+    expect(resUser.ok).toBe(true);
+    if (resUser.ok) {
+      expect(resUser.user.email).toBe("rpcuser@example.com");
+    }
+
+    const downReadReplica = {
+      from: vi.fn(() => {
+        const b: any = {
+          select: vi.fn(() => b),
+          eq: vi.fn(() => b),
+          limit: vi.fn(() => b),
+          maybeSingle: vi.fn(async () => ({ data: null, error: { message: "replica timeout" } })),
+        };
+        return b;
+      }),
+      rpc: vi.fn(async () => ({ data: null, error: { message: "replica timeout" } })),
+    };
+
+    const primaryDb = {
+      from: vi.fn(() => {
+        const b: any = {
+          select: vi.fn(() => b),
+          eq: vi.fn(() => b),
+          limit: vi.fn(() => b),
+          maybeSingle: vi.fn(async () => ({
+            data: {
+              id: "u-pri",
+              email: "primary@example.com",
+              username: "primary_u",
+              firstName: "Chidi",
+              lastName: "Okafor",
+            },
+            error: null,
+          })),
+        };
+        return b;
+      }),
+    };
+
+    const resEmail = await resolveTransferRecipientAccount({
+      dbClient: downReadReplica,
+      fallbackDbClient: primaryDb,
+      rawInput: "primary@example.com",
+    });
+    expect(resEmail.ok).toBe(true);
+    if (resEmail.ok) {
+      expect(resEmail.user.email).toBe("primary@example.com");
+    }
   });
 });

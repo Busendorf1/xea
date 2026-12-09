@@ -111,15 +111,26 @@ export default function SendMoneyModal({
           return okResult;
         }
 
+        const isGenuineNotFound =
+          res.status === 404 &&
+          Boolean(data && (data.code === "RECIPIENT_NOT_FOUND" || data.found === false));
+        const isClientRejection =
+          res.status >= 400 && res.status < 500 && Boolean(data && typeof data === "object");
+
+        if (!isClientRejection) {
+          setRecipientLookup({ status: "idle", key: lowerKey });
+          return null;
+        }
+
         const errMsg = toClientFriendlyApiError(
           res.status,
           data,
-          res.status === 404 && !trimmed.includes("@")
+          isGenuineNotFound && !trimmed.includes("@")
             ? "Username not found. Try their email instead."
             : "Could not verify recipient account."
         );
         const failResult = {
-          status: (res.status === 404 ? "not_found" : "error") as "not_found" | "error",
+          status: (isGenuineNotFound ? "not_found" : "error") as "not_found" | "error",
           key: lowerKey,
           inputType: (data?.inputType || (trimmed.includes("@") && !trimmed.startsWith("@") ? "email" : "username")) as
             | "username"
@@ -204,7 +215,7 @@ export default function SendMoneyModal({
       return;
     }
 
-    if (recipientLookup.key === cleanEmail && (recipientLookup.status === "not_found" || recipientLookup.status === "error")) {
+    if (recipientLookup.key === cleanEmail && recipientLookup.status === "not_found") {
       setSendMoneyError(recipientLookup.error || "Recipient account could not be verified.");
       return;
     }

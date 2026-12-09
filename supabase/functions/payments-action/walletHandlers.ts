@@ -79,6 +79,7 @@ async function resolveTransferRecipientEdge(
       .from("users")
       .select(selectCols)
       .eq("email", cleanEmailTarget)
+      .limit(1)
       .maybeSingle();
 
     if (!recByEmail?.email && typeof supabase.rpc === "function") {
@@ -130,6 +131,7 @@ async function resolveTransferRecipientEdge(
     .from("users")
     .select(selectCols)
     .eq("username", lowerUname)
+    .limit(1)
     .maybeSingle();
 
   if (!recByUname?.email && typeof supabase.rpc === "function") {

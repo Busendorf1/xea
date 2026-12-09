@@ -109,6 +109,7 @@ export function buildRecipientNotFoundError(isEmailInput: boolean): string {
  */
 export async function resolveTransferRecipientAccount(params: {
   dbClient: any;
+  fallbackDbClient?: any;
   rawInput: unknown;
 }): Promise<ResolveTransferRecipientResult> {
   const parsed = parseTransferRecipientIdentifier(params.rawInput);
@@ -135,7 +136,7 @@ export async function resolveTransferRecipientAccount(params: {
       error: buildRecipientNotFoundError(isEmailInput),
     };
   }
-  if (cachedRecipient) {
+  if (cachedRecipient && typeof cachedRecipient.email === "string" && cachedRecipient.email.includes("@")) {
     return {
       ok: true,
       user: cachedRecipient,
@@ -144,52 +145,77 @@ export async function resolveTransferRecipientAccount(params: {
     };
   }
 
-  const db = params.dbClient;
-  if (isEmailInput) {
-    let exactUser: CachedRecipientInfo | null = null;
-    let recipientFetchErr: any = null;
-    const emailExactRes = await db
-      .from("users")
-      .select("id, email, username, firstName, lastName")
-      .eq("email", cleanSearch)
-      .maybeSingle();
-    exactUser = emailExactRes.data;
-    recipientFetchErr = emailExactRes.error;
+  const clients: any[] = [params.dbClient];
+  if (params.fallbackDbClient && params.fallbackDbClient !== params.dbClient) {
+    clients.push(params.fallbackDbClient);
+  }
 
-    if (!recipientFetchErr && !exactUser && typeof db.rpc === "function") {
-      const rpcEmailLookup = await db.rpc("resolve_transfer_recipient", {
-        p_identifier: cleanSearch,
-      });
-      if (!rpcEmailLookup.error) {
-        const row = Array.isArray(rpcEmailLookup.data)
-          ? rpcEmailLookup.data[0]
-          : rpcEmailLookup.data;
-        if (row && row.email) {
-          exactUser = row;
+  if (isEmailInput) {
+    let lastErr: any = null;
+    for (const db of clients) {
+      let exactUser: CachedRecipientInfo | null = null;
+      let recipientFetchErr: any = null;
+
+      try {
+        const emailExactRes = await db
+          .from("users")
+          .select("id, email, username, firstName, lastName")
+          .eq("email", cleanSearch)
+          .limit(1)
+          .maybeSingle();
+        exactUser = emailExactRes.data;
+        recipientFetchErr = emailExactRes.error;
+      } catch (err) {
+        recipientFetchErr = err;
+      }
+
+      if (!exactUser && typeof db.rpc === "function") {
+        try {
+          const rpcEmailLookup = await db.rpc("resolve_transfer_recipient", {
+            p_identifier: cleanSearch,
+          });
+          if (!rpcEmailLookup.error) {
+            const row = Array.isArray(rpcEmailLookup.data)
+              ? rpcEmailLookup.data[0]
+              : rpcEmailLookup.data;
+            if (row && row.email) {
+              exactUser = row;
+              recipientFetchErr = null;
+            } else if (recipientFetchErr) {
+              recipientFetchErr = null;
+            }
+          } else if (!recipientFetchErr) {
+            recipientFetchErr = rpcEmailLookup.error;
+          }
+        } catch (err) {
+          if (!recipientFetchErr) recipientFetchErr = err;
         }
       }
+
+      if (exactUser && typeof exactUser.email === "string" && exactUser.email.includes("@")) {
+        await setCachedRecipient(cleanSearch, exactUser);
+        return {
+          ok: true,
+          user: exactUser,
+          isEmailInput,
+          cleanSearch,
+        };
+      }
+      if (!recipientFetchErr) {
+        await setCachedRecipient(cleanSearch, null);
+        return {
+          ok: false,
+          status: 404,
+          code: "RECIPIENT_NOT_FOUND",
+          isEmailInput,
+          suggestEmail: false,
+          error: buildRecipientNotFoundError(true),
+        };
+      }
+      lastErr = recipientFetchErr;
     }
 
-    if (!recipientFetchErr && exactUser) {
-      await setCachedRecipient(cleanSearch, exactUser);
-      return {
-        ok: true,
-        user: exactUser,
-        isEmailInput,
-        cleanSearch,
-      };
-    }
-    if (!recipientFetchErr && !exactUser) {
-      await setCachedRecipient(cleanSearch, null);
-      return {
-        ok: false,
-        status: 404,
-        code: "RECIPIENT_NOT_FOUND",
-        isEmailInput,
-        suggestEmail: false,
-        error: buildRecipientNotFoundError(true),
-      };
-    }
+    console.error("❌ resolveTransferRecipientAccount email lookup error:", lastErr);
     return {
       ok: false,
       status: 500,
@@ -200,76 +226,105 @@ export async function resolveTransferRecipientAccount(params: {
     };
   }
 
-  // Fast path 1: exact lowercase B-tree lookup on username
-  let userByHandle: CachedRecipientInfo | null = null;
-  let handleErr: any = null;
+  let lastHandleErr: any = null;
+  for (const db of clients) {
+    // Fast path 1: exact lowercase B-tree lookup on username
+    let userByHandle: CachedRecipientInfo | null = null;
+    let handleErr: any = null;
 
-  const exactRes = await db
-    .from("users")
-    .select("id, email, username, firstName, lastName")
-    .eq("username", cleanSearch)
-    .maybeSingle();
-  userByHandle = exactRes.data;
-  handleErr = exactRes.error;
+    try {
+      const exactRes = await db
+        .from("users")
+        .select("id, email, username, firstName, lastName")
+        .eq("username", cleanSearch)
+        .limit(1)
+        .maybeSingle();
+      userByHandle = exactRes.data;
+      handleErr = exactRes.error;
+    } catch (err) {
+      handleErr = err;
+    }
 
-  // Fast path 2: indexed lower(username) RPC (handles mixed-case & leading '@' stored usernames in O(log N))
-  if (!handleErr && !userByHandle && typeof db.rpc === "function") {
-    const rpcLookup = await db.rpc("resolve_transfer_recipient", {
-      p_identifier: cleanSearch,
-    });
-    if (!rpcLookup.error) {
-      const row = Array.isArray(rpcLookup.data) ? rpcLookup.data[0] : rpcLookup.data;
-      if (row && row.email) {
-        userByHandle = row;
+    // Fast path 2: indexed lower(username) RPC (handles mixed-case & leading '@' stored usernames in O(log N))
+    if (!userByHandle) {
+      let rpcSucceeded = false;
+      if (typeof db.rpc === "function") {
+        try {
+          const rpcLookup = await db.rpc("resolve_transfer_recipient", {
+            p_identifier: cleanSearch,
+          });
+          if (!rpcLookup.error) {
+            rpcSucceeded = true;
+            handleErr = null;
+            const row = Array.isArray(rpcLookup.data) ? rpcLookup.data[0] : rpcLookup.data;
+            if (row && row.email) {
+              userByHandle = row;
+            }
+          }
+        } catch {}
       }
-    } else {
-      // Pre-migration fallback: exact casing / '@' / uppercase variants via indexed .in("username", ...)
-      const variants = Array.from(
-        new Set(
-          [
-            cleanSearch,
-            `@${cleanSearch}`,
-            rawHandle,
-            `@${rawHandle}`,
-            rawHandle.toUpperCase(),
-            `@${rawHandle.toUpperCase()}`,
-          ].filter(Boolean)
-        )
-      );
-      if (variants.length > 0) {
-        const varRes = await db
-          .from("users")
-          .select("id, email, username, firstName, lastName")
-          .in("username", variants)
-          .limit(1)
-          .maybeSingle();
-        if (!varRes.error && varRes.data) {
-          userByHandle = varRes.data;
+
+      if (!userByHandle && !rpcSucceeded) {
+        // Pre-migration fallback: exact casing / '@' / uppercase variants via indexed .in("username", ...)
+        const variants = Array.from(
+          new Set(
+            [
+              cleanSearch,
+              `@${cleanSearch}`,
+              rawHandle,
+              `@${rawHandle}`,
+              rawHandle.toUpperCase(),
+              `@${rawHandle.toUpperCase()}`,
+            ].filter(Boolean)
+          )
+        );
+        if (variants.length > 0) {
+          try {
+            const varRes = await db
+              .from("users")
+              .select("id, email, username, firstName, lastName")
+              .in("username", variants)
+              .limit(1)
+              .maybeSingle();
+            if (!varRes.error) {
+              handleErr = null;
+              if (varRes.data) {
+                userByHandle = varRes.data;
+              }
+            } else if (!handleErr) {
+              handleErr = varRes.error;
+            }
+          } catch (err) {
+            if (!handleErr) handleErr = err;
+          }
         }
       }
     }
+
+    if (userByHandle && typeof userByHandle.email === "string" && userByHandle.email.includes("@")) {
+      await setCachedRecipient(cleanSearch, userByHandle);
+      return {
+        ok: true,
+        user: userByHandle,
+        isEmailInput,
+        cleanSearch,
+      };
+    }
+    if (!handleErr) {
+      await setCachedRecipient(cleanSearch, null);
+      return {
+        ok: false,
+        status: 404,
+        code: "RECIPIENT_NOT_FOUND",
+        isEmailInput,
+        suggestEmail: true,
+        error: buildRecipientNotFoundError(false),
+      };
+    }
+    lastHandleErr = handleErr;
   }
 
-  if (!handleErr && userByHandle) {
-    await setCachedRecipient(cleanSearch, userByHandle);
-    return {
-      ok: true,
-      user: userByHandle,
-      isEmailInput,
-      cleanSearch,
-    };
-  }
-  if (!handleErr && !userByHandle) {
-    await setCachedRecipient(cleanSearch, null);
-    return {
-      ok: false,
-      status: 404,
-      code: "RECIPIENT_NOT_FOUND",
-      isEmailInput,
-      suggestEmail: true,
-      error: buildRecipientNotFoundError(false),
-    };
-  }
+  console.error("❌ resolveTransferRecipientAccount username lookup error:", lastHandleErr);
   return {
     ok: false,
     status: 500,
