@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
-import { verifyAdminUser } from "@/lib/authHelper";
+import * as authHelper from "@/lib/authHelper";
 import { isAdminEmail } from "@/lib/adminHelper";
 import redisConnection, { scanDeletePattern } from "@/lib/redis";
 import { evictAdFromL1FeedCaches, invalidateCachedProfile } from "@/lib/utils/cache";
@@ -20,7 +20,7 @@ function sanitizePostgrestSearch(raw: string): string {
 // GET /api/admin/reports?page=0
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
+    const admin = await authHelper.verifyAdminUser(req);
     if (!admin) {
       return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
     }
@@ -103,7 +103,7 @@ export async function GET(req: NextRequest) {
 // POST /api/admin/reports
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
+    const admin = await authHelper.verifyAdminUser(req);
     if (!admin) {
       return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
     }
@@ -248,7 +248,15 @@ export async function POST(req: NextRequest) {
       }
 
       evictAdFromL1FeedCaches();
-      await invalidateCachedProfile(targetEmail).catch(() => {});
+      await Promise.allSettled([
+        invalidateCachedProfile(targetEmail),
+        (async () => {
+          try {
+            const fn = authHelper.invalidateAuthStatusCache;
+            if (typeof fn === "function") await fn(targetEmail);
+          } catch {}
+        })(),
+      ]);
 
       try {
         if (userAds && userAds.length > 0) {

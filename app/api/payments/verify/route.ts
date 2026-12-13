@@ -56,15 +56,17 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 2. Branch A: Withdrawal Verification
+    const canonicalRef = String(payment.reference || reference);
+
+    // 2. Branch A: Withdrawal Verification (always use DB canonicalRef, never raw query string)
     if (payment.type === "withdrawal") {
       let payoutStatus = "processing";
       try {
-        const payoutData = await KoraService.verifyPayout(reference);
+        const payoutData = await KoraService.verifyPayout(canonicalRef);
         payoutStatus = payoutData?.status || "processing";
 
         if (payoutStatus === "success") {
-          await settleWithdrawalByReference(reference, "success", "Verified via Kora verifyPayout", {
+          await settleWithdrawalByReference(canonicalRef, "success", "Verified via Kora verifyPayout", {
             gateway_status: "success",
           });
 
@@ -76,7 +78,7 @@ export async function GET(req: NextRequest) {
           });
         } else if (payoutStatus === "failed" || payoutStatus === "reversed") {
           const outcome = payoutStatus === "reversed" ? "reversed" : "failed";
-          await settleWithdrawalByReference(reference, outcome, `Verified ${payoutStatus} via Kora verifyPayout`, {
+          await settleWithdrawalByReference(canonicalRef, outcome, `Verified ${payoutStatus} via Kora verifyPayout`, {
             gateway_status: payoutStatus,
           });
 
@@ -101,8 +103,6 @@ export async function GET(req: NextRequest) {
         });
       }
     }
-
-    const canonicalRef = String(payment.reference || reference);
 
     // 3. Branch B: Inbound Payment Verification (Ads, Highlights, Brand Subscriptions)
     // Security (C-01): NEVER allow a caller-supplied `gateway_reference` to override the DB-bound reference!
@@ -157,6 +157,7 @@ export async function GET(req: NextRequest) {
       success: boolean;
       status: string;
       amount: number;
+      currency?: string;
       reference: string;
       metadata?: Record<string, unknown>;
     } = { success: false, status: "not_found", amount: 0, reference: targetGatewayRef };
@@ -202,7 +203,25 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 3. Verify gateway amount paid matches server-expected payment amount
+    // 3. Verify gateway currency (NGN) and amount paid match server-expected payment order
+    const verifiedCurrency = String(verifyResult.currency || "").toUpperCase().trim();
+    if (verifiedCurrency && verifiedCurrency !== "NGN") {
+      console.error(`❌ Gateway currency mismatch for ${canonicalRef}: currency=${verifiedCurrency}, expected=NGN`);
+      await supabaseAdmin
+        .from("payments")
+        .update({ status: "failed" })
+        .eq("reference", canonicalRef)
+        .eq("status", "pending");
+      return NextResponse.json(
+        {
+          success: false,
+          status: "currency_mismatch",
+          error: "Verified payment currency does not match NGN.",
+        },
+        { status: 400 }
+      );
+    }
+
     const expectedAmount = Number(payment.amount || 0);
     const paidAmount = Number(verifyResult.amount || 0);
     if (!Number.isFinite(paidAmount) || paidAmount <= 0 || (expectedAmount > 0 && paidAmount < expectedAmount - 0.01)) {

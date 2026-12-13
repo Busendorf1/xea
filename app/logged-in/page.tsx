@@ -4,7 +4,7 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import LoggedInClientContainer, { TabKey } from "@/app/user/logged-in/LoggedInClientContainer";
 import AccountBlockedNotice from "@/components/ui/AccountBlockedNotice";
 import { getUserProfileForDashboard } from "@/lib/getUserProfileForDashboard";
-import { isAdminEmail } from "@/lib/authHelper";
+import { isAdminEmail, isSessionRevokedByLogout } from "@/lib/authHelper";
 import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
 import { resolveSharedAdForFeed } from "@/lib/feed/sharedAdResolver";
 import { sanitizePublicFeedItems } from "@/lib/feed/publisherProfiles";
@@ -45,6 +45,15 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
     redirect("/");
   }
 
+  // Security: Reject unverified email sessions (e.g. unverified Username-Password signups) before hydrating SSR dashboard PII/balances
+  const sessionSub = String((session.user as Record<string, unknown>)?.sub || "").trim();
+  const rawSessionEmail = session.user.email.toLowerCase().trim();
+  const isGenuineAppleRelay =
+    sessionSub.startsWith("apple|") && rawSessionEmail.endsWith("@privaterelay.appleid.com");
+  if ((session.user as Record<string, unknown>)?.email_verified !== true && !isGenuineAppleRelay) {
+    redirect("/login?error=email_not_verified");
+  }
+
   const rawView = urlParams.get("view") || undefined;
   const rawRetry = urlParams.get("retry") || undefined;
 
@@ -56,6 +65,12 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
   }
 
   const email = session.user.email.toLowerCase().trim();
+  const loginAtRaw = (session.user as Record<string, unknown>)?.loginAt;
+  const loginAtMs = typeof loginAtRaw === "number" && Number.isFinite(loginAtRaw) ? loginAtRaw : undefined;
+  if (await isSessionRevokedByLogout(email, loginAtMs)) {
+    redirect("/");
+  }
+
   const isAdmin = isAdminEmail(email);
   (session.user as any).isAdmin = isAdmin;
 
@@ -166,9 +181,22 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
     (isExemptAccount || dbMonetized || clicks >= 500)
   );
 
+  // Security (H-1): Never pass raw Auth0 SessionData (which includes tokenSet.idToken/accessToken/refreshToken)
+  // into client components / RSC flight HTML. Pass only safe public user display fields.
+  const clientSafeSession = {
+    user: {
+      email,
+      name: typeof session.user.name === "string" ? session.user.name : undefined,
+      picture: typeof session.user.picture === "string" ? session.user.picture : undefined,
+      sub: typeof session.user.sub === "string" ? session.user.sub : undefined,
+      email_verified: Boolean((session.user as Record<string, unknown>)?.email_verified),
+      isAdmin,
+    },
+  };
+
   return (
     <LoggedInClientContainer 
-      session={session} 
+      session={clientSafeSession} 
       initialMonetized={initialMonetized}
       initialHasCancelled={initialHasCancelled}
       initialClicks={clicks}

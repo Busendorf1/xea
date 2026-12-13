@@ -114,8 +114,8 @@ async function resolveActiveAffiliateEmails(): Promise<string[]> {
 }
 
 /**
- * Ensures the preconfigured Career + Affiliate accounts (nonsom019@gmail.com, nonsom2023@gmail.com)
- * have their DB flags set, and flushes any pending shard/Redis affiliate yield into their live balance.
+ * Ensures active Career + Affiliate accounts (sourced from DB `platform_affiliates` / `users.is_affiliate`)
+ * have their pending shard/Redis affiliate yield flushed into their live balance.
  */
 export async function flushPendingAffiliateYield(targetEmail?: string | null): Promise<void> {
   if (!supabaseAdmin) return;

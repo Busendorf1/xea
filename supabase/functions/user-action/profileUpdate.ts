@@ -12,10 +12,79 @@ import {
   encryptSensitiveFieldEdge,
 } from "../_shared/crypto.ts";
 import { getUserCurrencyEdge } from "../_shared/adPricing.ts";
+import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
 import { sanitizePostgrestValue, validateSafeMediaUrl } from "../_shared/urlValidation.ts";
 import { getDeactivationState, isDeactivatedEmail } from "./profileRead.ts";
 
+const l1CurrencyTierCooldown = new Map<string, number>();
+
 const PROFILE_COOLDOWN_MS = 15 * 24 * 60 * 60 * 1000;
+const CURRENCY_TIER_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
+const RESERVED_USERNAMES = new Set([
+  "admin", "administrator", "paayh", "paayh_official", "paayh_support", "paayh_admin",
+  "support", "help", "helpcenter", "moderator", "mod", "staff", "official", "system",
+  "security", "billing", "payments", "finance", "treasury", "root", "xea", "xea_admin",
+  "xea_support", "noreply", "no-reply", "postmaster", "abuse",
+]);
+
+async function computePhoneHashCandidatesEdge(rawPhone: string): Promise<string[]> {
+  const trimmed = rawPhone.trim();
+  const digits = trimmed.replace(/\D/g, "");
+  const variants = new Set<string>([trimmed]);
+  if (digits) {
+    variants.add(digits);
+    variants.add(`+${digits}`);
+    if (digits.startsWith("234") && digits.length === 13) {
+      variants.add(`0${digits.slice(3)}`);
+      variants.add(digits.slice(3));
+    } else if (digits.startsWith("0") && digits.length === 11) {
+      variants.add(`234${digits.slice(1)}`);
+      variants.add(`+234${digits.slice(1)}`);
+      variants.add(digits.slice(1));
+    } else if (digits.length === 10) {
+      variants.add(`0${digits}`);
+      variants.add(`234${digits}`);
+      variants.add(`+234${digits}`);
+    }
+  }
+  const hashes = await Promise.all(Array.from(variants).map((v) => computePhoneHash(v)));
+  return Array.from(new Set(hashes.filter(Boolean)));
+}
+
+async function hasUnpaidDraftsEdge(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  cleanEmail: string,
+): Promise<boolean> {
+  try {
+    const [{ data: adDrafts, error: adErr }, { data: hlDrafts, error: hlErr }] = await Promise.all([
+      supabase
+        .from("adds")
+        .select("id, status, payment_status")
+        .eq("user_email", cleanEmail)
+        .is("completed_at", null)
+        .limit(10),
+      supabase
+        .from("news")
+        .select("id, status, payment_status")
+        .eq("user_email", cleanEmail)
+        .limit(10),
+    ]);
+    if (adErr || hlErr) return true;
+    const isUnpaidActive = (row: { status?: string; payment_status?: string }) => {
+      const st = String(row?.status || "").toLowerCase();
+      const ps = String(row?.payment_status || "").toLowerCase();
+      if (st === "rejected" || st === "cancelled") return false;
+      return ps !== "paid" && ps !== "active_edit";
+    };
+    return Boolean(
+      (Array.isArray(adDrafts) && adDrafts.some(isUnpaidActive)) ||
+        (Array.isArray(hlDrafts) && hlDrafts.some(isUnpaidActive)),
+    );
+  } catch {
+    return true;
+  }
+}
 
 // Mirrors Math.floor(ALL_TARGETING_OPTIONS[dim].length * 0.8) from lib/categoryTargetingMap.ts
 const VIEWER_TARGETING_CAPS: Record<string, number> = {
@@ -25,6 +94,35 @@ const VIEWER_TARGETING_CAPS: Record<string, number> = {
   behavior: 25,
   personality: 24,
 };
+
+async function checkCurrencyTierCooldownEdge(emailLower: string): Promise<boolean> {
+  const l1Exp = l1CurrencyTierCooldown.get(emailLower);
+  if (l1Exp && l1Exp > Date.now()) return true;
+  if (l1Exp) l1CurrencyTierCooldown.delete(emailLower);
+
+  const res = await upstashPipeline([
+    ["GET", `currency_tier_cooldown:${emailLower}`],
+    ["GET", `cooldown:country_tier:${emailLower}`],
+  ]).catch(() => null);
+  if (Array.isArray(res) && (Boolean(res[0]?.result) || Boolean(res[1]?.result))) {
+    l1CurrencyTierCooldown.set(emailLower, Date.now() + 60_000);
+    return true;
+  }
+  return false;
+}
+
+async function setCurrencyTierCooldownEdge(emailLower: string): Promise<void> {
+  const ttlSec = Math.floor(CURRENCY_TIER_COOLDOWN_MS / 1000);
+  if (l1CurrencyTierCooldown.size > 5000) {
+    const oldest = l1CurrencyTierCooldown.keys().next().value;
+    if (oldest) l1CurrencyTierCooldown.delete(oldest);
+  }
+  l1CurrencyTierCooldown.set(emailLower, Date.now() + CURRENCY_TIER_COOLDOWN_MS);
+  await upstashPipeline([
+    ["SET", `currency_tier_cooldown:${emailLower}`, "1", "EX", ttlSec],
+    ["SET", `cooldown:country_tier:${emailLower}`, "1", "EX", ttlSec],
+  ]).catch(() => null);
+}
 
 async function syncSecurityHoldToRedis(emailLower: string, holdUntilIso: string) {
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
@@ -95,6 +193,42 @@ export async function handleUpdateProfile(
     }
   }
 
+  // Enforce 30-day NGN<->USD pricing-tier cooldown & unpaid-draft lock on profile country edits
+  let profileCurrencyTierChanged = false;
+  if (!adminUser && body.country !== undefined && existingUser.country) {
+    const curCountryRaw = String(existingUser.country).trim();
+    const nextCountryRaw = String(body.country).trim();
+    const isInitialCountry = !curCountryRaw || curCountryRaw.toUpperCase() === "PLACEHOLDER";
+    if (
+      !isInitialCountry &&
+      nextCountryRaw &&
+      getUserCurrencyEdge(curCountryRaw) !== getUserCurrencyEdge(nextCountryRaw)
+    ) {
+      profileCurrencyTierChanged = true;
+      if (await hasUnpaidDraftsEdge(supabase, cleanEmail)) {
+        return errorResponse(
+          "You cannot change your pricing country while you have unpaid campaign or highlight drafts.",
+          400,
+        );
+      }
+      if (await checkCurrencyTierCooldownEdge(cleanEmail)) {
+        return errorResponse(
+          "Pricing region changes between NGN and USD tiers are limited to once every 30 days.",
+          429,
+        );
+      }
+      if (existingUser.lastUpdated) {
+        const lastMs = new Date(existingUser.lastUpdated).getTime();
+        if (Number.isFinite(lastMs) && Date.now() - lastMs < CURRENCY_TIER_COOLDOWN_MS) {
+          return errorResponse(
+            "Pricing region changes between NGN and USD tiers are limited to once every 30 days.",
+            429,
+          );
+        }
+      }
+    }
+  }
+
   const incomingProfileImage = body.profileImage ?? body.profile_image;
   let safeProfileImage = existingUser.profileImage;
   if (incomingProfileImage !== undefined) {
@@ -114,6 +248,9 @@ export async function handleUpdateProfile(
         "Username must be 3-30 chars (letters, numbers, underscores, or hyphens).",
         400,
       );
+    }
+    if (!adminUser && RESERVED_USERNAMES.has(cleanUname)) {
+      return errorResponse("This username is reserved and cannot be used.", 400);
     }
     const { data: taken } = await supabase
       .from("users")
@@ -151,10 +288,11 @@ export async function handleUpdateProfile(
       return errorResponse("Please provide a valid phone number (10-15 digits).", 400);
     }
     const phoneHash = await computePhoneHash(rawPhone);
+    const phoneHashCandidates = await computePhoneHashCandidatesEdge(rawPhone);
     const { data: hashConflict } = await supabase
       .from("users")
       .select("email")
-      .eq("phone_hash", phoneHash)
+      .in("phone_hash", phoneHashCandidates)
       .limit(5);
 
     const conflictRow = (hashConflict || []).find(
@@ -356,6 +494,10 @@ export async function handleUpdateProfile(
     return errorResponse(updErr.message || "Failed to update profile.", 400);
   }
 
+  if (profileCurrencyTierChanged) {
+    await setCurrencyTierCooldownEdge(cleanEmail);
+  }
+
   if (!existingUser.has_updated_profile) {
     try {
       const { data: existingWelcome } = await supabase
@@ -405,10 +547,24 @@ export async function handleRecalibrateLocation(
   supabase: any,
   cleanEmail: string,
   body: Record<string, unknown>,
+  req?: Request,
 ): Promise<Response> {
   if (await isDeactivatedEmail(supabase, cleanEmail)) {
     return errorResponse("Account is deactivated.", 403);
   }
+
+  const adminUser = isAdminEmail(cleanEmail);
+  if (!adminUser) {
+    const recalLimit = await checkEdgeRateLimit(`recalibrate_loc:${cleanEmail}`, 10, 86_400);
+    if (!recalLimit.allowed) {
+      return errorResponse(
+        "Location recalibration limit reached for today. Please try again later.",
+        429,
+        { retryAfter: recalLimit.retryAfter },
+      );
+    }
+  }
+
   const country = String(body?.country || "").trim();
   const state = String(body?.state || "").trim();
   const location = String(body?.location || "").trim();
@@ -438,14 +594,64 @@ export async function handleRecalibrateLocation(
     }
   }
 
+  const { data: curUser } = await supabase
+    .from("users")
+    .select("country")
+    .eq("email", cleanEmail)
+    .maybeSingle();
+
+  const prevCountryRaw = String(curUser?.country || "").trim();
+  const isInitialCountry = !prevCountryRaw || prevCountryRaw.toUpperCase() === "PLACEHOLDER";
+  const nextCurrency = getUserCurrencyEdge(country);
+  const isCurrencyTierSwitch = Boolean(
+    !isInitialCountry &&
+      getUserCurrencyEdge(prevCountryRaw) !== nextCurrency,
+  );
+
+  // Verify IP-Geo plausibility against edge-injected country headers on currency-tier switches
+  if (!adminUser && isCurrencyTierSwitch && req) {
+    const rawIpCountry = String(
+      req.headers.get("cf-ipcountry") ||
+        req.headers.get("x-vercel-ip-country") ||
+        req.headers.get("x-country-code") ||
+        "",
+    )
+      .trim()
+      .toUpperCase();
+    if (/^[A-Z]{2}$/.test(rawIpCountry) && rawIpCountry !== "XX" && rawIpCountry !== "T1") {
+      const ipCurrency = rawIpCountry === "NG" ? "NGN" : "USD";
+      if (ipCurrency !== nextCurrency) {
+        return errorResponse(
+          "Reported location does not match your current network region for a pricing-tier change.",
+          403,
+        );
+      }
+    }
+  }
+
+  if (!adminUser && isCurrencyTierSwitch) {
+    if (await hasUnpaidDraftsEdge(supabase, cleanEmail)) {
+      return errorResponse(
+        "You cannot change your pricing country while you have unpaid campaign or highlight drafts.",
+        400,
+      );
+    }
+    if (await checkCurrencyTierCooldownEdge(cleanEmail)) {
+      return errorResponse(
+        "Pricing region changes between NGN and USD tiers are limited to once every 30 days.",
+        429,
+      );
+    }
+  }
+
   await supabase
     .from("users")
-    .update({
-      country,
-      state,
-      location,
-    })
+    .update({ country, state, location })
     .eq("email", cleanEmail);
+
+  if (isCurrencyTierSwitch) {
+    await setCurrencyTierCooldownEdge(cleanEmail);
+  }
 
   return jsonResponse({
     updated: true,

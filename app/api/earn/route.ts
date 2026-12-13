@@ -10,6 +10,7 @@ import { validateEarnSecurityAndPoh, burnEarnTokensAndPace } from "../../../lib/
 import { checkVelocityAndAdCache, recordEarnVelocityHistory, syncPacingAndSeenSet } from "../../../lib/earn/redisSync";
 import { processEarnClaim } from "../../../lib/earn/claimProcessor";
 import { processMutualClaim } from "../../../lib/earn/mutualHandler";
+import { isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
 
 function logToTerminal(message: string) {
   if (process.env.NODE_ENV !== "production") {
@@ -61,7 +62,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid type" }, { status: 400 });
     }
 
+    const tokenStr = typeof token === "string" ? token.trim() : "";
+    const isBookmarkToken = tokenStr.startsWith("bm:");
+    const isSharedUnverifiedToken = tokenStr.startsWith("sh:");
     const isBookmarkSource =
+      isBookmarkToken ||
       String((body as any)?.source || "").toLowerCase().trim() === "bookmark" ||
       Boolean((body as any)?.isBookmarkView);
     if (isBookmarkSource) {
@@ -70,6 +75,16 @@ export async function POST(request: NextRequest) {
           success: false,
           code: "BOOKMARK_NOT_EARNABLE",
           error: "Bookmarked ads do not support Earn+, Mutual+, or view verification.",
+        },
+        { status: 403 }
+      );
+    }
+    if (isSharedUnverifiedToken && type === "earn") {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "LOCATION_REQUIRED_FOR_EARN",
+          error: "Please verify your location in your profile before earning on shared ads.",
         },
         { status: 403 }
       );
@@ -141,6 +156,16 @@ export async function POST(request: NextRequest) {
             success: false,
             code: "SELF_EARN_FORBIDDEN",
             error: "You cannot earn from your own advertisement.",
+          },
+          { status: 400 }
+        );
+      }
+      if (isEmailInMutualTargets(velocityResult.adDetail?.mutual_targets, emailKey)) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: "MUTUAL_AD_NOT_EARNABLE",
+            error: "Mutual ads do not pay earning rewards.",
           },
           { status: 400 }
         );

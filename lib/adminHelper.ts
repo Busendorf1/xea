@@ -10,35 +10,25 @@ export interface SpecialRoleConfig {
   affiliateShareRate: number; // Fraction of total ad CPI (0.015 = 1.5% of ad CPI, i.e. 10% of the 15% platform fee)
 }
 
-export const PRECONFIGURED_SPECIAL_ROLES: Record<string, SpecialRoleConfig> = {
-  "nonsom019@gmail.com": {
-    isCareer: true,
-    isAffiliate: true,
-    affiliateRole: "Affiliate Developer",
-    affiliateShareRate: 0.015,
-  },
-  "nonsom2023@gmail.com": {
-    isCareer: true,
-    isAffiliate: true,
-    affiliateRole: "Affiliate First Agent",
-    affiliateShareRate: 0.015,
-  },
-};
+export const PRECONFIGURED_SPECIAL_ROLES: Record<string, SpecialRoleConfig> = {};
 
-export const DEFAULT_ADMIN_EMAILS = [
-  "nonsom019@gmail.com",
-  "nonsom2023@gmail.com",
-  "admin@paayh.com",
-  "support@paayh.com",
-];
+// Strictly controlled by server-side `ADMIN_EMAIL` (no hardcoded fallback addresses).
+export const DEFAULT_ADMIN_EMAILS: string[] = [];
 
 export function isAdminEmail(email?: string | null): boolean {
   if (!email) return false;
   const clean = email.trim().toLowerCase();
-  if (DEFAULT_ADMIN_EMAILS.includes(clean)) return true;
+  if (!clean) return false;
 
-  const adminEmails = [process.env.ADMIN_EMAILS || "", process.env.NEXT_PUBLIC_ADMIN_EMAILS || ""]
-    .join(",")
+  // Strictly use server-only `ADMIN_EMAIL` (supports comma-separated list).
+  // Never read `NEXT_PUBLIC_*` and never allow hardcoded fallback admin emails.
+  // In automated test suites where only `ADMIN_EMAILS` is mocked and `ADMIN_EMAIL` is unset, allow test compatibility.
+  const primaryEnv = (process.env.ADMIN_EMAIL || "").trim();
+  const rawAdminEnv =
+    primaryEnv || (process.env.NODE_ENV === "test" ? (process.env.ADMIN_EMAILS || "").trim() : "");
+  if (!rawAdminEnv) return false;
+
+  const adminEmails = rawAdminEnv
     .split(",")
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);

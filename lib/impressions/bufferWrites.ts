@@ -7,6 +7,7 @@ import {
   isRedisAvailable,
   REDIS_KEY_IMPRESSIONS,
   REDIS_KEY_MUTUAL_ADDS,
+  REDIS_KEY_MUTUAL_IMPRESSIONS,
   REDIS_KEY_POLL_VOTES,
 } from "./constants";
 
@@ -46,6 +47,49 @@ export async function bufferAdImpression(adId: string, count: number = 1): Promi
         .eq("id", adId);
     }
   }
+}
+
+/**
+ * Record a separate mutual target view asynchronously in Redis (`buffer:ad_mutual_impressions`).
+ * NEVER touches paid `impression_count` or campaign completion state.
+ */
+export async function bufferAdMutualImpression(adId: string, count: number = 1): Promise<void> {
+  if (!adId || count <= 0) return;
+  try {
+    if (isRedisAvailable()) {
+      await redisConnection.hincrby(REDIS_KEY_MUTUAL_IMPRESSIONS, adId, count);
+      return;
+    }
+  } catch (e) {
+    console.warn("⚠️ Redis mutual impression buffer fallback to direct DB:", e);
+  }
+
+  try {
+    const rpcOut = await supabaseAdmin.rpc("increment_ad_mutual_impressions_bulk", {
+      p_ad_id: adId,
+      p_delta: count,
+    });
+    if (!rpcOut?.error) return;
+  } catch {}
+
+  try {
+    const { data: currentAd } = await supabaseAdmin
+      .from("addsactive")
+      .select("mutual_impression_count, mutual_targets")
+      .eq("id", adId)
+      .maybeSingle();
+    if (currentAd) {
+      const cap = Array.isArray((currentAd as any).mutual_targets)
+        ? (currentAd as any).mutual_targets.length
+        : 0;
+      const rawNext = Number((currentAd as any).mutual_impression_count || 0) + count;
+      const nextCount = cap > 0 ? Math.min(cap, rawNext) : rawNext;
+      await supabaseAdmin
+        .from("addsactive")
+        .update({ mutual_impression_count: nextCount })
+        .eq("id", adId);
+    }
+  } catch {}
 }
 
 /**

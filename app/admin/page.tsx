@@ -2,7 +2,7 @@ import { auth0 } from "@/lib/auth0";
 import { redirect } from "next/navigation";
 import AdminDashboardClient from "@/components/AdminDashboardClient/page";
 import Link from "next/link";
-import { isAdminEmail, getAccountAccessStatus } from "@/lib/authHelper";
+import { isAdminEmail, getAccountAccessStatus, isSessionRevokedByLogout } from "@/lib/authHelper";
 import { AlertTriangle } from "lucide-react";
 import { AdminDialogProvider } from "@/components/ui/AdminDialog";
 import loginStyles from "./adminLogin.module.css";
@@ -47,7 +47,7 @@ export default async function AdminDashboardPage() {
     );
   }
 
-  if (session.user.email_verified === false) {
+  if (session.user.email_verified !== true) {
     return renderAccessDeniedCard(
       "Email Verification Required",
       <>
@@ -68,6 +68,12 @@ export default async function AdminDashboardPage() {
     );
   }
 
+  const loginAtRaw = (session.user as Record<string, unknown>)?.loginAt;
+  const loginAtMs = typeof loginAtRaw === "number" && Number.isFinite(loginAtRaw) ? loginAtRaw : undefined;
+  if (await isSessionRevokedByLogout(email, loginAtMs)) {
+    redirect("/");
+  }
+
   const accessStatus = await getAccountAccessStatus(email);
   if (accessStatus.blocked || accessStatus.state === "deactivated") {
     return renderAccessDeniedCard(
@@ -76,10 +82,22 @@ export default async function AdminDashboardPage() {
     );
   }
 
-  // Pass session and admin emails list to the client view
+  // Strip Auth0 tokenSet/refreshToken/internal metadata so bearer tokens are NEVER serialized into RSC HTML
+  const clientSafeSession = {
+    user: {
+      email,
+      name: typeof session.user.name === "string" ? session.user.name : undefined,
+      picture: typeof session.user.picture === "string" ? session.user.picture : undefined,
+      sub: typeof session.user.sub === "string" ? session.user.sub : undefined,
+      email_verified: true,
+      isAdmin: true,
+    },
+  };
+
+  // Pass sanitized session and admin emails list to the client view
   return (
     <AdminDialogProvider>
-      <AdminDashboardClient session={session as any} adminEmails={adminEmails} />
+      <AdminDashboardClient session={clientSafeSession as any} adminEmails={adminEmails} />
     </AdminDialogProvider>
   );
 }

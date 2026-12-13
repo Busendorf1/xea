@@ -25,6 +25,7 @@ export interface BoostPaymentContext {
   normalizedUserFrequencyCap?: number;
   dailyRetargetCap?: unknown;
   customPriorityBid?: unknown;
+  customPriorityBidNgn?: number;
   clientCallbackUrl?: unknown;
   gender?: unknown;
   country?: unknown;
@@ -180,6 +181,7 @@ export async function executeBoostCardCheckout(ctx: BoostPaymentContext): Promis
     normalizedUserFrequencyCap,
     dailyRetargetCap,
     customPriorityBid,
+    customPriorityBidNgn,
     clientCallbackUrl,
     gender,
     country,
@@ -190,19 +192,53 @@ export async function executeBoostCardCheckout(ctx: BoostPaymentContext): Promis
   } = ctx;
 
   const reference = `BOOST-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
-  const origin = req.headers.get("origin") || req.nextUrl?.origin || "http://localhost:3000";
-  const isMobile = !!req.headers.get("x-user-email") && !req.headers.get("origin")?.includes("http");
-  const baseCallback =
-    typeof clientCallbackUrl === "string" && clientCallbackUrl.trim() !== ""
-      ? clientCallbackUrl.trim()
-      : isMobile
-      ? "xea-auth://payment-callback"
-      : `${origin}/logged-in`;
+  const allowedOrigins = new Set<string>(["https://paayh.com", "https://www.paayh.com"]);
+  if (req.nextUrl?.origin) allowedOrigins.add(req.nextUrl.origin);
+  for (const envUrl of [process.env.APP_BASE_URL, process.env.AUTH0_BASE_URL, process.env.NEXT_PUBLIC_BASE_URL]) {
+    if (envUrl) {
+      try {
+        allowedOrigins.add(new URL(envUrl).origin);
+      } catch {}
+    }
+  }
+  const reqOriginHdr = (req.headers.get("origin") || "").trim();
+  const safeOriginFromHdr = (() => {
+    if (!reqOriginHdr) return null;
+    try {
+      const parsed = new URL(reqOriginHdr);
+      return allowedOrigins.has(parsed.origin) ? parsed.origin : null;
+    } catch {
+      return null;
+    }
+  })();
+  const origin =
+    safeOriginFromHdr ||
+    req.nextUrl?.origin ||
+    (() => {
+      try {
+        return new URL(process.env.APP_BASE_URL || process.env.AUTH0_BASE_URL || "https://paayh.com").origin;
+      } catch {
+        return "https://paayh.com";
+      }
+    })();
+  const isMobile = !!req.headers.get("x-user-email") && !reqOriginHdr.includes("http");
+  const defaultCallback = isMobile ? "xea-auth://payment-callback" : `${origin}/logged-in`;
+  const { sanitizeRedirectUrl } = await import("@/lib/security/redirectHelper");
+  let baseCallback = defaultCallback;
+  if (typeof clientCallbackUrl === "string" && clientCallbackUrl.trim() !== "") {
+    const sanitized = sanitizeRedirectUrl(clientCallbackUrl.trim());
+    baseCallback = sanitized.startsWith("/") ? `${origin}${sanitized}` : sanitized;
+  }
   const separator = baseCallback.includes("?") ? "&" : "?";
   const rawCallbackUrl = `${baseCallback}${separator}boost_ref=${encodeURIComponent(reference)}&payment_ref=${encodeURIComponent(reference)}${
     isHighlight ? "&type=boost_highlight&tab=highlights" : "&type=boost_campaign"
   }`;
   const callbackUrl = bridgeMobilePaymentCallbackUrl(rawCallbackUrl, origin);
+
+  const canonicalCustomPriorityNgn =
+    typeof customPriorityBidNgn === "number" && Number.isFinite(customPriorityBidNgn) && customPriorityBidNgn > 0
+      ? Number(customPriorityBidNgn.toFixed(2))
+      : 0;
 
   const boostMetadata: Record<string, unknown> = {
     user_email: emailLower,
@@ -214,7 +250,8 @@ export async function executeBoostCardCheckout(ctx: BoostPaymentContext): Promis
     cost_per_impression: effectiveCost,
     user_frequency_cap: normalizedUserFrequencyCap,
     daily_retarget_cap: dailyRetargetCap,
-    customPriorityBid,
+    custom_priority_bid_ngn: canonicalCustomPriorityNgn,
+    customPriorityBid: canonicalCustomPriorityNgn || customPriorityBid,
     gender,
     country,
     state,

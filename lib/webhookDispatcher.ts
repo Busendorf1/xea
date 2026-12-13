@@ -78,7 +78,6 @@ export function signWebhookPayloadCnsa2(payloadString: string, secretKey: string
 export function getWebhookSecret(): string {
   return (
     process.env.WEBHOOK_SECRET_KEY ||
-    process.env.AUTH0_SECRET ||
     (process.env.NODE_ENV === "production" ? "" : "xea-secure-webhook-secret")
   );
 }
@@ -144,8 +143,8 @@ export async function dispatchEarningWebhook(payload: EarningWebhookPayload): Pr
     })();
   }
 
-  // 3. Signed HTTP Webhook delivery (if external URL configured)
-  const webhookUrl = process.env.EARNING_WEBHOOK_URL || process.env.NEXT_PUBLIC_WEBHOOK_URL;
+  // 3. Signed HTTP Webhook delivery (if external server-only URL configured)
+  const webhookUrl = process.env.EARNING_WEBHOOK_URL;
   const webhookSecret = getWebhookSecret();
 
   if (!webhookUrl || !webhookSecret) {
@@ -246,8 +245,7 @@ export async function dispatchImpressionWebhook(payload: ImpressionWebhookPayloa
 
   const webhookUrl =
     process.env.IMPRESSION_WEBHOOK_URL ||
-    process.env.EARNING_WEBHOOK_URL ||
-    process.env.NEXT_PUBLIC_WEBHOOK_URL;
+    process.env.EARNING_WEBHOOK_URL;
   const webhookSecret = getWebhookSecret();
 
   if (webhookUrl && webhookSecret) {
@@ -380,8 +378,7 @@ export async function dispatchFeedDropWebhook(
     // 2. Dispatch external / configured HTTP webhook non-blockingly (skipped when already handling inbound /api/webhooks/feed-drop)
     const webhookUrl =
       process.env.FEED_DROP_WEBHOOK_URL ||
-      process.env.EARNING_WEBHOOK_URL ||
-      process.env.NEXT_PUBLIC_WEBHOOK_URL;
+      process.env.EARNING_WEBHOOK_URL;
     const webhookSecret = getWebhookSecret();
 
     if (!options?.skipExternalWebhook && webhookUrl && webhookSecret) {
@@ -492,8 +489,7 @@ export async function dispatchNotificationWebhook(notification: {
 
   const webhookUrl =
     process.env.NOTIFICATION_WEBHOOK_URL ||
-    process.env.EARNING_WEBHOOK_URL ||
-    process.env.NEXT_PUBLIC_WEBHOOK_URL;
+    process.env.EARNING_WEBHOOK_URL;
   const webhookSecret = getWebhookSecret();
 
   if (webhookUrl && webhookSecret) {

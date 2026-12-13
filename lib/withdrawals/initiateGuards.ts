@@ -80,18 +80,31 @@ export async function invalidateWithdrawalSyncCaches(emailLower: string): Promis
 export async function checkWithdrawalSecurityGuards(
   emailClean: string
 ): Promise<NextResponse | null> {
+  // 1. Fail-closed emergency circuit breaker (checks Redis + durable Postgres system_controls / admin_audit_logs)
+  try {
+    const { checkEmergencyPause } = await import("@/lib/security/rateLimiter");
+    const pauseStatus = await checkEmergencyPause();
+    if (!pauseStatus.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            pauseStatus.reason ||
+            "Withdrawals are temporarily paused for security reconciliation.",
+        },
+        { status: pauseStatus.statusCode || 503 }
+      );
+    }
+  } catch (pauseErr) {
+    console.error("❌ Withdrawal emergency pause check failed (fail-closed):", pauseErr);
+    return NextResponse.json(
+      { error: "Withdrawals are temporarily paused while security controls recover." },
+      { status: 503 }
+    );
+  }
+
+  // 2. Check 24h security hold & per-user fraud freeze
   try {
     if (isRedisReady()) {
-      const pausedFlag =
-        typeof (redisConnection as any).get === "function"
-          ? await redisConnection.get("system:transfers_paused").catch(() => null)
-          : null;
-      if (pausedFlag === "true" || pausedFlag === "1") {
-        return NextResponse.json(
-          { error: "Withdrawals are temporarily paused for security reconciliation." },
-          { status: 503 }
-        );
-      }
       const { formatSecurityHoldRemaining } = await import("@/lib/security/securityHoldHelper");
       const securityHold =
         typeof (redisConnection as any).get === "function"
@@ -127,7 +140,13 @@ export async function checkWithdrawalSecurityGuards(
         );
       }
     }
-  } catch {}
+  } catch (guardErr) {
+    console.error("❌ Withdrawal account freeze guard failed (fail-closed):", guardErr);
+    return NextResponse.json(
+      { error: "Security verification temporarily unavailable. Please try again shortly." },
+      { status: 503 }
+    );
+  }
   return null;
 }
 

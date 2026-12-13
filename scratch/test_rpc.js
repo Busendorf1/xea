@@ -26,12 +26,15 @@ try {
   console.error("Error reading env:", e);
 }
 
-// Fallback to local default publishable key
-if (!supabaseKey) {
-  supabaseKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVkZ2FvZ25tbmZzaXd2dnF2eGRxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQwNDMxNzEsImV4cCI6MjA4OTYxOTE3MX0.21AOR9PKcxY55oAm-YLzTleQQQ2fFfI4WQ00--H4al4";
+// Require environment variables instead of hardcoding credentials in source
+supabaseUrl = supabaseUrl || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+supabaseKey = supabaseKey || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+if (!supabaseUrl || !supabaseKey) {
+  console.error("Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY in environment / .env.local");
+  process.exit(1);
 }
 
-const supabase = createClient(supabaseUrl || "https://udgaognmnfsiwvvqvxdq.supabase.co", supabaseKey);
+const supabase = createClient(supabaseUrl, supabaseKey);
 
 async function test() {
   console.log("Calling get_user_feed RPC...");

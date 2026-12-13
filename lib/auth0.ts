@@ -22,19 +22,25 @@ if (
   );
 }
 
+const DEFAULT_POST_LOGIN_PATH = "/logged-in?view=feed";
+
 function resolveSafeCallbackRedirect(rawReturnTo: string | undefined | null, baseUrl: string): string {
-  if (!rawReturnTo || typeof rawReturnTo !== "string") return `${baseUrl}/`;
+  const defaultTarget = new URL(DEFAULT_POST_LOGIN_PATH, baseUrl).toString();
+  if (!rawReturnTo || typeof rawReturnTo !== "string") return defaultTarget;
   const trimmed = rawReturnTo.trim();
   if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
-    return `${baseUrl}/`;
+    return defaultTarget;
   }
   try {
     const baseParsed = new URL(baseUrl);
     const resolved = new URL(trimmed, baseParsed);
-    if (resolved.origin !== baseParsed.origin) return `${baseUrl}/`;
+    if (resolved.origin !== baseParsed.origin) return defaultTarget;
+    if ((resolved.pathname === "/" || resolved.pathname === "/login") && !resolved.search && !resolved.hash) {
+      return defaultTarget;
+    }
     return resolved.toString();
   } catch {
-    return `${baseUrl}/`;
+    return defaultTarget;
   }
 }
 
@@ -46,20 +52,29 @@ export const auth0 = new Auth0Client({
   appBaseUrl: process.env.APP_BASE_URL || process.env.AUTH0_BASE_URL || "http://localhost:3000",
   httpTimeout: 15000,
   async beforeSessionSaved(session) {
+    const rawSub = typeof session?.user?.sub === "string" ? session.user.sub.trim() : "";
+    const isAppleSub = rawSub.startsWith("apple|");
+
     // Ensure Sign in with Apple repeat logins or Private Relay accounts always have a normalized email
-    if (session?.user && !session.user.email && typeof session.user.sub === "string") {
-      const sanitizedSub = session.user.sub.replace(/^apple\|/, "").replace(/[^a-zA-Z0-9._-]/g, "_");
+    // Security: ONLY synthesize @privaterelay.appleid.com for genuine `apple|` subjects!
+    if (session?.user && !session.user.email && isAppleSub) {
+      const sanitizedSub = rawSub.replace(/^apple\|/, "").replace(/[^a-zA-Z0-9._-]/g, "_");
       session.user.email = `${sanitizedSub}@privaterelay.appleid.com`.toLowerCase();
     }
 
-    // Fresh OAuth sign-in clears non-ban self/dormancy deactivation tombstones so returning users go through setup profile cleanly
+    // Fresh OAuth sign-in clears non-ban self/dormancy deactivation tombstones ONLY when email is verified (or genuine Apple Relay)
     if (session?.user?.email) {
       const cleanEmail = String(session.user.email).toLowerCase().trim();
       (session.user as Record<string, unknown>).loginAt = Date.now();
-      try {
-        const { clearSelfDeactivationForRejoinEdge } = await import("./edgeRejoinHelper");
-        await clearSelfDeactivationForRejoinEdge(cleanEmail);
-      } catch {}
+      const isVerifiedSession =
+        session.user.email_verified === true ||
+        (isAppleSub && cleanEmail.endsWith("@privaterelay.appleid.com"));
+      if (isVerifiedSession) {
+        try {
+          const { clearSelfDeactivationForRejoinEdge } = await import("./edgeRejoinHelper");
+          await clearSelfDeactivationForRejoinEdge(cleanEmail);
+        } catch {}
+      }
     }
 
     return session;
@@ -90,9 +105,7 @@ export const auth0 = new Auth0Client({
       }
 
       return new NextResponse(
-        `Authentication failed: ${error.message}${
-          (error as any).cause?.message ? ` (${(error as any).cause.message})` : ""
-        }. Please check your Auth0 application credentials and Allowed Callback URLs.`,
+        "Authentication failed. Please try signing in again or contact support if the issue persists.",
         { status: 500, headers: { "Content-Type": "text/plain; charset=utf-8" } }
       );
     }

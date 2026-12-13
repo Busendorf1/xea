@@ -333,6 +333,45 @@ export function validateAdCtasForCategory(input: AdCtaValidationInput): AdCtaVal
     }
   }
 
+  // Security: Reject dangerous/non-HTTP(S) URI schemes (javascript:, data:, vbscript:, file:, intent:, custom schemes)
+  // across ALL ad categories before persisting CTA link fields.
+  const detailsForUrlCheck =
+    input.actionDetails && typeof input.actionDetails === "object" ? input.actionDetails : {};
+  const urlFieldsToValidate: Array<[string, unknown]> = [
+    ["action_website", input.actionWebsite ?? detailsForUrlCheck.website],
+    ["action_ios", input.actionIos ?? detailsForUrlCheck.ios],
+    ["action_android", input.actionAndroid ?? detailsForUrlCheck.android],
+    ["action_watch_now", input.actionWatchNow ?? detailsForUrlCheck.watch_now],
+    ["product_cta_link", input.productCtaLink],
+  ];
+  for (const [fieldName, rawUrl] of urlFieldsToValidate) {
+    if (!hasNonEmptyValue(rawUrl)) continue;
+    const cleanedUrl = String(rawUrl).replace(/[\u0000-\u001F\u007F]+/g, "").trim();
+    if (!cleanedUrl) continue;
+    if (cleanedUrl.startsWith("//")) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Invalid URL in ${fieldName}: protocol-relative links are not allowed.`,
+        disallowedButtons: [],
+        disallowedFields: [fieldName],
+      };
+    }
+    const schemeMatch = cleanedUrl.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+    if (schemeMatch) {
+      const scheme = schemeMatch[1].toLowerCase();
+      if (scheme !== "http" && scheme !== "https") {
+        return {
+          ok: false,
+          status: 400,
+          error: `Unsafe URL protocol "${scheme}:" is not allowed in ${fieldName}. Use https:// links only.`,
+          disallowedButtons: [],
+          disallowedFields: [fieldName],
+        };
+      }
+    }
+  }
+
   const cat = normalizeCategory(input.adType);
   const allowed = CATEGORY_ALLOWED_BUTTONS[cat];
   if (!allowed) {

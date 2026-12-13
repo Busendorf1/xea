@@ -502,6 +502,20 @@ export function decryptProfilePII<T extends Record<string, any>>(user: T | null)
 }
 
 /**
+ * Masks a phone number for client-facing profile/SSR responses so browser DevTools
+ * cannot extract the full registered phone number used for withdrawal verification.
+ * Example: "+2348012345678" -> "••••••••5678"
+ */
+export function maskPhoneNumber(phone: string | null | undefined): string {
+  if (!phone || typeof phone !== "string") return "";
+  const trimmed = phone.trim();
+  if (!trimmed) return "";
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length <= 4) return "••••";
+  return `${"•".repeat(Math.min(8, digits.length - 4))}${digits.slice(-4)}`;
+}
+
+/**
  * Masks a private email address so raw email local-parts or domains are never exposed in public UI labels.
  * Example: "advertiser@example.com" -> "ad***@ex***.com"
  */

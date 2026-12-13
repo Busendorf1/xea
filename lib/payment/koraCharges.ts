@@ -28,7 +28,12 @@ export async function verifyKoraCharge(reference: string): Promise<{
     };
   }
 
-  const response = await fetch(`${getKoraBaseUrl()}/charges/${encodeURIComponent(reference)}`, {
+  const cleanRef = String(reference || "").trim();
+  if (!cleanRef || /[\/\\]|\.\./.test(cleanRef)) {
+    throw new Error("Invalid Kora charge reference format");
+  }
+
+  const response = await fetch(`${getKoraBaseUrl()}/charges/${encodeURIComponent(cleanRef)}`, {
     method: "GET",
     headers: {
       Authorization: `Bearer ${getKoraSecretKey()}`,

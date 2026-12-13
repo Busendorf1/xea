@@ -5,11 +5,51 @@ import { checkRateLimit } from "@/lib/edgeRateLimit";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
+import { getUserCurrency } from "@/lib/utils/currency";
+import { isAdminEmail } from "@/lib/adminHelper";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
 
 const l1RecalibrateCooldown = new Map<string, number>();
+const l1CurrencyTierCooldown = new Map<string, number>();
+const CURRENCY_TIER_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
+
+async function hasUnpaidDrafts(emailLower: string): Promise<{ hasDrafts: boolean; checkFailed: boolean }> {
+  try {
+    const [{ data: adDrafts, error: adErr }, { data: hlDrafts, error: hlErr }] = await Promise.all([
+      supabaseAdmin
+        .from("adds")
+        .select("id, status, payment_status")
+        .eq("user_email", emailLower)
+        .is("completed_at", null)
+        .limit(10),
+      supabaseAdmin
+        .from("news")
+        .select("id, status, payment_status")
+        .eq("user_email", emailLower)
+        .limit(10),
+    ]);
+    if (adErr || hlErr) {
+      return { hasDrafts: true, checkFailed: true };
+    }
+    const isUnpaidActive = (row: { status?: string; payment_status?: string }) => {
+      const st = String(row?.status || "").toLowerCase();
+      const ps = String(row?.payment_status || "").toLowerCase();
+      if (st === "rejected" || st === "cancelled") return false;
+      return ps !== "paid" && ps !== "active_edit";
+    };
+    return {
+      hasDrafts: Boolean(
+        (Array.isArray(adDrafts) && adDrafts.some(isUnpaidActive)) ||
+          (Array.isArray(hlDrafts) && hlDrafts.some(isUnpaidActive))
+      ),
+      checkFailed: false,
+    };
+  } catch {
+    return { hasDrafts: true, checkFailed: true };
+  }
+}
 
 const recalibrateSchema = z
   .object({
@@ -108,7 +148,10 @@ function createLocationAttestationHmac(payload: {
     process.env.LOCATION_ATTESTATION_SECRET ||
     process.env.PII_ENCRYPTION_KEY ||
     process.env.AUTH0_SECRET ||
-    "xea-pol-attestation-fallback";
+    (process.env.NODE_ENV !== "production" ? "xea-pol-attestation-fallback" : "");
+  if (!secret) {
+    throw new Error("CRITICAL: Missing cryptographic secret for location attestation.");
+  }
   const message = `${payload.emailLower}|${payload.country}|${payload.state}|${payload.location}|${payload.verifiedAt}`;
   return crypto.createHmac("sha256", secret).update(message).digest("hex");
 }
@@ -148,7 +191,7 @@ export async function POST(req: NextRequest) {
     // 1. Fetch current profile location via B-Tree exact email equality (no full-table .ilike scan)
     const { data: userProfile, error: fetchErr } = await supabaseAdmin
       .from("users")
-      .select("email, country, state, location")
+      .select("email, country, state, location, lastUpdated")
       .eq("email", emailLower)
       .maybeSingle();
 
@@ -252,7 +295,58 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 4. Location has changed! Update database record using B-Tree .eq("email", emailLower)
+    // 4. Location has changed! Enforce 30-day currency-tier cooldown & unpaid-draft lock
+    //    when switching between NGN and USD pricing regions (matches Edge `recalibrate_location`).
+    const isCurrencyTierSwitch =
+      !isInitialPlaceholder &&
+      getUserCurrency(currentCountryRaw) !== getUserCurrency(country);
+
+    if (!isAdminEmail(emailLower) && isCurrencyTierSwitch) {
+      const draftCheck = await hasUnpaidDrafts(emailLower);
+      if (draftCheck.checkFailed) {
+        return NextResponse.json(
+          {
+            error: "Unable to verify pending drafts right now. Please try again shortly.",
+          },
+          { status: 503 }
+        );
+      }
+      if (draftCheck.hasDrafts) {
+        return NextResponse.json(
+          {
+            error:
+              "You cannot change your pricing country while you have unpaid campaign or highlight drafts.",
+          },
+          { status: 400 }
+        );
+      }
+      let tierCooldownActive = false;
+      const l1TierExp = l1CurrencyTierCooldown.get(emailLower) || 0;
+      if (l1TierExp > Date.now()) {
+        tierCooldownActive = true;
+      } else if (l1TierExp > 0) {
+        l1CurrencyTierCooldown.delete(emailLower);
+      }
+      if (!tierCooldownActive && isRedisReady()) {
+        try {
+          const [hitCanonical, hitLegacy] = await Promise.all([
+            redisConnection.get(`cooldown:country_tier:${emailLower}`),
+            redisConnection.get(`currency_tier_cooldown:${emailLower}`),
+          ]);
+          if (hitCanonical || hitLegacy) tierCooldownActive = true;
+        } catch {}
+      }
+      if (tierCooldownActive) {
+        return NextResponse.json(
+          {
+            error:
+              "Pricing region changes between NGN and USD tiers are limited to once every 30 days.",
+          },
+          { status: 429 }
+        );
+      }
+    }
+
     const updatePayload = {
       country,
       state,
@@ -270,16 +364,31 @@ export async function POST(req: NextRequest) {
     }
 
     l1RecalibrateCooldown.set(emailLower, verifiedAt + 86400 * 1000);
+    if (isCurrencyTierSwitch) {
+      if (l1CurrencyTierCooldown.size >= 5000) {
+        const oldest = l1CurrencyTierCooldown.keys().next().value;
+        if (oldest) l1CurrencyTierCooldown.delete(oldest);
+      }
+      l1CurrencyTierCooldown.set(emailLower, verifiedAt + CURRENCY_TIER_COOLDOWN_MS);
+    }
 
     // 5. Always invalidate L1 profile cache (even when Redis is offline), plus Redis keys when available
     await invalidateCachedProfile(emailLower).catch(() => {});
     if (isRedisReady()) {
+      const nextTierIso = new Date(verifiedAt + CURRENCY_TIER_COOLDOWN_MS).toISOString();
+      const tierTtlSec = Math.floor(CURRENCY_TIER_COOLDOWN_MS / 1000);
       try {
         await Promise.all([
           redisConnection.del(`profile:${emailLower}`),
           redisConnection.del(`feed:ad_ids:${emailLower}`),
           redisConnection.del(`feed:profiles:${emailLower}`),
           redisConnection.set(`ratelimit:recalibrate:${emailLower}`, "1", "EX", 86400),
+          ...(isCurrencyTierSwitch
+            ? [
+                redisConnection.set(`cooldown:country_tier:${emailLower}`, nextTierIso, "EX", tierTtlSec),
+                redisConnection.set(`currency_tier_cooldown:${emailLower}`, nextTierIso, "EX", tierTtlSec),
+              ]
+            : []),
         ]);
       } catch (err: any) {
         console.warn("⚠️ Redis cache invalidation warning on recalibrate:", err?.message || err);

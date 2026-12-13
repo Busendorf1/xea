@@ -1,7 +1,15 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runRolloverSweep } from "../../../../lib/services/rolloverService";
 
 export const dynamic = "force-dynamic";
+
+function isTimingSafeCronMatch(actual: string, expected: string): boolean {
+  const bufA = Buffer.from(actual, "utf8");
+  const bufB = Buffer.from(expected, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 export async function GET(req: NextRequest) {
   return handleCron(req);
@@ -13,10 +21,10 @@ export async function POST(req: NextRequest) {
 
 async function handleCron(req: NextRequest) {
   try {
-    const authHeader = req.headers.get("authorization");
-    const cronSecret = process.env.CRON_SECRET;
+    const authHeader = req.headers.get("authorization") || "";
+    const cronSecret = process.env.CRON_SECRET || "";
 
-    if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
+    if (!cronSecret || !isTimingSafeCronMatch(authHeader, `Bearer ${cronSecret}`)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 

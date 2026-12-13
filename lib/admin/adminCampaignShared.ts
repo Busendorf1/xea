@@ -49,9 +49,9 @@ export const adminCampaignActionSchema = z.object({
 });
 
 // Strict field allowlists matching real public.adds / public.addsactive schema columns
+// Security: ad_type is excluded so active edits cannot upgrade a cheap category (e.g. individual) to a higher-tier category without paying the rate delta.
 export const ALLOWED_AD_EDIT_FIELDS = [
   "ad_content",
-  "ad_type",
   "ad_media_type",
   "ad_media",
   "ad_media_url",
@@ -73,8 +73,6 @@ export const ALLOWED_AD_EDIT_FIELDS = [
   "post_style",
   "custom_brand_name",
   "custom_logo_url",
-  "impressions",
-  "campaign_days",
   "daily_impression_cap",
   "user_frequency_cap",
   "industry",
@@ -109,10 +107,7 @@ export const ALLOWED_HIGHLIGHT_EDIT_FIELDS = [
   "post_style",
   "custom_brand_name",
   "custom_logo_url",
-  "campaign_days",
   "scheduled_start_at",
-  "scheduled_end_at",
-  "expires_at",
   "target_behavior_segments",
   "target_user_emails",
   "admin_statement",
@@ -544,6 +539,10 @@ export async function invalidateAdminCampaignCache(
           if (targetId) {
             pipeline.del(`ad:detail:${targetId}`);
           }
+          if (action?.includes("ad")) {
+            pipeline.del("campaigns:shared_pool:v1");
+            pipeline.del("bids:zset:global");
+          }
           await pipeline.exec().catch(() => {});
 
           const scanTasks: Promise<unknown>[] = [
@@ -552,6 +551,7 @@ export async function invalidateAdminCampaignCache(
           if (action?.includes("ad")) {
             scanTasks.push(scanDeletePattern("feed:ads:*"));
             scanTasks.push(scanDeletePattern("feed:ad_ids:*"));
+            scanTasks.push(scanDeletePattern("pool:country:zset:*"));
           }
           if (action?.includes("highlight")) {
             scanTasks.push(scanDeletePattern("highlights:*"));

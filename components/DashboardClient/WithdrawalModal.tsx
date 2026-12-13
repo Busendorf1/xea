@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Check, AlertCircle } from "lucide-react";
 import { withdrawalSchema } from "@/lib/validationSchemas";
@@ -14,7 +14,8 @@ interface WithdrawalModalProps {
   isOpen: boolean;
   onClose: () => void;
   user: UserProfile;
-  defaultPin?: string;
+  walletUnlockToken?: string;
+  onUnlockExpired?: () => void;
   formatCurrency: (amount: number | string) => string;
   onSuccess: (data: TransferSuccessData) => void;
   onUpdateBalance: (newBalance: number, newWithdrawal: number) => void;
@@ -51,7 +52,8 @@ export default function WithdrawalModal({
   isOpen,
   onClose,
   user,
-  defaultPin = "",
+  walletUnlockToken = "",
+  onUnlockExpired,
   formatCurrency,
   onSuccess,
   onUpdateBalance,
@@ -63,11 +65,15 @@ export default function WithdrawalModal({
   const [accountNumber, setAccountNumber] = useState("");
   const [withdrawAmount, setWithdrawAmount] = useState("");
   const [withdrawPhone, setWithdrawPhone] = useState("");
-  const [walletPin, setWalletPin] = useState("");
   const [resolvedAccountName, setResolvedAccountName] = useState("");
   const [resolvingAccount, setResolvingAccount] = useState(false);
   const [submittingWithdrawal, setSubmittingWithdrawal] = useState(false);
   const [withdrawalError, setWithdrawalError] = useState("");
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const submittingWithdrawalRef = useRef<boolean>(false);
+  const withdrawalIdempotencyRef = useRef<{ sig: string; key: string } | null>(null);
   const isUSD = getUserCurrency(user?.country) === "USD";
   const minWithdrawal = getMinWithdrawalAmount(user?.country);
   const minWithdrawalNgn = minWithdrawal.amountNgn;
@@ -79,10 +85,70 @@ export default function WithdrawalModal({
     if (isOpen) {
       setWithdrawAmount(user.balance.toString());
       setWithdrawPhone("");
-      setWalletPin(defaultPin || "");
       setWithdrawalError("");
+      if (formRef.current) {
+        formRef.current.scrollTop = 0;
+      }
     }
-  }, [isOpen, user.balance, defaultPin]);
+  }, [isOpen, user.balance]);
+
+  useEffect(() => {
+    if (!isOpen || typeof window === "undefined") {
+      setKeyboardOpen(false);
+      return;
+    }
+
+    const previousBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const updateViewport = () => {
+      const el = overlayRef.current;
+      const vv = window.visualViewport;
+      if (vv) {
+        const isKbOpen = window.innerHeight - vv.height > 120;
+        setKeyboardOpen(isKbOpen);
+        if (el) {
+          el.style.top = `${vv.offsetTop}px`;
+          el.style.height = `${vv.height}px`;
+        }
+      } else {
+        setKeyboardOpen(false);
+        if (el) {
+          el.style.removeProperty("top");
+          el.style.removeProperty("height");
+        }
+      }
+    };
+
+    updateViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", updateViewport);
+    vv?.addEventListener("scroll", updateViewport);
+    window.addEventListener("resize", updateViewport);
+
+    return () => {
+      document.body.style.overflow = previousBodyOverflow;
+      vv?.removeEventListener("resize", updateViewport);
+      vv?.removeEventListener("scroll", updateViewport);
+      window.removeEventListener("resize", updateViewport);
+      if (overlayRef.current) {
+        overlayRef.current.style.removeProperty("top");
+        overlayRef.current.style.removeProperty("height");
+      }
+    };
+  }, [isOpen]);
+
+  const handleFieldFocusCapture = useCallback((e: React.FocusEvent<HTMLFormElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (!target || !["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
+    const scrollTarget = () => {
+      try {
+        target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      } catch {}
+    };
+    scrollTarget();
+    window.setTimeout(scrollTarget, 180);
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -142,7 +208,8 @@ export default function WithdrawalModal({
 
   const handleWithdrawSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submittingWithdrawal) return;
+    // Synchronous mutex prevents rapid double-clicks and DevTools disabled-button bypasses
+    if (submittingWithdrawal || submittingWithdrawalRef.current) return;
     setWithdrawalError("");
 
     const amountNum = parseFloat(withdrawAmount);
@@ -178,9 +245,8 @@ export default function WithdrawalModal({
       return;
     }
 
-    const cleanPin = walletPin.trim();
-    if (!/^\d{4}$/.test(cleanPin)) {
-      setWithdrawalError("Please enter your 4-digit Wallet PIN.");
+    if (!walletUnlockToken) {
+      onUnlockExpired?.();
       return;
     }
 
@@ -189,13 +255,20 @@ export default function WithdrawalModal({
       return;
     }
 
+    submittingWithdrawalRef.current = true;
     setSubmittingWithdrawal(true);
     try {
       const bank = banks.find((b) => b.code === selectedBank);
-      const idempotencyKey =
-        typeof crypto !== "undefined" && crypto.randomUUID
-          ? `wd_web_${crypto.randomUUID()}`
-          : `wd_web_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
+      // Reuse a stable idempotency key per (bankCode, accountNumber, amount) intent so retries never double-payout
+      const intentSig = `${selectedBank}|${accountNumber}|${amountNum.toFixed(2)}`;
+      if (!withdrawalIdempotencyRef.current || withdrawalIdempotencyRef.current.sig !== intentSig) {
+        const freshKey =
+          typeof crypto !== "undefined" && crypto.randomUUID
+            ? `wd_web_${crypto.randomUUID()}`
+            : `wd_web_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
+        withdrawalIdempotencyRef.current = { sig: intentSig, key: freshKey };
+      }
+      const idempotencyKey = withdrawalIdempotencyRef.current.key;
       const res = await fetch("/api/withdrawals/initiate", {
         method: "POST",
         headers: {
@@ -208,13 +281,14 @@ export default function WithdrawalModal({
           accountNumber,
           amount: amountNum,
           phone: withdrawPhone.trim(),
-          pin: cleanPin,
+          walletUnlockToken,
           idempotencyKey,
         }),
       });
 
       const data = await res.json().catch(() => null);
       if (res.ok && data) {
+        withdrawalIdempotencyRef.current = null;
         onClose();
         const finalBal =
           typeof data.newBalance === "number" ? data.newBalance : Math.max(0, (user.balance || 0) - amountNum);
@@ -256,8 +330,9 @@ export default function WithdrawalModal({
         onRefreshProfile();
         onFetchNotifications();
       } else {
-        if (res.status === 401 || res.status === 429) {
-          setWalletPin("");
+        if (res.status === 401 && data?.code === "PIN_UNLOCK_EXPIRED") {
+          onUnlockExpired?.();
+          return;
         }
         setWithdrawalError(
           formatWithdrawalErrorMsg(
@@ -268,6 +343,7 @@ export default function WithdrawalModal({
     } catch (e: any) {
       setWithdrawalError(toClientFriendlyError(e, "Try again later"));
     } finally {
+      submittingWithdrawalRef.current = false;
       setSubmittingWithdrawal(false);
     }
   };
@@ -276,11 +352,12 @@ export default function WithdrawalModal({
     <AnimatePresence>
       {isOpen && (
         <motion.div
+          ref={overlayRef}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className={styles.modalOverlay}
+          className={`${styles.modalOverlay} ${keyboardOpen ? styles.modalOverlayKeyboardOpen : ""}`}
           onClick={onClose}
         >
           <motion.div
@@ -306,7 +383,12 @@ export default function WithdrawalModal({
                 <X size={18} />
               </button>
             </div>
-            <form onSubmit={handleWithdrawSubmit} className={styles.modalBodyColumn}>
+            <form
+              ref={formRef}
+              onSubmit={handleWithdrawSubmit}
+              onFocusCapture={handleFieldFocusCapture}
+              className={styles.modalBodyColumn}
+            >
               <div className={styles.formGroup}>
                 <label className={styles.formLabel}>Select Bank</label>
                 <select
@@ -383,25 +465,6 @@ export default function WithdrawalModal({
                 />
               </div>
 
-              <div className={styles.formGroup}>
-                <label className={styles.formLabel}>4-Digit Wallet PIN</label>
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  maxLength={4}
-                  placeholder="Enter 4-digit PIN"
-                  value={walletPin}
-                  onChange={(e) => setWalletPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                  required
-                  autoComplete="off"
-                  className={styles.formInput}
-                />
-                <span className={styles.formHintSmall}>
-                  5 incorrect PIN attempts lock PIN verification for 45 minutes.
-                </span>
-              </div>
-
               {(user.balance ?? 0) < minWithdrawalNgn && (
                 <div className={styles.balanceWarningBox}>
                   <AlertCircle size={15} />
@@ -445,7 +508,6 @@ export default function WithdrawalModal({
                 disabled={
                   submittingWithdrawal ||
                   !resolvedAccountName ||
-                  !/^\d{4}$/.test(walletPin) ||
                   (user.balance ?? 0) < minWithdrawalNgn ||
                   (parseFloat(withdrawAmount) || 0) < minWithdrawalNgn ||
                   (parseFloat(withdrawAmount) || 0) > (user.balance ?? 0)

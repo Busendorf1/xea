@@ -88,27 +88,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid webhook signature or unauthorized" }, { status: 401 });
     }
 
-    // Replay protection on nonce if provided (Redis primary, durable DB webhook_events fallback)
-    if (nonceHeader) {
-      if (isRedisReady()) {
-        const nonceKey = `webhook:feed_drop:nonce:${nonceHeader}`;
-        const acquired = await redisConnection.set(nonceKey, "1", "EX", 300, "NX").catch(() => null);
-        if (!acquired) {
+    // Replay protection on nonce or payload hash fallback (Redis primary with 660s TTL > 600s skew window, durable DB fallback)
+    const payloadHash = crypto.createHash("sha384").update(rawBody).digest("hex");
+    const replayKey = nonceHeader || `hash:${payloadHash}`;
+    if (isRedisReady()) {
+      const nonceKey = `webhook:feed_drop:nonce:${replayKey}`;
+      const acquired = await redisConnection.set(nonceKey, "1", "EX", 660, "NX").catch(() => null);
+      if (!acquired) {
+        return NextResponse.json({ received: true, duplicate: true });
+      }
+    } else {
+      const { error: dbErr } = await supabaseAdmin.from("webhook_events").insert({
+        provider: "feed_drop",
+        event_key: replayKey,
+        payload_hash: payloadHash,
+      });
+      if (dbErr) {
+        if (dbErr.code === "23505" || String(dbErr.message || "").toLowerCase().includes("duplicate")) {
           return NextResponse.json({ received: true, duplicate: true });
         }
-      } else {
-        const payloadHash = crypto.createHash("sha384").update(rawBody).digest("hex");
-        const { error: dbErr } = await supabaseAdmin.from("webhook_events").insert({
-          provider: "feed_drop",
-          event_key: nonceHeader,
-          payload_hash: payloadHash,
-        });
-        if (dbErr) {
-          if (dbErr.code === "23505" || String(dbErr.message || "").toLowerCase().includes("duplicate")) {
-            return NextResponse.json({ received: true, duplicate: true });
-          }
-          return NextResponse.json({ error: "Replay guard unavailable" }, { status: 503 });
-        }
+        return NextResponse.json({ error: "Replay guard unavailable" }, { status: 503 });
       }
     }
 

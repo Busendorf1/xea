@@ -8,30 +8,50 @@ dotenv.config({ path: path.resolve(process.cwd(), ".env") });
 
 console.log("🚀 Starting Standalone BullMQ Worker Process...");
 console.log(`📡 Redis Host: ${process.env.REDIS_HOST || "Not configured"}`);
+console.log(`🎭 Configured WORKER_ROLE: ${process.env.WORKER_ROLE || "all"}`);
 
 let shutdownFn: (() => Promise<void>) | null = null;
+let activeRole: "all" | "core" | "hls" = "all";
+let activeWorkers: string[] = [];
 
 let queueDepthInterval: NodeJS.Timeout | null = null;
 
-// Import the worker file dynamically to avoid ES6 hoisting issue
+// Import the lifecycle module dynamically to avoid ES6 hoisting before dotenv loads
 async function startWorker() {
-  const workerModule = await import("../lib/worker");
-  shutdownFn = workerModule.shutdownWorkers;
-  console.log("⚡ Queue workers successfully booted. Listening to Upstash Redis...");
+  const lifecycleModule = await import("../lib/workers/lifecycle");
+  const { role, enabledWorkers } = await lifecycleModule.startWorkers(process.env.WORKER_ROLE);
+  activeRole = role;
+  activeWorkers = enabledWorkers;
+  shutdownFn = lifecycleModule.shutdownWorkers;
+  console.log(
+    `⚡ Queue workers successfully booted (role=${role}, workers=[${enabledWorkers.join(", ")}]). Listening to Redis...`
+  );
 
-  // Monitor BullMQ queue depth and log autoscaling advice when backpressure builds up
-  const { feedQueue, paymentQueue, campaignsQueue } = await import("../lib/queue");
+  // Monitor BullMQ queue depth scoped to the active WORKER_ROLE
+  const { feedQueue, paymentQueue, campaignsQueue, hlsQueue } = await import("../lib/queue");
   queueDepthInterval = setInterval(async () => {
     try {
-      const [feedWaiting, paymentWaiting, campaignsWaiting] = await Promise.all([
+      if (role === "hls") {
+        const hlsWaiting = await hlsQueue.getWaitingCount().catch(() => 0);
+        if (hlsWaiting > 25) {
+          console.warn(
+            `🚨 HIGH HLS QUEUE DEPTH ALERT: ${hlsWaiting} video transcode jobs pending. ` +
+            `Consider scaling xea-hls-worker instances.`
+          );
+        }
+        return;
+      }
+
+      const [feedWaiting, paymentWaiting, campaignsWaiting, hlsWaiting] = await Promise.all([
         feedQueue.getWaitingCount().catch(() => 0),
         paymentQueue.getWaitingCount().catch(() => 0),
         campaignsQueue.getWaitingCount().catch(() => 0),
+        role === "all" ? hlsQueue.getWaitingCount().catch(() => 0) : Promise.resolve(0),
       ]);
       const totalWaiting = feedWaiting + paymentWaiting + campaignsWaiting;
       if (totalWaiting > 500) {
         console.warn(
-          `🚨 HIGH QUEUE DEPTH ALERT: ${totalWaiting} jobs pending (Feed: ${feedWaiting}, Payment: ${paymentWaiting}, Campaigns: ${campaignsWaiting}). ` +
+          `🚨 HIGH QUEUE DEPTH ALERT: ${totalWaiting} jobs pending (Feed: ${feedWaiting}, Payment: ${paymentWaiting}, Campaigns: ${campaignsWaiting}${role === "all" ? `, HLS: ${hlsWaiting}` : ""}). ` +
           `Queue backpressure detected! Ensure Render worker is autoscaling to 2–4 instances (Active user threshold > 20,000 users).`
         );
       }
@@ -39,18 +59,28 @@ async function startWorker() {
   }, 30000);
 }
 
-startWorker();
+startWorker().catch((err) => {
+  console.error("❌ Fatal error starting BullMQ worker process:", err);
+  process.exit(1);
+});
 
 // Bind to port to satisfy Render's Web/Worker Service health checks
 const PORT = process.env.PORT || 10000;
 const server = http.createServer(async (req, res) => {
   if (req.url === "/health" || req.url === "/") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ status: "healthy", timestamp: new Date().toISOString() }));
+    res.end(
+      JSON.stringify({
+        status: "healthy",
+        role: activeRole,
+        workers: activeWorkers,
+        timestamp: new Date().toISOString(),
+      })
+    );
     return;
   }
   res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end("Paayh queue worker is active and listening.\n");
+  res.end(`Paayh queue worker (role=${activeRole}) is active and listening.\n`);
 }).listen(PORT, () => {
   console.log(`📡 Render Health Check server listening on port ${PORT}`);
 });

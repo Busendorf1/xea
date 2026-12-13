@@ -10,9 +10,30 @@ import {
 } from "../bookmarks/bookmarkBuffers";
 import redisConnection, { isRedisReady } from "../redis";
 import supabaseAdmin from "../utils/dbAdmin";
-import { feedWorker, flushBatch } from "./feedWorker";
-import { campaignsWorker, hlsWorker } from "./campaignHlsWorkers";
-import { adRatingWorker, paymentWorker } from "./paymentRatingWorkers";
+
+export type WorkerRole = "all" | "core" | "hls";
+
+export interface StartWorkersResult {
+  role: WorkerRole;
+  enabledWorkers: string[];
+  timersActive: boolean;
+}
+
+type CloseableWorker = {
+  close: () => Promise<unknown>;
+  pause?: (doNotWaitActive?: boolean) => Promise<void> | void;
+};
+
+export function resolveWorkerRole(rawRole?: string | null): WorkerRole {
+  const candidate = rawRole !== undefined && rawRole !== null ? rawRole : process.env.WORKER_ROLE;
+  const normalized = String(candidate ?? "all")
+    .trim()
+    .toLowerCase();
+  if (!normalized || normalized === "all") return "all";
+  if (normalized === "core" || normalized === "hls") return normalized;
+  console.warn(`⚠️ [Worker Role] Unknown WORKER_ROLE="${candidate}", falling back to "all".`);
+  return "all";
+}
 
 const CLICKHOUSE_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const ATW_FLUSH_INTERVAL_MS = 10 * 1000;
@@ -46,20 +67,30 @@ async function flushBookmarkMessageShardsParallel(): Promise<void> {
   );
 }
 
+const RELEASE_LOCK_LUA = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("del", KEYS[1])
+else
+  return 0
+end
+`;
+
 async function runWithDistributedFlushLock(
   jobName: string,
   fn: () => Promise<unknown>
 ): Promise<void> {
   const lockKey = `lock:flush:${jobName}`;
   const lockOwner = crypto.randomUUID();
-  let acquired = true;
+  const isProdRuntime = process.env.NODE_ENV === "production" && !process.env.VITEST;
+  let acquired = !isProdRuntime;
 
   if (isRedisReady()) {
     try {
       const res = await redisConnection.set(lockKey, lockOwner, "PX", 8000, "NX");
       acquired = Boolean(res);
     } catch {
-      acquired = true;
+      // Fail closed in production so concurrent replicas do not double-flush when Redis drops
+      acquired = !isProdRuntime;
     }
   }
 
@@ -69,7 +100,7 @@ async function runWithDistributedFlushLock(
     await fn();
   } finally {
     if (isRedisReady()) {
-      await redisConnection.del(lockKey).catch(() => {});
+      await redisConnection.eval(RELEASE_LOCK_LUA, 1, lockKey, lockOwner).catch(() => {});
     }
   }
 }
@@ -107,15 +138,30 @@ export async function pingClickHouseHeartbeat(): Promise<boolean> {
   }
 }
 
+let clickhouseWarmupTimer: NodeJS.Timeout | null = null;
 let clickhouseHeartbeatTimer: NodeJS.Timeout | null = null;
 let atwFlushTimer: NodeJS.Timeout | null = null;
 let impressionFlushTimer: NodeJS.Timeout | null = null;
 let shardFlushTimer: NodeJS.Timeout | null = null;
 let bookmarkMsgFlushTimer: NodeJS.Timeout | null = null;
 let bookmarkStateFlushTimer: NodeJS.Timeout | null = null;
+let timersStarted = false;
 
-if (process.env.NODE_ENV !== "test") {
-  setTimeout(() => {
+let activeRole: WorkerRole = resolveWorkerRole();
+let hasStartedWorkers = false;
+const loadedWorkers = new Map<string, CloseableWorker>();
+let loadedFlushBatch: (() => Promise<void>) | null = null;
+
+export function getActiveWorkerRole(): WorkerRole {
+  return activeRole;
+}
+
+function startCorePeriodicTimers(): void {
+  if (timersStarted) return;
+  timersStarted = true;
+
+  clickhouseWarmupTimer = setTimeout(() => {
+    clickhouseWarmupTimer = null;
     pingClickHouseHeartbeat().catch(() => {});
   }, 10000);
 
@@ -152,8 +198,11 @@ if (process.env.NODE_ENV !== "test") {
   }, BOOKMARK_STATE_FLUSH_INTERVAL_MS);
 }
 
-export async function shutdownWorkers(): Promise<void> {
-  console.log("🛑 Gracefully shutting down BullMQ workers...");
+function stopCorePeriodicTimers(): void {
+  if (clickhouseWarmupTimer) {
+    clearTimeout(clickhouseWarmupTimer);
+    clickhouseWarmupTimer = null;
+  }
   if (clickhouseHeartbeatTimer) {
     clearInterval(clickhouseHeartbeatTimer);
     clickhouseHeartbeatTimer = null;
@@ -178,24 +227,127 @@ export async function shutdownWorkers(): Promise<void> {
     clearInterval(bookmarkStateFlushTimer);
     bookmarkStateFlushTimer = null;
   }
-  await Promise.all([
-    flushAtwScoreBufferToDB().catch(() => {}),
-    flushImpressionBuffersToDB().catch(() => {}),
-    flushPendingCommissionAndYieldShards().catch(() => {}),
-    flushBookmarkMessageQueueToDB().catch(() => {}),
-    flushBookmarkStateBuffersToDB().catch(() => {}),
-  ]);
+  timersStarted = false;
+}
+
+async function stopExcludedWorker(name: string, worker: CloseableWorker | null | undefined): Promise<void> {
+  if (!worker) return;
+  try {
+    if (typeof worker.pause === "function") {
+      await Promise.resolve(worker.pause(true)).catch(() => {});
+    }
+    await worker.close();
+    console.log(`🔒 [Worker Role Isolation] Disabled excluded "${name}" worker in this process.`);
+  } catch (err) {
+    console.warn(`⚠️ [Worker Role Isolation] Failed stopping excluded "${name}" worker:`, err);
+  }
+}
+
+/**
+ * Starts only the BullMQ workers and write-behind timers permitted by WORKER_ROLE:
+ * - "all" (default): Core workers (feed, payment, adRating, campaigns) + HLS FFmpeg worker + core flush timers
+ * - "core": Latency-sensitive workers (feed, payment, adRating, campaigns) + core flush timers; HLS worker closed
+ * - "hls": Dedicated CPU-heavy HLS FFmpeg worker only; core workers and flush timers are not started
+ */
+export async function startWorkers(roleOverride?: string | null): Promise<StartWorkersResult> {
+  const role = resolveWorkerRole(roleOverride);
+  activeRole = role;
+  hasStartedWorkers = true;
+  loadedWorkers.clear();
+  loadedFlushBatch = null;
+
+  const enableCore = role === "all" || role === "core";
+  const enableHls = role === "all" || role === "hls";
+
+  if (enableCore) {
+    const [feedMod, paymentRatingMod, campaignHlsMod] = await Promise.all([
+      import("./feedWorker"),
+      import("./paymentRatingWorkers"),
+      import("./campaignHlsWorkers"),
+    ]);
+
+    loadedWorkers.set("feed", feedMod.feedWorker);
+    loadedWorkers.set("payment", paymentRatingMod.paymentWorker);
+    loadedWorkers.set("adRating", paymentRatingMod.adRatingWorker);
+    loadedWorkers.set("campaigns", campaignHlsMod.campaignsWorker);
+    loadedFlushBatch = feedMod.flushBatch;
+
+    if (enableHls) {
+      loadedWorkers.set("hls", campaignHlsMod.hlsWorker);
+    } else {
+      await stopExcludedWorker("hls", campaignHlsMod.hlsWorker);
+    }
+
+    if (process.env.NODE_ENV !== "test") {
+      startCorePeriodicTimers();
+    }
+  } else if (enableHls) {
+    stopCorePeriodicTimers();
+    const campaignHlsMod = await import("./campaignHlsWorkers");
+    loadedWorkers.set("hls", campaignHlsMod.hlsWorker);
+    await stopExcludedWorker("campaigns", campaignHlsMod.campaignsWorker);
+  }
+
+  return {
+    role,
+    enabledWorkers: Array.from(loadedWorkers.keys()),
+    timersActive: enableCore && process.env.NODE_ENV !== "test",
+  };
+}
+
+if (process.env.NODE_ENV !== "test" && resolveWorkerRole() !== "hls") {
+  startCorePeriodicTimers();
+}
+
+export async function shutdownWorkers(): Promise<void> {
+  const role = hasStartedWorkers ? activeRole : resolveWorkerRole();
+  console.log(`🛑 Gracefully shutting down BullMQ workers (role=${role})...`);
+  stopCorePeriodicTimers();
+
+  if (role !== "hls") {
+    await Promise.all([
+      flushAtwScoreBufferToDB().catch(() => {}),
+      flushImpressionBuffersToDB().catch(() => {}),
+      flushPendingCommissionAndYieldShards().catch(() => {}),
+      flushBookmarkMessageQueueToDB().catch(() => {}),
+      flushBookmarkStateBuffersToDB().catch(() => {}),
+    ]);
+  }
 
   try {
-    await flushBatch();
-    await Promise.all([
-      feedWorker.close(),
-      campaignsWorker.close(),
-      hlsWorker.close(),
-      paymentWorker.close(),
-      adRatingWorker.close(),
-    ]);
-    console.log("✅ All BullMQ workers closed gracefully.");
+    if (hasStartedWorkers) {
+      if (role !== "hls" && loadedFlushBatch) {
+        await loadedFlushBatch();
+      }
+      await Promise.all(Array.from(loadedWorkers.values()).map((worker) => worker.close()));
+      loadedWorkers.clear();
+      loadedFlushBatch = null;
+      hasStartedWorkers = false;
+    } else {
+      const workersToClose: CloseableWorker[] = [];
+      if (role !== "hls") {
+        const [feedMod, paymentRatingMod, campaignHlsMod] = await Promise.all([
+          import("./feedWorker"),
+          import("./paymentRatingWorkers"),
+          import("./campaignHlsWorkers"),
+        ]);
+        await feedMod.flushBatch();
+        workersToClose.push(
+          feedMod.feedWorker,
+          paymentRatingMod.paymentWorker,
+          paymentRatingMod.adRatingWorker,
+          campaignHlsMod.campaignsWorker
+        );
+        if (role === "all") {
+          workersToClose.push(campaignHlsMod.hlsWorker);
+        }
+      } else {
+        const campaignHlsMod = await import("./campaignHlsWorkers");
+        workersToClose.push(campaignHlsMod.hlsWorker);
+      }
+      await Promise.all(workersToClose.map((worker) => worker.close()));
+    }
+    console.log(`✅ All BullMQ workers closed gracefully (role=${role}).`);
   } catch (err) {
     console.error("❌ Error during worker shutdown:", err);
   }

@@ -4,7 +4,9 @@ export default async function AdPage(props: {
   searchParams?: Promise<{ id?: string }>;
 }) {
   const params = await props.searchParams;
-  const id = params?.id;
-  const target = id ? `/logged-in?view=adPage&id=${id}` : "/logged-in?view=adPage";
-  redirect(target);
+  const query = new URLSearchParams({ view: "adPage" });
+  if (typeof params?.id === "string" && params.id.trim()) {
+    query.set("id", params.id.trim());
+  }
+  redirect(`/logged-in?${query.toString()}`);
 }

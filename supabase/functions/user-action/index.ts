@@ -52,6 +52,52 @@ serve(async (req: Request) => {
       return withCors(await handleCheckUsername(supabase, req, body), req);
     }
 
+    if (action === "member_count") {
+      let count = 0;
+      let updatedAt = new Date().toISOString();
+      try {
+        const rpcRes = await supabase.rpc("get_public_member_count");
+        if (!rpcRes.error && rpcRes.data !== null && rpcRes.data !== undefined) {
+          const raw = typeof rpcRes.data === "number"
+            ? rpcRes.data
+            : Number(rpcRes.data.member_count ?? rpcRes.data.count ?? NaN);
+          if (Number.isFinite(raw) && raw >= 0) {
+            count = Math.floor(raw);
+            if (typeof rpcRes.data?.updated_at === "string") {
+              updatedAt = rpcRes.data.updated_at;
+            }
+          }
+        } else {
+          const estRes = await supabase
+            .from("users")
+            .select("id", { count: "estimated", head: true });
+          const est = typeof estRes.count === "number" ? estRes.count : null;
+          if (est !== null && est >= 50000) {
+            count = est;
+          } else {
+            const exactRes = await supabase
+              .from("users")
+              .select("id", { count: "exact", head: true });
+            if (!exactRes.error && typeof exactRes.count === "number") {
+              count = exactRes.count;
+            } else if (est !== null && est >= 0) {
+              count = est;
+            }
+          }
+        }
+      } catch {
+        // Keep count = 0 on transient DB error
+      }
+      return withCors(
+        jsonResponse({
+          count,
+          formatted: count.toLocaleString("en-US"),
+          updatedAt,
+        }),
+        req,
+      );
+    }
+
     const verifiedEmail = await getVerifiedUserEmail(req);
     const requestedEmail = (
       req.headers.get("x-user-email") || String(body?.email || "")
@@ -140,7 +186,7 @@ serve(async (req: Request) => {
       return withCors(await handleUpdateProfile(supabase, cleanEmail, body), req);
     }
     if (action === "recalibrate_location") {
-      return withCors(await handleRecalibrateLocation(supabase, cleanEmail, body), req);
+      return withCors(await handleRecalibrateLocation(supabase, cleanEmail, body, req), req);
     }
     if (action === "wallet_pin_status") {
       return withCors(await handleWalletPinStatus(supabase, cleanEmail), req);
@@ -150,7 +196,8 @@ serve(async (req: Request) => {
       action === "setup" ||
       action === "verify" ||
       action === "change" ||
-      action === "reset"
+      action === "reset" ||
+      action === "lock"
     ) {
       return withCors(await handleWalletPinAction(supabase, cleanEmail, action, body), req);
     }

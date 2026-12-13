@@ -184,6 +184,7 @@ export async function computeBoostPricingAndPayload(params: {
   highlightFloorNgn: number;
   currentCost: number;
   effectiveCost: number;
+  customPriorityBidNgn: number;
   totalCost: number;
   updatePayload: Record<string, any>;
 }> {
@@ -235,10 +236,44 @@ export async function computeBoostPricingAndPayload(params: {
           highlightFloorNgn,
           currentCost: adFloorRate,
           effectiveCost: adFloorRate,
+          customPriorityBidNgn: 0,
           totalCost: 0,
           updatePayload: {},
         };
       }
+    }
+  }
+
+  const requestedRateRaw = newCostPerImpression ?? newBidPrice;
+  if (requestedRateRaw !== undefined && requestedRateRaw !== null && requestedRateRaw !== "") {
+    const rawNum = Number(requestedRateRaw);
+    if (!Number.isFinite(rawNum) || rawNum < 0) {
+      return {
+        error: "Boost rate must be a valid non-negative number.",
+        adFloorRate,
+        highlightFloorNgn,
+        currentCost: isHighlight ? highlightFloorNgn : adFloorRate,
+        effectiveCost: isHighlight ? highlightFloorNgn : adFloorRate,
+        customPriorityBidNgn: 0,
+        totalCost: 0,
+        updatePayload: {},
+      };
+    }
+  }
+
+  if (customPriorityBid !== undefined && customPriorityBid !== null && customPriorityBid !== "") {
+    const rawCustomCheck = Number(customPriorityBid);
+    if (!Number.isFinite(rawCustomCheck) || rawCustomCheck < 0) {
+      return {
+        error: "Custom priority bid must be a valid non-negative number.",
+        adFloorRate,
+        highlightFloorNgn,
+        currentCost: isHighlight ? highlightFloorNgn : adFloorRate,
+        effectiveCost: isHighlight ? highlightFloorNgn : adFloorRate,
+        customPriorityBidNgn: 0,
+        totalCost: 0,
+        updatePayload: {},
+      };
     }
   }
 
@@ -264,7 +299,6 @@ export async function computeBoostPricingAndPayload(params: {
       : prevTierDailyNgn
     : Math.max(adFloorRate, Number(ad.cost_per_impression || adFloorRate));
 
-  const requestedRateRaw = newCostPerImpression ?? newBidPrice;
   const requestedRateNgn =
     requestedRateRaw !== undefined && requestedRateRaw !== null && requestedRateRaw !== ""
       ? isUsdUser && !isHighlight && Number(requestedRateRaw) > 0 && Number(requestedRateRaw) < 50
@@ -280,16 +314,25 @@ export async function computeBoostPricingAndPayload(params: {
       : 0;
   const customPriorityBidNgn =
     Number.isFinite(parsedCustomPriorityRaw) && parsedCustomPriorityRaw > 0
-      ? isUsdUser && parsedCustomPriorityRaw < 2000
-        ? convertUsdToNgn(parsedCustomPriorityRaw)
-        : parsedCustomPriorityRaw
+      ? Number(
+          (
+            isUsdUser && parsedCustomPriorityRaw < 2000
+              ? convertUsdToNgn(parsedCustomPriorityRaw)
+              : parsedCustomPriorityRaw
+          ).toFixed(2)
+        )
       : 0;
+
+  const baseDailyRate = isHighlight ? Math.max(currentCost, tierDailyNgn) : currentCost;
+  const totalHighlightDays = Math.max(1, Number(ad.campaign_days || 1) + Math.max(0, addDaysNum));
+  const amortizedPriorityBonusPerDay =
+    customPriorityBidNgn > 0 ? Number((customPriorityBidNgn / totalHighlightDays).toFixed(2)) : 0;
 
   const effectiveCost = isAdmin
     ? 0
     : isHighlight
     ? customPriorityBidNgn > 0
-      ? Number((Math.max(currentCost, tierDailyNgn) + customPriorityBidNgn).toFixed(2))
+      ? Number((baseDailyRate + amortizedPriorityBonusPerDay).toFixed(2))
       : Math.max(tierDailyNgn, requestedRateNgn && requestedRateNgn > currentCost ? requestedRateNgn : currentCost)
     : requestedRateNgn && requestedRateNgn > currentCost
     ? requestedRateNgn
@@ -302,6 +345,7 @@ export async function computeBoostPricingAndPayload(params: {
       highlightFloorNgn,
       currentCost,
       effectiveCost,
+      customPriorityBidNgn,
       totalCost: 0,
       updatePayload: {},
     };
@@ -322,12 +366,12 @@ export async function computeBoostPricingAndPayload(params: {
     : isHighlight
     ? Number(
         (
-          (addDaysNum > 0 ? addDaysNum * (customPriorityBidNgn > 0 ? tierDailyNgn : effectiveCost) : 0) +
+          (addDaysNum > 0 ? addDaysNum * (customPriorityBidNgn > 0 ? baseDailyRate : effectiveCost) : 0) +
           retargetUpgradeNgn +
           (customPriorityBidNgn > 0
             ? customPriorityBidNgn
             : effectiveCost > currentCost
-            ? (effectiveCost - currentCost) * Math.max(1, Number(ad.campaign_days || 1)) - retargetUpgradeNgn
+            ? Math.max(0, (effectiveCost - currentCost) * Math.max(1, Number(ad.campaign_days || 1)) - retargetUpgradeNgn)
             : 0)
         ).toFixed(2)
       )
@@ -434,6 +478,7 @@ export async function computeBoostPricingAndPayload(params: {
     highlightFloorNgn,
     currentCost,
     effectiveCost,
+    customPriorityBidNgn,
     totalCost,
     updatePayload,
   };

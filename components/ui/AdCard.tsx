@@ -31,6 +31,7 @@ import {
   useAdCardModalsAndCopy,
   type AdCardProps,
 } from "./ad-card/useAdCardModalsState";
+import { computeEffectiveMonetizationStatus } from "@/lib/utils/monetizationStatus";
 
 export type Ad = AdCardBaseAd &
   Pick<
@@ -81,6 +82,8 @@ function AdCard({
   const [isPreloadWarm, setIsPreloadWarm] = useState(false);
   const ctaProgressCreditedRef = useRef(false);
   const clickedChannelsSessionRef = useRef<Set<string>>(new Set());
+  const autoSeenDispatchedRef = useRef(false);
+  const wasViewableForAutoSeenRef = useRef(false);
   const [interactionSecondsLeft, setInteractionSecondsLeft] = useState(16);
   const [interactionStage, setInteractionStage] = useState<"countdown" | "challenge" | "unlocked">("countdown");
   const [activeAction, setActiveAction] = useState<"seen" | "earn" | "mutual" | null>(null);
@@ -90,6 +93,8 @@ function AdCard({
   useEffect(() => {
     ctaProgressCreditedRef.current = false;
     clickedChannelsSessionRef.current.clear();
+    autoSeenDispatchedRef.current = false;
+    wasViewableForAutoSeenRef.current = false;
     setIsPlatformViewable(false);
   }, [ad.id]);
 
@@ -161,14 +166,22 @@ function AdCard({
   const handleAction = useCallback(
     async (type: "seen" | "earn" | "mutual", fn: () => Promise<boolean>) => {
       if (activeAction) return;
+      if (type === "seen") {
+        autoSeenDispatchedRef.current = true;
+      }
       setActiveAction(type);
       try {
         const success = await fn();
         if (success) {
           setSuccessAction(type);
           await new Promise((resolve) => setTimeout(resolve, 1000));
+        } else if (type === "seen") {
+          autoSeenDispatchedRef.current = false;
         }
       } catch (err) {
+        if (type === "seen") {
+          autoSeenDispatchedRef.current = false;
+        }
         console.error("Action error:", err);
       } finally {
         setActiveAction(null);
@@ -231,10 +244,54 @@ function AdCard({
     [seenAds, earnedAds, ad]
   );
 
+  const {
+    advertiserProfile,
+    effectiveCustomLogo,
+    effectiveCustomBrandName,
+    brandName,
+    guardedAd,
+    targetLink,
+    brandHandle,
+    actionButtons,
+    isMutualTarget,
+    isAlreadyMutual,
+    isSuspended,
+  } = useAdCardDerivedMeta({
+    ad,
+    userEmail,
+    advertiserProfiles,
+    viewerProfile,
+    isPlainPost,
+    isBrandedAdminPost,
+    isPlatformPost,
+    isLongTextAd,
+  });
+
+  const isMonetizedViewer = useMemo(() => {
+    if (!viewerProfile) return false;
+    return computeEffectiveMonetizationStatus({
+      email: (viewerProfile as any).email ?? userEmail,
+      monetized: (viewerProfile as any).monetization_disabled ? "no" : (viewerProfile as any).monetized,
+      monetization_clicks: (viewerProfile as any).monetization_clicks,
+      has_cancelled_monetization: (viewerProfile as any).has_cancelled_monetization,
+      is_career: (viewerProfile as any).is_career,
+      is_affiliate: (viewerProfile as any).is_affiliate,
+      affiliate_role: (viewerProfile as any).affiliate_role,
+    }).isMonetized;
+  }, [viewerProfile, userEmail]);
+
+  const hasEarnButton = Boolean(
+    !isPlatformPost && !isOwner && !isBookmarkView && isMonetizedViewer && !isMutualTarget
+  );
+  // All ads without an Earn+ button (mutual ads, platform posts, non-monetized viewers)
+  // automatically record Seen when viewed — whether the viewer clicks Seen or not.
+  const shouldAutoRecordSeen = Boolean(!isBookmarkView && !isOwner && !hasEarnButton);
+
   useAdCardViewportObservers({
     cardRef,
     adId: ad.id,
     isPlatformPost,
+    shouldObserveAutoSeen: shouldAutoRecordSeen,
     isAdSeen,
     setIsPreloadWarm,
     setIsCardVisible,
@@ -242,13 +299,55 @@ function AdCard({
     setIsMuted,
   });
 
+  const triggerAutoSeenOnce = useCallback(() => {
+    if (autoSeenDispatchedRef.current) return;
+    autoSeenDispatchedRef.current = true;
+    onMarkSeen(ad)
+      .then((ok) => {
+        if (ok === false) autoSeenDispatchedRef.current = false;
+      })
+      .catch((err) => {
+        autoSeenDispatchedRef.current = false;
+        console.error("Auto seen tracking error:", err);
+      });
+  }, [ad, onMarkSeen]);
+
+  const isCardViewableNow = isCardVisible || isPlatformViewable;
+
   useEffect(() => {
-    if (isBookmarkView || !isPlatformPost || (!isCardVisible && !isPlatformViewable) || isAdSeen) return;
-    const timer = setTimeout(() => {
-      onMarkSeen(ad).catch((err) => console.error("Auto seen tracking error:", err));
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, [isBookmarkView, isPlatformPost, isCardVisible, isPlatformViewable, isAdSeen, ad, onMarkSeen]);
+    if (!shouldAutoRecordSeen || isAdSeen || activeAction === "seen" || successAction === "seen") return;
+    if (isCardViewableNow) {
+      wasViewableForAutoSeenRef.current = true;
+      if (autoSeenDispatchedRef.current) return;
+      const timer = setTimeout(() => {
+        triggerAutoSeenOnce();
+      }, 1500);
+      return () => clearTimeout(timer);
+    }
+    if (wasViewableForAutoSeenRef.current && !autoSeenDispatchedRef.current) {
+      triggerAutoSeenOnce();
+    }
+  }, [shouldAutoRecordSeen, isCardViewableNow, isAdSeen, activeAction, successAction, triggerAutoSeenOnce]);
+
+  const shouldAutoRecordSeenRef = useRef(shouldAutoRecordSeen);
+  shouldAutoRecordSeenRef.current = shouldAutoRecordSeen;
+  const isAdSeenRef = useRef(isAdSeen);
+  isAdSeenRef.current = isAdSeen;
+  const triggerAutoSeenOnceRef = useRef(triggerAutoSeenOnce);
+  triggerAutoSeenOnceRef.current = triggerAutoSeenOnce;
+
+  useEffect(() => {
+    return () => {
+      if (
+        shouldAutoRecordSeenRef.current &&
+        wasViewableForAutoSeenRef.current &&
+        !isAdSeenRef.current &&
+        !autoSeenDispatchedRef.current
+      ) {
+        triggerAutoSeenOnceRef.current();
+      }
+    };
+  }, [ad.id]);
 
   const {
     pollOptions,
@@ -368,7 +467,9 @@ function AdCard({
         });
 
       if (!isBookmarkView && isPlatformPost && !isAdSeen) {
-        onMarkSeen(ad).catch(() => {});
+        triggerAutoSeenOnce();
+      } else if (!isBookmarkView && shouldAutoRecordSeen && !isAdSeen && !autoSeenDispatchedRef.current) {
+        triggerAutoSeenOnce();
       }
 
       if (!isBookmarkView && !isOwner && !isAdSeen && !ctaProgressCreditedRef.current && typeof window !== "undefined") {
@@ -376,31 +477,8 @@ function AdCard({
         window.dispatchEvent(new CustomEvent("xea:click-increment", { detail: { delta: 1 } }));
       }
     },
-    [ad, isBookmarkView, isPlatformPost, isOwner, isAdSeen, onMarkSeen, userEmail]
+    [ad, isBookmarkView, isPlatformPost, shouldAutoRecordSeen, isOwner, isAdSeen, triggerAutoSeenOnce, userEmail]
   );
-
-  const {
-    advertiserProfile,
-    effectiveCustomLogo,
-    effectiveCustomBrandName,
-    brandName,
-    guardedAd,
-    targetLink,
-    brandHandle,
-    actionButtons,
-    isMutualTarget,
-    isAlreadyMutual,
-    isSuspended,
-  } = useAdCardDerivedMeta({
-    ad,
-    userEmail,
-    advertiserProfiles,
-    viewerProfile,
-    isPlainPost,
-    isBrandedAdminPost,
-    isPlatformPost,
-    isLongTextAd,
-  });
 
   const isVerified = useMemo(() => {
     return isAdSeen || isOwner || isPlatformPost;

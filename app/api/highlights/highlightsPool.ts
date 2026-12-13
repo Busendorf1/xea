@@ -116,7 +116,6 @@ export async function loadActiveHighlightsPool(): Promise<any[]> {
 
       const nowMs = Date.now();
       const expiredIds: string[] = [];
-      const expiredMediaUrls: string[] = [];
       const activeHighlights = rawHighlights.filter((h: any) => {
         const createdMs = h.created_at ? new Date(h.created_at).getTime() : nowMs;
         const scheduledMs = h.scheduled_start_at ? new Date(h.scheduled_start_at).getTime() : NaN;
@@ -130,7 +129,6 @@ export async function loadActiveHighlightsPool(): Promise<any[]> {
         const endMs = !isNaN(explicitEndMs) && explicitEndMs > startMs ? explicitEndMs : startMs + days * 86_400_000;
         if (nowMs >= startMs && nowMs > endMs) {
           if (h.id) expiredIds.push(String(h.id));
-          if (h.image_url) expiredMediaUrls.push(String(h.image_url));
           return false;
         }
         return true;
@@ -155,11 +153,21 @@ export async function loadActiveHighlightsPool(): Promise<any[]> {
                 reason: "Highlight expired during live feed read",
               });
             }
-            if (expiredMediaUrls.length > 0) {
-              const { purgeStorageMedia } = await import("@/lib/utils/storageCleaner");
-              await purgeStorageMedia(expiredMediaUrls, "news").catch(() => {});
-            }
             await supabaseAdmin.from("newsactive").delete().in("id", expiredIds);
+            if (Array.isArray(fullExpired) && fullExpired.length > 0) {
+              const { purgeStorageMedia } = await import("@/lib/utils/storageCleaner");
+              const mediaByOwner = new Map<string, string[]>();
+              for (const row of fullExpired as any[]) {
+                if (!row?.image_url) continue;
+                const ownerKey = String(row.user_email || "__orphan_expired_hl__").toLowerCase().trim();
+                const list = mediaByOwner.get(ownerKey) || [];
+                list.push(String(row.image_url));
+                mediaByOwner.set(ownerKey, list);
+              }
+              for (const [ownerKey, urls] of mediaByOwner.entries()) {
+                await purgeStorageMedia(urls, "news", ownerKey).catch(() => {});
+              }
+            }
           })
           .catch(() => {});
       }

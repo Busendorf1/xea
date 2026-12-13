@@ -34,6 +34,10 @@ export type Ad = {
   impression_count: number | null;
   seen?: number | null;
   impressions: number;
+  mutual_impression_count?: number | null;
+  mutual_target_count?: number | null;
+  total_impression_count?: number | null;
+  total_target_impressions?: number | null;
   remaining_impressions?: number | null;
   progress_percent?: number | null;
   campaign_days: number;

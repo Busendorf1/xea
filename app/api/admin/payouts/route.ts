@@ -177,6 +177,21 @@ export async function POST(req: NextRequest) {
     }
     const isTestMode = requestedTestMode && process.env.NODE_ENV !== "production";
 
+    if (!isTestMode) {
+      const { checkEmergencyPause } = await import("@/lib/security/rateLimiter");
+      const pauseStatus = await checkEmergencyPause();
+      if (!pauseStatus.allowed) {
+        return NextResponse.json(
+          {
+            error:
+              pauseStatus.reason ||
+              "Payout disbursement is halted while the emergency circuit breaker is active.",
+          },
+          { status: pauseStatus.statusCode || 503 }
+        );
+      }
+    }
+
     if (action === "process_all_queued") {
       return handleProcessAllQueuedPayouts({ adminEmail: admin.email, isTestMode, req });
     }

@@ -132,7 +132,7 @@ export default function DashboardProfileCard({
     return () => window.removeEventListener("paayh:profile-updated", onProfileUpdated);
   }, []);
 
-  const isAdminUser = isAdminEmail(user?.email);
+  const isAdminUser = Boolean((user as any)?.is_admin || (user as any)?.role === "admin" || isAdminEmail(user?.email));
   const editCooldown =
     cooldownNowMs === null
       ? getProfileEditCooldownState({

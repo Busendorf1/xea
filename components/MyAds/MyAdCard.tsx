@@ -22,6 +22,10 @@ import {
   getAdminCustomNote,
   parseApprovedCountdown,
   getAdSeenCount,
+  getAdMutualSeenCount,
+  getAdMutualTargetCount,
+  getAdTotalSeenCount,
+  getAdTotalTargetCount,
   getTotalAdClicks,
   getCampaignSpend,
   getCampaignEffectiveCpc,
@@ -102,6 +106,11 @@ function MyAdCard({
   const bookmarkModBanner = resolveAdBookmarkModerationBanner(ad, bookmarkRestriction, timeNow);
 
   const seenCount = getAdSeenCount(ad);
+  const mutualSeenCount = getAdMutualSeenCount(ad);
+  const mutualTargetCount = getAdMutualTargetCount(ad);
+  const totalSeenCount = getAdTotalSeenCount(ad);
+  const totalTargetCount = getAdTotalTargetCount(ad);
+  const hasMutualAudience = mutualTargetCount > 0 || mutualSeenCount > 0;
   const phoneClicks = ad.clicks_phone ?? 0;
   const whatsappClicks = ad.clicks_whatsapp ?? 0;
   const websiteClicks = ad.clicks_website ?? 0;
@@ -114,7 +123,7 @@ function MyAdCard({
   const pollClicks = ad.clicks_poll ?? 0;
   const pollBreakdown = parseMyAdPollBreakdown(ad);
   const clicksCount = getTotalAdClicks(ad);
-  const ctr = seenCount > 0 ? ((clicksCount / seenCount) * 100).toFixed(1) : "0.0";
+  const ctr = totalSeenCount > 0 ? ((clicksCount / totalSeenCount) * 100).toFixed(1) : "0.0";
   const totalSpend = getCampaignSpend(ad);
   const effectiveCpc = getCampaignEffectiveCpc(ad);
 
@@ -139,6 +148,8 @@ function MyAdCard({
   const remainingImpressions = targetImpressions > 0 ? Math.max(0, targetImpressions - seenCount) : 0;
   const deliveryPercent =
     targetImpressions > 0 ? Math.min(100, Math.round((seenCount / targetImpressions) * 100)) : 0;
+  const mutualDeliveryPercent =
+    mutualTargetCount > 0 ? Math.min(100, Math.round((mutualSeenCount / mutualTargetCount) * 100)) : 0;
 
   const isCompleted = !!ad.completed_at || (targetImpressions > 0 && seenCount >= targetImpressions);
   const perfReport = isCompleted ? buildCampaignPerformanceReport(ad) : null;
@@ -335,10 +346,10 @@ function MyAdCard({
           <div className={styles.deliveryProgressWrapper}>
             <div className={styles.deliveryProgressRow}>
               <span className={styles.deliveryLabel}>
-                Delivery Progress • <strong>{deliveryPercent}%</strong>
+                {hasMutualAudience ? "Paid Delivery" : "Delivery Progress"} • <strong>{deliveryPercent}%</strong>
               </span>
               <span className={styles.deliveryCountText}>
-                {seenCount.toLocaleString()} / {targetImpressions.toLocaleString()} attentions
+                {seenCount.toLocaleString()} / {targetImpressions.toLocaleString()} {hasMutualAudience ? "paid" : "attentions"}
                 {remainingImpressions > 0 ? ` (${remainingImpressions.toLocaleString()} left)` : ""}
               </span>
             </div>
@@ -350,6 +361,36 @@ function MyAdCard({
                 transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
               />
             </div>
+
+            {hasMutualAudience && (
+              <>
+                <div className={`${styles.deliveryProgressRow} ${styles.mutualProgressRow}`}>
+                  <span className={styles.deliveryLabel}>
+                    Mutuals Seen{mutualTargetCount > 0 ? <> • <strong>{mutualDeliveryPercent}%</strong></> : null}
+                  </span>
+                  <span className={styles.deliveryCountText}>
+                    {mutualSeenCount.toLocaleString()}
+                    {mutualTargetCount > 0 ? ` / ${mutualTargetCount.toLocaleString()}` : ""} mutuals active
+                  </span>
+                </div>
+                <div className={styles.deliveryProgressTrack}>
+                  <motion.div
+                    className={styles.mutualProgressFill}
+                    initial={false}
+                    animate={{ width: `${mutualDeliveryPercent}%` }}
+                    transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                  />
+                </div>
+                <div className={styles.totalReachSummaryRow}>
+                  <span>
+                    Total Reach: <strong>{totalSeenCount.toLocaleString()} / {totalTargetCount.toLocaleString()}</strong>
+                  </span>
+                  <span className={styles.totalReachNote}>
+                    Completes at {targetImpressions.toLocaleString()} paid
+                  </span>
+                </div>
+              </>
+            )}
           </div>
 
           {status === "active" && isCompleted && perfReport && (
@@ -497,7 +538,12 @@ function MyAdCard({
         <div className={styles.metricsCol}>
           <div className={styles.metricCell}>
             <span className={styles.metricTitle}>Views Delivered</span>
-            <span className={styles.metricVal}>{seenCount.toLocaleString()}</span>
+            <span className={styles.metricVal}>{totalSeenCount.toLocaleString()}</span>
+            {hasMutualAudience && (
+              <span className={styles.metricSubValBlock}>
+                {seenCount.toLocaleString()} paid + {mutualSeenCount.toLocaleString()} mutual
+              </span>
+            )}
           </div>
           <div className={styles.metricCell}>
             <span className={styles.metricTitle}>Clicks / CTR</span>

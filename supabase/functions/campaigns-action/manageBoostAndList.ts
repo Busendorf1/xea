@@ -3,10 +3,47 @@ import { signBookmarkSendTokenEdge } from "../_shared/bookmarkSendToken.ts";
 import { getBookmarkRestrictionStatusEdge } from "../_shared/bookmarkRestrictionGuard.ts";
 import { deductWalletAtomic, refundWalletAtomic } from "../_shared/paymentActivation.ts";
 import { initializePayment } from "../_shared/payoutProvider.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
+import { checkEdgeFinancialSecurityGuards } from "../_shared/securityControls.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
 import { buildEdgeCampaignAnalyticsPayload, computeAdSpendMetricsEdge } from "./analytics.ts";
 import { normalizePollCountsEdge, normalizePollOptionsEdge } from "./engagementPollVote.ts";
 import { buildBoostPlan } from "./manageBoostPlan.ts";
+
+const ALLOWED_BOOST_CALLBACK_HOSTS = new Set([
+  "paayh.com",
+  "www.paayh.com",
+  "app.paayh.com",
+  "xea.vercel.app",
+]);
+
+function sanitizeEdgeBoostCallbackUrl(rawInput: unknown): string {
+  const raw = String(rawInput || "").trim();
+  if (!raw) return "xea-auth://payment-callback";
+  if (raw.startsWith("xea-auth://") || raw.startsWith("xea://") || raw.startsWith("paayh://")) {
+    return raw;
+  }
+  const supaUrl = (Deno.env.get("SUPABASE_URL") || "").toLowerCase();
+  const isProd =
+    (Deno.env.get("NODE_ENV") || Deno.env.get("DENO_ENV") || "").toLowerCase() === "production" ||
+    Boolean(supaUrl && !supaUrl.includes("localhost") && !supaUrl.includes("127.0.0.1"));
+  if (!isProd && raw.startsWith("exp://")) {
+    return raw;
+  }
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (parsed.protocol === "https:" && ALLOWED_BOOST_CALLBACK_HOSTS.has(host)) ||
+      (!isProd && (host === "localhost" || host === "127.0.0.1"))
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    // Reject invalid / open-redirect URLs
+  }
+  return "xea-auth://payment-callback";
+}
 
 export async function handleBoostCampaignOrHighlight(
   // deno-lint-ignore no-explicit-any
@@ -38,9 +75,34 @@ export async function handleBoostCampaignOrHighlight(
     return errorResponse("You do not own this campaign.", 403);
   }
 
-  const stmt = String(item.admin_statement || "").toUpperCase();
-  if (stmt.startsWith("REJECTED:") || stmt.startsWith("BLOCKED:")) {
-    return errorResponse("Moderated or blocked campaigns cannot be boosted.", 403);
+  const stmtRaw = String(item.admin_statement || "").trim();
+  const stmt = stmtRaw.toUpperCase();
+  const isPausedByAdmin = Boolean(
+    stmtRaw &&
+      !stmtRaw.startsWith("APPROVED:") &&
+      !stmtRaw.toLowerCase().startsWith("status:") &&
+      !stmtRaw.startsWith("REJECTED:")
+  );
+  if (stmt.startsWith("REJECTED:") || stmt.startsWith("BLOCKED:") || isPausedByAdmin || item.is_paused === true) {
+    return errorResponse("Moderated, paused, or blocked campaigns cannot be boosted.", 403);
+  }
+  if (table === "adds" || table === "news") {
+    const statusLower = String(item.status || "").toLowerCase().trim();
+    const payLower = String(item.payment_status || "").toLowerCase().trim();
+    if (
+      stmt.startsWith("STATUS:") ||
+      statusLower === "pending_review" ||
+      statusLower === "rejected" ||
+      statusLower === "approved_pending_publish" ||
+      payLower === "unpaid" ||
+      payLower === "pending" ||
+      !item.approved_at
+    ) {
+      return errorResponse(
+        "Boosting Unavailable: Only approved, paid, live (or completed) campaigns can be boosted.",
+        400,
+      );
+    }
   }
   const modReportsQuery = supabase
     .from("ad_reports")
@@ -63,11 +125,23 @@ export async function handleBoostCampaignOrHighlight(
       )
       .filter(Boolean)
   );
-  if (hasEscalatedReport || distinctPendingReporters.size >= 3) {
+  if (hasEscalatedReport || distinctPendingReporters.size >= 1) {
     return errorResponse("This campaign has active moderation holds and cannot be boosted.", 403);
   }
 
   const isAdmin = isAdminEmail(cleanEmail);
+  const secGuard = await checkEdgeFinancialSecurityGuards(supabase, cleanEmail, "wallet_pay");
+  if (!secGuard.allowed) {
+    return errorResponse(secGuard.error || "Payments are temporarily restricted.", secGuard.statusCode);
+  }
+  const { data: tombRow } = await supabase
+    .from("deactivated_users")
+    .select("email")
+    .eq("email", cleanEmail)
+    .maybeSingle();
+  if (tombRow) {
+    return errorResponse("Deactivated accounts cannot boost campaigns.", 403);
+  }
   if (!isAdmin) {
     const { data: holdRow } = await supabase
       .from("users")
@@ -98,7 +172,15 @@ export async function handleBoostCampaignOrHighlight(
   const plan = await buildBoostPlan(supabase, cleanEmail, isAdmin, action, item, body);
   if (!plan.ok) return plan.response;
 
-  const { totalCost, effectiveCostPerUnit, addImpNum, addDays, normalizedBoostFreqCap, updateFields } = plan;
+  const {
+    totalCost,
+    effectiveCostPerUnit,
+    customPriorityNgn,
+    addImpNum,
+    addDays,
+    normalizedBoostFreqCap,
+    updateFields,
+  } = plan;
 
   if (!isAdmin && (!Number.isFinite(totalCost) || totalCost <= 0)) {
     return errorResponse("Boost cost must be greater than zero.", 400);
@@ -107,7 +189,7 @@ export async function handleBoostCampaignOrHighlight(
   const paymentMethod = String(body?.paymentMethod || "wallet").toLowerCase();
   if (!isAdmin && paymentMethod !== "wallet") {
     const boostRef = `BOOST-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
-    const baseCallback = String(body?.callbackUrl || "xea-auth://payment-callback").trim();
+    const baseCallback = sanitizeEdgeBoostCallbackUrl(body?.callbackUrl);
     const sep = baseCallback.includes("?") ? "&" : "?";
     const fullCallback = `${baseCallback}${sep}boost_ref=${encodeURIComponent(boostRef)}&payment_ref=${encodeURIComponent(boostRef)}${
       action === "boost_highlight" ? "&type=boost_highlight&tab=highlights" : "&type=boost_campaign"
@@ -126,8 +208,11 @@ export async function handleBoostCampaignOrHighlight(
             newBidPrice: effectiveCostPerUnit,
             daily_retarget_cap: updateFields.daily_retarget_cap,
             dailyRetargetCap: updateFields.daily_retarget_cap,
-            ...(body?.customPriorityBid ?? body?.custom_priority_bid
-              ? { customPriorityBid: Number(body?.customPriorityBid ?? body?.custom_priority_bid) }
+            ...(customPriorityNgn && customPriorityNgn > 0
+              ? {
+                  custom_priority_bid_ngn: customPriorityNgn,
+                  customPriorityBid: Number(body?.customPriorityBid ?? body?.custom_priority_bid),
+                }
               : {}),
             ...(body?.country !== undefined ? { country: body.country } : {}),
             ...(body?.state !== undefined ? { state: body.state } : {}),
@@ -203,87 +288,111 @@ export async function handleBoostCampaignOrHighlight(
     }
   }
 
-  const boostRef = `boost_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-  let newBalance: number | undefined = undefined;
-  if (effectiveCost > 0) {
-    const deduction = await deductWalletAtomic(supabase, cleanEmail, effectiveCost, action, boostRef);
-    if (!deduction.success) {
-      return errorResponse(deduction.error || "Insufficient wallet balance.", 400);
-    }
-    newBalance = deduction.newBalance;
-  }
-
-  const applyError = await (async () => {
-    if (table === "completed_ads") {
-      const nowIso = new Date().toISOString();
-      const reactivated = {
-        ...item,
-        ...updateFields,
-        approved_at: nowIso,
-        created_at: nowIso,
-        is_rollover: false,
-        broadening_stage: 0,
-        rollover_started_at: null,
-        rollover_notified_at: null,
-      };
-      const { error: upErr } = await supabase.from("addsactive").upsert([reactivated]);
-      if (upErr) return upErr;
-      await Promise.all([
-        supabase.from("adds").update(updateFields).eq("id", targetId),
-        supabase.from("completed_ads").delete().eq("id", targetId),
-      ]);
-      return null;
-    }
-    const { error: updErr } = await supabase.from(table).update(updateFields).eq("id", targetId);
-    if (!updErr && action === "boost_ad") {
-      const peer = table === "addsactive" ? "adds" : "addsactive";
-      await supabase.from(peer).update(updateFields).eq("id", targetId);
-    } else if (!updErr && action === "boost_highlight") {
-      const peer = table === "newsactive" ? "news" : "newsactive";
-      await supabase.from(peer).update(updateFields).eq("id", targetId);
-    }
-    return updErr;
-  })();
-
-  if (applyError) {
-    if (effectiveCost > 0) {
-      await refundWalletAtomic(supabase, cleanEmail, effectiveCost, `${action}_rollback`, `refund_${boostRef}`);
-    }
+  const boostLockKey = `lock:boost:${targetId}`;
+  const boostLockOwner = crypto.randomUUID();
+  const lockPipe = await upstashPipeline([["SET", boostLockKey, boostLockOwner, "NX", "EX", 15]]).catch(() => null);
+  if (lockPipe && lockPipe[0]?.result !== "OK") {
     return errorResponse(
-      effectiveCost > 0
-        ? "Failed to update campaign during boost; wallet refunded."
-        : "Failed to update campaign during boost.",
-      500,
+      "A boost for this campaign is already being processed. Please wait a few seconds.",
+      409,
     );
   }
 
-  await supabase.from("payments").insert([
-    {
-      user_email: cleanEmail,
-      reference: boostRef,
-      amount: effectiveCost,
-      status: "success",
-      type: action === "boost_ad" ? "boost_campaign" : "boost_highlight",
-      description: effectiveCost === 0 && isAdmin ? `Admin free boost (${action})` : `Wallet boost (${action})`,
-      metadata: {
-        ad_id: action === "boost_ad" ? targetId : undefined,
-        highlight_id: action === "boost_highlight" ? targetId : undefined,
-        amount: effectiveCost,
-        is_admin_post: isAdmin || undefined,
-      },
-    },
-  ]);
+  try {
+    const boostRef = `boost_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    let newBalance: number | undefined = undefined;
+    if (effectiveCost > 0) {
+      const deduction = await deductWalletAtomic(supabase, cleanEmail, effectiveCost, action, boostRef);
+      if (!deduction.success) {
+        return errorResponse(deduction.error || "Insufficient wallet balance.", 400);
+      }
+      newBalance = deduction.newBalance;
+    }
 
-  return jsonResponse({
-    success: true,
-    paymentMethod: "wallet",
-    reference: boostRef,
-    totalCost: effectiveCost,
-    boostedAmount: effectiveCost,
-    boostedAt: new Date().toISOString(),
-    newBalance,
-    message: "Boost applied successfully!",
-  });
+    const applyError = await (async () => {
+      if (table === "completed_ads") {
+        const nowIso = new Date().toISOString();
+        const reactivated = {
+          ...item,
+          ...updateFields,
+          approved_at: nowIso,
+          created_at: nowIso,
+          is_rollover: false,
+          broadening_stage: 0,
+          rollover_started_at: null,
+          rollover_notified_at: null,
+        };
+        const { error: upErr } = await supabase.from("addsactive").upsert([reactivated]);
+        if (upErr) return upErr;
+        await Promise.all([
+          supabase.from("adds").update(updateFields).eq("id", targetId),
+          supabase.from("completed_ads").delete().eq("id", targetId),
+        ]);
+        return null;
+      }
+      const { error: updErr } = await supabase.from(table).update(updateFields).eq("id", targetId);
+      if (!updErr && action === "boost_ad") {
+        const peer = table === "addsactive" ? "adds" : "addsactive";
+        await supabase.from(peer).update(updateFields).eq("id", targetId);
+      } else if (!updErr && action === "boost_highlight") {
+        const peer = table === "newsactive" ? "news" : "newsactive";
+        await supabase.from(peer).update(updateFields).eq("id", targetId);
+      }
+      return updErr;
+    })();
+
+    if (applyError) {
+      if (effectiveCost > 0) {
+        await refundWalletAtomic(supabase, cleanEmail, effectiveCost, `${action}_rollback`, `refund_${boostRef}`);
+      }
+      return errorResponse(
+        effectiveCost > 0
+          ? "Failed to update campaign during boost; wallet refunded."
+          : "Failed to update campaign during boost.",
+        500,
+      );
+    }
+
+    await supabase.from("payments").insert([
+      {
+        user_email: cleanEmail,
+        reference: boostRef,
+        amount: effectiveCost,
+        status: "success",
+        type: action === "boost_ad" ? "boost_campaign" : "boost_highlight",
+        description: effectiveCost === 0 && isAdmin ? `Admin free boost (${action})` : `Wallet boost (${action})`,
+        metadata: {
+          ad_id: action === "boost_ad" ? targetId : undefined,
+          highlight_id: action === "boost_highlight" ? targetId : undefined,
+          amount: effectiveCost,
+          is_admin_post: isAdmin || undefined,
+        },
+      },
+    ]);
+
+    return jsonResponse({
+      success: true,
+      paymentMethod: "wallet",
+      reference: boostRef,
+      totalCost: effectiveCost,
+      boostedAmount: effectiveCost,
+      boostedAt: new Date().toISOString(),
+      newBalance,
+      message: "Boost applied successfully!",
+    });
+  } finally {
+    if (lockPipe) {
+      await upstashPipeline([
+        [
+          "EVAL",
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+          1,
+          boostLockKey,
+          boostLockOwner,
+        ],
+      ]).catch(() => null);
+    }
+  }
 }
 
 export async function handleListCampaigns(
@@ -423,6 +532,23 @@ export async function handleListCampaigns(
         const boost = boostTotals.get(id);
         const targetImps = Math.max(0, Number(item.impressions || 0));
         const deliveredImps = Math.max(0, Number(item.impression_count ?? item.views ?? 0));
+        const mutualTargetCount = !isHighlight
+          ? Array.isArray(item.mutual_targets)
+            ? Math.min(
+                50,
+                new Set(
+                  item.mutual_targets
+                    .map((e: unknown) => String(e ?? "").toLowerCase().trim())
+                    .filter(Boolean),
+                ).size,
+              )
+            : Math.max(0, Math.min(50, Number(item.mutual_target_count || 0)))
+          : 0;
+        const rawMutualDelivered = !isHighlight ? Math.max(0, Number(item.mutual_impression_count || 0)) : 0;
+        const mutualDeliveredImps =
+          mutualTargetCount > 0 ? Math.min(mutualTargetCount, rawMutualDelivered) : rawMutualDelivered;
+        const totalDeliveredImps = deliveredImps + mutualDeliveredImps;
+        const totalTargetImps = targetImps + mutualTargetCount;
         const progressPct = targetImps > 0 ? Math.min(100, Math.round((deliveredImps / targetImps) * 100)) : 0;
         const staleReset =
           item.last_reset_date &&
@@ -456,6 +582,10 @@ export async function handleListCampaigns(
           ...(isHighlight ? { views: deliveredImps } : { seen: deliveredImps }),
           ...(!isHighlight
             ? {
+                mutual_impression_count: mutualDeliveredImps,
+                mutual_target_count: mutualTargetCount,
+                total_impression_count: totalDeliveredImps,
+                total_target_impressions: totalTargetImps,
                 clicks_poll: Math.max(0, Number(item.clicks_poll || 0)),
                 poll_question: hasPoll && typeof item.poll_question === "string" ? item.poll_question.trim() : null,
                 poll_options: hasPoll ? pollOpts : [],

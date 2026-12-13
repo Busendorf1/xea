@@ -18,6 +18,7 @@ export interface BoostPlanResult {
   ok: true;
   totalCost: number;
   effectiveCostPerUnit: number;
+  customPriorityNgn?: number;
   addImpNum: number;
   addDays: number;
   normalizedBoostFreqCap: number | undefined;
@@ -35,11 +36,20 @@ export async function buildBoostPlan(
   body: Record<string, unknown>,
 ): Promise<BoostPlanResult | { ok: false; response: Response }> {
   if (action === "boost_ad") {
-    const addImpNum = Math.max(
-      0,
-      Math.floor(Number(body?.additionalImpressions ?? body?.additional_impressions ?? body?.addImpressions ?? body?.add_impressions ?? 0)),
+    const rawAddImp = Number(
+      body?.additionalImpressions ?? body?.additional_impressions ?? body?.addImpressions ?? body?.add_impressions ?? 0,
     );
-    const addDays = Math.max(0, Math.floor(Number(body?.additionalDays ?? body?.additional_days ?? body?.addDays ?? body?.add_days ?? 0)));
+    if (!Number.isFinite(rawAddImp) || rawAddImp < 0 || rawAddImp > 50_000_000) {
+      return { ok: false, response: errorResponse("Invalid additional impressions amount.", 400) };
+    }
+    const addImpNum = Math.floor(rawAddImp);
+    const rawAddDays = Number(
+      body?.additionalDays ?? body?.additional_days ?? body?.addDays ?? body?.add_days ?? 0,
+    );
+    if (!Number.isFinite(rawAddDays) || rawAddDays < 0 || rawAddDays > MAX_AD_DURATION_DAYS) {
+      return { ok: false, response: errorResponse("Invalid additional campaign days.", 400) };
+    }
+    const addDays = Math.floor(rawAddDays);
     const currentDays = Math.max(1, Number(item.campaign_days || 1));
     if (addDays > 0 && currentDays + addDays > MAX_AD_DURATION_DAYS) {
       return { ok: false, response: errorResponse(`Maximum campaign duration is ${MAX_AD_DURATION_DAYS} days.`, 400) };
@@ -132,6 +142,16 @@ export async function buildBoostPlan(
       ? 0
       : Math.round(((addImpNum > 0 ? addImpNum * effectiveCpi : 0) + upgradeCost) * 100) / 100;
 
+    if (!isAdmin && totalCost === 0 && effectiveCpi > currentCpi + 0.01) {
+      return {
+        ok: false,
+        response: errorResponse(
+          "Add additional impressions to increase the bid rate on a completed campaign.",
+          400,
+        ),
+      };
+    }
+
     return {
       ok: true,
       totalCost,
@@ -164,7 +184,13 @@ export async function buildBoostPlan(
   const hlType = String(item.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
   const hlFloorNgn = getCanonicalHighlightFloorRateNgnEdge(userCountry, hlType);
   const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
-  const addDays = Math.max(0, Math.floor(Number(body?.additionalDays ?? body?.additional_days ?? body?.addDays ?? body?.add_days ?? 0)));
+  const rawAddDaysHl = Number(
+    body?.additionalDays ?? body?.additional_days ?? body?.addDays ?? body?.add_days ?? 0,
+  );
+  if (!Number.isFinite(rawAddDaysHl) || rawAddDaysHl < 0 || rawAddDaysHl > MAX_AD_DURATION_DAYS) {
+    return { ok: false, response: errorResponse("Invalid additional highlight days.", 400) };
+  }
+  const addDays = Math.floor(rawAddDaysHl);
   const currentRetargetCap = hlType === "feed" ? Math.max(1, Math.min(3, Math.floor(Number(item.daily_retarget_cap || 1)))) : 1;
   const targetRetargetCap = hlType === "feed"
     ? Math.max(1, Math.min(3, Math.floor(Number(body?.dailyRetargetCap ?? body?.daily_retarget_cap ?? currentRetargetCap))))
@@ -181,17 +207,23 @@ export async function buildBoostPlan(
     : prevTierDaily;
   const usdThreshold = hlType === "feed" ? 2000 : 500;
   const rawCustomPriority = Number(body?.customPriorityBid ?? body?.custom_priority_bid ?? 0);
-  const customPriorityNgn = Number.isFinite(rawCustomPriority) && rawCustomPriority > 0
+  if (!Number.isFinite(rawCustomPriority) || rawCustomPriority < 0) {
+    return { ok: false, response: errorResponse("Invalid priority bid amount.", 400) };
+  }
+  const customPriorityNgn = rawCustomPriority > 0
     ? (isUsdUser && rawCustomPriority < 2000 ? convertUsdToNgnEdge(rawCustomPriority) : rawCustomPriority)
     : 0;
   const rawRequestedDaily = Number(body?.newBidPrice ?? body?.newCostPerImpression ?? currentDaily);
+  if (!Number.isFinite(rawRequestedDaily) || rawRequestedDaily < 0) {
+    return { ok: false, response: errorResponse("Invalid highlight daily bid rate.", 400) };
+  }
   const requestedDaily = isUsdUser && rawRequestedDaily > 0 && rawRequestedDaily < usdThreshold
     ? convertUsdToNgnEdge(rawRequestedDaily)
     : rawRequestedDaily;
-  const effectiveDaily = customPriorityNgn > 0
-    ? Math.round((Math.max(currentDaily, tierDaily) + customPriorityNgn) * 100) / 100
-    : Math.max(tierDaily, requestedDaily > currentDaily ? requestedDaily : currentDaily);
   const explicitIncrease = Number(body?.bidIncrease ?? body?.amount ?? 0);
+  if (!Number.isFinite(explicitIncrease) || explicitIncrease < 0) {
+    return { ok: false, response: errorResponse("Invalid bid increase amount.", 400) };
+  }
   const currentDays = Math.max(1, Number(item.campaign_days || 1));
   if (currentDays + addDays > MAX_AD_DURATION_DAYS) {
     return {
@@ -199,6 +231,11 @@ export async function buildBoostPlan(
       response: errorResponse(`Highlights cannot exceed ${MAX_AD_DURATION_DAYS} total campaign days.`, 400),
     };
   }
+  const totalHighlightDays = Math.max(1, currentDays + addDays);
+  const baseDailyNgn = Math.max(currentDaily, tierDaily);
+  const effectiveDaily = customPriorityNgn > 0
+    ? Math.round((baseDailyNgn + customPriorityNgn / totalHighlightDays) * 100) / 100
+    : Math.max(tierDaily, requestedDaily > currentDaily ? requestedDaily : currentDaily);
 
   const retargetUpgradeCost = hlType === "feed" && targetRetargetCap > currentRetargetCap
     ? (tierDaily - prevTierDaily) * currentDays
@@ -215,7 +252,7 @@ export async function buildBoostPlan(
     : Math.max(retargetUpgradeCost, rateUpgradeCost);
   const totalCost = isAdmin
     ? 0
-    : Math.round((addDays * (customPriorityNgn > 0 ? tierDaily : effectiveDaily) + totalUpgradeCost) * 100) / 100;
+    : Math.round((addDays * (customPriorityNgn > 0 ? baseDailyNgn : effectiveDaily) + totalUpgradeCost) * 100) / 100;
   const createdMs = item.created_at ? new Date(String(item.created_at)).getTime() : Date.now();
   const schedStartMs = item.scheduled_start_at ? new Date(String(item.scheduled_start_at)).getTime() : NaN;
   const startMs =
@@ -243,6 +280,7 @@ export async function buildBoostPlan(
     ok: true,
     totalCost,
     effectiveCostPerUnit: effectiveDaily,
+    customPriorityNgn,
     addImpNum: 0,
     addDays,
     normalizedBoostFreqCap: undefined,

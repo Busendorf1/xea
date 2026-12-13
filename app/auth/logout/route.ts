@@ -4,13 +4,71 @@ import { getAuthenticatedEmail, revokeUserTokensLocally } from "@/lib/authHelper
 
 export const dynamic = "force-dynamic";
 
-function isSameOriginHeader(headerValue: string | null, expectedOrigin: string): boolean {
-  if (!headerValue) return true; // Direct navigation / mobile client with no Origin/Referer
+function isExplicitSameOriginHeader(headerValue: string | null, allowedOrigins: Set<string>): boolean {
+  if (!headerValue) return false;
   try {
-    return new URL(headerValue).origin === new URL(expectedOrigin).origin;
+    return allowedOrigins.has(new URL(headerValue).origin);
   } catch {
     return false;
   }
+}
+
+function isAuthorizedLogoutOrigin(req: NextRequest, baseUrl: string): boolean {
+  // Native mobile clients with explicit Bearer Authorization header are exempt from browser CSRF origin checks
+  const authHeader = req.headers.get("authorization") || "";
+  if (authHeader.startsWith("Bearer ") && authHeader.length > 10) {
+    return true;
+  }
+
+  const allowedOrigins = new Set<string>();
+  for (const candidate of [baseUrl, req.nextUrl?.origin, process.env.APP_BASE_URL, process.env.AUTH0_BASE_URL, process.env.NEXT_PUBLIC_BASE_URL]) {
+    if (candidate) {
+      try {
+        allowedOrigins.add(new URL(candidate).origin);
+      } catch {}
+    }
+  }
+
+  const secFetchSite = (req.headers.get("sec-fetch-site") || "").toLowerCase().trim();
+  const originHeader = req.headers.get("origin");
+  const refererHeader = req.headers.get("referer");
+
+  // Explicitly reject cross-site browser requests (including <a rel="noreferrer"> which strips Referer but sets Sec-Fetch-Site: cross-site)
+  if (secFetchSite === "cross-site") {
+    return false;
+  }
+
+  if (originHeader) {
+    return isExplicitSameOriginHeader(originHeader, allowedOrigins);
+  }
+  if (refererHeader) {
+    return isExplicitSameOriginHeader(refererHeader, allowedOrigins);
+  }
+  if (secFetchSite === "same-origin" || secFetchSite === "none") {
+    return true;
+  }
+
+  // For state-changing POST without Bearer and with session cookies (including chunked Auth0 v4 cookies),
+  // require an explicit same-origin header
+  const hasSessionCookie = req.cookies.getAll().some(
+    (c) =>
+      Boolean(c.value) &&
+      (c.name === "appSession" ||
+        c.name.startsWith("appSession.") ||
+        c.name.startsWith("appSession__") ||
+        c.name === "__session" ||
+        c.name.startsWith("__session.") ||
+        c.name.startsWith("__session__") ||
+        c.name === "__Host-appSession" ||
+        c.name.startsWith("__Host-appSession.") ||
+        c.name.startsWith("__Host-appSession__"))
+  );
+  if (req.method.toUpperCase() === "POST" && hasSessionCookie) {
+    return false;
+  }
+
+  // Direct address-bar navigation / test requests without browser Sec-Fetch-Site/Origin/Referer
+  return true;
 }
 
 async function revokeSessionAndCaches(req: NextRequest): Promise<void> {
@@ -39,6 +97,8 @@ async function revokeSessionAndCaches(req: NextRequest): Promise<void> {
         await Promise.allSettled([
           // 7-day revocation window ensures stale Bearer/session tokens cannot replay after logout
           redisConnection.set(`revoked_before:${emailLower}`, String(revokedCutoffMs), "EX", 604800),
+          // Immediately revoke any active walletUnlockToken minted before logout
+          redisConnection.set(`wallet_unlock_revoked_before:${emailLower}`, String(Date.now()), "EX", 600),
           redisConnection.del(`auth:status:${emailLower}`),
         ]);
       }
@@ -151,15 +211,8 @@ export async function GET(req: NextRequest) {
   const baseUrl = resolveSafeAbsoluteBaseUrl(req);
   const returnToUrl = resolveSafeReturnTo(req, baseUrl);
 
-  // Mitigate cross-site logout CSRF (C-09): reject cross-origin Referer/Origin requests
-  const originHeader = req.headers.get("origin");
-  const refererHeader = req.headers.get("referer");
-  const reqOrigin = req.nextUrl?.origin || baseUrl;
-  const originAllowed =
-    isSameOriginHeader(originHeader, baseUrl) || isSameOriginHeader(originHeader, reqOrigin);
-  const refererAllowed =
-    isSameOriginHeader(refererHeader, baseUrl) || isSameOriginHeader(refererHeader, reqOrigin);
-  if ((originHeader && !originAllowed) || (refererHeader && !refererAllowed)) {
+  // Mitigate cross-site logout CSRF (C-09): reject cross-site & cross-origin Origin/Referer/Sec-Fetch-Site requests
+  if (!isAuthorizedLogoutOrigin(req, baseUrl)) {
     return NextResponse.json({ error: "Cross-origin logout request rejected" }, { status: 403 });
   }
 
@@ -179,6 +232,10 @@ export async function GET(req: NextRequest) {
  * POST /auth/logout — Server-side session & Bearer token revocation endpoint for Mobile & Web clients.
  */
 export async function POST(req: NextRequest) {
+  const baseUrl = resolveSafeAbsoluteBaseUrl(req);
+  if (!isAuthorizedLogoutOrigin(req, baseUrl)) {
+    return NextResponse.json({ error: "Cross-origin logout request rejected" }, { status: 403 });
+  }
   await revokeSessionAndCaches(req);
   const response = NextResponse.json({ success: true });
   return applyClearedSessionCookies(response, req);

@@ -140,12 +140,15 @@ export async function handleRetrySinglePayout(params: {
       }
     }
 
+    let dispatchRef = reference;
     if (currentStatus === "failed") {
+      // Security & Gateway Integrity: mint a fresh gateway reference on retry so Kora does not reject duplicate reference
+      dispatchRef = `${reference}_r${Date.now()}`;
       const retryDeductRef = `payout_retry_${reference}_${Date.now()}`;
       const { data: deductRes, error: deductErr } = await supabaseAdmin.rpc("deduct_wallet_atomic", {
         p_user_email: userEmail,
         p_amount: withdrawAmount,
-        p_reason: `admin_payout_retry:${reference}`,
+        p_reason: "withdrawal_debit",
         p_reference: retryDeductRef,
       });
 
@@ -220,7 +223,7 @@ export async function handleRetrySinglePayout(params: {
         gatewayRef = `test_sim_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       } else {
         const payoutRes = await PayoutProvider.initiatePayout({
-          reference,
+          reference: dispatchRef,
           amount: netDisburseAmount,
           bankCode,
           accountNumber,
@@ -229,7 +232,7 @@ export async function handleRetrySinglePayout(params: {
           narration: `Paayh Withdrawal to ${accountName || "User"}`,
         });
         newStatus = payoutRes.status === "success" ? "success" : "processing";
-        gatewayRef = payoutRes.reference || reference;
+        gatewayRef = payoutRes.reference || dispatchRef;
       }
 
       const retryMeta = {

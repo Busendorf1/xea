@@ -23,18 +23,26 @@ export async function POST(req: NextRequest) {
     const signature = req.headers.get("x-korapay-signature");
     const bodyText = await req.text();
     const isProd = process.env.NODE_ENV === "production";
-    const candidateSecrets = [
+    const configuredPrimarySecrets = [
       process.env.KORA_LIVE_SECRET_KEY,
       process.env.KORA_SECRET_KEY,
       process.env.KORAPAY_SECRET_KEY,
       process.env.KORA_SECRET,
-      process.env.KORA_TEST_SECRET_KEY,
+    ]
+      .filter((k): k is string => Boolean(k && typeof k === "string" && k.trim().length > 0))
+      .map((k) => k.trim());
+    const hasLiveProdKey = Boolean(
+      isProd && configuredPrimarySecrets.some((k) => k.startsWith("sk_live_"))
+    );
+    const candidateSecrets = [
+      ...configuredPrimarySecrets,
+      ...(hasLiveProdKey ? [] : [process.env.KORA_TEST_SECRET_KEY]),
     ]
       .filter((k): k is string => Boolean(k && typeof k === "string" && k.trim().length > 0))
       .map((k) => k.trim())
-      // Allow real Kora Test API keys (sk_test_...) when explicitly configured even in production builds,
-      // while still strictly forbidding synthetic sk_test_mock* keys in production.
-      .filter((k) => !(isProd && k.startsWith("sk_test_mock")));
+      // Isolate live keys strictly from test keys in production and forbid mock keys in production.
+      .filter((k) => !(isProd && k.startsWith("sk_test_mock")))
+      .filter((k) => !(hasLiveProdKey && k.startsWith("sk_test_")));
 
     if (candidateSecrets.length === 0) {
       console.error("❌ Kora Webhook error: KORA_SECRET_KEY is missing from environment variables!");
@@ -85,6 +93,15 @@ export async function POST(req: NextRequest) {
 
     console.log(`📥 Received Kora Webhook Event: ${event} [${reference}] status: ${statusNorm}`);
 
+    // Derive settlement strictly from verified status BEFORE acquiring 24h locks so non-terminal ("pending")
+    // events can NEVER poison the idempotency lock for subsequent real settlement webhooks!
+    const isSuccessful = statusNorm === "success" || statusNorm === "successful";
+    const isFailed = statusNorm === "failed" || statusNorm === "reversed" || statusNorm === "expired";
+
+    if (!isSuccessful && !isFailed) {
+      return NextResponse.json({ received: true, ignored: true, status: statusNorm || "pending" }, { status: 200 });
+    }
+
     // 2. Durable PostgreSQL Idempotency Lock (fail closed on duplicate even if Redis is offline)
     const payloadHash = createHash("sha256").update(bodyText).digest("hex");
     const candidateEventKey = `${reference}:${event}:${statusNorm || "unknown"}`;
@@ -108,8 +125,8 @@ export async function POST(req: NextRequest) {
     }
     dbEventKey = candidateEventKey;
 
-    // Secondary fast Redis lock
-    lockKey = `kora:webhook:lock:${reference}:${event}`;
+    // Secondary fast Redis lock (scoped by terminal status too)
+    lockKey = `kora:webhook:lock:${reference}:${event}:${statusNorm}`;
     try {
       const acquired = await redisConnection.set(lockKey, "PROCESSED", "EX", 86400, "NX");
       if (!acquired) {
@@ -118,14 +135,6 @@ export async function POST(req: NextRequest) {
       }
     } catch (redisErr) {
       console.warn("⚠️ Kora Webhook Redis lock warning (DB lock active):", redisErr);
-    }
-
-    // Derive settlement strictly from verified status (cross-checked with Kora API inside executeKoraWebhook)
-    const isSuccessful = statusNorm === "success" || statusNorm === "successful";
-    const isFailed = statusNorm === "failed" || statusNorm === "reversed" || statusNorm === "expired";
-
-    if (!isSuccessful && !isFailed) {
-      return NextResponse.json({ received: true, ignored: true, status: statusNorm || "pending" }, { status: 200 });
     }
 
     // 3. Await Deterministic Processing (with Kora API Cross-Verification) Before Returning 200 OK
@@ -204,6 +213,10 @@ async function executeKoraWebhook(
   if (isSuccessful) {
     if (verifiedChargeStatus !== "success" && verifiedChargeStatus !== "successful") {
       throw new Error(`Kora Webhook charge verification mismatch: webhook=${data?.status}, api=${verifiedChargeStatus}`);
+    }
+    const verifiedCurrency = String(verifiedCharge.currency || data?.currency || "NGN").toUpperCase().trim();
+    if (verifiedCurrency !== "NGN") {
+      throw new Error(`Kora Webhook currency mismatch: expected NGN, received ${verifiedCurrency}`);
     }
     const verifiedAmount = Number(verifiedCharge.amount || 0);
 

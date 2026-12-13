@@ -90,7 +90,14 @@ serve(async (req: Request) => {
       }
     }
 
+    const rawIncomingToken = String(
+      body?.token || body?.verification_token || body?._token || body?.earnToken || "",
+    ).trim();
+    const isBookmarkToken = rawIncomingToken.startsWith("bm:");
+    const isSharedUnverifiedToken = rawIncomingToken.startsWith("sh:");
+
     const isBookmarkSource =
+      isBookmarkToken ||
       String(body?.source || "").toLowerCase().trim() === "bookmark" ||
       Boolean(body?.isBookmarkView);
     if (isBookmarkSource) {
@@ -110,6 +117,21 @@ serve(async (req: Request) => {
           "Bookmarked ads do not support Earn+, Mutual+, or view verification.",
           403,
           { code: "BOOKMARK_NOT_EARNABLE" },
+        ),
+        req,
+      );
+    }
+
+    if (
+      isSharedUnverifiedToken &&
+      actionType !== "seen" &&
+      actionType !== "mutual"
+    ) {
+      return withCors(
+        errorResponse(
+          "Please verify your account location before earning from shared ads.",
+          403,
+          { code: "LOCATION_REQUIRED_FOR_EARN" },
         ),
         req,
       );

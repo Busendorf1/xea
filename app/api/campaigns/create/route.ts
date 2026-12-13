@@ -11,6 +11,7 @@ import {
 } from "@/lib/ads/capacityEstimator";
 import { getCanonicalHighlightFloorRateNgn, getUserCurrency, convertUsdToNgn } from "@/lib/utils/currency";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
+import { normalizeMutualTargets } from "@/lib/ads/mutualTargets";
 
 export async function POST(request: NextRequest) {
   try {
@@ -42,10 +43,10 @@ export async function POST(request: NextRequest) {
     const cleanEmail = email.toLowerCase().trim();
     const userIsAdmin = isAdminEmail(cleanEmail);
 
-    // Check advertiser account restrictions & country
+    // Check advertiser account restrictions, country, and mutuals
     const { data: userProfile } = await supabaseAdmin
       .from("users")
-      .select("ad_account_status, ad_ban_until, ad_ban_reason, country")
+      .select("ad_account_status, ad_ban_until, ad_ban_reason, country, mutuals")
       .eq("email", cleanEmail)
       .maybeSingle();
 
@@ -207,6 +208,12 @@ export async function POST(request: NextRequest) {
         )
       );
 
+      const displayMutualBtn =
+        (payload.display_mutual_button ?? payload.displayMutualButton) !== false;
+      const resolvedMutualTargets = displayMutualBtn
+        ? normalizeMutualTargets(userProfile?.mutuals, cleanEmail)
+        : [];
+
       Object.assign(sanitizedPayload, {
         ad_type: pricing.adCategory,
         ad_content: String(payload.ad_content ?? payload.adContent ?? "").slice(0, 2000),
@@ -228,6 +235,8 @@ export async function POST(request: NextRequest) {
         is_bidded: pricing.isBidded,
         total_cost: pricing.canonicalTotalCostNgn,
         is_admin_post: pricing.isAdminFreePost,
+        display_mutual_button: displayMutualBtn,
+        mutual_targets: resolvedMutualTargets,
         targeting_all: Boolean(payload.targeting_all ?? payload.targetingAll),
         country: payload.country ?? null,
         state: payload.state ?? null,
@@ -275,12 +284,40 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    await campaignsQueue.add(`create-${type}`, {
+    const queuedJob = await campaignsQueue.add(`create-${type}`, {
       type,
       payload: sanitizedPayload,
     });
 
-    return NextResponse.json({ success: true, queued: true });
+    if (!queuedJob) {
+      // Fail-safe fallback when Redis/BullMQ is unavailable on serverless cold start (never silently drop submissions)
+      const targetTable = type === "ad" ? "adds" : "news";
+      const { error: directErr } = await supabaseAdmin.from(targetTable).insert([sanitizedPayload]);
+      if (directErr) {
+        console.error(`❌ Direct fallback insert to ${targetTable} failed:`, directErr);
+        return NextResponse.json(
+          { error: "Submission queue temporarily unavailable. Please try again." },
+          { status: 503 }
+        );
+      }
+    }
+
+    // Invalidate Admin Approval Panel caches so newly submitted items appear immediately
+    try {
+      const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
+      if (isRedisReady()) {
+        await redisConnection
+          .del(
+            "admin:campaigns:ad-approvals:0:10:",
+            "admin:campaigns:highlight-approvals:0:10:",
+            "admin:overview:stats",
+            "admin:overview:stats:v2"
+          )
+          .catch(() => {});
+      }
+    } catch {}
+
+    return NextResponse.json({ success: true, queued: Boolean(queuedJob) });
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/campaigns/create:", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

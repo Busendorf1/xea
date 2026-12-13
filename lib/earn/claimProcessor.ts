@@ -8,6 +8,7 @@ import * as impressionBuffer from "@/lib/impressionBuffer";
 import { bufferAdImpression } from "@/lib/impressionBuffer";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "../adminHelper";
+import { isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
 import { syncPostEarnCaches, publishEarnSideEffects } from "./redisSync";
 import { runEarnClaimFallback } from "./claimFallback";
 import { bufferAdImpressionTelemetry } from "@/lib/admin/marketTelemetryBuffer";
@@ -29,6 +30,7 @@ const LEGIT_REJECTION_CODES = new Set([
   "USER_SUSPENDED",
   "ACCOUNT_DEACTIVATED",
   "SELF_EARN_FORBIDDEN",
+  "MUTUAL_AD_NOT_EARNABLE",
   "PLATFORM_POST",
   "USER_NOT_FOUND",
   "POLL_REQUIRED",
@@ -92,7 +94,25 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
 
   const earnedSetKey = `earned:ads:${emailKey}`;
 
-  // 0. Fast-fail unmonetized earn claims BEFORE acquiring earn lock or reserving/incrementing ad impressions
+  // 0. Fast-fail mutual target or unmonetized earn claims BEFORE acquiring earn lock or reserving/incrementing ad impressions
+  if (isEmailInMutualTargets(input.adDetail?.mutual_targets, emailKey)) {
+    return {
+      errorResponse: NextResponse.json(
+        {
+          success: false,
+          code: "MUTUAL_AD_NOT_EARNABLE",
+          error: "Mutual ads do not pay earning rewards.",
+        },
+        { status: 400 }
+      ),
+      adIdToUnlock: null,
+      earnedRateNumber: 0,
+      updatedBalance: null,
+      liveClicks: 0,
+      atomicViews: 1,
+      atomicCap: 1,
+    };
+  }
   const preGate = await checkPreEarnMonetizationGate({
     emailKey,
     cachedProf: input.cachedProf,
@@ -224,6 +244,39 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   const shouldUseFallback = Boolean(atomicErr || !atomicResult || (!atomicResult.success && !isLegitRejection));
 
   if (shouldUseFallback) {
+    const errCode = String((atomicErr as any)?.code || "");
+    const errMsg = String(atomicErr?.message || "").toLowerCase();
+    const isMissingRpcFn =
+      errCode === "42883" ||
+      errCode === "PGRST202" ||
+      errMsg.includes("could not find the function") ||
+      (errMsg.includes("claim_ad_earning_atomic") && errMsg.includes("does not exist"));
+
+    // Fail closed in production on transient RPC errors/timeouts to prevent non-atomic balance overwrites
+    if (process.env.NODE_ENV === "production" && !process.env.VITEST && !isMissingRpcFn) {
+      console.error(
+        "❌ claim_ad_earning_atomic failed in production (failing closed):",
+        atomicErr?.message || atomicResult?.error || "RPC error"
+      );
+      return {
+        errorResponse: NextResponse.json(
+          {
+            success: false,
+            code: "SERVICE_UNAVAILABLE",
+            error: "Reward processing is temporarily busy. Please try again in a moment.",
+          },
+          { status: 503 }
+        ),
+        adIdToUnlock,
+        earnedRateNumber: 0,
+        updatedBalance: null,
+        liveClicks: 0,
+        atomicViews: 0,
+        atomicCap: 1,
+        maxCap: 1,
+      };
+    }
+
     console.warn(
       "⚠️ Running direct DB fallback for earn claim:",
       atomicErr?.message || atomicResult?.error || "RPC unavailable"

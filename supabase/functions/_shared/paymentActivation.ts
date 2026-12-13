@@ -11,7 +11,7 @@ export async function deductWalletAtomic(
   amount: number,
   reason: string,
   reference: string,
-): Promise<{ success: boolean; newBalance?: number; error?: string }> {
+): Promise<{ success: boolean; alreadyProcessed?: boolean; newBalance?: number; error?: string }> {
   const cleanEmail = userEmail.toLowerCase().trim();
   const payload = {
     p_user_email: cleanEmail,
@@ -35,6 +35,7 @@ export async function deductWalletAtomic(
   }
   return {
     success: true,
+    alreadyProcessed: Boolean(data.already_processed),
     newBalance: Number(data.new_balance ?? 0),
   };
 }

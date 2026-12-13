@@ -5,6 +5,89 @@ import { verifyWalletPinAsync } from "./piiCrypto";
 export const WALLET_UNLOCK_TOKEN_PREFIX = "wut:v1:";
 export const WALLET_UNLOCK_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 min max while entering recipient/bank; wiped 10s post-tx on client
 
+const localPinVerifyLocks = new Map<string, number>();
+
+export function parseWalletUnlockTokenExpMs(token: string | null | undefined): number | null {
+  const raw = String(token || "").trim();
+  if (!raw.startsWith(WALLET_UNLOCK_TOKEN_PREFIX)) return null;
+  const rest = raw.slice(WALLET_UNLOCK_TOKEN_PREFIX.length);
+  const colonIdx = rest.indexOf(":");
+  if (colonIdx <= 0) return null;
+  const expMs = Number(rest.slice(0, colonIdx));
+  return Number.isFinite(expMs) ? expMs : null;
+}
+
+export async function revokeWalletUnlockTokens(email: string): Promise<void> {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  if (!cleanEmail || !isRedisReady()) return;
+  try {
+    await redisConnection
+      .set(`wallet_unlock_revoked_before:${cleanEmail}`, String(Date.now()), "EX", 600)
+      .catch(() => {});
+  } catch {}
+}
+
+export async function isWalletUnlockTokenRevoked(
+  email: string,
+  token: string
+): Promise<boolean> {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  const expMs = parseWalletUnlockTokenExpMs(token);
+  if (!cleanEmail || !expMs) return true;
+  const issuedAtApproxMs = expMs - WALLET_UNLOCK_TOKEN_TTL_MS;
+  if (!isRedisReady()) {
+    return process.env.NODE_ENV === "production" && !process.env.VITEST;
+  }
+  try {
+    const rawRevoked = await redisConnection
+      .get(`wallet_unlock_revoked_before:${cleanEmail}`)
+      .catch(() => null);
+    if (rawRevoked) {
+      const revokedMs = Number(rawRevoked);
+      if (Number.isFinite(revokedMs) && issuedAtApproxMs <= revokedMs) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+export async function acquirePinVerificationMutex(
+  email: string
+): Promise<{ acquired: boolean; release: () => Promise<void> }> {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  const now = Date.now();
+  const existingLocal = localPinVerifyLocks.get(cleanEmail);
+  if (existingLocal && existingLocal > now) {
+    return { acquired: false, release: async () => {} };
+  }
+  localPinVerifyLocks.set(cleanEmail, now + 5000);
+
+  let redisKey = "";
+  let redisAcquired = false;
+  if (isRedisReady() && typeof (redisConnection as any).set === "function") {
+    try {
+      redisKey = `lock:pin_verify:${cleanEmail}`;
+      const setRes = await redisConnection.set(redisKey, "1", "EX", 5, "NX");
+      if (setRes === null) {
+        localPinVerifyLocks.delete(cleanEmail);
+        return { acquired: false, release: async () => {} };
+      }
+      redisAcquired = setRes === "OK" || setRes === 1 || setRes === true;
+    } catch {}
+  }
+
+  return {
+    acquired: true,
+    release: async () => {
+      localPinVerifyLocks.delete(cleanEmail);
+      if (redisAcquired && redisKey && typeof (redisConnection as any).del === "function") {
+        await redisConnection.del(redisKey).catch(() => {});
+      }
+    },
+  };
+}
+
 function getWalletUnlockSecret(): string {
   const s =
     process.env.PII_ENCRYPTION_KEY ||
@@ -548,9 +631,12 @@ export async function verifyTransactionPin({
   const hasRawPin = typeof pin === "string" && /^\d{4}$/.test(pin.trim());
 
   // Zero-PIN-in-RAM path: accept a valid short-lived CNSA 2.0 walletUnlockToken bound to
-  // (email, expMs, sha384(storedPinHash)) so raw 4-digit PINs never live in client memory.
+  // (email, expMs, sha384(storedPinHash)) and NOT revoked by wallet re-lock or logout.
   if (cleanToken) {
-    if (verifyWalletUnlockToken(cleanToken, cleanEmail, storedPinHash)) {
+    if (
+      verifyWalletUnlockToken(cleanToken, cleanEmail, storedPinHash) &&
+      !(await isWalletUnlockTokenRevoked(cleanEmail, cleanToken))
+    ) {
       return { valid: true };
     }
     if (!hasRawPin) {
@@ -572,29 +658,56 @@ export async function verifyTransactionPin({
     };
   }
 
-  // Verify hash
-  const isValid = await verifyWalletPinAsync(pin.trim(), cleanEmail, storedPinHash);
-  if (!isValid) {
-    const failInfo = await recordFailedPinAttempt(bucketKey);
-    if (failInfo.locked) {
-      return {
-        valid: false,
-        error: `Too many wrong PIN attempts. Wallet locked for 45 minutes.`,
-        statusCode: 429,
-        retryAfter: failInfo.secondsLeft,
-      };
-    }
+  // Serialize PIN verification per account to prevent parallel PBKDF2 brute-force bursts
+  const mutex = await acquirePinVerificationMutex(cleanEmail);
+  if (!mutex.acquired) {
     return {
       valid: false,
-      error: `Incorrect 4-digit Wallet PIN (${failInfo.attemptsRemaining} attempt${
-        failInfo.attemptsRemaining === 1 ? "" : "s"
-      } remaining).`,
-      statusCode: 401,
-      attemptsRemaining: failInfo.attemptsRemaining,
+      error: "A Wallet PIN verification is already in progress. Please wait a moment and try again.",
+      statusCode: 429,
     };
   }
 
-  // Clear attempts on success
-  await clearFailedPinAttempts(bucketKey);
-  return { valid: true };
+  try {
+    // Re-check lockout inside mutex
+    const postMutexLock = await getPinLockoutStatus(bucketKey);
+    if (postMutexLock.locked) {
+      return {
+        valid: false,
+        error: `Too many wrong PIN attempts. Wallet temporarily locked. Try again in ${postMutexLock.minsLeft} minute${
+          postMutexLock.minsLeft === 1 ? "" : "s"
+        }.`,
+        statusCode: 429,
+        retryAfter: postMutexLock.secondsLeft,
+      };
+    }
+
+    // Verify hash
+    const isValid = await verifyWalletPinAsync(pin.trim(), cleanEmail, storedPinHash);
+    if (!isValid) {
+      const failInfo = await recordFailedPinAttempt(bucketKey);
+      if (failInfo.locked) {
+        return {
+          valid: false,
+          error: `Too many wrong PIN attempts. Wallet locked for 45 minutes.`,
+          statusCode: 429,
+          retryAfter: failInfo.secondsLeft,
+        };
+      }
+      return {
+        valid: false,
+        error: `Incorrect 4-digit Wallet PIN (${failInfo.attemptsRemaining} attempt${
+          failInfo.attemptsRemaining === 1 ? "" : "s"
+        } remaining).`,
+        statusCode: 401,
+        attemptsRemaining: failInfo.attemptsRemaining,
+      };
+    }
+
+    // Clear attempts on success
+    await clearFailedPinAttempts(bucketKey);
+    return { valid: true };
+  } finally {
+    await mutex.release();
+  }
 }

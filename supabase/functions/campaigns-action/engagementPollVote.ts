@@ -5,9 +5,10 @@ import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNo
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
 
 async function tryBurnEdgeFeedProgress(token: string): Promise<boolean> {
+  let tokenHash = "";
   try {
     const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-    const tokenHash = Array.from(new Uint8Array(buf))
+    tokenHash = Array.from(new Uint8Array(buf))
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
     const res = await upstashPipeline([
@@ -15,7 +16,7 @@ async function tryBurnEdgeFeedProgress(token: string): Promise<boolean> {
     ]);
     if (res) return res[0]?.result === "OK";
   } catch {}
-  const rl = await checkEdgeRateLimit(`feed_progress_tok:${token.slice(0, 32)}`, 1, 1800);
+  const rl = await checkEdgeRateLimit(`feed_progress_tok:${tokenHash || token}`, 1, 1800);
   return rl.allowed;
 }
 
@@ -155,17 +156,29 @@ export async function handleVotePoll(
   ).trim();
   const servedAtRaw = body?.servedAt ?? body?.served_at ?? body?._served_at;
   let validSignedToken = false;
+  let tokenScope: "feed" | "bookmark" | "shared" = "feed";
 
   if (token && servedAtRaw !== undefined && servedAtRaw !== null) {
     const secret = getFeedSigningSecret();
     const parsedServedAt = Number.parseInt(String(servedAtRaw), 10);
+    const sigClean = token.startsWith("bm:")
+      ? ((tokenScope = "bookmark"), token.slice(3))
+      : token.startsWith("sh:")
+        ? ((tokenScope = "shared"), token.slice(3))
+        : token;
+    const scopePrefix =
+      tokenScope === "bookmark" ? "bm:" : tokenScope === "shared" ? "sh:" : "";
     if (
       secret &&
       Number.isFinite(parsedServedAt) &&
       parsedServedAt <= nowMs + 60_000 &&
       nowMs - parsedServedAt <= 1_800_000
     ) {
-      validSignedToken = await verifyEdgeFeedHmac(token, `${adId}:${cleanEmail}:${servedAtRaw}`, secret);
+      validSignedToken = await verifyEdgeFeedHmac(
+        sigClean,
+        `${scopePrefix}${adId}:${cleanEmail}:${servedAtRaw}`,
+        secret,
+      );
     }
   }
 
@@ -305,6 +318,7 @@ export async function handleVotePoll(
   let atwTier: string | undefined;
 
   const isBookmarkSource =
+    tokenScope === "bookmark" ||
     String(body?.source || "").toLowerCase().trim() === "bookmark" ||
     Boolean(body?.isBookmarkView);
 

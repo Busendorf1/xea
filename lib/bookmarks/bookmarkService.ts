@@ -477,7 +477,7 @@ export async function getBookmarkedFeedForUser(
       if (!ad) continue;
 
       bookmarkedAdIds.push(adId);
-      const token = signAdImpressionToken(adId, emailLower, servedAt);
+      const token = signAdImpressionToken(adId, emailLower, servedAt, "bookmark");
       const bmMsg = latestMessageByAd.get(adId) || null;
       orderedActiveAds.push({
         ...ad,

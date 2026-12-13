@@ -2,7 +2,7 @@
 
 import { clearWebBookmarkClientCache } from "@/lib/hooks/useBookmarks";
 
-const PRESERVED_LOCAL_KEYS = new Set(["theme", "paayh_theme"]);
+const PRESERVED_LOCAL_KEYS = new Set(["theme", "paayh_theme", "paayh_last_member_count_v1"]);
 
 export function clearClientAuthCaches(): void {
   if (typeof window === "undefined") return;

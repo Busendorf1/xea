@@ -11,13 +11,15 @@ interface DashboardModalsPortalProps {
   mounted: boolean;
   user: UserProfile;
   email: string;
-  unlockedWalletPin: string;
+  walletUnlockToken: string;
   showWithdrawModal: boolean;
   showSendMoneyModal: boolean;
   transferSuccessData: TransferSuccessData | null;
   formatCurrency: (amount: number | string) => string;
   onCloseWithdraw: () => void;
   onCloseSendMoney: () => void;
+  onWithdrawUnlockExpired: () => void;
+  onSendUnlockExpired: () => void;
   onCloseTransferSuccess: () => void;
   onTransferSuccess: (data: TransferSuccessData) => void;
   onUpdateWithdrawBalance: (finalBal: number, finalWithdrawal: number) => void;
@@ -31,13 +33,15 @@ export default function DashboardModalsPortal({
   mounted,
   user,
   email,
-  unlockedWalletPin,
+  walletUnlockToken,
   showWithdrawModal,
   showSendMoneyModal,
   transferSuccessData,
   formatCurrency,
   onCloseWithdraw,
   onCloseSendMoney,
+  onWithdrawUnlockExpired,
+  onSendUnlockExpired,
   onCloseTransferSuccess,
   onTransferSuccess,
   onUpdateWithdrawBalance,
@@ -53,7 +57,8 @@ export default function DashboardModalsPortal({
         isOpen={showWithdrawModal}
         onClose={onCloseWithdraw}
         user={user}
-        defaultPin={unlockedWalletPin}
+        walletUnlockToken={walletUnlockToken}
+        onUnlockExpired={onWithdrawUnlockExpired}
         formatCurrency={formatCurrency}
         onSuccess={onTransferSuccess}
         onUpdateBalance={onUpdateWithdrawBalance}
@@ -65,7 +70,8 @@ export default function DashboardModalsPortal({
         isOpen={showSendMoneyModal}
         onClose={onCloseSendMoney}
         user={user}
-        defaultPin={unlockedWalletPin}
+        walletUnlockToken={walletUnlockToken}
+        onUnlockExpired={onSendUnlockExpired}
         currentUserEmail={email}
         formatCurrency={formatCurrency}
         onSuccess={onTransferSuccess}

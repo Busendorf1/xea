@@ -8,12 +8,14 @@ import {
   probeVideoDurationWithFfprobe,
 } from "@/lib/utils/faststart";
 import { toVercelCdnUrl } from "@/lib/utils/cdnUrl";
+import { hlsQueue } from "@/lib/queue";
 
 export const dynamic = "force-dynamic";
 
 // Maximum 60MB video upload limit to prevent memory exhaustion
 const MAX_VIDEO_BYTES = 60 * 1024 * 1024;
 const MAX_VIDEO_DURATION_SECONDS = 180; // 3 minutes max per campaign video
+const ALLOWED_HLS_TABLES = new Set(["adds", "addsactive", "news", "newsactive"]);
 const ALLOWED_VIDEO_TYPES = new Set([
   "video/mp4",
   "video/quicktime",
@@ -179,6 +181,61 @@ export async function POST(req: NextRequest) {
     const rawPublicUrl = publicUrlData?.publicUrl || "";
     const origin = req.nextUrl.origin || "https://paayh.com";
     const cdnUrl = toVercelCdnUrl(rawPublicUrl, origin);
+
+    // Enqueue non-blocking HLS adaptive bitrate transcoding (never fails upload if Redis is offline)
+    const mediaId = uniqueFileName.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const rawTableName = String(formData.get("tableName") || "").trim();
+    const candidateTableName = ALLOWED_HLS_TABLES.has(rawTableName) ? rawTableName : undefined;
+    const candidateRecordId = String(formData.get("recordId") || "").trim() || undefined;
+    let verifiedTableName: string | undefined;
+    let verifiedRecordId: string | undefined;
+
+    // Prevent cross-user IDOR: only forward tableName/recordId when caller owns the target row
+    if (candidateTableName && candidateRecordId) {
+      try {
+        const { data: ownerRow, error: ownerErr } = await supabaseAdmin
+          .from(candidateTableName)
+          .select("id, user_email")
+          .eq("id", candidateRecordId)
+          .maybeSingle();
+        if (
+          !ownerErr &&
+          ownerRow &&
+          typeof ownerRow.user_email === "string" &&
+          ownerRow.user_email.toLowerCase().trim() === email.toLowerCase().trim()
+        ) {
+          verifiedTableName = candidateTableName;
+          verifiedRecordId = candidateRecordId;
+        }
+      } catch {
+        // Fail closed: omit tableName/recordId when ownership lookup fails
+      }
+    }
+
+    const hlsSourceUrl = rawPublicUrl || cdnUrl;
+
+    if (hlsSourceUrl) {
+      try {
+        void Promise.resolve(
+          hlsQueue.add(
+            "transcode-video",
+            {
+              sourceUrl: hlsSourceUrl,
+              mediaId,
+              bucketName: bucket,
+              ...(verifiedTableName && verifiedRecordId
+                ? { tableName: verifiedTableName, recordId: verifiedRecordId }
+                : {}),
+            },
+            {
+              jobId: `hls_${mediaId}`,
+            }
+          )
+        ).catch(() => {});
+      } catch {
+        // Best-effort enqueue only; video upload already succeeded
+      }
+    }
 
     return NextResponse.json({
       success: true,

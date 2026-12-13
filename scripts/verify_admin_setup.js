@@ -97,7 +97,8 @@ async function verify() {
 
   // 5. Test get_user_feed RPC function
   console.log("\n5. Testing get_user_feed RPC function...");
-  const testEmail = users && users[0] ? users[0].email : 'nonsom019@gmail.com';
+  const fallbackAdminEmail = (process.env.ADMIN_EMAILS || "").split(",")[0]?.trim() || "admin@paayh.com";
+  const testEmail = users && users[0] ? users[0].email : fallbackAdminEmail;
   console.log(`   Calling get_user_feed for user: ${testEmail}`);
   const { data: feed, error: feedErr } = await supabase.rpc('get_user_feed', {
     p_user_email: testEmail,

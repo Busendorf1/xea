@@ -1,5 +1,6 @@
 import { errorResponse, jsonResponse } from "../_shared/cors.ts";
 import { hasMasterSecretConfiguredEdge, verifyWalletPinEdge } from "../_shared/crypto.ts";
+import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
 import {
   getPinLockoutStatusDb,
   hashAndFormatPin,
@@ -10,6 +11,63 @@ import {
   recordPinAttemptDb,
   resetWalletPinEdge,
 } from "../_shared/walletPin.ts";
+
+const PIN_ATTEMPT_BURST_LIMIT = PIN_MAX_FAILED_ATTEMPTS;
+const PIN_ATTEMPT_BURST_WINDOW_SECONDS = 60;
+const PIN_VERIFY_MUTEX_TTL_SECONDS = 10;
+const activeLocalPinLocks = new Map<string, { token: string; expiresAt: number }>();
+
+async function acquirePinVerifyLock(
+  cleanEmail: string,
+): Promise<{ acquired: true; token: string; lockKey: string } | { acquired: false }> {
+  const now = Date.now();
+  const existingLocal = activeLocalPinLocks.get(cleanEmail);
+  if (existingLocal && existingLocal.expiresAt > now) {
+    return { acquired: false };
+  }
+
+  const token = crypto.randomUUID();
+  const lockKey = `lock:wallet_pin:${cleanEmail}`;
+  activeLocalPinLocks.set(cleanEmail, {
+    token,
+    expiresAt: now + PIN_VERIFY_MUTEX_TTL_SECONDS * 1000,
+  });
+
+  const pipeRes = await upstashPipeline([
+    ["SET", lockKey, token, "NX", "EX", PIN_VERIFY_MUTEX_TTL_SECONDS],
+  ]);
+
+  if (pipeRes !== null) {
+    const setResult = pipeRes[0]?.result;
+    if (setResult !== "OK") {
+      if (activeLocalPinLocks.get(cleanEmail)?.token === token) {
+        activeLocalPinLocks.delete(cleanEmail);
+      }
+      return { acquired: false };
+    }
+  }
+
+  return { acquired: true, token, lockKey };
+}
+
+async function releasePinVerifyLock(
+  cleanEmail: string,
+  token: string,
+  lockKey: string,
+): Promise<void> {
+  if (activeLocalPinLocks.get(cleanEmail)?.token === token) {
+    activeLocalPinLocks.delete(cleanEmail);
+  }
+  await upstashPipeline([
+    [
+      "EVAL",
+      "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+      1,
+      lockKey,
+      token,
+    ],
+  ]).catch(() => null);
+}
 
 function extractStoredPinHash(userRow: Record<string, unknown> | null): string {
   if (!userRow) return "";
@@ -162,6 +220,48 @@ export async function handleWalletPinAction(
     .trim()
     .toLowerCase();
 
+  // Explicit server-side Wallet re-lock: immediately revokes any active 5-min walletUnlockToken
+  // across both Web and Mobile Edge whenever the user hides balance, backgrounds the app, or signs out.
+  if (pinAction === "lock") {
+    await upstashPipeline([
+      ["SET", `wallet_unlock_revoked_before:${cleanEmail}`, String(Date.now()), "EX", 600],
+    ]).catch(() => null);
+    return jsonResponse({ success: true, locked: true });
+  }
+
+  // Eliminate concurrent wrong-PIN PBKDF2 race on `verify` and `change`:
+  // enforce an atomic per-user burst cap (max 5 attempts / 60s) AND a short
+  // per-user distributed mutex BEFORE reading lockout state or calling verifyWalletPinEdge.
+  const requiresPinVerifyGuard = pinAction === "verify" || pinAction === "change";
+  let acquiredLock: { token: string; lockKey: string } | null = null;
+  if (requiresPinVerifyGuard) {
+    const burstGuard = await checkEdgeRateLimit(
+      `wallet_pin_attempt:${cleanEmail}`,
+      PIN_ATTEMPT_BURST_LIMIT,
+      PIN_ATTEMPT_BURST_WINDOW_SECONDS,
+    );
+    if (!burstGuard.allowed) {
+      return errorResponse(
+        `Too many PIN verification attempts. Please wait ${burstGuard.retryAfter} second${
+          burstGuard.retryAfter === 1 ? "" : "s"
+        } before trying again.`,
+        429,
+        { retryAfter: burstGuard.retryAfter },
+      );
+    }
+
+    const pinLock = await acquirePinVerifyLock(cleanEmail);
+    if (!pinLock.acquired) {
+      return errorResponse(
+        "Another Wallet PIN verification is already in progress. Please wait a moment and try again.",
+        429,
+        { retryAfter: 2 },
+      );
+    }
+    acquiredLock = { token: pinLock.token, lockKey: pinLock.lockKey };
+  }
+
+  try {
   // Single DB read returns both PIN hash and lockout columns (eliminates separate lockout RTT)
   const { user, error: fetchErr, hasLockCols } = await fetchUserForPin(supabase, cleanEmail);
   if (fetchErr || !user) {
@@ -269,7 +369,22 @@ export async function handleWalletPinAction(
     if (lock.hasPendingFailures) {
       await recordPinAttemptDb(supabase, cleanEmail, true);
     }
-    const walletUnlockToken = await mintWalletUnlockTokenEdge(cleanEmail, existingPinHash);
+    let effectiveHashForToken = existingPinHash;
+    if (existingPinHash.startsWith("hash:v1:") && hasMasterSecretConfiguredEdge()) {
+      try {
+        const upgradedHash = await hashAndFormatPin(pin, cleanEmail);
+        const { error: upgradeErr } = await supabase
+          .from("users")
+          .update({ wallet_pin_hash: upgradedHash })
+          .eq("id", user.id);
+        if (!upgradeErr) {
+          effectiveHashForToken = upgradedHash;
+        }
+      } catch {
+        // Non-blocking transparent migration from legacy SHA-256 hash:v1: to PBKDF2 pin:v2:
+      }
+    }
+    const walletUnlockToken = await mintWalletUnlockTokenEdge(cleanEmail, effectiveHashForToken);
     return jsonResponse({
       success: true,
       valid: true,
@@ -357,6 +472,17 @@ export async function handleWalletPinAction(
   }
 
   if (pinAction === "reset") {
+    const resetRl = await checkEdgeRateLimit(`wallet_pin_reset_rl:${cleanEmail}`, 5, 900);
+    if (!resetRl.allowed) {
+      return errorResponse(
+        `Too many Wallet PIN reset attempts. Please wait ${resetRl.retryAfter} second${
+          resetRl.retryAfter === 1 ? "" : "s"
+        } before trying again.`,
+        429,
+        { retryAfter: resetRl.retryAfter },
+      );
+    }
+
     const newPin = String(body?.newPin || body?.pin || "").trim();
     const confirmPin = String(body?.confirmPin ?? newPin).trim();
     if (!/^\d{4}$/.test(newPin)) {
@@ -433,4 +559,9 @@ export async function handleWalletPinAction(
   }
 
   return errorResponse("Unsupported wallet PIN sub-action.", 400);
+  } finally {
+    if (acquiredLock) {
+      await releasePinVerifyLock(cleanEmail, acquiredLock.token, acquiredLock.lockKey);
+    }
+  }
 }

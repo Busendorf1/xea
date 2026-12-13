@@ -1,0 +1,122 @@
+.badgeRoot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 6px 13px 6px 8px;
+  border-radius: 9999px;
+  background-color: var(--modal-choice-bg, var(--sidebar-bg, rgba(0, 0, 0, 0.045)));
+  border: 1px solid var(--modal-hairline, var(--card-border, rgba(0, 0, 0, 0.08)));
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+}
+
+.compact {
+  padding: 4px 11px 4px 6px;
+  gap: 7px;
+  margin: 0 0 0.55rem;
+}
+
+.avatarStack {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.avatarImg {
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  object-fit: cover;
+  border: 2px solid var(--modal-surface, var(--card-bg, #ffffff));
+  background-color: var(--modal-surface, var(--card-bg, #ffffff));
+  background-clip: padding-box;
+  box-sizing: border-box;
+  display: block;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.compact .avatarImg {
+  width: 22px;
+  height: 22px;
+  border-width: 1.75px;
+}
+
+.avatarOverlap {
+  margin-left: -9px;
+}
+
+.compact .avatarOverlap {
+  margin-left: -7px;
+}
+
+.avatarImg:nth-child(1) {
+  z-index: 3;
+}
+
+.avatarImg:nth-child(2) {
+  z-index: 2;
+}
+
+.avatarImg:nth-child(3) {
+  z-index: 1;
+}
+
+.label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--modal-muted, var(--text-muted, #52525b));
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.compact .label {
+  font-size: 0.75rem;
+}
+
+.countNum {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--modal-ink, var(--foreground, #09090b));
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .badgeRoot {
+    background-color: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .avatarImg {
+    border-color: #121214;
+    background-color: #121214;
+  }
+
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .label {
+    color: #a1a1aa;
+  }
+
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .countNum {
+    color: #fafafa;
+  }
+}
+
+:global([data-theme='dark']) .badgeRoot {
+  background-color: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+:global([data-theme='dark']) .avatarImg {
+  border-color: #121214;
+  background-color: #121214;
+}
+
+:global([data-theme='dark']) .label {
+  color: #a1a1aa;
+}
+
+:global([data-theme='dark']) .countNum {
+  color: #fafafa;
+}

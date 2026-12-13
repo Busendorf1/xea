@@ -376,7 +376,7 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.success).toBe(true);
-    expect(purgeSpy).toHaveBeenCalledWith("https://cdn.test/hl.jpg", "news");
+    expect(purgeSpy).toHaveBeenCalledWith("https://cdn.test/hl.jpg", "news", "creator@paayh.com");
     expect(deleteEqSpy).toHaveBeenCalledWith("id", "hl-del-1");
     expect(invCampSpy).toHaveBeenCalledWith("creator@paayh.com");
   });

@@ -48,3 +48,7 @@ next-env.d.ts
 *.dump
 dump.sql
 
+# local scratch scripts
+/scratch/
+
+

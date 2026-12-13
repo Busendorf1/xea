@@ -143,6 +143,15 @@ export async function handleMutualAction(
     rpcErr = legacy.error;
   }
 
+  if (rpcErr || !rpcRes || (typeof rpcRes === "object" && (rpcRes as Record<string, unknown>).success === false)) {
+    const rpcErrObj = rpcRes && typeof rpcRes === "object" ? (rpcRes as Record<string, unknown>) : null;
+    return errorResponse(
+      String(rpcErrObj?.error || rpcErr?.message || "Unable to add mutual right now."),
+      rpcErrObj?.code === "ALREADY_MUTUAL" ? 409 : 400,
+      rpcErrObj?.code ? { code: rpcErrObj.code } : {},
+    );
+  }
+
   let milestoneNotified = false;
   let newClicks = Number(userBefore?.monetization_clicks || 0);
   if (userBefore && (!rpcRes || typeof (rpcRes as Record<string, unknown>).new_click_count !== "number")) {
@@ -170,7 +179,7 @@ export async function handleMutualAction(
     ["SET", `user:live_clicks:v2:${cleanEmail}`, String(newClicks), "EX", 86400],
   ]).catch(() => {});
 
-  if (!rpcErr && rpcRes && typeof rpcRes === "object") {
+  if (typeof rpcRes === "object") {
     return jsonResponse({ success: true, ...rpcRes, milestoneNotified });
   }
   return jsonResponse({ success: true, milestoneNotified });
@@ -199,11 +208,11 @@ export async function handleSeenAction(
     return jsonResponse({ success: true, duplicate: true, progressAlreadyRecorded: true });
   }
 
-  const [{ data: activeAd }, { data: userBefore }, { data: impBefore }] = await Promise.all([
+  const [adQueryRes, { data: userBefore }, { data: impBefore }] = await Promise.all([
     supabase
       .from("addsactive")
       .select(
-        "id, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, daily_impression_count, last_reset_date, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at",
+        "id, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, daily_impression_count, last_reset_date, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at",
       )
       .eq("id", adId)
       .maybeSingle(),
@@ -220,20 +229,54 @@ export async function handleSeenAction(
       .maybeSingle(),
   ]);
 
+  let activeAd = adQueryRes?.data;
+  let hasMutualImpressionColumn = true;
+  if (adQueryRes?.error && !activeAd) {
+    hasMutualImpressionColumn = false;
+    const fb = await supabase
+      .from("addsactive")
+      .select(
+        "id, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, daily_impression_count, last_reset_date, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at",
+      )
+      .eq("id", adId)
+      .maybeSingle();
+    activeAd = fb?.data;
+  }
+
   if (!activeAd || activeAd.is_paused || activeAd.completed_at) {
     return errorResponse("Active campaign not found.", 404);
   }
   if (activeAd.user_email && String(activeAd.user_email).toLowerCase().trim() === cleanEmail) {
     return jsonResponse({ success: true, isOwner: true });
   }
+  const rawMutualTargets = Array.isArray(activeAd.mutual_targets)
+    ? activeAd.mutual_targets
+    : typeof activeAd.mutual_targets === "string"
+      ? activeAd.mutual_targets
+          .trim()
+          .replace(/^\{|\}$/g, "")
+          .split(",")
+          .map((s: string) => s.trim().replace(/^["']+|["']+$/g, ""))
+      : [];
+  const isMutualView = rawMutualTargets.some(
+    (entry: unknown) => String(entry ?? "").toLowerCase().trim() === cleanEmail,
+  );
+
   const broadeningPlan = computeCampaignBroadeningPlanEdge(activeAd, Date.now());
-  const capBefore = Math.max(1, Number(broadeningPlan.effectiveUserCap || activeAd.user_frequency_cap || 1));
+  const capBefore = isMutualView
+    ? 1
+    : Math.max(1, Number(broadeningPlan.effectiveUserCap || activeAd.user_frequency_cap || 1));
   if (Number(impBefore?.view_count || 0) >= capBefore) {
-    return jsonResponse({ success: true, duplicate: true, frequencyCapped: true });
+    return jsonResponse({ success: true, duplicate: true, frequencyCapped: true, isMutualView });
   }
 
+  // On pre-migration DBs (missing mutual_impression_count), skip calling legacy record_ad_seen
+  // for mutual views so paid impression_count is NEVER polluted by a mutual view.
+  const skipLegacyRpcForPreMigrationMutual = isMutualView && !hasMutualImpressionColumn;
   const [{ data: seenRpcRes, error: seenRpcErr }, { data: clickProg }] = await Promise.all([
-    supabase.rpc("record_ad_seen", { p_ad_id: adId, p_user_email: cleanEmail }),
+    skipLegacyRpcForPreMigrationMutual
+      ? Promise.resolve({ data: null, error: { message: "pre_migration_mutual_fallback" } })
+      : supabase.rpc("record_ad_seen", { p_ad_id: adId, p_user_email: cleanEmail }),
     supabase.rpc("increment_user_click_progress", { p_email: cleanEmail, p_count: 1 }),
   ]);
 
@@ -275,39 +318,54 @@ export async function handleSeenAction(
       });
     }
 
-    const prevReset = activeAd.last_reset_date ? String(activeAd.last_reset_date).slice(0, 10) : "";
-    const nextDaily = prevReset === todayUtc ? Number(activeAd.daily_impression_count || 0) + 1 : 1;
-    const nextImpCount = Number(activeAd.impression_count || 0) + 1;
-    const targetImps = Number(activeAd.impressions || 0);
-    const isExhausted = !activeAd.is_admin_post && targetImps > 0 && nextImpCount >= targetImps;
-    impressionCount = nextImpCount;
+    if (isMutualView) {
+      impressionCount = Number(activeAd.impression_count || 0);
+      if (hasMutualImpressionColumn) {
+        const mutualCap = rawMutualTargets.filter((e: unknown) => String(e ?? "").trim().length > 0).length;
+        const rawNextMutual = Number(activeAd.mutual_impression_count || 0) + 1;
+        const nextMutualCount = mutualCap > 0 ? Math.min(mutualCap, rawNextMutual) : rawNextMutual;
+        await Promise.allSettled([
+          supabase.from("addsactive").update({ mutual_impression_count: nextMutualCount }).eq("id", adId),
+          supabase.from("adds").update({ mutual_impression_count: nextMutualCount }).eq("id", adId),
+        ]);
+      }
+    } else {
+      const prevReset = activeAd.last_reset_date ? String(activeAd.last_reset_date).slice(0, 10) : "";
+      const nextDaily = prevReset === todayUtc ? Number(activeAd.daily_impression_count || 0) + 1 : 1;
+      const nextImpCount = Number(activeAd.impression_count || 0) + 1;
+      const targetImps = Number(activeAd.impressions || 0);
+      const isExhausted = !activeAd.is_admin_post && targetImps > 0 && nextImpCount >= targetImps;
+      impressionCount = nextImpCount;
 
-    await Promise.allSettled([
-      supabase
-        .from("addsactive")
-        .update({
-          impression_count: nextImpCount,
-          daily_impression_count: nextDaily,
-          last_reset_date: todayUtc,
-          ...(isExhausted ? { completed_at: nowIso } : {}),
-        })
-        .eq("id", adId),
-      supabase
-        .from("adds")
-        .update({
-          impression_count: nextImpCount,
-          daily_impression_count: nextDaily,
-          last_reset_date: todayUtc,
-          ...(isExhausted ? { completed_at: nowIso } : {}),
-        })
-        .eq("id", adId),
-    ]);
+      await Promise.allSettled([
+        supabase
+          .from("addsactive")
+          .update({
+            impression_count: nextImpCount,
+            daily_impression_count: nextDaily,
+            last_reset_date: todayUtc,
+            ...(isExhausted ? { completed_at: nowIso } : {}),
+          })
+          .eq("id", adId),
+        supabase
+          .from("adds")
+          .update({
+            impression_count: nextImpCount,
+            daily_impression_count: nextDaily,
+            last_reset_date: todayUtc,
+            ...(isExhausted ? { completed_at: nowIso } : {}),
+          })
+          .eq("id", adId),
+      ]);
 
-    if (isExhausted) {
-      await archiveExhaustedAd(supabase, activeAd, nextImpCount);
+      if (isExhausted) {
+        await archiveExhaustedAd(supabase, activeAd, nextImpCount);
+      }
     }
   } else if (impressionCount === undefined) {
-    impressionCount = Number(activeAd.impression_count || 0) + 1;
+    impressionCount = isMutualView
+      ? Number(activeAd.impression_count || 0)
+      : Number(activeAd.impression_count || 0) + 1;
   }
 
   let milestoneNotified = false;

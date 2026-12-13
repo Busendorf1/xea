@@ -42,10 +42,10 @@ export async function POST(request: NextRequest) {
         reason: "Advertiser deleted campaign draft",
       });
 
-      // Purge storage media if any (fixed bucket: ad-media)
+      // Purge storage media if any (fixed bucket: ad-media, ownership-verified)
       const draftMedia = draftAd.ad_media || draftAd.ad_media_url;
       if (draftMedia) {
-        await purgeStorageMedia(draftMedia, "ad-media").catch(() => {});
+        await purgeStorageMedia(draftMedia, "ad-media", emailLower).catch(() => {});
       }
 
       // Permanently remove the draft from adds
@@ -89,8 +89,8 @@ export async function POST(request: NextRequest) {
         try {
           const batchId = crypto.randomUUID();
           const [{ data: bids }, { data: bookmarks }] = await Promise.all([
-            supabaseAdmin.from("bidded_ads").select("*").eq("ad_id", adId),
-            supabaseAdmin.from("ad_bookmarks").select("*").eq("ad_id", adId),
+            supabaseAdmin.from("bidded_ads").select("*").eq("ad_id", adId).limit(50),
+            supabaseAdmin.from("ad_bookmarks").select("*").eq("ad_id", adId).limit(500),
           ]);
           await archiveRowsToRecoveryTrash({
             actionType: "user_cancel_ad",
@@ -111,7 +111,7 @@ export async function POST(request: NextRequest) {
         } catch {}
         const activeMedia = activeAd.ad_media || activeAd.ad_media_url;
         if (activeMedia) {
-          await purgeStorageMedia(activeMedia, "ad-media").catch(() => {});
+          await purgeStorageMedia(activeMedia, "ad-media", emailLower).catch(() => {});
         }
         await Promise.allSettled([
           supabaseAdmin.from("addsactive").delete().eq("id", adId).eq("user_email", emailLower),
@@ -169,8 +169,8 @@ export async function POST(request: NextRequest) {
       if (ownedCompleted.user_email?.toLowerCase() === emailLower) {
         try {
           const [{ data: bids }, { data: bookmarks }] = await Promise.all([
-            supabaseAdmin.from("bidded_ads").select("*").eq("ad_id", adId),
-            supabaseAdmin.from("ad_bookmarks").select("*").eq("ad_id", adId),
+            supabaseAdmin.from("bidded_ads").select("*").eq("ad_id", adId).limit(50),
+            supabaseAdmin.from("ad_bookmarks").select("*").eq("ad_id", adId).limit(500),
           ]);
           await archiveRowsToRecoveryTrash({
             actionType: "user_cancel_ad",
@@ -190,7 +190,7 @@ export async function POST(request: NextRequest) {
         } catch {}
         const compMedia = ownedCompleted.ad_media || ownedCompleted.ad_media_url;
         if (compMedia) {
-          await purgeStorageMedia(compMedia, "ad-media").catch(() => {});
+          await purgeStorageMedia(compMedia, "ad-media", emailLower).catch(() => {});
         }
         await Promise.allSettled([
           supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", emailLower),

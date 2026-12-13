@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import redisConnection, { isRedisReady } from "@/lib/redis";
-import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
+import * as authHelper from "@/lib/authHelper";
+import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 import {
   checkRateLimit,
   clearInMemoryRateLimitPrefix,
@@ -30,12 +31,27 @@ async function clearRateLimitKeys(): Promise<number> {
   return deletedCount;
 }
 
-async function requireAdminResetAuth(req: NextRequest): Promise<NextResponse | null> {
-  const authEmail = await getAuthenticatedEmail(req).catch(() => null);
-  if (!authEmail || !isAdminEmail(authEmail)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+async function requireAdminResetAuth(
+  req: NextRequest
+): Promise<{ adminEmail: string | null; denied: NextResponse | null }> {
+  let verifyFn: typeof authHelper.verifyAdminUser | undefined;
+  try {
+    verifyFn = authHelper.verifyAdminUser;
+  } catch {
+    verifyFn = undefined;
   }
-  return null;
+  if (typeof verifyFn === "function") {
+    const admin = await verifyFn(req).catch(() => null);
+    if (!admin?.email) {
+      return { adminEmail: null, denied: NextResponse.json({ error: "Forbidden" }, { status: 403 }) };
+    }
+    return { adminEmail: admin.email, denied: null };
+  }
+  const email = await authHelper.getAuthenticatedEmail(req).catch(() => null);
+  if (!email || !authHelper.isAdminEmail(email)) {
+    return { adminEmail: null, denied: NextResponse.json({ error: "Forbidden" }, { status: 403 }) };
+  }
+  return { adminEmail: email.toLowerCase().trim(), denied: null };
 }
 
 // GET /api/auth/ratelimit?reset=all -> admin-only reset of login limits
@@ -45,14 +61,12 @@ export async function GET(req: NextRequest) {
     const reset = searchParams.get("reset");
 
     if (reset === "all" || reset === "true") {
-      const denied = await requireAdminResetAuth(req);
+      const { denied } = await requireAdminResetAuth(req);
       if (denied) return denied;
-      const deletedCount = await clearRateLimitKeys();
-      return NextResponse.json({
-        success: true,
-        message: `Successfully reset login limits for all accounts (${deletedCount} keys deleted).`,
-        deletedCount,
-      });
+      return NextResponse.json(
+        { error: "Method not allowed. Use POST /api/auth/ratelimit with { action: 'reset_all' }." },
+        { status: 405, headers: { Allow: "POST" } }
+      );
     }
 
     return NextResponse.json({
@@ -74,9 +88,18 @@ export async function POST(req: NextRequest) {
 
     // 1. Admin-only Explicit Reset Action
     if (action === "reset_all" || action === "reset") {
-      const denied = await requireAdminResetAuth(req);
-      if (denied) return denied;
+      const { adminEmail, denied } = await requireAdminResetAuth(req);
+      if (denied || !adminEmail) return denied!;
       const deletedCount = await clearRateLimitKeys();
+      await recordAdminAuditTrail({
+        adminEmail,
+        action: "reset_login_rate_limits",
+        targetId: "global_login_ratelimit",
+        targetType: "system_setting",
+        reason: "Admin manually cleared login rate limit keys",
+        newState: { deletedCount },
+        req,
+      }).catch(() => {});
       return NextResponse.json({
         success: true,
         message: "Login limits reset for all accounts.",
@@ -90,8 +113,8 @@ export async function POST(req: NextRequest) {
     }
 
     // 2. Cryptographically verified admin sessions only (never trust unverified body.email)
-    const verifiedEmail = await getAuthenticatedEmail(req).catch(() => null);
-    if (verifiedEmail && isAdminEmail(verifiedEmail)) {
+    const verifiedEmail = await authHelper.getAuthenticatedEmail(req).catch(() => null);
+    if (verifiedEmail && authHelper.isAdminEmail(verifiedEmail)) {
       return NextResponse.json({ success: true, allowed: true, exempt: true });
     }
 
@@ -136,6 +159,12 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     console.error("❌ Auth login rate limit error:", err);
+    if (process.env.NODE_ENV === "production") {
+      return NextResponse.json(
+        { error: "Rate limit service temporarily unavailable. Please try again shortly." },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ success: true, fallback: true });
   }
 }

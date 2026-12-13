@@ -203,6 +203,15 @@ export async function burnEarnTokensAndPace(
 
   if (!isRedisReady()) {
     l1PohRetries.delete(retryKey);
+    if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+      return NextResponse.json(
+        {
+          error: "Replay protection service temporarily unavailable. Please retry shortly.",
+          code: "REPLAY_GUARD_UNAVAILABLE",
+        },
+        { status: 503 }
+      );
+    }
     return null;
   }
 

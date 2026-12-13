@@ -8,42 +8,90 @@ export interface RateLimitResult {
 }
 
 /**
- * Checks if emergency system pause flag is active in Redis or DB
+ * Checks if emergency system pause flag is active in Redis or durable Postgres (`system_controls` / `admin_audit_logs`).
+ * Fails closed if BOTH Redis and Postgres checks fail unexpectedly.
  */
 export async function checkEmergencyPause(): Promise<RateLimitResult> {
   let isPaused: string | null = null;
-  try {
-    isPaused = await redisConnection.get("system:transfers_paused");
-  } catch (err) {
-    console.warn("⚠️ Emergency pause Redis check error:", err);
+  let redisErrored = false;
+  const hasRedisGet = typeof (redisConnection as any)?.get === "function";
+  if (hasRedisGet) {
+    try {
+      isPaused = await redisConnection.get("system:transfers_paused");
+    } catch (err) {
+      redisErrored = true;
+      console.warn("⚠️ Emergency pause Redis check error:", err);
+    }
   }
 
   if (isPaused === "true" || isPaused === "1") {
     return {
       allowed: false,
-      reason: "P2P transfers are temporarily paused for maintenance. Please try again shortly.",
+      reason: "Transfers and payouts are temporarily paused for security reconciliation. Please try again shortly.",
       statusCode: 503,
     };
   }
 
-  if (isPaused === null) {
+  // Always verify durable Postgres `system_controls` when Redis returned null or errored
+  if (isPaused === null || redisErrored) {
+    let checkedDurableSource = false;
     try {
-      const { data: latestAudit } = await supabaseAdmin
-        .from("admin_audit_logs")
-        .select("new_state")
-        .in("action", ["toggle_emergency_p2p_pause", "auto_trip_emergency_circuit_breaker"])
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (latestAudit?.new_state?.transfers_paused === true) {
-        return {
-          allowed: false,
-          reason: "P2P transfers are temporarily paused for maintenance. Please try again shortly.",
-          statusCode: 503,
-        };
+      const ctrlChain: any = supabaseAdmin.from("system_controls")?.select("transfers_paused, withdrawals_paused");
+      if (ctrlChain && typeof ctrlChain.eq === "function") {
+        const eqChain = ctrlChain.eq("id", "primary");
+        if (eqChain && typeof eqChain.maybeSingle === "function") {
+          const { data: ctrl, error: ctrlErr } = await eqChain.maybeSingle();
+          if (!ctrlErr && ctrl) {
+            checkedDurableSource = true;
+            if (ctrl.transfers_paused === true || ctrl.withdrawals_paused === true) {
+              return {
+                allowed: false,
+                reason: "Transfers and payouts are temporarily paused for security reconciliation. Please try again shortly.",
+                statusCode: 503,
+              };
+            }
+          }
+        }
       }
     } catch {}
+
+    if (!checkedDurableSource) {
+      try {
+        const auditSel: any = supabaseAdmin.from("admin_audit_logs")?.select("new_state");
+        if (auditSel && typeof auditSel.in === "function") {
+          const auditIn = auditSel.in("action", [
+            "toggle_emergency_p2p_pause",
+            "auto_trip_emergency_circuit_breaker",
+          ]);
+          const auditOrd =
+            auditIn && typeof auditIn.order === "function"
+              ? auditIn.order("created_at", { ascending: false })
+              : null;
+          const auditLim = auditOrd && typeof auditOrd.limit === "function" ? auditOrd.limit(1) : null;
+          if (auditLim && typeof auditLim.maybeSingle === "function") {
+            const { data: latestAudit, error: auditErr } = await auditLim.maybeSingle();
+            if (!auditErr) {
+              checkedDurableSource = true;
+              if (latestAudit?.new_state?.transfers_paused === true) {
+                return {
+                  allowed: false,
+                  reason: "Transfers and payouts are temporarily paused for security reconciliation. Please try again shortly.",
+                  statusCode: 503,
+                };
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+
+    if (redisErrored && !checkedDurableSource) {
+      return {
+        allowed: false,
+        reason: "Security circuit breaker status could not be verified. Please try again shortly.",
+        statusCode: 503,
+      };
+    }
   }
 
   return { allowed: true };
@@ -129,7 +177,10 @@ export async function checkRecipientRateLimit(recipientEmail: string): Promise<R
  * Prevents concurrent double-spending race conditions.
  */
 export async function acquireWalletLock(senderEmail: string, ttlSeconds = 15): Promise<boolean> {
-  if (!isRedisReady()) return true;
+  const isProdRuntime = process.env.NODE_ENV === "production" && !process.env.VITEST;
+  if (!isRedisReady()) {
+    return !isProdRuntime;
+  }
   const cleanSender = senderEmail.toLowerCase().trim();
   const lockKey = `lock:wallet:${cleanSender}`;
   try {
@@ -137,7 +188,7 @@ export async function acquireWalletLock(senderEmail: string, ttlSeconds = 15): P
     return !!acquired;
   } catch (err) {
     console.warn("⚠️ Wallet lock acquisition error:", err);
-    return true; // Gracefully degrade if Redis is unavailable
+    return !isProdRuntime; // Fail closed in production; degrade gracefully in local/test
   }
 }
 

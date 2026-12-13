@@ -104,8 +104,27 @@ export async function GET(
       return new NextResponse(null, { status: 307, headers: redirectHeaders });
     }
 
+    const normalizedContentType = contentType.split(";")[0].trim().toLowerCase();
+    const SAFE_INLINE_MEDIA_TYPES = new Set([
+      "image/jpeg",
+      "image/jpg",
+      "image/png",
+      "image/webp",
+      "image/gif",
+      "image/avif",
+    ]);
+    const isSafeInline =
+      SAFE_INLINE_MEDIA_TYPES.has(normalizedContentType) ||
+      normalizedContentType.startsWith("video/") ||
+      normalizedContentType.startsWith("audio/");
+
     const responseHeaders = new Headers();
-    responseHeaders.set("Content-Type", contentType);
+    responseHeaders.set("Content-Type", isSafeInline ? contentType : "application/octet-stream");
+    if (!isSafeInline) {
+      responseHeaders.set("Content-Disposition", "attachment");
+    }
+    responseHeaders.set("X-Content-Type-Options", "nosniff");
+    responseHeaders.set("Content-Security-Policy", "default-src 'none'; sandbox;");
     responseHeaders.set("Accept-Ranges", "bytes");
 
     if (originRes.headers.get("content-range")) {
@@ -173,8 +192,28 @@ export async function HEAD(
       headers: req.headers.get("range") ? { Range: req.headers.get("range")! } : {},
     });
 
+    const rawContentType = originRes.headers.get("content-type") || "application/octet-stream";
+    const normalizedContentType = rawContentType.split(";")[0].trim().toLowerCase();
+    const SAFE_INLINE_MEDIA_TYPES = new Set([
+      "image/jpeg",
+      "image/jpg",
+      "image/png",
+      "image/webp",
+      "image/gif",
+      "image/avif",
+    ]);
+    const isSafeInline =
+      SAFE_INLINE_MEDIA_TYPES.has(normalizedContentType) ||
+      normalizedContentType.startsWith("video/") ||
+      normalizedContentType.startsWith("audio/");
+
     const responseHeaders = new Headers();
-    responseHeaders.set("Content-Type", originRes.headers.get("content-type") || "application/octet-stream");
+    responseHeaders.set("Content-Type", isSafeInline ? rawContentType : "application/octet-stream");
+    if (!isSafeInline) {
+      responseHeaders.set("Content-Disposition", "attachment");
+    }
+    responseHeaders.set("X-Content-Type-Options", "nosniff");
+    responseHeaders.set("Content-Security-Policy", "default-src 'none'; sandbox;");
     responseHeaders.set("Accept-Ranges", "bytes");
     if (originRes.headers.get("content-length")) {
       responseHeaders.set("Content-Length", originRes.headers.get("content-length")!);
@@ -185,12 +224,16 @@ export async function HEAD(
     if (originRes.headers.get("etag")) {
       responseHeaders.set("ETag", originRes.headers.get("etag")!);
     }
-    responseHeaders.set(
-      "Cache-Control",
-      "public, max-age=31536000, s-maxage=31536000, stale-while-revalidate=86400, immutable"
-    );
-    responseHeaders.set("CDN-Cache-Control", "public, max-age=31536000, s-maxage=31536000, immutable");
-    responseHeaders.set("Vercel-CDN-Cache-Control", "public, max-age=31536000, s-maxage=31536000, immutable");
+    if (originRes.ok || originRes.status === 206) {
+      responseHeaders.set(
+        "Cache-Control",
+        "public, max-age=31536000, s-maxage=31536000, stale-while-revalidate=86400, immutable"
+      );
+      responseHeaders.set("CDN-Cache-Control", "public, max-age=31536000, s-maxage=31536000, immutable");
+      responseHeaders.set("Vercel-CDN-Cache-Control", "public, max-age=31536000, s-maxage=31536000, immutable");
+    } else {
+      responseHeaders.set("Cache-Control", "no-store");
+    }
     responseHeaders.set("Access-Control-Allow-Origin", "*");
 
     return new NextResponse(null, {

@@ -1,4 +1,5 @@
 import { errorResponse, jsonResponse } from "../_shared/cors.ts";
+import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
 
 export async function handleDeactivateAccount(
   // deno-lint-ignore no-explicit-any
@@ -20,7 +21,7 @@ export async function handleDeactivateAccount(
 
   const { data: user, error: userErr } = await supabase
     .from("users")
-    .select("id, email, username, balance, mutuals, referred_by")
+    .select("id, email, username, balance, mutuals, referred_by, wallet_pin_hash, passphrase")
     .eq("email", cleanEmail)
     .maybeSingle();
 
@@ -45,6 +46,39 @@ export async function handleDeactivateAccount(
   }
 
   const balance = Math.round(Number(user.balance || 0) * 100) / 100;
+
+  // Require raw 4-digit Wallet PIN (never reusable walletUnlockToken) when user has a PIN configured
+  const directPinHash =
+    typeof user.wallet_pin_hash === "string" ? user.wallet_pin_hash.trim() : "";
+  const fallbackPass =
+    typeof user.passphrase === "string" ? user.passphrase.trim() : "";
+  const hasConfiguredPin = Boolean(
+    directPinHash ||
+      fallbackPass.startsWith("pin:v2:") ||
+      fallbackPass.startsWith("pin:v1:") ||
+      fallbackPass.startsWith("hash:v1:"),
+  );
+  if (hasConfiguredPin) {
+    const rawPin = typeof body?.pin === "string" ? body.pin.trim() : "";
+    if (!/^\d{4}$/.test(rawPin)) {
+      return errorResponse(
+        "Your 4-digit Wallet PIN is required to confirm permanent account deactivation.",
+        403,
+        { requiresPin: true },
+      );
+    }
+    const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, rawPin, null);
+    if (!pinCheck.valid) {
+      return errorResponse(
+        pinCheck.error || "Invalid Wallet PIN.",
+        pinCheck.statusCode || 401,
+        {
+          ...(pinCheck.attemptsLeft !== undefined ? { attemptsLeft: pinCheck.attemptsLeft } : {}),
+          ...(pinCheck.retryAfter !== undefined ? { retryAfter: pinCheck.retryAfter } : {}),
+        },
+      );
+    }
+  }
 
   const { data: pendingWithdrawals } = await supabase
     .from("payments")
@@ -99,18 +133,22 @@ export async function handleDeactivateAccount(
       notes: "Voluntary account deactivation balance forfeiture processed.",
     });
 
-    const adminEmail = (Deno.env.get("ADMIN_EMAIL") || "nonsom019@gmail.com")
-      .toLowerCase()
-      .trim();
-    await Promise.resolve(
-      supabase.from("notifications").insert({
-        user_email: adminEmail,
-        title: "Account Balance Forfeited",
-        message: `₦${balance.toLocaleString()} was forfeited from a deactivated account and queued in Forfeited Balances.`,
-        type: "admin_alert",
-        is_read: false,
-      }),
-    ).catch(() => {});
+    const configuredAdmins = (Deno.env.get("ADMIN_EMAIL") || "")
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    const adminEmail = configuredAdmins[0] || "";
+    if (adminEmail) {
+      await Promise.resolve(
+        supabase.from("notifications").insert({
+          user_email: adminEmail,
+          title: "Account Balance Forfeited",
+          message: `₦${balance.toLocaleString()} was forfeited from a deactivated account and queued in Forfeited Balances.`,
+          type: "admin_alert",
+          is_read: false,
+        }),
+      ).catch(() => {});
+    }
   }
 
   // 500M+ Scale Fast Path: run atomic RPC first without pre-scanning referrals/mutuals.
@@ -263,6 +301,31 @@ export async function handleDeactivateAccount(
   await Promise.resolve(
     supabase.rpc("delete_auth_user_by_email", { p_email: cleanEmail }),
   ).catch(() => {});
+
+  // Immediately revoke active mobile & web tokens and mark deactivated in shared Upstash Redis
+  try {
+    const upstashUrl = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim().replace(/\/+$/, "");
+    const upstashToken = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+    if (upstashUrl && upstashToken) {
+      const nowMs = Date.now();
+      await fetch(`${upstashUrl}/pipeline`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${upstashToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify([
+          ["SET", `revoked_before:${cleanEmail}`, String(nowMs), "EX", 604800],
+          ["SET", `deactivated:${cleanEmail}`, "1", "EX", 604800],
+          ["SET", `wallet_unlock_revoked_before:${cleanEmail}`, String(nowMs), "EX", 600],
+          ["DEL", `auth:status:${cleanEmail}`],
+        ]),
+        signal: AbortSignal.timeout(2500),
+      }).catch(() => {});
+    }
+  } catch {
+    // Best-effort revocation broadcast
+  }
 
   return jsonResponse({
     success: true,

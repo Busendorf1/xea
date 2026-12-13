@@ -94,13 +94,22 @@ export async function POST(req: NextRequest) {
     }
 
     const addImpressionsNum = Number(additionalImpressions || 0);
-    const addDaysNum = Math.floor(Number(additionalDays || 0));
-    if (!Number.isFinite(addImpressionsNum) || addImpressionsNum < 0 || !Number.isFinite(addDaysNum) || addDaysNum < 0) {
+    const addDaysRaw = Number(additionalDays || 0);
+    if (
+      !Number.isFinite(addImpressionsNum) ||
+      !Number.isInteger(addImpressionsNum) ||
+      addImpressionsNum < 0 ||
+      addImpressionsNum > 50_000_000 ||
+      !Number.isFinite(addDaysRaw) ||
+      addDaysRaw < 0 ||
+      addDaysRaw > 90
+    ) {
       return NextResponse.json(
-        { error: "Additional impressions and days must be non-negative numbers" },
+        { error: "Additional impressions must be a non-negative integer and days must be between 0 and 90." },
         { status: 400 }
       );
     }
+    const addDaysNum = Math.floor(addDaysRaw);
 
     const isAdmin = isAdminEmail(emailLower);
 
@@ -223,7 +232,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: pricing.error }, { status: 400 });
     }
 
-    const { adFloorRate, effectiveCost, totalCost, updatePayload } = pricing;
+    const { adFloorRate, currentCost, effectiveCost, customPriorityBidNgn, totalCost, updatePayload } = pricing;
 
     // 5. Capacity enforcement for ads when adding impressions, lowering frequency cap, or narrowing targeting
     const existingFreqCap = Math.max(1, Math.min(5_000_000, Math.floor(Number(ad.user_frequency_cap || 1))));
@@ -320,6 +329,12 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
+      if (!isAdmin && effectiveCost > currentCost + 0.01) {
+        return NextResponse.json(
+          { error: "Increasing a campaign's priority rate or bid requires active remaining impressions or adding paid impressions." },
+          { status: 400 }
+        );
+      }
       await applyCampaignBoostDatabaseUpdates({
         ad,
         adId: String(adId),
@@ -352,7 +367,8 @@ export async function POST(req: NextRequest) {
       addDaysNum,
       normalizedUserFrequencyCap,
       dailyRetargetCap,
-      customPriorityBid,
+      customPriorityBid: customPriorityBidNgn,
+      customPriorityBidNgn,
       clientCallbackUrl,
       gender,
       country,

@@ -6,7 +6,7 @@ import styles from "./AdCardModals.module.css";
 import type { AdReportType } from "../AdOptionsMenu";
 import AdInteractionHandler from "../AdInteractionHandler";
 import { formatCurrency } from "@/lib/utils/currency";
-import { shareAdToDeviceOrClipboard } from "@/lib/utils/adShare";
+import { sanitizeSafeHttpHref, shareAdToDeviceOrClipboard } from "@/lib/utils/adShare";
 import type { Ad } from "../AdCard";
 import type { InteractionData } from "@/lib/hooks/useFeedActions";
 
@@ -103,11 +103,7 @@ export function AdModalBottomBar({
 
         {ad.product_cta_link && ad.product_cta_type?.toLowerCase() !== "none" && (
           <a
-            href={
-              ad.product_cta_link.startsWith("http")
-                ? ad.product_cta_link
-                : `https://${ad.product_cta_link}`
-            }
+            href={sanitizeSafeHttpHref(ad.product_cta_link)}
             target="_blank"
             rel="noopener noreferrer"
             className={styles.productCtaButton}

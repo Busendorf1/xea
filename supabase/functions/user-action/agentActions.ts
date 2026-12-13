@@ -185,20 +185,38 @@ export async function handleAgentOptOut(
       })
       .eq("referee_email", cleanEmail);
   } else if ((optAction === "approve" || optAction === "accept") && targetReferee) {
-    await Promise.all([
-      supabase
-        .from("referrals")
-        .update({ status: "opted_out", opt_out_status: "accepted", is_opted_out: true, opt_out_requested_at: nowIso })
-        .eq("referrer_email", cleanEmail)
-        .eq("referee_email", targetReferee),
-      supabase.from("users").update({ referred_by: null }).eq("email", targetReferee),
-    ]);
+    // Ownership + state-transition check: only approve when referee actually requested opt-out
+    const { data: updatedRef, error: refUpdErr } = await supabase
+      .from("referrals")
+      .update({
+        status: "opted_out",
+        opt_out_status: "accepted",
+        is_opted_out: true,
+        opt_out_requested_at: nowIso,
+      })
+      .eq("referrer_email", cleanEmail)
+      .eq("referee_email", targetReferee)
+      .eq("opt_out_status", "requested")
+      .select("id")
+      .maybeSingle();
+
+    if (refUpdErr || !updatedRef) {
+      return errorResponse("No pending referee opt-out request found or unauthorized.", 403);
+    }
+
+    await supabase.from("users").update({ referred_by: null }).eq("email", targetReferee);
   } else if (optAction === "reject" && targetReferee) {
-    await supabase
+    const { data: rejRef, error: rejErr } = await supabase
       .from("referrals")
       .update({ status: "rej_unfollow", opt_out_status: "rejected" })
       .eq("referrer_email", cleanEmail)
-      .eq("referee_email", targetReferee);
+      .eq("referee_email", targetReferee)
+      .eq("opt_out_status", "requested")
+      .select("id")
+      .maybeSingle();
+    if (rejErr || !rejRef) {
+      return errorResponse("No pending referee opt-out request found or unauthorized.", 403);
+    }
   } else if (optAction === "agent_request" && targetReferee) {
     await supabase
       .from("referrals")
@@ -222,15 +240,20 @@ export async function handleAgentOptOut(
       .eq("referrer_email", cleanEmail)
       .eq("referee_email", targetReferee);
   } else if (optAction === "agent_approve" || optAction === "referee_accept") {
-    await Promise.all([
-      supabase
-        .from("referrals")
-        .update({ status: "opted_out", opt_out_status: "accepted", is_opted_out: true, opt_out_requested_at: nowIso })
-        .eq("referee_email", cleanEmail),
-      supabase.from("users").update({ referred_by: null }).eq("email", cleanEmail),
-    ]);
+    // Only allow referee to accept when the agent has actually initiated an agent_requested removal
+    const { data: acceptedRef, error: accErr } = await supabase
+      .from("referrals")
+      .update({ status: "opted_out", opt_out_status: "accepted", is_opted_out: true, opt_out_requested_at: nowIso })
+      .eq("referee_email", cleanEmail)
+      .eq("opt_out_status", "agent_requested")
+      .select("id")
+      .maybeSingle();
+    if (accErr || !acceptedRef) {
+      return errorResponse("No pending agent removal request found.", 403);
+    }
+    await supabase.from("users").update({ referred_by: null }).eq("email", cleanEmail);
   } else if (optAction === "referee_reject") {
-    await supabase
+    const { data: refRej, error: refRejErr } = await supabase
       .from("referrals")
       .update({
         status: "qualified",
@@ -238,7 +261,13 @@ export async function handleAgentOptOut(
         opt_out_requested_by: null,
         opt_out_requested_at: null,
       })
-      .eq("referee_email", cleanEmail);
+      .eq("referee_email", cleanEmail)
+      .eq("opt_out_status", "agent_requested")
+      .select("id")
+      .maybeSingle();
+    if (refRejErr || !refRej) {
+      return errorResponse("No pending agent removal request found.", 403);
+    }
   } else if (optAction === "force") {
     await Promise.all([
       supabase

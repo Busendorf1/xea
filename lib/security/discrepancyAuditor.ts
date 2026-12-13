@@ -73,6 +73,21 @@ export async function runAutomatedDiscrepancyCheck(): Promise<{
         await redisConnection.del("admin:reconciliation:metrics_cache");
       }
 
+      // Persist durable circuit breaker state in PostgreSQL so Edge Functions & DB RPCs enforce it even without Redis
+      try {
+        await supabaseAdmin.from("system_controls").upsert(
+          {
+            id: "primary",
+            transfers_paused: true,
+            withdrawals_paused: true,
+            updated_by: "SYSTEM_AUTOMATED_AUDITOR",
+            reason: `Automated variance detected: ₦${totalVarianceNaira.toFixed(2)}`,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "id" }
+        );
+      } catch {}
+
       // Log in system_reconciliation_logs
       try {
         await supabaseAdmin.from("system_reconciliation_logs").insert([{

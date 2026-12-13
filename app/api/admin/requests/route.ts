@@ -258,6 +258,20 @@ export async function POST(req: NextRequest) {
           console.warn("⚠️ Redis unpause set warning:", redisErr);
         }
 
+        try {
+          await supabaseAdmin.from("system_controls").upsert(
+            {
+              id: "primary",
+              transfers_paused: false,
+              withdrawals_paused: false,
+              updated_by: adminEmail,
+              reason: `Dual-Approved unpause by ${adminEmail}`,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "id" }
+          );
+        } catch {}
+
         await recordAdminAuditTrail({
           adminEmail,
           action: "toggle_emergency_p2p_pause",

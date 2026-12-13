@@ -48,7 +48,7 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
     if (!adsFetchErr && pendingAds && pendingAds.length > 0) {
       const expiredAdIds: string[] = [];
       const expiredAdRows: any[] = [];
-      const mediaToPurge: string[] = [];
+      const mediaByOwner = new Map<string, string[]>();
 
       for (const ad of pendingAds) {
         let isExpired = false;
@@ -65,8 +65,12 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
         if (isExpired) {
           expiredAdIds.push(ad.id);
           expiredAdRows.push(ad);
-          if (ad.ad_media) mediaToPurge.push(ad.ad_media);
-          if (ad.ad_media_url) mediaToPurge.push(ad.ad_media_url);
+          const ownerKey = String(ad.user_email || ad.email || "__orphan_expired_ad__").toLowerCase().trim();
+          const bucketList = mediaByOwner.get(ownerKey) || [];
+          if (ad.ad_media) bucketList.push(ad.ad_media);
+          if (ad.ad_media_url) bucketList.push(ad.ad_media_url);
+          if (ad.custom_sponsor_logo) bucketList.push(ad.custom_sponsor_logo);
+          if (bucketList.length > 0) mediaByOwner.set(ownerKey, bucketList);
         }
       }
 
@@ -80,18 +84,16 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
           reason: "Approved campaign not published within 72h",
         });
 
-        // Purge media
-        if (mediaToPurge.length > 0) {
-          await purgeStorageMedia(mediaToPurge, "ad-media").catch((err) =>
-            console.warn("Storage media purge notice:", err)
-          );
-        }
-
-        // Delete from adds table
+        // Delete expired draft rows FIRST so ownership-scoped storage cleanup accurately verifies no other user references the object
         const { error: delErr } = await supabaseAdmin.from("adds").delete().in("id", expiredAdIds);
         if (!delErr) {
           adsPurged = expiredAdIds.length;
           console.log(`🧹 Auto-cleanup: Successfully purged ${adsPurged} expired approved ad(s) older than 3 days.`);
+          for (const [ownerKey, urls] of mediaByOwner.entries()) {
+            await purgeStorageMedia(urls, "ad-media", ownerKey).catch((err) =>
+              console.warn("Storage media purge notice:", err)
+            );
+          }
         }
       }
     }
@@ -106,7 +108,7 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
     if (!newsFetchErr && pendingNews && pendingNews.length > 0) {
       const expiredNewsIds: string[] = [];
       const expiredNewsRows: any[] = [];
-      const newsMediaToPurge: string[] = [];
+      const newsMediaByOwner = new Map<string, string[]>();
 
       for (const item of pendingNews) {
         let isExpired = false;
@@ -121,7 +123,12 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
         if (isExpired) {
           expiredNewsIds.push(item.id);
           expiredNewsRows.push(item);
-          if (item.image_url) newsMediaToPurge.push(item.image_url);
+          if (item.image_url) {
+            const ownerKey = String(item.user_email || item.email || "__orphan_expired_news__").toLowerCase().trim();
+            const bucketList = newsMediaByOwner.get(ownerKey) || [];
+            bucketList.push(item.image_url);
+            newsMediaByOwner.set(ownerKey, bucketList);
+          }
         }
       }
 
@@ -135,16 +142,15 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
           reason: "Approved highlight not published within 72h",
         });
 
-        if (newsMediaToPurge.length > 0) {
-          await purgeStorageMedia(newsMediaToPurge, "news").catch((err) =>
-            console.warn("News media purge notice:", err)
-          );
-        }
-
         const { error: delNewsErr } = await supabaseAdmin.from("news").delete().in("id", expiredNewsIds);
         if (!delNewsErr) {
           newsPurged = expiredNewsIds.length;
           console.log(`🧹 Auto-cleanup: Successfully purged ${newsPurged} expired approved highlight(s) older than 3 days.`);
+          for (const [ownerKey, urls] of newsMediaByOwner.entries()) {
+            await purgeStorageMedia(urls, "news", ownerKey).catch((err) =>
+              console.warn("News media purge notice:", err)
+            );
+          }
         }
       }
     }

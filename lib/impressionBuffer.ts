@@ -3,6 +3,7 @@ import {
   CLICK_BUFFER_REDIS_KEYS,
   REDIS_KEY_IMPRESSIONS,
   REDIS_KEY_MUTUAL_ADDS,
+  REDIS_KEY_MUTUAL_IMPRESSIONS,
   REDIS_KEY_POLL_VOTES,
 } from "./impressions/constants";
 import { drainL1CoalescedBuffers } from "./impressions/coalescer";
@@ -31,6 +32,7 @@ export {
 
 export {
   bufferAdImpression,
+  bufferAdMutualImpression,
   bufferAdClick,
   bufferAdPollVote,
   bufferAdMutualAdd,
@@ -50,6 +52,7 @@ export {
 export {
   overlayPendingBufferedDeltas,
   getPendingImpressionDeltas,
+  getPendingMutualImpressionDeltas,
   getPendingClickDeltas,
   overlayPendingCampaignMetrics,
   overlayPendingHighlightMetrics,
@@ -64,6 +67,7 @@ export async function flushImpressionBuffersToDB(): Promise<{ flushedImpressions
   const result = await runTwoPhaseImpressionAndClickFlush({
     drainL1: drainL1CoalescedBuffers,
     redisKeyImpressions: REDIS_KEY_IMPRESSIONS,
+    redisKeyMutualImpressions: REDIS_KEY_MUTUAL_IMPRESSIONS,
     clickBufferRedisKeys: CLICK_BUFFER_REDIS_KEYS,
     redisKeyPollVotes: REDIS_KEY_POLL_VOTES,
     redisKeyMutualAdds: REDIS_KEY_MUTUAL_ADDS,

@@ -310,6 +310,7 @@ export async function fetchProfileData(
     rawUserRow: userRow,
     data: {
       ...decrypted,
+      is_admin: adminUser,
       cooldown_until: userRow.suspended_until || null,
       security_hold_until: userRow.security_hold_until || null,
       balance: Number(userRow.balance || 0),

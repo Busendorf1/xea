@@ -1,19 +1,9 @@
 import { Ad, AnalyticsSeriesPoint, AnalyticsSummary, BookmarkRestrictionInfo } from "./types";
 import { NGN_AD_RATES } from "@/lib/utils/currency";
+import { buildAdActionHref } from "@/lib/utils/adShare";
 
 export function getActionHref(type: string, value: string): string {
-  switch (type) {
-    case "action_phone":
-      return `tel:${value}`;
-    case "action_whatsapp":
-      return `https://wa.me/${value}`;
-    case "action_email":
-      return `mailto:${value}`;
-    case "action_website":
-      return value.startsWith("http") ? value : `https://${value}`;
-    default:
-      return "#";
-  }
+  return buildAdActionHref(type, value);
 }
 
 export function formatAdTimestamp(timestamp: string | null | undefined): string {
@@ -166,6 +156,44 @@ export function getAdSeenCount(ad: Ad): number {
   );
 }
 
+export function getAdMutualTargetCount(ad: Ad): number {
+  if (
+    typeof ad.mutual_target_count === "number" &&
+    Number.isFinite(ad.mutual_target_count) &&
+    ad.mutual_target_count >= 0
+  ) {
+    return Math.min(50, Math.floor(ad.mutual_target_count));
+  }
+  if (Array.isArray(ad.mutual_targets)) {
+    const unique = new Set(
+      ad.mutual_targets.map((e) => String(e ?? "").toLowerCase().trim()).filter(Boolean)
+    );
+    return Math.min(50, unique.size);
+  }
+  return 0;
+}
+
+export function getAdMutualSeenCount(ad: Ad): number {
+  const raw = Number(ad.mutual_impression_count ?? 0);
+  const safe = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+  const cap = getAdMutualTargetCount(ad);
+  return cap > 0 ? Math.min(cap, safe) : safe;
+}
+
+export function getAdTotalSeenCount(ad: Ad): number {
+  const paid = getAdSeenCount(ad);
+  const mutual = getAdMutualSeenCount(ad);
+  const derivedTotal = paid + mutual;
+  const serverTotal = Number(ad.total_impression_count ?? 0);
+  return Math.max(derivedTotal, Number.isFinite(serverTotal) ? serverTotal : 0);
+}
+
+export function getAdTotalTargetCount(ad: Ad): number {
+  const paidTarget = Math.max(0, Number(ad.impressions ?? 0));
+  const mutualTarget = getAdMutualTargetCount(ad);
+  return paidTarget + mutualTarget;
+}
+
 export function getTotalAdClicks(ad: Ad): number {
   const channelSum =
     (ad.clicks_phone ?? 0) +
@@ -204,7 +232,7 @@ export function getCampaignEffectiveCpc(ad: Ad): number | null {
 
 export function computeFallbackAnalyticsSummary(ads: Ad[]): AnalyticsSummary {
   const totalSpend = ads.reduce((sum, ad) => sum + getCampaignSpend(ad), 0);
-  const totalViews = ads.reduce((sum, ad) => sum + Math.max(0, Number(ad.impression_count || 0)), 0);
+  const totalViews = ads.reduce((sum, ad) => sum + getAdTotalSeenCount(ad), 0);
   const totalClicks = ads.reduce((sum, ad) => sum + getTotalAdClicks(ad), 0);
   const totalFraudIntercepted = ads.reduce(
     (sum, ad) => sum + Math.max(0, Number(ad.fraud_intercepted_count || 0)),
@@ -257,7 +285,7 @@ export function buildFallbackAnalyticsSeries(ads: Ad[], nowMs: number = Date.now
   };
 
   for (const ad of ads) {
-    const views = Math.max(0, Number(ad.impression_count || 0));
+    const views = getAdTotalSeenCount(ad);
     const clicks = getTotalAdClicks(ad);
     if (views === 0 && clicks === 0) continue;
 
@@ -278,8 +306,12 @@ export function buildFallbackAnalyticsSeries(ads: Ad[], nowMs: number = Date.now
 }
 
 export function exportCampaignToCsv(ad: Ad, timeNow: number) {
-  const seenCount = ad.impression_count ?? 0;
+  const seenCount = getAdSeenCount(ad);
   const targetImpressions = ad.impressions ?? 100;
+  const mutualTarget = getAdMutualTargetCount(ad);
+  const mutualSeen = getAdMutualSeenCount(ad);
+  const totalTarget = targetImpressions + mutualTarget;
+  const totalSeen = seenCount + mutualSeen;
   const remaining = Math.max(0, targetImpressions - seenCount);
   const phoneClicks = ad.clicks_phone ?? 0;
   const whatsappClicks = ad.clicks_whatsapp ?? 0;
@@ -291,7 +323,7 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     Number(ad.poll_total_votes ?? 0)
   );
   const totalClicks = getTotalAdClicks(ad);
-  const ctr = seenCount > 0 ? ((totalClicks / seenCount) * 100).toFixed(2) : "0.00";
+  const ctr = totalSeen > 0 ? ((totalClicks / totalSeen) * 100).toFixed(2) : "0.00";
   const totalSpend = getCampaignSpend(ad);
   const effectiveCpc = getCampaignEffectiveCpc(ad);
   const daysInfo = getCampaignDaysInfo(ad, timeNow);
@@ -303,9 +335,13 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     "Status",
     "Is Rollover",
     "Rollover Days",
-    "Target Impressions",
-    "Delivered Impressions",
-    "Remaining Impressions",
+    "Paid Target Impressions",
+    "Paid Delivered Impressions",
+    "Paid Remaining Impressions",
+    "Mutual Target",
+    "Mutuals Seen",
+    "Total Target Impressions",
+    "Total Delivered Impressions",
     "Total Clicks",
     "CTR (%)",
     "Total Spend",
@@ -327,16 +363,26 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
   const fallbackRate =
     NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 15;
 
+  const escapeCsvCell = (val: string) => {
+    const clean = String(val || "");
+    const safeFormula = /^[=+\-@\t\r]/.test(clean) ? `'${clean}` : clean;
+    return `"${safeFormula.replace(/"/g, '""')}"`;
+  };
+
   const values = [
-    `"${ad.id}"`,
-    `"${ad.created_at || ""}"`,
-    `"${ad.ad_type || "General"}"`,
+    escapeCsvCell(ad.id),
+    escapeCsvCell(ad.created_at || ""),
+    escapeCsvCell(ad.ad_type || "General"),
     `"${ad.completed_at ? "Completed" : ad.is_paused ? "Paused" : "Active"}"`,
     `"${daysInfo.isRollover ? "Yes" : "No"}"`,
     daysInfo.rolloverDays,
     targetImpressions,
     seenCount,
     remaining,
+    mutualTarget,
+    mutualSeen,
+    totalTarget,
+    totalSeen,
     totalClicks,
     `${ctr}%`,
     ad.is_admin_post ? "0.00" : totalSpend.toFixed(2),
@@ -349,10 +395,10 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     pollClicks,
     Math.max(0, Number(ad.fraud_intercepted_count ?? 0)),
     ad.cost_per_impression || fallbackRate,
-    `"${ad.country || "All"}"`,
-    `"${ad.state || "All"}"`,
-    `"${ad.gender || "All"}"`,
-    `"${(ad.ad_content || "").replace(/"/g, '""')}"`,
+    escapeCsvCell(ad.country || "All"),
+    escapeCsvCell(ad.state || "All"),
+    escapeCsvCell(ad.gender || "All"),
+    escapeCsvCell(ad.ad_content || ""),
   ];
 
   const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), values.join(",")].join("\n");

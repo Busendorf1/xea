@@ -34,6 +34,7 @@ export interface UserProfileData {
   lastUpdated: string;
   business_name?: string;
   has_updated_profile?: boolean;
+  is_admin?: boolean;
 }
 
 export const UPDATE_STEPS = [
@@ -44,9 +45,9 @@ export const UPDATE_STEPS = [
 ];
 
 export function useUpdateProfile(email: string) {
-  const isAdmin = isAdminEmail(email);
   const [currentStep, setCurrentStep] = useState(0);
   const [dbProfile, setDbProfile] = useState<UserProfileData | null>(null);
+  const isAdmin = Boolean(dbProfile?.is_admin || isAdminEmail(email));
   const [formData, setFormData] = useState<Partial<UserProfileData>>({});
   const [loading, setLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);

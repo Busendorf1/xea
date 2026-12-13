@@ -39,7 +39,10 @@ export async function reserveEdgeAdBudgetSlot(
   let code = Array.isArray(evalVal) ? Number(evalVal[0]) : -2;
 
   if (code === -1) {
-    const remaining = Math.max(0, target - Number(adRow.impression_count || 0));
+    // Subtract unflushed buffered impressions before re-seeding ad:budget_rem so 30m TTL expiry cannot over-deliver
+    const bufRes = await upstashPipeline([["HGET", "buffer:ad_impressions", adId]]);
+    const bufferedCount = Math.max(0, Number(bufRes?.[0]?.result || 0) || 0);
+    const remaining = Math.max(0, target - Number(adRow.impression_count || 0) - bufferedCount);
     const initRes = await upstashPipeline([
       ["SET", budgetKey, String(remaining), "EX", 1800, "NX"],
       ["EVAL", RESERVE_BUDGET_LUA, 1, budgetKey],

@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { auth0 } from "./lib/auth0";
+import { extractSharedAdIdFromSearchParams } from "./lib/utils/adShare";
 
 function clearSessionCookies(response: NextResponse, request?: NextRequest) {
   const cookiesToClear = new Set([
@@ -52,6 +53,22 @@ function hideServerFingerprintHeaders(response: NextResponse): NextResponse {
   return response;
 }
 
+function hasAuthSessionCookie(request: NextRequest): boolean {
+  return request.cookies.getAll().some(
+    (c) =>
+      Boolean(c.value) &&
+      (c.name === "__session" ||
+        c.name.startsWith("__session.") ||
+        c.name.startsWith("__session__") ||
+        c.name === "appSession" ||
+        c.name.startsWith("appSession.") ||
+        c.name.startsWith("appSession__") ||
+        c.name === "__Host-appSession" ||
+        c.name.startsWith("__Host-appSession.") ||
+        c.name.startsWith("__Host-appSession__"))
+  );
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname, search, hostname } = request.nextUrl;
 
@@ -61,15 +78,104 @@ export async function middleware(request: NextRequest) {
     return hideServerFingerprintHeaders(NextResponse.redirect(canonicalUrl, 308));
   }
 
+  if (pathname === "/" || pathname === "/login") {
+    const hasSessionCookie = hasAuthSessionCookie(request);
+
+    if (hasSessionCookie && typeof (auth0 as any).getSession === "function") {
+      try {
+        const session = await auth0.getSession(request);
+        if (session?.user?.email) {
+          const sub = String((session.user as Record<string, unknown>)?.sub || "").trim();
+          const emailLower = String(session.user.email).toLowerCase().trim();
+          const isAppleRelay = sub.startsWith("apple|") && emailLower.endsWith("@privaterelay.appleid.com");
+          if ((session.user as Record<string, unknown>)?.email_verified === false && !isAppleRelay) {
+            return hideServerFingerprintHeaders(NextResponse.next());
+          }
+          const forward = new URLSearchParams({ view: "feed" });
+          const sharedAdId = extractSharedAdIdFromSearchParams(request.nextUrl.searchParams);
+          if (sharedAdId) forward.set("sharedAdId", sharedAdId);
+          if (request.nextUrl.searchParams.get("adStatus") === "unavailable") {
+            forward.set("adStatus", "unavailable");
+          }
+          const targetUrl = new URL(`/logged-in?${forward.toString()}`, request.url);
+          const response = NextResponse.redirect(targetUrl, 307);
+          response.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
+          response.headers.set("Pragma", "no-cache");
+          return hideServerFingerprintHeaders(response);
+        }
+      } catch {
+        // Fall through to normal public page rendering
+      }
+    }
+
+    return hideServerFingerprintHeaders(NextResponse.next());
+  }
+
+  // Global CSRF Same-Origin protection for ALL cookie-authenticated mutating API requests
+  // Runs BEFORE `isPublicPage` so mutating endpoints under `/api/highlights/*`, `/api/bookmarks`,
+  // `/api/campaigns/bookmark-message`, and `/api/feed/*` are also protected!
+  // Exempts cryptographic webhook endpoints, mobile payment callbacks, and Bearer-token callers.
+  const isCsrfExemptPath =
+    pathname.startsWith("/api/payments/kora-webhook") ||
+    pathname.startsWith("/api/payments/mobile-callback") ||
+    pathname.startsWith("/api/webhooks");
+  const methodUpper = request.method.toUpperCase();
+  const isStateChanging =
+    methodUpper === "POST" ||
+    methodUpper === "PUT" ||
+    methodUpper === "PATCH" ||
+    methodUpper === "DELETE";
+  if (
+    isStateChanging &&
+    pathname.startsWith("/api/") &&
+    !isCsrfExemptPath &&
+    !request.headers.get("authorization")
+  ) {
+    if (hasAuthSessionCookie(request)) {
+      const secFetchSite = (request.headers.get("sec-fetch-site") || "").toLowerCase().trim();
+      const originHdr = request.headers.get("origin");
+      const refererHdr = request.headers.get("referer");
+      const expectedOrigins = new Set<string>([request.nextUrl.origin]);
+      for (const envUrl of [process.env.APP_BASE_URL, process.env.AUTH0_BASE_URL, process.env.NEXT_PUBLIC_BASE_URL]) {
+        if (envUrl) {
+          try {
+            expectedOrigins.add(new URL(envUrl).origin);
+          } catch {}
+        }
+      }
+      const isAllowedUrl = (val: string | null) => {
+        if (!val) return false;
+        try {
+          return expectedOrigins.has(new URL(val).origin);
+        } catch {
+          return false;
+        }
+      };
+      if (secFetchSite === "cross-site") {
+        return hideServerFingerprintHeaders(
+          NextResponse.json({ error: "Cross-site request blocked (CSRF protection)." }, { status: 403 })
+        );
+      }
+      if (originHdr && !isAllowedUrl(originHdr)) {
+        return hideServerFingerprintHeaders(
+          NextResponse.json({ error: "Cross-origin request blocked (CSRF protection)." }, { status: 403 })
+        );
+      }
+      if (!originHdr && refererHdr && !isAllowedUrl(refererHdr)) {
+        return hideServerFingerprintHeaders(
+          NextResponse.json({ error: "Cross-origin referer blocked (CSRF protection)." }, { status: 403 })
+        );
+      }
+    }
+  }
+
   // For public static or informative pages, bypass Auth0 middleware to eliminate discovery timeouts
   const isPublicPage =
-    pathname === "/" ||
     pathname === "/modal" ||
     pathname.startsWith("/modal/") ||
     pathname === "/ubiai" ||
     pathname.startsWith("/ubiai/") ||
     pathname === "/about" ||
-    pathname === "/login" ||
     pathname.startsWith("/.well-known/") ||
     pathname === "/apple-app-site-association" ||
     pathname.startsWith("/ad/") ||
@@ -87,8 +193,10 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/api/bookmarks") ||
     pathname.startsWith("/api/campaigns/bookmark-message") ||
     pathname.startsWith("/api/media") ||
+    pathname.startsWith("/images/") ||
     pathname.startsWith("/cdn/storage") ||
     pathname === "/api/health" ||
+    pathname.startsWith("/api/public/") ||
     pathname.startsWith("/api/highlights") ||
     pathname.startsWith("/api/payments/kora-webhook") ||
     pathname.startsWith("/api/payments/mobile-callback") ||
@@ -99,9 +207,43 @@ export async function middleware(request: NextRequest) {
     return hideServerFingerprintHeaders(NextResponse.next());
   }
 
-  // Bypass auth0.middleware on /auth/logout so app/auth/logout/route.ts runs directly
-  // with a validated absolute returnTo URL (preventing post_logout_redirect_uri=%2F errors).
+  // Bypass auth0.middleware on /auth/logout so app/auth/logout/route.ts runs directly.
+  // Security: Validate Origin/Referer/Sec-Fetch-Site BEFORE clearing any session cookies so
+  // cross-site logout CSRF (including <a rel="noreferrer"> with Sec-Fetch-Site: cross-site)
+  // receives 403 with zero cookies cleared!
   if (pathname === "/auth/logout") {
+    const authHdr = request.headers.get("authorization") || "";
+    const isBearerLogout = authHdr.startsWith("Bearer ") && authHdr.length > 10;
+    if (!isBearerLogout) {
+      const secFetchSite = (request.headers.get("sec-fetch-site") || "").toLowerCase().trim();
+      const originHdr = request.headers.get("origin");
+      const refererHdr = request.headers.get("referer");
+      const allowedOrigins = new Set<string>([request.nextUrl.origin]);
+      for (const envUrl of [process.env.APP_BASE_URL, process.env.AUTH0_BASE_URL, process.env.NEXT_PUBLIC_BASE_URL]) {
+        if (envUrl) {
+          try {
+            allowedOrigins.add(new URL(envUrl).origin);
+          } catch {}
+        }
+      }
+      const isAllowedOriginUrl = (val: string | null) => {
+        if (!val) return false;
+        try {
+          return allowedOrigins.has(new URL(val).origin);
+        } catch {
+          return false;
+        }
+      };
+      if (
+        secFetchSite === "cross-site" ||
+        (originHdr && !isAllowedOriginUrl(originHdr)) ||
+        (!originHdr && refererHdr && !isAllowedOriginUrl(refererHdr))
+      ) {
+        return hideServerFingerprintHeaders(
+          NextResponse.json({ error: "Cross-origin logout request rejected" }, { status: 403 })
+        );
+      }
+    }
     return hideServerFingerprintHeaders(clearSessionCookies(NextResponse.next(), request));
   }
 
@@ -127,7 +269,7 @@ export async function middleware(request: NextRequest) {
     if (pathname.startsWith("/auth/callback")) {
       return hideServerFingerprintHeaders(
         new NextResponse(
-          `Authentication callback error: ${error?.message || error}. Please start a fresh login from /auth/login.`,
+          "Authentication callback error. Please start a fresh login from /auth/login.",
           { status: 500, headers: { "Content-Type": "text/plain; charset=utf-8" } }
         )
       );

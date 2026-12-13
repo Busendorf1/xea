@@ -261,7 +261,7 @@ export function AdInteractionStagesView({
 
       {stage === "unlocked" && (
         <div className={styles.unlockedRow}>
-          {isCooldownActive ? (
+          {isCooldownActive && !isMutualTarget ? (
             <EarningCooldownNotice
               cooldownUntil={activeCooldownUntil}
               cooldownType={activeCooldownType}

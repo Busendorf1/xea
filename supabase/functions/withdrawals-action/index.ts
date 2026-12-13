@@ -19,7 +19,8 @@ import {
   listBanksWithProvider,
   resolveBankAccountWithProvider,
 } from "../_shared/payoutProvider.ts";
-import { checkEdgeRateLimit } from "../_shared/rateLimit.ts";
+import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+import { checkEdgeFinancialSecurityGuards } from "../_shared/securityControls.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
 
 function normalizeLast10Digits(phone: string): string {
@@ -174,6 +175,15 @@ serve(async (req: Request) => {
         );
       }
 
+      // 0. Enforce emergency circuit breaker & per-user fraud freeze
+      const guard = await checkEdgeFinancialSecurityGuards(supabase, cleanEmail, "withdrawal");
+      if (!guard.allowed) {
+        return withCors(
+          errorResponse(guard.error || "Withdrawals are temporarily restricted.", guard.statusCode),
+          req,
+        );
+      }
+
       // 1. Enforce mandatory Wallet PIN + DB brute-force lockout
       const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
       if (!pinCheck.valid) {
@@ -261,11 +271,12 @@ serve(async (req: Request) => {
       const decryptedStoredPhone = user.phone
         ? (await decryptSensitiveFieldEdge(String(user.phone))) || ""
         : "";
-      const storedDigits = normalizeLast10Digits(decryptedStoredPhone);
+      const isPlaceholderPhone = decryptedStoredPhone.trim().toUpperCase().startsWith("PLACEHOLDER");
+      const storedDigits = isPlaceholderPhone ? "" : normalizeLast10Digits(decryptedStoredPhone);
       const inputHash = await computePhoneHash(providedPhone);
       const phoneMatches =
-        (storedDigits.length >= 10 && storedDigits === inputDigits) ||
-        (Boolean(user.phone_hash) && user.phone_hash === inputHash);
+        (!isPlaceholderPhone && storedDigits.length >= 10 && storedDigits === inputDigits) ||
+        (!isPlaceholderPhone && Boolean(user.phone_hash) && user.phone_hash === inputHash);
 
       if (!storedDigits && !user.phone_hash) {
         return withCors(
@@ -363,18 +374,101 @@ serve(async (req: Request) => {
         );
       }
 
-      const reference = `wd_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+      const rawIdemKey = String(
+        req.headers.get("x-idempotency-key") || body?.idempotencyKey || "",
+      ).trim();
+      const idemSeed =
+        rawIdemKey.length >= 8
+          ? `${cleanEmail}:${rawIdemKey}`
+          : `${cleanEmail}|${amount}|${bankCode}|${accountNumber}|${Math.floor(Date.now() / 15_000)}`;
+      const hashBuf = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(idemSeed),
+      );
+      const hashHex = Array.from(new Uint8Array(hashBuf))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("")
+        .slice(0, 24);
+      const reference = rawIdemKey.length >= 8 ? `wd_${hashHex}` : `wd_auto_${hashHex}`;
 
-      // 6. Atomic wallet deduction BEFORE disbursement
+      const wdLockKey = `lock:wallet:${cleanEmail}`;
+      const wdLockOwner = crypto.randomUUID();
+      const wdLockRes = await upstashPipeline([["SET", wdLockKey, wdLockOwner, "NX", "EX", 25]]).catch(
+        () => null,
+      );
+      if (wdLockRes && wdLockRes[0]?.result !== "OK") {
+        return withCors(
+          errorResponse(
+            "Another wallet transaction is currently in progress. Please wait a few seconds and retry.",
+            409,
+          ),
+          req,
+        );
+      }
+
+      try {
+      // 6. Atomic wallet deduction BEFORE disbursement (reason='withdrawal_debit' keeps users.withdrawal in sync)
       const deduction = await deductWalletAtomic(
         supabase,
         cleanEmail,
         amount,
-        "withdrawal",
+        "withdrawal_debit",
         reference,
       );
       if (!deduction.success) {
         return withCors(errorResponse(deduction.error || "Insufficient balance.", 400), req);
+      }
+      if (deduction.alreadyProcessed) {
+        return withCors(
+          errorResponse(
+            "Duplicate withdrawal request detected. This withdrawal has already been processed.",
+            409,
+            { already_processed: true, reference },
+          ),
+          req,
+        );
+      }
+
+      const basePaymentMetadata: Record<string, unknown> = {
+        provider: getActiveGateway(),
+        fee: quotedFee,
+        net_amount: netAmount,
+        fee_bearer: "user",
+        bank_code: bankCode,
+        bank_name: bankName,
+        account_last4: accountNumber.slice(-4),
+        account_name: verifiedAccountName,
+      };
+
+      // 6b. Persist durable processing payment row BEFORE dispatching Kora transfer so crash never loses audit trail
+      const { error: preInsertErr } = await supabase.from("payments").insert([
+        {
+          user_email: cleanEmail,
+          reference,
+          amount,
+          status: "processing",
+          type: "withdrawal",
+          description: `Withdrawal to ${bankName || bankCode} (${accountNumber.slice(-4)})`,
+          metadata: basePaymentMetadata,
+        },
+      ]);
+      if (preInsertErr) {
+        const refundRes = await refundWalletAtomic(
+          supabase,
+          cleanEmail,
+          amount,
+          "withdrawal_failed_rollback",
+          reference,
+        );
+        return withCors(
+          errorResponse(
+            refundRes.success
+              ? "Could not record withdrawal order. Your balance has been restored."
+              : "Withdrawal order recording failed. Support reconciliation is required.",
+            500,
+          ),
+          req,
+        );
       }
 
       const rawFirst = user.firstName
@@ -402,50 +496,73 @@ serve(async (req: Request) => {
         narration: `Paayh Withdrawal - ${reference}`,
       });
 
-      // Deterministic pre-dispatch failure -> safe to auto-refund
+      // Deterministic pre-dispatch failure -> safe to auto-refund using exact matching `reference`
       if (!payout.success && !payout.ambiguous) {
-        await refundWalletAtomic(
+        const refundRes = await refundWalletAtomic(
           supabase,
           cleanEmail,
           amount,
           "withdrawal_failed_rollback",
-          `refund_${reference}`,
+          reference,
         );
+        if (refundRes.success) {
+          await supabase
+            .from("payments")
+            .update({
+              status: "failed",
+              metadata: {
+                ...basePaymentMetadata,
+                provider: payout.provider,
+                failure_reason: payout.error || "kora_rejected",
+                refunded_at: new Date().toISOString(),
+              },
+            })
+            .eq("reference", reference);
+          return withCors(
+            errorResponse(
+              payout.error || "Withdrawal payout failed. Your wallet balance has been refunded.",
+              502,
+            ),
+            req,
+          );
+        }
+
+        // Refund failed unexpectedly -> flag for reconciliation; NEVER lie that balance was refunded
+        await supabase
+          .from("payments")
+          .update({
+            status: "processing",
+            metadata: {
+              ...basePaymentMetadata,
+              provider: payout.provider,
+              needs_reconciliation: true,
+              reconciliation_reason: refundRes.error || "rollback_refund_failed",
+              failure_reason: payout.error || "kora_rejected",
+            },
+          })
+          .eq("reference", reference);
         return withCors(
           errorResponse(
-            payout.error || "Withdrawal payout failed. Your wallet balance has been refunded.",
+            "Withdrawal payout failed and automatic refund could not be confirmed. Our team has flagged this transaction for reconciliation.",
             502,
+            { reference, needs_reconciliation: true },
           ),
           req,
         );
       }
 
-      // Ambiguous timeout / 5xx -> NEVER auto-refund; persist processing + needs_reconciliation
+      // Ambiguous timeout / 5xx -> NEVER auto-refund; keep processing + needs_reconciliation
       const needsReconciliation = !payout.success && Boolean(payout.ambiguous);
       const finalStatus = payout.success && payout.status === "success" ? "success" : "processing";
-      const nextWithdrawn = Math.round((Number(user.withdrawal || 0) + amount) * 100) / 100;
-      await supabase
-        .from("users")
-        .update({ withdrawal: nextWithdrawn })
-        .eq("email", cleanEmail);
 
-      await supabase.from("payments").insert([
-        {
-          user_email: cleanEmail,
-          reference: payout.reference || reference,
-          amount,
+      await supabase
+        .from("payments")
+        .update({
           status: finalStatus,
-          type: "withdrawal",
-          description: `Withdrawal to ${bankName || bankCode} (${accountNumber.slice(-4)})`,
           metadata: {
+            ...basePaymentMetadata,
             provider: payout.provider,
-            fee: quotedFee,
-            net_amount: netAmount,
-            fee_bearer: "user",
-            bank_code: bankCode,
-            bank_name: bankName,
-            account_last4: accountNumber.slice(-4),
-            account_name: verifiedAccountName,
+            gateway_reference: payout.reference || reference,
             transfer_code: payout.transferCode || null,
             ...(needsReconciliation
               ? {
@@ -454,8 +571,8 @@ serve(async (req: Request) => {
                 }
               : {}),
           },
-        },
-      ]);
+        })
+        .eq("reference", reference);
 
       return withCors(
         jsonResponse(
@@ -479,6 +596,19 @@ serve(async (req: Request) => {
         ),
         req,
       );
+      } finally {
+        if (wdLockRes) {
+          await upstashPipeline([
+            [
+              "EVAL",
+              "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+              1,
+              wdLockKey,
+              wdLockOwner,
+            ],
+          ]).catch(() => null);
+        }
+      }
     }
 
     return withCors(errorResponse("Unsupported withdrawal action.", 400), req);

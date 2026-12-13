@@ -136,7 +136,16 @@ export async function executeAdSeenAction(
     }
 
     try {
-      const data = await response.json();
+      let data = await response.json();
+      if (data?.paceLimited === true) {
+        // Back-to-back auto-seen on a different ad hit the 250ms per-user pace window;
+        // retry once after 350ms so the view is recorded accurately without double-counting.
+        await new Promise((r) => setTimeout(r, 350));
+        const retryRes = await sendSeenRequest().catch(() => null);
+        if (retryRes && retryRes.ok) {
+          data = await retryRes.json().catch(() => data);
+        }
+      }
       if (data && typeof data.impressionCount === "number") {
         dispatchAdMetricsUpdated(ad.id, data.impressionCount);
       }

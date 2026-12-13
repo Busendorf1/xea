@@ -5,6 +5,7 @@
   inset: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   background-color: rgba(0, 0, 0, 0.5);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -15,6 +16,14 @@
   padding: 0.75rem;
   box-sizing: border-box;
   overscroll-behavior: contain;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.modalOverlayKeyboardOpen {
+  align-items: flex-start;
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+  padding-bottom: 0.5rem;
 }
 
 .modalContent {
@@ -24,7 +33,9 @@
   width: 100%;
   max-width: 520px;
   max-height: 90vh;
-  max-height: 90dvh;
+  max-height: min(90dvh, calc(100% - 0.5rem));
+  min-height: 0;
+  margin: auto;
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow-surface), var(--card-rim);
@@ -85,19 +96,44 @@
 }
 
 .modalBodyColumn {
-  padding: 0.75rem 1.15rem 0.9rem;
+  padding: 0.75rem 1.15rem max(1.25rem, env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
-  overflow: hidden;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+.modalBodyColumn::-webkit-scrollbar {
+  width: 5px;
+}
+
+.modalBodyColumn::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.modalBodyColumn::-webkit-scrollbar-thumb {
+  background: var(--card-border);
+  border-radius: 99px;
 }
 
 .modalBody {
-  padding: 1rem 1.25rem;
+  padding: 1rem 1.25rem max(1.25rem, env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 
 .modalBody::-webkit-scrollbar {
@@ -444,18 +480,438 @@ select.formInput option {
   line-height: 1.35;
 }
 
+/* ── Send Money Modal: Fintech Beneficiaries & Transfer History ── */
+.beneficiariesSection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.55rem 0.65rem;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+}
+
+.beneficiariesHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.beneficiariesTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.beneficiariesTitle {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.beneficiariesCountPill {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.08rem 0.42rem;
+  border-radius: 9999px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+}
+
+.beneficiariesSearchInput {
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 0.28rem 0.55rem;
+  font-size: 0.76rem;
+  color: var(--foreground);
+  outline: none;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.beneficiariesSearchInput:focus {
+  border-color: var(--primary);
+}
+
+.beneficiariesRow {
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
+  overflow-x: auto;
+  padding-bottom: 0.2rem;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+.beneficiariesRow::-webkit-scrollbar {
+  height: 4px;
+}
+
+.beneficiariesRow::-webkit-scrollbar-thumb {
+  background: var(--card-border);
+  border-radius: 9999px;
+}
+
+.beneficiaryChip {
+  flex: 0 0 auto;
+  min-width: 104px;
+  max-width: 132px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.5rem 0.45rem 0.42rem;
+  border-radius: 11px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  transition: border-color 0.15s ease, transform 0.15s ease, background-color 0.15s ease;
+  position: relative;
+  text-align: center;
+}
+
+.beneficiaryChipSelectBtn {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.24rem;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  color: inherit;
+  text-align: center;
+  font: inherit;
+}
+
+.beneficiaryChip:hover {
+  border-color: var(--foreground);
+  transform: translateY(-1px);
+}
+
+.beneficiaryChipActive {
+  border-color: var(--emerald-status, #10b981);
+  background: rgba(16, 185, 129, 0.07);
+}
+
+.beneficiaryAvatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #ffffff;
+  overflow: hidden;
+  flex-shrink: 0;
+  letter-spacing: 0.02em;
+}
+
+.beneficiaryAvatarImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.beneficiaryName {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--foreground);
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.beneficiaryMeta {
+  font-size: 0.67rem;
+  color: var(--text-muted);
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.beneficiaryChipHistoryBtn {
+  margin-top: 0.12rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 0.16rem 0.45rem;
+  border-radius: 9999px;
+  border: 1px solid var(--card-border);
+  background: var(--sidebar-bg);
+  color: var(--text-muted);
+  font-size: 0.65rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.beneficiaryChipHistoryBtn:hover {
+  color: var(--foreground);
+  border-color: var(--foreground);
+}
+
+.beneficiarySelectedSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 9px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.beneficiarySelectedText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.beneficiaryHistoryActionBtn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0.22rem 0.55rem;
+  border-radius: 9999px;
+  border: 1px solid var(--card-border);
+  background: var(--sidebar-bg);
+  color: var(--foreground);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.beneficiaryHistoryActionBtn:hover {
+  border-color: var(--foreground);
+}
+
+.beneficiaryLoadingText {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  padding: 0.15rem 0;
+}
+
+.historyViewWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.historyTopBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.historyBackBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0.3rem 0.65rem;
+  border-radius: 9999px;
+  border: 1px solid var(--card-border);
+  background: var(--sidebar-bg);
+  color: var(--foreground);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.historyBackBtn:hover {
+  border-color: var(--foreground);
+}
+
+.historyProfileCard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  border-radius: 12px;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+}
+
+.historyProfileLeft {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.historyProfileInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.historyProfileName {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.historyProfileHandle {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.historySendAgainBtn {
+  flex-shrink: 0;
+  padding: 0.4rem 0.85rem;
+  border-radius: 9999px;
+  border: 1px solid var(--foreground);
+  background: var(--foreground);
+  color: var(--background);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.historySendAgainBtn:hover {
+  opacity: 0.9;
+}
+
+.historyStatsGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.historyStatBox {
+  padding: 0.55rem 0.7rem;
+  border-radius: 10px;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.historyStatLabel {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.historyStatValue {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.historyList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.historyRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.6rem 0.7rem;
+  border-radius: 10px;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+}
+
+.historyRowLeft {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.historyRowAmount {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.historyRowMeta {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.historyRowRight {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
+.historyStatusPill {
+  font-size: 0.67rem;
+  font-weight: 600;
+  padding: 0.14rem 0.45rem;
+  border-radius: 9999px;
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--emerald-status, #10b981);
+  text-transform: capitalize;
+}
+
+.historyRepeatBtn {
+  padding: 0.25rem 0.55rem;
+  border-radius: 9999px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  color: var(--foreground);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.historyRepeatBtn:hover {
+  border-color: var(--foreground);
+}
+
 @media screen and (max-width: 768px) {
-  .modalContainer {
-    max-width: 100% !important;
-    border-radius: 4px !important;
+  .modalContent {
+    max-width: 100%;
+    max-height: calc(100% - 0.5rem);
+    border-radius: 18px;
   }
 
   .modalHeader {
-    padding: 1rem !important;
+    padding: 0.9rem 1rem;
   }
 
-  .modalBody {
-    padding: 1rem !important;
-    gap: 1rem !important;
+  .modalBody,
+  .modalBodyColumn {
+    padding: 0.9rem 1rem max(1.5rem, env(safe-area-inset-bottom));
+    gap: 0.75rem;
   }
 }

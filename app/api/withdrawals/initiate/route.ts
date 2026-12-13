@@ -294,6 +294,16 @@ export async function POST(req: NextRequest) {
     });
 
     if (!deductErr && deductRes) {
+      if (deductRes.already_processed === true) {
+        return NextResponse.json(
+          {
+            error: "Duplicate withdrawal request detected. This withdrawal has already been processed.",
+            already_processed: true,
+            reference,
+          },
+          { status: 409 }
+        );
+      }
       if (deductRes.success === false) {
         return NextResponse.json(
           { error: deductRes.error || "Insufficient wallet balance for withdrawal." },
@@ -325,6 +335,16 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
           { error: "Unable to process withdrawal safely at this time. Please try again later." },
           { status: 503 }
+        );
+      }
+      if (atomicResult.already_processed === true) {
+        return NextResponse.json(
+          {
+            error: "Duplicate withdrawal request detected. This withdrawal has already been processed.",
+            already_processed: true,
+            reference,
+          },
+          { status: 409 }
         );
       }
       if (atomicResult.success === false) {

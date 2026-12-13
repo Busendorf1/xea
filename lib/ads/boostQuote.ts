@@ -204,12 +204,16 @@ export function computeHighlightBoostQuote(input: HighlightBoostQuoteInput): Hig
       ? Math.round((isUsd ? convertUsdToNgn(rawCustomLocal) : rawCustomLocal) * 100) / 100
       : 0;
     const isBidUpgraded = customPriorityBidNgn > 0;
-    const effectiveDailyNgn = Math.round((Math.max(currentDailyNgn, tierDailyNgn) + customPriorityBidNgn) * 100) / 100;
+    const baseDailyNgn = Math.max(currentDailyNgn, tierDailyNgn);
+    const totalHighlightDays = Math.max(1, currentDays + addDays);
+    const amortizedPriorityPerDay =
+      customPriorityBidNgn > 0 ? Number((customPriorityBidNgn / totalHighlightDays).toFixed(2)) : 0;
+    const effectiveDailyNgn = Math.round((baseDailyNgn + amortizedPriorityPerDay) * 100) / 100;
     const effectiveDailyLocal = isUsd
       ? Number((effectiveDailyNgn / NGN_PER_USD).toFixed(2))
       : Number(effectiveDailyNgn.toFixed(2));
 
-    const extensionCostNgn = addDays > 0 ? Number((addDays * tierDailyNgn).toFixed(2)) : 0;
+    const extensionCostNgn = addDays > 0 ? Number((addDays * baseDailyNgn).toFixed(2)) : 0;
     const retargetUpgradeCostNgn =
       highlightType === "feed" && targetRetargetCap > currentRetargetCap
         ? Number(((tierDailyNgn - prevTierDailyNgn) * currentDays).toFixed(2))

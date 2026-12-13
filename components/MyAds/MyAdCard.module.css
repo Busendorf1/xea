@@ -273,6 +273,37 @@
   transition: width 0.3s ease;
 }
 
+.mutualProgressRow {
+  margin-top: 6px;
+}
+
+.mutualProgressFill {
+  height: 100%;
+  background-color: #10b981;
+  border-radius: 3px;
+  transition: width 0.3s ease;
+}
+
+.totalReachSummaryRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 4px;
+  font-size: var(--font-size-2xs, 0.6875rem);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.totalReachSummaryRow strong {
+  color: var(--foreground);
+}
+
+.totalReachNote {
+  opacity: 0.85;
+}
+
 /* Completed Campaign Performance Report Box */
 .perfReportCard {
   margin-top: 0.75rem;

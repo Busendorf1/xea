@@ -249,12 +249,12 @@ export async function dispatchImmediateOrQueuedWithdrawal(
     }
 
     // 3) Ambiguous network / 5xx / unknown provider error AFTER calling initiatePayout:
-    // NEVER auto-refund and NEVER blindly re-queue (could double-disburse if gateway accepted it).
-    // Keep status="pending" with needs_reconciliation=true for webhook/admin verification!
+    // NEVER auto-refund and NEVER leave as "pending" (cron/admin batch could double-disburse!).
+    // Keep status="processing" with needs_reconciliation=true for webhook/admin verifyPayout reconciliation!
     await supabaseAdmin
       .from("payments")
       .update({
-        status: "pending",
+        status: "processing",
         metadata: {
           ...paymentMetadata,
           needs_reconciliation: true,

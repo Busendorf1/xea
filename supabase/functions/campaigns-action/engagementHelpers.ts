@@ -62,6 +62,23 @@ export async function verifyEdgeFeedHmac(
   }
 }
 
+export type EdgeFeedTokenScope = "feed" | "bookmark" | "shared";
+
+export function parseEdgeTokenScope(rawToken: string): {
+  scope: EdgeFeedTokenScope;
+  signature: string;
+  payloadPrefix: string;
+} {
+  const clean = String(rawToken || "").trim();
+  if (clean.startsWith("bm:")) {
+    return { scope: "bookmark", signature: clean.slice(3), payloadPrefix: "bm:" };
+  }
+  if (clean.startsWith("sh:")) {
+    return { scope: "shared", signature: clean.slice(3), payloadPrefix: "sh:" };
+  }
+  return { scope: "feed", signature: clean, payloadPrefix: "" };
+}
+
 export async function verifySignedFeedTokenEdge(params: {
   // deno-lint-ignore no-explicit-any
   supabase: any;
@@ -69,12 +86,16 @@ export async function verifySignedFeedTokenEdge(params: {
   cleanEmail: string;
   body: Record<string, unknown>;
   incrementFraudOnMissingToken: boolean;
-}): Promise<{ ok: true; token: string; nowMs: number } | { ok: false; response: Response }> {
+}): Promise<
+  | { ok: true; token: string; nowMs: number; tokenScope: EdgeFeedTokenScope }
+  | { ok: false; response: Response }
+> {
   const { supabase, adId, cleanEmail, body, incrementFraudOnMissingToken } = params;
   const token = String(
     body?.token || body?.verification_token || body?._token || body?.earnToken || "",
   ).trim();
   const servedAtRaw = body?.servedAt ?? body?.served_at ?? body?._served_at;
+  const parsedScope = parseEdgeTokenScope(token);
 
   if (!incrementFraudOnMissingToken) {
     const candidateSecrets = getFeedSigningCandidateSecrets();
@@ -94,7 +115,13 @@ export async function verifySignedFeedTokenEdge(params: {
     }
     let validToken = false;
     for (const secret of candidateSecrets) {
-      if (await verifyEdgeFeedHmac(token, `${adId}:${cleanEmail}:${servedAtRaw}`, secret)) {
+      if (
+        await verifyEdgeFeedHmac(
+          parsedScope.signature,
+          `${parsedScope.payloadPrefix}${adId}:${cleanEmail}:${servedAtRaw}`,
+          secret,
+        )
+      ) {
         validToken = true;
         break;
       }
@@ -111,7 +138,7 @@ export async function verifySignedFeedTokenEdge(params: {
         }),
       };
     }
-    return { ok: true, token, nowMs };
+    return { ok: true, token, nowMs, tokenScope: parsedScope.scope };
   }
 
   if (!token || servedAtRaw === undefined || servedAtRaw === null) {
@@ -140,7 +167,13 @@ export async function verifySignedFeedTokenEdge(params: {
   }
   let validToken = false;
   for (const secret of candidateSecrets) {
-    if (await verifyEdgeFeedHmac(token, `${adId}:${cleanEmail}:${servedAtRaw}`, secret)) {
+    if (
+      await verifyEdgeFeedHmac(
+        parsedScope.signature,
+        `${adId}:${cleanEmail}:${servedAtRaw}${parsedScope.payloadSuffix}`,
+        secret,
+      )
+    ) {
       validToken = true;
       break;
     }
@@ -157,7 +190,7 @@ export async function verifySignedFeedTokenEdge(params: {
       }),
     };
   }
-  return { ok: true, token, nowMs };
+  return { ok: true, token, nowMs, tokenScope: parsedScope.scope };
 }
 
 export async function applySeenFallbackWrites(params: {
@@ -166,14 +199,20 @@ export async function applySeenFallbackWrites(params: {
   adId: string;
   cleanEmail: string;
   capBefore: number;
+  isMutualView?: boolean;
+  hasMutualImpressionColumn?: boolean;
 }): Promise<number | undefined> {
-  const { supabase, adId, cleanEmail, capBefore } = params;
+  const { supabase, adId, cleanEmail, capBefore, isMutualView = false, hasMutualImpressionColumn = true } = params;
   let impressionCount: number | undefined;
 
-  const [{ data: adRow }, { data: existingImp }] = await Promise.all([
+  const [adQueryRes, { data: existingImp }] = await Promise.all([
     supabase
       .from("addsactive")
-      .select("id, is_admin_post, impression_count, impressions, user_frequency_cap, daily_impression_count, last_reset_date")
+      .select(
+        hasMutualImpressionColumn
+          ? "id, is_admin_post, impression_count, impressions, mutual_targets, mutual_impression_count, user_frequency_cap, daily_impression_count, last_reset_date"
+          : "id, is_admin_post, impression_count, impressions, mutual_targets, user_frequency_cap, daily_impression_count, last_reset_date",
+      )
       .eq("id", adId)
       .maybeSingle(),
     supabase
@@ -184,9 +223,37 @@ export async function applySeenFallbackWrites(params: {
       .maybeSingle(),
   ]);
 
+  let adRow = adQueryRes?.data;
+  let canWriteMutualImpCol = hasMutualImpressionColumn;
+  if (adQueryRes?.error && !adRow) {
+    canWriteMutualImpCol = false;
+    const fb = await supabase
+      .from("addsactive")
+      .select("id, is_admin_post, impression_count, impressions, mutual_targets, user_frequency_cap, daily_impression_count, last_reset_date")
+      .eq("id", adId)
+      .maybeSingle();
+    adRow = fb?.data;
+  }
+
   const nowIso = new Date().toISOString();
   const todayUtc = nowIso.slice(0, 10);
-  const cap = Math.max(capBefore, Number(adRow?.user_frequency_cap ?? adRow?.frequency_cap ?? 1));
+  const parsedMutuals = Array.isArray(adRow?.mutual_targets)
+    ? adRow.mutual_targets
+    : typeof adRow?.mutual_targets === "string"
+      ? adRow.mutual_targets
+          .trim()
+          .replace(/^\{|\}$/g, "")
+          .split(",")
+          .map((s: string) => s.trim().replace(/^["']+|["']+$/g, ""))
+      : [];
+  const resolvedMutual =
+    isMutualView ||
+    parsedMutuals.some(
+      (entry: unknown) => String(entry ?? "").toLowerCase().trim() === cleanEmail,
+    );
+  const cap = resolvedMutual
+    ? 1
+    : Math.max(capBefore, Number(adRow?.user_frequency_cap ?? adRow?.frequency_cap ?? 1));
   if (!existingImp || Number(existingImp.view_count || 0) < cap) {
     if (existingImp?.id) {
       const lastDate = existingImp.last_viewed_at ? String(existingImp.last_viewed_at).slice(0, 10) : "";
@@ -211,35 +278,49 @@ export async function applySeenFallbackWrites(params: {
         });
     }
     if (adRow) {
-      const prevReset = adRow.last_reset_date ? String(adRow.last_reset_date).slice(0, 10) : "";
-      const nextDaily = prevReset === todayUtc ? Number(adRow.daily_impression_count || 0) + 1 : 1;
-      const nextImpCount = Number(adRow.impression_count || 0) + 1;
-      const targetImps = Number(adRow.impressions || 0);
-      const isExhausted = !adRow.is_admin_post && targetImps > 0 && nextImpCount >= targetImps;
-      impressionCount = nextImpCount;
+      if (resolvedMutual) {
+        // Mutual view: increment ONLY mutual_impression_count (never paid impression_count or completed_at)
+        impressionCount = Number(adRow.impression_count || 0);
+        if (canWriteMutualImpCol) {
+          const mutualCap = parsedMutuals.filter((e: unknown) => String(e ?? "").trim().length > 0).length;
+          const rawNextMutual = Number(adRow.mutual_impression_count || 0) + 1;
+          const nextMutualCount = mutualCap > 0 ? Math.min(mutualCap, rawNextMutual) : rawNextMutual;
+          await Promise.allSettled([
+            supabase.from("addsactive").update({ mutual_impression_count: nextMutualCount }).eq("id", adId),
+            supabase.from("adds").update({ mutual_impression_count: nextMutualCount }).eq("id", adId),
+          ]);
+        }
+      } else {
+        const prevReset = adRow.last_reset_date ? String(adRow.last_reset_date).slice(0, 10) : "";
+        const nextDaily = prevReset === todayUtc ? Number(adRow.daily_impression_count || 0) + 1 : 1;
+        const nextImpCount = Number(adRow.impression_count || 0) + 1;
+        const targetImps = Number(adRow.impressions || 0);
+        const isExhausted = !adRow.is_admin_post && targetImps > 0 && nextImpCount >= targetImps;
+        impressionCount = nextImpCount;
 
-      await Promise.allSettled([
-        supabase
-          .from("addsactive")
-          .update({
-            impression_count: nextImpCount,
-            daily_impression_count: nextDaily,
-            last_reset_date: todayUtc,
-            ...(isExhausted ? { completed_at: nowIso } : {}),
-          })
-          .eq("id", adId),
-        supabase
-          .from("adds")
-          .update({
-            impression_count: nextImpCount,
-            daily_impression_count: nextDaily,
-            last_reset_date: todayUtc,
-            ...(isExhausted ? { completed_at: nowIso } : {}),
-          })
-          .eq("id", adId),
-      ]);
-      if (isExhausted) {
-        await Promise.resolve(supabase.rpc("archive_completed_ad", { p_ad_id: adId })).catch(() => {});
+        await Promise.allSettled([
+          supabase
+            .from("addsactive")
+            .update({
+              impression_count: nextImpCount,
+              daily_impression_count: nextDaily,
+              last_reset_date: todayUtc,
+              ...(isExhausted ? { completed_at: nowIso } : {}),
+            })
+            .eq("id", adId),
+          supabase
+            .from("adds")
+            .update({
+              impression_count: nextImpCount,
+              daily_impression_count: nextDaily,
+              last_reset_date: todayUtc,
+              ...(isExhausted ? { completed_at: nowIso } : {}),
+            })
+            .eq("id", adId),
+        ]);
+        if (isExhausted) {
+          await Promise.resolve(supabase.rpc("archive_completed_ad", { p_ad_id: adId })).catch(() => {});
+        }
       }
     }
   }
@@ -256,8 +337,10 @@ export async function finalizeSeenUserProgress(params: {
   // deno-lint-ignore no-explicit-any
   clickProgress: any;
   impressionCount: number | undefined;
+  isMutualView?: boolean;
+  mutualImpressionCount?: number;
 }): Promise<Response> {
-  const { supabase, user, cleanEmail, clickProgress, impressionCount } = params;
+  const { supabase, user, cleanEmail, clickProgress, impressionCount, isMutualView, mutualImpressionCount } = params;
   const prevClicks = Number(user.monetization_clicks || 0);
   const hasCancelled = Boolean(user.has_cancelled_monetization);
   const isExempt = Boolean(user.is_affiliate || user.is_career || AFFILIATE_EMAILS.has(cleanEmail));
@@ -328,6 +411,8 @@ export async function finalizeSeenUserProgress(params: {
     clicksCount: newCount || undefined,
     impressionCount,
     seen: impressionCount,
+    ...(typeof isMutualView === "boolean" ? { isMutualView } : {}),
+    ...(typeof mutualImpressionCount === "number" ? { mutualImpressionCount } : {}),
     isMonetized: hasCancelled ? false : isMon,
     atwTier: atw.tier,
     milestoneNotified: milestoneRes.monetizationNotified || milestoneRes.atwNotified,

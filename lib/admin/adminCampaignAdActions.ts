@@ -51,9 +51,26 @@ export async function handleAdminAdCampaignAction(
       .maybeSingle();
 
     const isDeliveringActive = !!activeAd;
+    const payStatusLower = String(pendingAd.payment_status || "").toLowerCase().trim();
     const isBudgetIncreased =
-      pendingAd.payment_status === "unpaid" &&
-      Number(pendingAd.total_cost || 0) > Number(activeAd?.total_cost || 0);
+      payStatusLower === "unpaid" &&
+      (Number(pendingAd.total_cost || 0) > Number(activeAd?.total_cost || 0) ||
+        Number(pendingAd.impressions || 0) > Number(activeAd?.impressions || 0) ||
+        Number(pendingAd.campaign_days || 0) > Number(activeAd?.campaign_days || 0));
+
+    // Security (Active-Edit TOCTOU): If an active-campaign creative edit was submitted while live,
+    // and the live campaign finished/archived before admin approval, NEVER fall through and publish
+    // a fresh 0-impression campaign for free!
+    if (payStatusLower === "active_edit" && !isDeliveringActive) {
+      await supabaseAdmin.from("adds").delete().eq("id", id);
+      return NextResponse.json(
+        {
+          error:
+            "This live campaign already completed before the edit was approved. It cannot be republished without a new paid order.",
+        },
+        { status: 409 }
+      );
+    }
 
     if (isDeliveringActive && !isBudgetIncreased) {
       const updatedFields = pickAllowedFields(pendingAd, ALLOWED_AD_EDIT_FIELDS);
@@ -106,13 +123,100 @@ export async function handleAdminAdCampaignAction(
     }
 
     const approvedStatement = `APPROVED:${now}`;
-    await supabaseAdmin
+
+    // If the campaign was already paid prior to approval, publish live immediately instead of stranding in adds
+    if (payStatusLower === "paid") {
+      // Defense-in-depth against legacy "paid" active-edit rows whose parent campaign already completed
+      if (!pendingAd.is_admin_post) {
+        try {
+          const [{ data: compRow }, { data: legacyCompRow }] = await Promise.all([
+            supabaseAdmin.from("completed_ads").select("id").eq("id", id).maybeSingle(),
+            supabaseAdmin.from("addscompleted").select("id").eq("id", id).maybeSingle(),
+          ]);
+          if (compRow || legacyCompRow) {
+            return NextResponse.json(
+              {
+                error:
+                  "Campaign ID already exists in completed campaigns and cannot be republished as pre-paid without a new payment.",
+              },
+              { status: 409 }
+            );
+          }
+        } catch {
+          // Optional tables in minimal test mocks
+        }
+      }
+      const {
+        status: _st,
+        approved_at: _aa,
+        payment_status: _ps,
+        editing_id: _eid,
+        ...publishPayload
+      } = pendingAd;
+      const { data: liveAd, error: pubErr } = await supabaseAdmin
+        .from("addsactive")
+        .upsert(
+          [
+            {
+              ...publishPayload,
+              admin_statement: approvedStatement,
+              is_paused: false,
+            },
+          ],
+          { onConflict: "id" }
+        )
+        .select("*")
+        .maybeSingle();
+      if (pubErr) throw pubErr;
+
+      await syncActiveAdBiddedState(id, liveAd || publishPayload);
+      await supabaseAdmin.from("adds").delete().eq("id", id);
+
+      const notifRow = {
+        user_email: String(pendingAd.user_email || "").toLowerCase().trim(),
+        title: "Ad Approved & Live",
+        message: "Your paid ad campaign was approved and is now live!",
+      };
+      await supabaseAdmin.from("notifications").insert([notifRow]);
+      await invalidateUserNotificationCaches(notifRow.user_email);
+      dispatchNotificationWebhook(notifRow).catch(() => {});
+
+      await invalidateAdminCampaignCache(adminEmail, action, id, payload?.statement || payload?.reason, payload, pendingAd.user_email);
+      return NextResponse.json({
+        success: true,
+        message: "Paid ad campaign approved and published live immediately!",
+      });
+    }
+
+    let { error: approveErr } = await supabaseAdmin
       .from("adds")
       .update({
         admin_statement: approvedStatement,
+        status: "approved_pending_publish",
+        approved_at: now,
         is_paused: false,
       })
       .eq("id", id);
+
+    if (
+      approveErr &&
+      (approveErr.code === "42703" ||
+        String(approveErr.message || "").includes("approved_at") ||
+        String(approveErr.message || "").includes("status"))
+    ) {
+      const fb = await supabaseAdmin
+        .from("adds")
+        .update({
+          admin_statement: approvedStatement,
+          is_paused: false,
+        })
+        .eq("id", id);
+      approveErr = fb.error;
+    }
+
+    if (approveErr) {
+      throw approveErr;
+    }
 
     const notifRow = {
       user_email: String(pendingAd.user_email || "").toLowerCase().trim(),

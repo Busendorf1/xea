@@ -72,7 +72,11 @@ export default function DashboardClient({
 
   // Balance visibility toggle (locked by default until 4-digit Wallet PIN is verified)
   const [showBalance, setShowBalance] = useState(false);
-  const [unlockedWalletPin, setUnlockedWalletPin] = useState("");
+  const [walletUnlockToken, setWalletUnlockToken] = useState("");
+  const [pinReauthRequest, setPinReauthRequest] = useState<{
+    action: "withdraw" | "send";
+    nonce: number;
+  } | null>(null);
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -87,7 +91,7 @@ export default function DashboardClient({
   const toggleShowBalance = (nextState?: boolean) => {
     setShowBalance((prev) => {
       const next = typeof nextState === "boolean" ? nextState : !prev;
-      if (!next) setUnlockedWalletPin("");
+      if (!next) setWalletUnlockToken("");
       return next;
     });
   };
@@ -335,9 +339,11 @@ export default function DashboardClient({
             <DashboardWalletCard
               user={user}
               showBalance={showBalance}
+              walletUnlockToken={walletUnlockToken}
+              pinReauthRequest={pinReauthRequest}
               onToggleShowBalance={toggleShowBalance}
               onPinConfigured={() => setUser((prev) => ({ ...prev, has_wallet_pin: true }))}
-              onPinUnlocked={(pin) => setUnlockedWalletPin(pin)}
+              onPinUnlocked={(token) => setWalletUnlockToken(token)}
               formatCurrency={formatCurrency}
               onOpenWithdrawModal={() => setShowWithdrawModal(true)}
               onOpenSendMoneyModal={() => setShowSendMoneyModal(true)}
@@ -379,13 +385,25 @@ export default function DashboardClient({
           mounted={mounted}
           user={user}
           email={email}
-          unlockedWalletPin={unlockedWalletPin}
+          walletUnlockToken={walletUnlockToken}
           showWithdrawModal={showWithdrawModal}
           showSendMoneyModal={showSendMoneyModal}
           transferSuccessData={transferSuccessData}
           formatCurrency={formatCurrency}
           onCloseWithdraw={() => setShowWithdrawModal(false)}
           onCloseSendMoney={() => setShowSendMoneyModal(false)}
+          onWithdrawUnlockExpired={() => {
+            setWalletUnlockToken("");
+            setShowBalance(false);
+            setShowWithdrawModal(false);
+            setPinReauthRequest({ action: "withdraw", nonce: Date.now() });
+          }}
+          onSendUnlockExpired={() => {
+            setWalletUnlockToken("");
+            setShowBalance(false);
+            setShowSendMoneyModal(false);
+            setPinReauthRequest({ action: "send", nonce: Date.now() });
+          }}
           onCloseTransferSuccess={() => setTransferSuccessData(null)}
           onTransferSuccess={(data) => setTransferSuccessData(data)}
           onUpdateWithdrawBalance={(finalBal, finalWithdrawal) =>

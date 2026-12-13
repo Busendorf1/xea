@@ -297,7 +297,7 @@ export default function WalletPinModal({
                       type="button"
                       onClick={() => {
                         onResetInputs();
-                        setResetEmail(userEmail || "");
+                        setResetEmail("");
                         onSwitchMode("forgot");
                       }}
                       className={styles.pinTextLink}
@@ -354,8 +354,8 @@ export default function WalletPinModal({
                       type="email"
                       name="email"
                       autoComplete="email"
-                      placeholder="e.g. name@example.com"
-                      value={resetEmail || userEmail || ""}
+                      placeholder="Type your registered email to confirm"
+                      value={resetEmail}
                       onChange={(e) => setResetEmail(e.target.value)}
                       className={styles.pinRecoveryInput}
                       required
@@ -425,7 +425,7 @@ export default function WalletPinModal({
                       type="button"
                       onClick={() => {
                         onResetInputs();
-                        setResetEmail(userEmail || "");
+                        setResetEmail("");
                         onSwitchMode("forgot");
                       }}
                       className={styles.pinTextLink}

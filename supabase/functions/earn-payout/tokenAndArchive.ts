@@ -56,31 +56,45 @@ export async function burnEdgeEarnTokensAndPace(
   tokenHash: string,
 ): Promise<{ ok: true } | { ok: false; code: string; status: number; error: string }> {
   if (!tokenHash) return { ok: true };
+  const hasRedisConfig = Boolean(
+    (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim() &&
+      (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
+  );
   const res = await upstashPipeline([
     ["SET", `used:feed_token:${tokenHash}`, cleanEmail, "EX", 1800, "NX"],
     ["SET", `used:earn_token:${tokenHash}`, cleanEmail, "EX", 1800, "NX"],
     ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 1800, "NX"],
     ["SET", `lock:attention_pace:${cleanEmail}`, "1", "EX", 12, "NX"],
   ]);
-  if (res) {
-    const feedOk = res[0]?.result === "OK";
-    const earnOk = res[1]?.result === "OK";
-    if (!feedOk || !earnOk) {
+  // Fail closed when replay store is configured but unreachable (prevents replay drains during Redis blips)
+  if (!res) {
+    if (hasRedisConfig) {
       return {
         ok: false,
-        code: "TOKEN_REPLAYED",
-        status: 409,
-        error: "Reward for this view session has already been claimed.",
+        code: "REPLAY_GUARD_UNAVAILABLE",
+        status: 503,
+        error: "Replay verification temporarily unavailable. Please try again in a moment.",
       };
     }
-    if (res[3]?.result !== "OK") {
-      return {
-        ok: false,
-        code: "RATE_PACING",
-        status: 429,
-        error: "Please spend time viewing this campaign before claiming again.",
-      };
-    }
+    return { ok: true };
+  }
+  const feedOk = res[0]?.result === "OK";
+  const earnOk = res[1]?.result === "OK";
+  if (!feedOk || !earnOk) {
+    return {
+      ok: false,
+      code: "TOKEN_REPLAYED",
+      status: 409,
+      error: "Reward for this view session has already been claimed.",
+    };
+  }
+  if (res[3]?.result !== "OK") {
+    return {
+      ok: false,
+      code: "RATE_PACING",
+      status: 429,
+      error: "Please spend time viewing this campaign before claiming again.",
+    };
   }
   return { ok: true };
 }
@@ -194,13 +208,26 @@ export async function verifyFeedTokenMandatory(params: {
       400,
     );
   }
+  if (token.startsWith("bm:")) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "BOOKMARK_NOT_EARNABLE",
+        error: "Bookmarked ads do not support Earn+, Mutual+, or view verification.",
+      },
+      403,
+    );
+  }
+  const isSharedScoped = token.startsWith("sh:");
+  const verifySig = isSharedScoped ? token.slice(3) : token;
+  const scopePrefix = isSharedScoped ? "sh:" : "";
   const payloads = [
-    `${params.adId}:${params.cleanEmail}:${servedAtRaw}`,
-    ...(params.requestedEmail ? [`${params.adId}:${params.requestedEmail}:${servedAtRaw}`] : []),
+    `${scopePrefix}${params.adId}:${params.cleanEmail}:${servedAtRaw}`,
+    ...(params.requestedEmail ? [`${scopePrefix}${params.adId}:${params.requestedEmail}:${servedAtRaw}`] : []),
   ];
   for (const secret of candidateSecrets) {
     for (const p of payloads) {
-      if (await verifyHmacToken(token, p, secret)) {
+      if (await verifyHmacToken(verifySig, p, secret)) {
         return null;
       }
     }

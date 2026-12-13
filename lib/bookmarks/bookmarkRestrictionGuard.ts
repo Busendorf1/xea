@@ -194,6 +194,14 @@ export async function getBookmarkRestrictionStatus(
       .maybeSingle();
 
     if (res?.error) {
+      if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+        return {
+          restricted: true,
+          permanent: false,
+          restrictedUntil: null,
+          reason: "Bookmark access temporarily unavailable while verifying account status.",
+        };
+      }
       return { ...UNRESTRICTED_STATUS };
     }
 

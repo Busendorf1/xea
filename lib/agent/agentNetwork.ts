@@ -26,6 +26,8 @@ import {
 export { bindUserToAgentByCode, fetchUserDisplayMap };
 
 const SAFE_EMAIL_FOR_OR_FILTER = /^[^\s@,'"%()]+@[^\s@,'"%()]+$/;
+const STRICT_ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 
 export function encodeInviteCursor(createdAt: string, refereeEmail: string): string {
   return `${createdAt}::${refereeEmail.toLowerCase().trim()}`;
@@ -42,6 +44,7 @@ export function decodeInviteCursor(
   if (
     !createdAt ||
     !refereeEmail ||
+    !STRICT_ISO_TIMESTAMP_RE.test(createdAt) ||
     Number.isNaN(Date.parse(createdAt)) ||
     !SAFE_EMAIL_FOR_OR_FILTER.test(refereeEmail)
   ) {

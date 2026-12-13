@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import supabaseAdmin from "../utils/dbAdmin";
 import { isAdminEmail } from "../adminHelper";
+import { invalidateAuthStatusCache } from "../authHelper";
 import { invalidateUserNotificationCaches } from "../notifications/notificationCache";
 import { recordAdminAudit } from "./adminAudit";
 
@@ -203,26 +204,21 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
       supabaseAdmin.from("newsactive").select("image_url").eq("user_email", emailLower),
     ]);
 
+    const { extractStoragePaths } = await import("@/lib/utils/storageCleaner");
+    const rawAdUrls: string[] = [];
     [...(userAds.data || []), ...(userActiveAds.data || [])].forEach((ad: any) => {
-      const rawMedia = [ad.ad_media, ad.custom_sponsor_logo].filter(Boolean).join(",");
-      rawMedia.split(",").forEach((url: string) => {
-        const trimmed = url.trim();
-        if (trimmed.includes("/ad-media/")) {
-          const filename = trimmed.split("/ad-media/").pop()?.split("?")[0];
-          if (filename) adFilesToRemove.push(filename);
-        }
-      });
+      if (ad?.ad_media) rawAdUrls.push(String(ad.ad_media));
+      if (ad?.custom_sponsor_logo) rawAdUrls.push(String(ad.custom_sponsor_logo));
     });
+    adFilesToRemove.push(...extractStoragePaths(rawAdUrls, "ad-media"));
 
+    const rawNewsUrls: string[] = [];
     [...(userNews.data || []), ...(userActiveNews.data || [])].forEach((item: any) => {
-      if (item.image_url && typeof item.image_url === "string") {
-        const trimmed = item.image_url.trim();
-        if (trimmed.includes("/news/")) {
-          const filename = trimmed.split("/news/").pop()?.split("?")[0];
-          if (filename) newsFilesToRemove.push(filename);
-        }
+      if (item?.image_url && typeof item.image_url === "string") {
+        rawNewsUrls.push(item.image_url.trim());
       }
     });
+    newsFilesToRemove.push(...extractStoragePaths(rawNewsUrls, "news"));
   } catch {}
 
   let rpcSucceeded = false;
@@ -370,24 +366,33 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
   const { purgeDeletedUserFromAgentCaches } = await import("@/lib/agent/agentCache");
   const { deleteAuth0IdentitiesByEmail } = await import("@/lib/security/auth0Management");
 
+  const { purgeStorageMedia } = await import("@/lib/utils/storageCleaner");
+
   evictAdFromL1FeedCaches();
   await Promise.allSettled([
-    previousUser.profileImage && String(previousUser.profileImage).includes("storage.supabase")
-      ? (() => {
-          const parts = String(previousUser.profileImage).split("/");
-          return supabaseAdmin.storage.from("dp").remove([`${parts.at(-2)}/${parts.at(-1)}`]);
-        })()
+    previousUser.profileImage
+      ? purgeStorageMedia(String(previousUser.profileImage), "dp", emailLower)
       : Promise.resolve(),
     adFilesToRemove.length > 0
-      ? supabaseAdmin.storage.from("ad-media").remove(Array.from(new Set(adFilesToRemove)))
+      ? purgeStorageMedia(
+          Array.from(new Set(adFilesToRemove)).map((p) => `/ad-media/${p}`),
+          "ad-media",
+          emailLower
+        )
       : Promise.resolve(),
     newsFilesToRemove.length > 0
-      ? supabaseAdmin.storage.from("news").remove(Array.from(new Set(newsFilesToRemove)))
+      ? purgeStorageMedia(
+          Array.from(new Set(newsFilesToRemove)).map((p) => `/news/${p}`),
+          "news",
+          emailLower
+        )
       : Promise.resolve(),
     purgeDeletedUserFromAgentCaches({ email: emailLower, ...graph }),
     deleteAuth0IdentitiesByEmail(emailLower),
     supabaseAdmin.rpc("delete_auth_user_by_email", { p_email: emailLower }),
     redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 2592000),
+    redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 2592000),
+    invalidateAuthStatusCache(emailLower),
     invalidateCachedProfile(emailLower),
     invalidateAllHighlights(),
     redisConnection.del(

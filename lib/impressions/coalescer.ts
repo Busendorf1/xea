@@ -3,24 +3,52 @@ import supabaseAdmin from "../utils/dbAdmin";
 import { invalidateCachedUserCampaigns } from "../utils/cache";
 import {
   addL1InFlightClicks,
+  addL1InFlightMutualSeen,
   addL1InFlightSeen,
   CanonicalClickType,
   CLICK_TYPE_TO_COLUMN,
   COALESCE_WINDOW_MS,
   isRedisAvailable,
   l1ActiveClickFlushers,
+  l1ActiveMutualSeenFlushers,
   l1ActiveSeenFlushers,
   l1ClickOwnerEmails,
   l1LastKnownImpCount,
+  l1LastKnownMutualImpCount,
   l1PendingClicks,
+  l1PendingMutualSeen,
   l1PendingSeen,
   REDIS_KEY_IMPRESSIONS,
+  REDIS_KEY_MUTUAL_IMPRESSIONS,
   removeL1InFlightClicks,
+  removeL1InFlightMutualSeen,
   removeL1InFlightSeen,
   setL1LastKnownImpCount,
+  setL1LastKnownMutualImpCount,
 } from "./constants";
 import { recordL1UserAdImpression } from "./l1UserCache";
-import { bufferAdClick, bufferAdImpression } from "./bufferWrites";
+import { bufferAdClick, bufferAdImpression, bufferAdMutualImpression } from "./bufferWrites";
+
+async function drainMutualSeenBufferForAd(adId: string): Promise<number | undefined> {
+  const batch = l1PendingMutualSeen.get(adId);
+  if (!batch || batch.delta <= 0) return l1LastKnownMutualImpCount.get(adId)?.count;
+  l1PendingMutualSeen.delete(adId);
+  addL1InFlightMutualSeen(adId, batch.delta);
+
+  try {
+    const updatedCount = await applyBatchedMutualSeenDeltaToAd(
+      adId,
+      batch.delta,
+      batch.adOwnerEmail
+    );
+    if (typeof updatedCount === "number") {
+      setL1LastKnownMutualImpCount(adId, updatedCount);
+    }
+    return updatedCount;
+  } finally {
+    removeL1InFlightMutualSeen(adId, batch.delta);
+  }
+}
 
 async function drainSeenBufferForAd(adId: string): Promise<number | undefined> {
   const batch = l1PendingSeen.get(adId);
@@ -57,13 +85,17 @@ export async function recordCoalescedAdSeen(
   meta: {
     userCap: number;
     isPlatformPost: boolean;
+    isMutualView?: boolean;
     adOwnerEmail?: string | null;
     dbImpressionsTarget?: number;
     dbImpressionCount?: number;
+    dbMutualImpressionCount?: number;
+    dbMutualTargetCount?: number;
     markSeenAds?: boolean;
   }
 ): Promise<number | undefined> {
   const nowIso = new Date().toISOString();
+  const isMutualView = Boolean(meta.isMutualView);
   recordL1UserAdImpression(emailKey, adId, { nowIso });
 
   const redisAvailable = isRedisAvailable();
@@ -87,8 +119,10 @@ export async function recordCoalescedAdSeen(
           pipe.sadd(`seen:ads:${emailKey}`, adId);
           pipe.expire(`seen:ads:${emailKey}`, 86400 * 30);
         }
-        pipe.hincrby(REDIS_KEY_IMPRESSIONS, adId, 1);
+        pipe.hincrby(isMutualView ? REDIS_KEY_MUTUAL_IMPRESSIONS : REDIS_KEY_IMPRESSIONS, adId, 1);
         await pipe.exec().catch(() => {});
+      } else if (isMutualView) {
+        await bufferAdMutualImpression(adId, 1).catch(() => {});
       } else {
         await bufferAdImpression(adId, 1).catch(() => {});
       }
@@ -140,7 +174,20 @@ export async function recordCoalescedAdSeen(
   })();
 
   if (redisAvailable) {
-    await userImpPromise;
+    // Redis atomic frequency counters & impression write-behind buffer are already updated synchronously above.
+    // Fire the user-level Postgres upsert asynchronously so /api/seen never blocks on DB latency.
+    void userImpPromise.catch(() => {});
+    if (isMutualView) {
+      const baseKnown =
+        l1LastKnownMutualImpCount.get(adId)?.count ?? meta.dbMutualImpressionCount ?? 0;
+      const cap = meta.dbMutualTargetCount ?? 0;
+      const optimisticMutualCount = cap > 0 ? Math.min(cap, baseKnown + 1) : baseKnown + 1;
+      setL1LastKnownMutualImpCount(adId, optimisticMutualCount);
+      if (meta.adOwnerEmail) {
+        invalidateCachedUserCampaigns(meta.adOwnerEmail).catch(() => {});
+      }
+      return optimisticMutualCount;
+    }
     const baseKnown = l1LastKnownImpCount.get(adId)?.count ?? meta.dbImpressionCount ?? 0;
     const optimisticCount = baseKnown + 1;
     setL1LastKnownImpCount(adId, optimisticCount);
@@ -151,6 +198,55 @@ export async function recordCoalescedAdSeen(
   }
 
   // Fallback to L1 hot-row coalescer only when Redis is offline/unavailable
+  if (isMutualView) {
+    const existingMutualBatch = l1PendingMutualSeen.get(adId);
+    if (existingMutualBatch) {
+      existingMutualBatch.delta += 1;
+      if (meta.adOwnerEmail && !existingMutualBatch.adOwnerEmail) {
+        existingMutualBatch.adOwnerEmail = meta.adOwnerEmail;
+      }
+    } else {
+      l1PendingMutualSeen.set(adId, {
+        delta: 1,
+        adOwnerEmail: meta.adOwnerEmail,
+        isPlatformPost: false,
+      });
+    }
+
+    if (l1ActiveMutualSeenFlushers.has(adId)) {
+      await userImpPromise;
+      const baseKnown =
+        l1LastKnownMutualImpCount.get(adId)?.count ?? meta.dbMutualImpressionCount ?? 0;
+      const pendingDelta = l1PendingMutualSeen.get(adId)?.delta ?? 0;
+      return baseKnown + pendingDelta;
+    }
+
+    l1ActiveMutualSeenFlushers.add(adId);
+    try {
+      const [, flushedMutualCount] = await Promise.all([
+        userImpPromise,
+        drainMutualSeenBufferForAd(adId),
+      ]);
+      if (process.env.VERCEL === "1") {
+        l1ActiveMutualSeenFlushers.delete(adId);
+      } else {
+        setTimeout(async () => {
+          try {
+            if (l1PendingMutualSeen.has(adId)) {
+              await drainMutualSeenBufferForAd(adId);
+            }
+          } finally {
+            l1ActiveMutualSeenFlushers.delete(adId);
+          }
+        }, COALESCE_WINDOW_MS);
+      }
+      return flushedMutualCount;
+    } catch (err) {
+      l1ActiveMutualSeenFlushers.delete(adId);
+      console.warn("⚠️ Fallback mutual seen record error:", err);
+      return undefined;
+    }
+  }
   const existingBatch = l1PendingSeen.get(adId);
   if (existingBatch) {
     existingBatch.delta += 1;
@@ -197,6 +293,79 @@ export async function recordCoalescedAdSeen(
     console.warn("⚠️ Fallback seen record error:", err);
     return undefined;
   }
+}
+
+async function applyBatchedMutualSeenDeltaToAd(
+  adId: string,
+  delta: number,
+  adOwnerEmail?: string | null
+): Promise<number | undefined> {
+  if (delta <= 0) return undefined;
+
+  try {
+    const rpcOut = await supabaseAdmin.rpc("increment_ad_mutual_impressions_bulk", {
+      p_ad_id: adId,
+      p_delta: delta,
+    });
+    if (!rpcOut?.error && rpcOut?.data) {
+      const row = Array.isArray(rpcOut.data) ? rpcOut.data[0] : rpcOut.data;
+      const newCount = Number((row as any)?.new_mutual_impression_count ?? 0);
+      if (adOwnerEmail) {
+        invalidateCachedUserCampaigns(adOwnerEmail).catch(() => {});
+      }
+      return newCount;
+    }
+  } catch {}
+
+  let targetTable: "addsactive" | "completed_ads" | "adds" = "addsactive";
+  let targetRow: any = null;
+
+  const { data: liveAd } = await supabaseAdmin
+    .from("addsactive")
+    .select("mutual_impression_count, mutual_targets, user_email")
+    .eq("id", adId)
+    .maybeSingle();
+
+  if (liveAd) {
+    targetRow = liveAd;
+    targetTable = "addsactive";
+  } else {
+    const { data: compAd } = await supabaseAdmin
+      .from("completed_ads")
+      .select("mutual_impression_count, mutual_targets, user_email")
+      .eq("id", adId)
+      .maybeSingle();
+    if (compAd) {
+      targetRow = compAd;
+      targetTable = "completed_ads";
+    }
+  }
+
+  if (!targetRow) return undefined;
+
+  const cap = Array.isArray(targetRow.mutual_targets) ? targetRow.mutual_targets.length : 0;
+  const rawNext = Number(targetRow.mutual_impression_count || 0) + delta;
+  const nextMutualCount = cap > 0 ? Math.min(cap, rawNext) : rawNext;
+  const resolvedOwner = adOwnerEmail || targetRow.user_email || null;
+
+  await supabaseAdmin
+    .from(targetTable)
+    .update({ mutual_impression_count: nextMutualCount })
+    .eq("id", adId);
+
+  if (targetTable === "addsactive") {
+    supabaseAdmin
+      .from("adds")
+      .update({ mutual_impression_count: nextMutualCount })
+      .eq("id", adId)
+      .then(() => {}, () => {});
+  }
+
+  if (resolvedOwner) {
+    invalidateCachedUserCampaigns(resolvedOwner).catch(() => {});
+  }
+
+  return nextMutualCount;
 }
 
 async function applyBatchedSeenDeltaToAd(
@@ -463,6 +632,12 @@ export async function drainL1CoalescedBuffers(): Promise<void> {
   const seenIds = Array.from(l1PendingSeen.keys());
   if (seenIds.length > 0) {
     await Promise.all(seenIds.map((adId) => drainSeenBufferForAd(adId).catch(() => undefined)));
+  }
+  const mutualSeenIds = Array.from(l1PendingMutualSeen.keys());
+  if (mutualSeenIds.length > 0) {
+    await Promise.all(
+      mutualSeenIds.map((adId) => drainMutualSeenBufferForAd(adId).catch(() => undefined))
+    );
   }
   const clickIds = Array.from(l1PendingClicks.keys());
   if (clickIds.length > 0) {

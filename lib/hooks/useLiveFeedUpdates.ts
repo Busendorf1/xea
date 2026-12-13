@@ -251,15 +251,25 @@ export function useLiveFeedUpdates({
       }
     };
 
-    const intervalId = setInterval(() => {
-      if (document.visibilityState !== "visible") return;
-      void pollLatestAds();
-    }, LIVE_FEED_POLL_INTERVAL_MS);
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNextPoll = () => {
+      if (cancelled) return;
+      // Add +/- 20% jitter so millions of open tabs never synchronize into a thundering herd
+      const jitteredDelay = Math.round(LIVE_FEED_POLL_INTERVAL_MS * (0.8 + Math.random() * 0.4));
+      timerId = setTimeout(() => {
+        if (cancelled) return;
+        if (document.visibilityState === "visible") {
+          void pollLatestAds();
+        }
+        scheduleNextPoll();
+      }, jitteredDelay);
+    };
+    scheduleNextPoll();
 
     return () => {
       cancelled = true;
       activeController?.abort();
-      clearInterval(intervalId);
+      if (timerId) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [handleIncomingAdDrop]);

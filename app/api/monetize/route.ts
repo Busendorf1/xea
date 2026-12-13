@@ -472,9 +472,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Unified Anti-replay check in Redis shared across /earn, /monetize, /seen, /click (C-16)
-    if (isRedisReady()) {
-      const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
+    // Unified Anti-replay check in Redis shared across /earn, /monetize, /seen, /click (fail-closed in prod)
+    if (!isRedisReady()) {
+      if (process.env.NODE_ENV === "production") {
+        return NextResponse.json(
+          { error: "Replay protection service temporarily unavailable. Please try again shortly." },
+          { status: 503 }
+        );
+      }
+    } else {
+      const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
       const tokenBurnKey = `used:feed_token:${tokenHash}`;
       const progressBurnKey = `used:feed_progress:${tokenHash}`;
       const [tokenFresh, progressFresh] = await Promise.all([

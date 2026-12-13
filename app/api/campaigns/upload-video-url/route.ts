@@ -2,11 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
+import { hlsQueue } from "@/lib/queue";
 
 const ALLOWED_VIDEO_BUCKETS = new Set(["ad-media", "news"]);
 const ALLOWED_VIDEO_EXTENSIONS = new Set(["mp4", "webm", "mov", "m4v"]);
+const ALLOWED_HLS_TABLES = new Set(["adds", "addsactive", "news", "newsactive"]);
 const MAX_VIDEO_DURATION_SECONDS = 180;
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB direct to Storage (bypasses Vercel 4.5MB Serverless cap)
+const SIGNED_UPLOAD_HLS_DELAY_MS = 15000; // Allow client to finish uploading to Storage before FFmpeg fetches source
 
 /**
  * POST /api/campaigns/upload-video-url
@@ -98,6 +101,62 @@ export async function POST(request: NextRequest) {
     const publicUrl = r2Base
       ? `${r2Base}/${bucket}/${finalPath.split("/").map(encodeURIComponent).join("/")}`
       : publicUrlData?.publicUrl || "";
+
+    // Enqueue delayed non-blocking HLS adaptive bitrate transcoding after client completes direct upload
+    const mediaId = finalPath.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const rawTableName = String(body.tableName || "").trim();
+    const candidateTableName = ALLOWED_HLS_TABLES.has(rawTableName) ? rawTableName : undefined;
+    const candidateRecordId = String(body.recordId || "").trim() || undefined;
+    let verifiedTableName: string | undefined;
+    let verifiedRecordId: string | undefined;
+
+    // Prevent cross-user IDOR: only forward tableName/recordId when caller owns the target row
+    if (candidateTableName && candidateRecordId) {
+      try {
+        const { data: ownerRow, error: ownerErr } = await supabaseAdmin
+          .from(candidateTableName)
+          .select("id, user_email")
+          .eq("id", candidateRecordId)
+          .maybeSingle();
+        if (
+          !ownerErr &&
+          ownerRow &&
+          typeof ownerRow.user_email === "string" &&
+          ownerRow.user_email.toLowerCase().trim() === email.toLowerCase().trim()
+        ) {
+          verifiedTableName = candidateTableName;
+          verifiedRecordId = candidateRecordId;
+        }
+      } catch {
+        // Fail closed: omit tableName/recordId when ownership lookup fails
+      }
+    }
+
+    const hlsSourceUrl = publicUrlData?.publicUrl || publicUrl;
+
+    if (hlsSourceUrl) {
+      try {
+        void Promise.resolve(
+          hlsQueue.add(
+            "transcode-video",
+            {
+              sourceUrl: hlsSourceUrl,
+              mediaId,
+              bucketName: bucket,
+              ...(verifiedTableName && verifiedRecordId
+                ? { tableName: verifiedTableName, recordId: verifiedRecordId }
+                : {}),
+            },
+            {
+              delay: SIGNED_UPLOAD_HLS_DELAY_MS,
+              jobId: `hls_${mediaId}`,
+            }
+          )
+        ).catch(() => {});
+      } catch {
+        // Best-effort enqueue only; never fail signed upload URL issuance if Redis is offline
+      }
+    }
 
     return NextResponse.json({
       success: true,

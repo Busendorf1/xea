@@ -9,6 +9,7 @@ const memoryCache = new Map<string, { timestamp: number; data: any }>();
 const MONOTONIC_AD_FIELDS = [
   "impression_count",
   "seen",
+  "mutual_impression_count",
   "clicks_phone",
   "clicks_whatsapp",
   "clicks_website",
@@ -18,6 +19,7 @@ const MONOTONIC_AD_FIELDS = [
   "clicks_android",
   "clicks_watch_now",
   "clicks_read_more",
+  "clicks_poll",
   "total_clicks",
   "fraud_intercepted_count",
   "mutual_adds_count",
@@ -87,7 +89,8 @@ export function mergeMonotonicAdMetrics<T extends Record<string, any>>(
       toSafeNum(merged.clicks_ios) +
       toSafeNum(merged.clicks_android) +
       toSafeNum(merged.clicks_watch_now) +
-      toSafeNum(merged.clicks_read_more);
+      toSafeNum(merged.clicks_read_more) +
+      toSafeNum(merged.clicks_poll);
     const unifiedClicks = Math.max(channelSum, toSafeNum(merged.total_clicks));
     if (merged.total_clicks !== undefined && unifiedClicks !== toSafeNum(merged.total_clicks)) {
       merged.total_clicks = unifiedClicks;
@@ -96,8 +99,13 @@ export function mergeMonotonicAdMetrics<T extends Record<string, any>>(
 
     if (changed) {
       const targetImpressions = toSafeNum(merged.impressions);
+      const mutualSeen = toSafeNum(merged.mutual_impression_count);
+      const totalViews = unifiedSeen + mutualSeen;
+      if (merged.total_impression_count !== undefined) {
+        merged.total_impression_count = totalViews;
+      }
       if (merged.ctr !== undefined) {
-        merged.ctr = unifiedSeen > 0 ? Number(((unifiedClicks / unifiedSeen) * 100).toFixed(2)) : 0;
+        merged.ctr = totalViews > 0 ? Number(((unifiedClicks / totalViews) * 100).toFixed(2)) : 0;
       }
       if (merged.remaining_impressions !== undefined) {
         merged.remaining_impressions = Math.max(0, targetImpressions - unifiedSeen);

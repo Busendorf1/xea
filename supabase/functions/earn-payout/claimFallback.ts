@@ -81,6 +81,30 @@ export async function executeDirectDbEarnFallback(params: {
     );
   }
 
+  const rawMutualTargets = Array.isArray(adRow.mutual_targets)
+    ? adRow.mutual_targets
+    : typeof adRow.mutual_targets === "string"
+      ? adRow.mutual_targets
+          .trim()
+          .replace(/^\{|\}$/g, "")
+          .split(",")
+          .map((s: string) => s.trim().replace(/^["']+|["']+$/g, ""))
+      : [];
+  if (
+    rawMutualTargets.some(
+      (entry: unknown) => String(entry ?? "").toLowerCase().trim() === cleanEmail,
+    )
+  ) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "MUTUAL_AD_NOT_EARNABLE",
+        error: "Mutual ads do not pay earning rewards.",
+      },
+      400,
+    );
+  }
+
   const freqCap = Math.max(1, Number(adRow.user_frequency_cap ?? adRow.frequency_cap ?? 1));
   const { data: existingImp } = await supabase
     .from("ad_impressions")
@@ -182,7 +206,7 @@ export async function executeDirectDbEarnFallback(params: {
   const nextBalance = Math.round((currentBal + netCredited) * 100) / 100;
   const nextMonetized = hasCancelled ? "false" : currentlyMonetized || nextClicks >= 500 ? "true" : "false";
 
-  await supabase
+  const { data: casUpdatedUser, error: casErr } = await supabase
     .from("users")
     .update({
       balance: nextBalance,
@@ -192,7 +216,21 @@ export async function executeDirectDbEarnFallback(params: {
       ...(nextMonetized === "true" && !currentlyMonetized ? { monetized_at: nowIso } : {}),
       last_active_at: nowIso,
     })
-    .eq("id", user.id);
+    .eq("id", user.id)
+    .eq("balance", user.balance)
+    .select("id")
+    .maybeSingle();
+
+  if (casErr || !casUpdatedUser) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "BALANCE_CONFLICT",
+        error: "Wallet balance changed concurrently. Please retry.",
+      },
+      409,
+    );
+  }
 
   const fbMilestoneRes = await checkAndInsertEdgeMilestoneNotifications(supabase, {
     email: cleanEmail,

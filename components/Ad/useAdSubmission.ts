@@ -165,7 +165,59 @@ export function useAdSubmission({
               }
             }
 
-            // Server-enforced Fast-Start MP4 Remux, 180s Duration Gate & CDN Upload (fail-closed)
+            // Videos > 4MB bypass Vercel's 4.5MB serverless body ceiling via direct presigned Storage upload
+            const DIRECT_VIDEO_THRESHOLD_BYTES = 4 * 1024 * 1024;
+            if (optimizedFile.size > DIRECT_VIDEO_THRESHOLD_BYTES) {
+              const durationSeconds = await new Promise<number>((resolve) => {
+                try {
+                  const objUrl = URL.createObjectURL(optimizedFile);
+                  const probe = document.createElement("video");
+                  probe.preload = "metadata";
+                  probe.onloadedmetadata = () => {
+                    const dur = Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : 1;
+                    URL.revokeObjectURL(objUrl);
+                    resolve(dur);
+                  };
+                  probe.onerror = () => {
+                    URL.revokeObjectURL(objUrl);
+                    resolve(0);
+                  };
+                  probe.src = objUrl;
+                } catch {
+                  resolve(0);
+                }
+              });
+
+              const signVidRes = await fetch("/api/campaigns/upload-video-url", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  bucket: "ad-media",
+                  fileName: uniqueFileName,
+                  durationSeconds,
+                  fileSizeBytes: optimizedFile.size,
+                }),
+              });
+              const signVidJson = await signVidRes.json().catch(() => null);
+              if (!signVidRes.ok || !signVidJson?.path || !signVidJson?.token || !signVidJson?.publicUrl) {
+                throw new Error(
+                  signVidJson?.error || "Video upload rejected (max 180 seconds, 50MB)."
+                );
+              }
+
+              const { error: directVidErr } = await supabase.storage
+                .from("ad-media")
+                .uploadToSignedUrl(signVidJson.path, signVidJson.token, optimizedFile, {
+                  cacheControl: "3600",
+                  contentType: file.type || "video/mp4",
+                });
+              if (directVidErr) {
+                throw new Error(directVidErr.message || "Failed to upload video to storage.");
+              }
+              return signVidJson.publicUrl as string;
+            }
+
+            // Small videos (<= 4MB): Server-enforced Fast-Start MP4 Remux, 180s Duration Gate & CDN Upload
             const videoFormData = new FormData();
             videoFormData.append("file", optimizedFile, uniqueFileName);
             videoFormData.append("bucket", "ad-media");

@@ -23,6 +23,7 @@ import {
   validateAndSubmitAdCampaignRpc,
   verifyModerationWindowAndBuildActiveAd,
 } from "./processPaymentAdActions";
+import { normalizeMutualTargets } from "../ads/mutualTargets";
 
 export async function processSuccessfulPayment(
   reference: string,
@@ -168,6 +169,23 @@ export async function processSuccessfulPayment(
           isContinue,
           preservedBookmarkCount
         );
+        if (activeAd.display_mutual_button !== false) {
+          let targets = normalizeMutualTargets(activeAd.mutual_targets, user_email);
+          if (targets.length === 0 || isContinue) {
+            try {
+              const { data: ownerProf } = await supabaseAdmin
+                .from("users")
+                .select("mutuals")
+                .eq("email", user_email)
+                .maybeSingle();
+              const fresh = normalizeMutualTargets(ownerProf?.mutuals, user_email);
+              if (fresh.length > 0) targets = fresh;
+            } catch {}
+          }
+          activeAd.mutual_targets = targets;
+        } else {
+          activeAd.mutual_targets = [];
+        }
 
         const { data: insertedRows, error: insertErr } = await supabaseAdmin
           .from("addsactive")
@@ -392,22 +410,38 @@ export async function processSuccessfulPayment(
             }
             const currentRate =
               hl.is_bidded && hl.bid_price ? Math.max(hlFloorNgn, Number(hl.bid_price)) : hlFloorNgn;
+            const currentHlDays = Math.max(1, Math.min(90, Math.floor(Number(hl.campaign_days || 1))));
+            const totalHlDays = Math.max(1, Math.min(90, currentHlDays + Math.max(0, additional_days)));
+            const canonicalPriorityNgnRaw = Number(mergedMetadata.custom_priority_bid_ngn ?? 0);
             const customPriorityRaw = Number(
               mergedMetadata.customPriorityBid ?? mergedMetadata.custom_priority_bid ?? 0
             );
             const customPriorityLocal =
               Number.isFinite(customPriorityRaw) && customPriorityRaw > 0 ? customPriorityRaw : 0;
             const customPriorityNgn =
-              customPriorityLocal > 0 && getUserCurrency(hlPricingCountry) === "USD"
+              Number.isFinite(canonicalPriorityNgnRaw) && canonicalPriorityNgnRaw > 0
+                ? canonicalPriorityNgnRaw
+                : customPriorityLocal > 0 &&
+                  getUserCurrency(hlPricingCountry) === "USD" &&
+                  customPriorityLocal < 2000
                 ? convertUsdToNgn(customPriorityLocal)
                 : customPriorityLocal;
+            const amortizedPriorityPerDay =
+              customPriorityNgn > 0 ? Number((customPriorityNgn / totalHlDays).toFixed(2)) : 0;
             const requestedRate = Number(mergedMetadata.newBidPrice ?? cost_per_impression ?? 0);
-            const effectiveRate =
+            const rawEffectiveRate =
               customPriorityNgn > 0
-                ? Math.max(currentRate + customPriorityNgn, Number(cost_per_impression || 0))
+                ? Number((Math.max(currentRate, hlFloorNgn) + amortizedPriorityPerDay).toFixed(2))
                 : requestedRate > currentRate
                 ? requestedRate
                 : currentRate;
+            const hlBoostPaidNgn = Number(paidAmount ?? expectedAmount ?? 0);
+            const maxFundedRate = Number(
+              (((Number(hl.total_cost || 0) + hlBoostPaidNgn + 1) / totalHlDays)).toFixed(2)
+            );
+            const effectiveRate = hl.is_admin_post
+              ? 0
+              : Math.max(hlFloorNgn, Math.min(rawEffectiveRate, Math.max(currentRate, maxFundedRate)));
 
             await applyHighlightBoostUpdate({
               ad_id,

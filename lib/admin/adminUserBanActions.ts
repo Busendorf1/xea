@@ -301,6 +301,11 @@ export async function handleAdAccountAction(adminEmail: string, userId: string, 
     .update({
       ad_account_status: adStatus,
       ad_ban_until: adBanUntil,
+      ...(adStatus === "temp_blocked"
+        ? { suspended_until: adBanUntil }
+        : adStatus === "active"
+        ? { suspended_until: null }
+        : {}),
       ad_ban_reason: adStatus === "active" ? null : banReason || null,
       ...(adStatus === "perm_banned" ? { balance: 0 } : {}),
     })
@@ -367,6 +372,10 @@ export async function handleAdAccountAction(adminEmail: string, userId: string, 
       ]);
       if (isRedisReady()) {
         await redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 2592000).catch(() => {});
+        await redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 2592000).catch(() => {});
+      }
+    } else if (adStatus === "temp_blocked") {
+      if (isRedisReady()) {
         await redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 2592000).catch(() => {});
       }
     } else if (adStatus === "active") {

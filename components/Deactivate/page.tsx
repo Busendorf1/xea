@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { deactivationSchema } from "@/lib/validationSchemas";
 import styles from "./page.module.css";
 import { useRouter } from "next/navigation";
@@ -26,13 +26,34 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [confirmEmailInput, setConfirmEmailInput] = useState("");
+  const [walletPin, setWalletPin] = useState("");
+  const [hasWalletPin, setHasWalletPin] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [holdProgress, setHoldProgress] = useState(0);
   const holdIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const email = session?.user?.email;
 
+  useEffect(() => {
+    let active = true;
+    fetch("/api/wallet/pin", { method: "GET" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (active && typeof d?.hasPin === "boolean") {
+          setHasWalletPin(d.hasPin);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const startHold = () => {
     if (loading) return;
+    if (hasWalletPin && !/^\d{4}$/.test(walletPin.trim())) {
+      setError("Please enter your 4-digit Wallet PIN before holding to delete.");
+      return;
+    }
     setHoldProgress(0);
     const startTime = Date.now();
     const duration = 2000;
@@ -79,6 +100,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
         body: JSON.stringify({
           confirmEmail: (email || "").trim().toLowerCase(),
           forfeitConfirmed: true,
+          ...(walletPin.trim() ? { pin: walletPin.trim() } : {}),
         }),
       });
 
@@ -233,6 +255,38 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                   <p className={styles.modalWarningNote}>
                     This action cannot be undone. Are you absolutely certain?
                   </p>
+                  {hasWalletPin && (
+                    <div className={styles.inputGroup} style={{ marginTop: "12px" }}>
+                      <label className={styles.inputLabel} htmlFor="deactivate-wallet-pin">
+                        Enter 4-Digit Wallet PIN to Authorize Deletion:
+                      </label>
+                      <input
+                        id="deactivate-wallet-pin"
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={4}
+                        autoComplete="off"
+                        placeholder="••••"
+                        value={walletPin}
+                        onChange={(e) => {
+                          setWalletPin(e.target.value.replace(/\D/g, "").slice(0, 4));
+                          if (error) setError("");
+                        }}
+                        disabled={loading}
+                        style={{
+                          width: "100%",
+                          padding: "10px 12px",
+                          borderRadius: "10px",
+                          border: "1px solid var(--border, #334155)",
+                          background: "var(--card, transparent)",
+                          color: "inherit",
+                          fontSize: "16px",
+                          letterSpacing: "0.35em",
+                          textAlign: "center",
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className={styles.modalActions}>

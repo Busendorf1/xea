@@ -43,7 +43,7 @@ async function handleDeleteHighlight(req: NextRequest, explicitId?: string | nul
       });
 
       if (item.image_url) {
-        await purgeStorageMedia(item.image_url, "news").catch(() => {});
+        await purgeStorageMedia(item.image_url, "news", emailLower).catch(() => {});
       }
 
       await supabaseAdmin.from("news").delete().eq("id", id);
@@ -73,7 +73,7 @@ async function handleDeleteHighlight(req: NextRequest, explicitId?: string | nul
       });
 
       if (activeItem.image_url) {
-        await purgeStorageMedia(activeItem.image_url, "news").catch(() => {});
+        await purgeStorageMedia(activeItem.image_url, "news", emailLower).catch(() => {});
       }
 
       await supabaseAdmin.from("newsactive").delete().eq("id", id);

@@ -9,6 +9,7 @@ import dockStyles from "./conciergeDock.module.css";
 import type { FlowChoice } from "./flowData";
 import type { DialogueMessage, PendingAuth } from "./conciergeTypes";
 import TermsAgreementBox from "./TermsAgreementBox";
+import MemberCountBadge from "@/components/ui/MemberCountBadge/MemberCountBadge";
 
 const styles = { ...modalStyles, ...dockStyles };
 
@@ -145,6 +146,9 @@ export default function ConciergeModal({
 
         {/* Modal Choice Dock (50% Split) */}
         <footer className={styles.modalDock}>
+          <div style={{ display: "flex", justifyContent: "flex-start" }}>
+            <MemberCountBadge active={!isClosing} compact />
+          </div>
           {pendingAuth ? (
             <TermsAgreementBox
               pendingAuth={pendingAuth}

@@ -227,34 +227,41 @@ describe("Admin Security, Queries & Cache Fixes", () => {
   });
 
   it("blocks banning, suspending, deactivating, or deleting admin accounts", async () => {
-    const {
-      handleSuspendUser,
-      handleDeleteUser,
-      handleAdAccountAction,
-      handleDeactivateAccount,
-    } = await import("../admin/adminUserSecurityActions");
+    const prevAdminEmail = process.env.ADMIN_EMAIL;
+    process.env.ADMIN_EMAIL = "admin@paayh.com";
+    try {
+      const {
+        handleSuspendUser,
+        handleDeleteUser,
+        handleAdAccountAction,
+        handleDeactivateAccount,
+      } = await import("../admin/adminUserSecurityActions");
 
-    mockDbHandlers["users"] = () => ({
-      data: { id: "admin-1", email: "admin@paayh.com", username: "admin" },
-      error: null,
-    });
+      mockDbHandlers["users"] = () => ({
+        data: { id: "admin-1", email: "admin@paayh.com", username: "admin" },
+        error: null,
+      });
 
-    const s = await handleSuspendUser("nonsom019@gmail.com", "admin-1", { suspendedUntil: null });
-    expect(s.status).toBe(403);
+      const s = await handleSuspendUser("operator@paayh.com", "admin-1", { suspendedUntil: null });
+      expect(s.status).toBe(403);
 
-    const d = await handleDeleteUser("nonsom019@gmail.com", "admin-1");
-    expect(d.status).toBe(403);
+      const d = await handleDeleteUser("operator@paayh.com", "admin-1");
+      expect(d.status).toBe(403);
 
-    const b = await handleAdAccountAction("nonsom019@gmail.com", "admin-1", {
-      adStatus: "perm_banned",
-      banReason: "test",
-    });
-    expect(b.status).toBe(403);
+      const b = await handleAdAccountAction("operator@paayh.com", "admin-1", {
+        adStatus: "perm_banned",
+        banReason: "test",
+      });
+      expect(b.status).toBe(403);
 
-    const deact = await handleDeactivateAccount("nonsom019@gmail.com", "admin-1", {
-      deactivated: true,
-    });
-    expect(deact.status).toBe(403);
+      const deact = await handleDeactivateAccount("operator@paayh.com", "admin-1", {
+        deactivated: true,
+      });
+      expect(deact.status).toBe(403);
+    } finally {
+      if (prevAdminEmail === undefined) delete process.env.ADMIN_EMAIL;
+      else process.env.ADMIN_EMAIL = prevAdminEmail;
+    }
   });
 
   it("handleAdAccountAction(active) clears perm_banned, deactivated, AND revoked_before in Redis", async () => {

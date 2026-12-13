@@ -120,7 +120,13 @@ export async function POST(req: NextRequest) {
 
     const isBidded = !!(highlightData.isBidded ?? highlightData.is_bidded);
     const rawBidPrice = highlightData.bidPrice ?? highlightData.bid_price;
-    const bidPrice = rawBidPrice ? parseFloat(String(rawBidPrice)) : null;
+    const parsedBidPrice = rawBidPrice !== undefined && rawBidPrice !== null && rawBidPrice !== ""
+      ? parseFloat(String(rawBidPrice))
+      : null;
+    if (parsedBidPrice !== null && (!Number.isFinite(parsedBidPrice) || parsedBidPrice < 0)) {
+      return NextResponse.json({ error: "Invalid highlight bid price." }, { status: 400 });
+    }
+    const bidPrice = parsedBidPrice;
     const highlightType =
       String(highlightData.highlightType ?? highlightData.highlight_type ?? "").trim().toLowerCase() === "feed"
         ? "feed"
@@ -129,10 +135,11 @@ export async function POST(req: NextRequest) {
       highlightType === "feed"
         ? Math.max(1, Math.min(3, Math.floor(Number(highlightData.dailyRetargetCap ?? highlightData.daily_retarget_cap ?? 1))))
         : 1;
-    const campaignDays = Math.max(
-      1,
-      Math.min(90, Number(highlightData.campaignDays ?? highlightData.campaign_days ?? 1))
-    );
+    const rawCampaignDays = Number(highlightData.campaignDays ?? highlightData.campaign_days ?? 1);
+    if (!Number.isFinite(rawCampaignDays) || rawCampaignDays < 1 || rawCampaignDays > 90) {
+      return NextResponse.json({ error: "Campaign duration must be between 1 and 90 days." }, { status: 400 });
+    }
+    const campaignDays = Math.floor(rawCampaignDays);
     const finalImageUrl = highlightData.image_url || highlightData.imageUrl;
     const resolvedIsAiContent = !!(highlightData.isAiContent ?? highlightData.is_ai_content);
     const resolvedSponsorName =
@@ -239,7 +246,7 @@ export async function POST(req: NextRequest) {
             is_ai_content: resolvedIsAiContent,
             status: "pending_review",
             approved_at: null,
-            payment_status: isDeliveringActive && !isBudgetIncreased ? "paid" : "unpaid",
+            payment_status: isDeliveringActive && !isBudgetIncreased ? "active_edit" : "unpaid",
             ...(parsedScheduledStart ? { scheduled_start_at: parsedScheduledStart } : {}),
           })
           .eq("id", editingId);
@@ -259,7 +266,7 @@ export async function POST(req: NextRequest) {
           is_ai_content: resolvedIsAiContent,
           status: "pending_review",
           approved_at: null,
-          payment_status: isDeliveringActive && !isBudgetIncreased ? "paid" : "unpaid",
+          payment_status: isDeliveringActive && !isBudgetIncreased ? "active_edit" : "unpaid",
           ...(parsedScheduledStart ? { scheduled_start_at: parsedScheduledStart } : {}),
         });
         if (insErr) {

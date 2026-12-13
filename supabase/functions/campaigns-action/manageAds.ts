@@ -53,6 +53,26 @@ export async function handleSubmitAd(
   if (!prodCtaCheck.valid) {
     return errorResponse(prodCtaCheck.error || "Invalid product CTA URL.", 400);
   }
+  const hlsCheck = validateSafeUrl(src?.hls_url ?? src?.hlsUrl, { allowRelativePath: false });
+  if (!hlsCheck.valid) {
+    return errorResponse(hlsCheck.error || "Invalid HLS stream URL.", 400);
+  }
+  const iosCheck = validateSafeUrl(src?.action_ios ?? src?.actionIos, { allowRelativePath: false });
+  if (!iosCheck.valid) {
+    return errorResponse(iosCheck.error || "Invalid iOS store URL.", 400);
+  }
+  const androidCheck = validateSafeUrl(src?.action_android ?? src?.actionAndroid, {
+    allowRelativePath: false,
+  });
+  if (!androidCheck.valid) {
+    return errorResponse(androidCheck.error || "Invalid Android store URL.", 400);
+  }
+  const watchNowCheck = validateSafeUrl(src?.action_watch_now ?? src?.actionWatchNow, {
+    allowRelativePath: false,
+  });
+  if (!watchNowCheck.valid) {
+    return errorResponse(watchNowCheck.error || "Invalid Watch Now URL.", 400);
+  }
 
   const isAdmin = isAdminEmail(cleanEmail);
   let wasCompleted = false;
@@ -227,6 +247,34 @@ export async function handleSubmitAd(
       ? rawEmp.trim()
       : null;
 
+  const displayMutualButton =
+    (src?.display_mutual_button ?? src?.displayMutualButton) !== false;
+  let resolvedMutualTargets: string[] = [];
+  if (displayMutualButton) {
+    try {
+      const { data: ownerProf } = await supabase
+        .from("users")
+        .select("mutuals")
+        .eq("email", resolvedOwnerEmail)
+        .maybeSingle();
+      const rawMutuals = Array.isArray(ownerProf?.mutuals)
+        ? ownerProf.mutuals
+        : typeof ownerProf?.mutuals === "string"
+          ? ownerProf.mutuals.split(",")
+          : [];
+      const seenMutuals = new Set<string>();
+      for (const m of rawMutuals) {
+        const clean = String(m ?? "").toLowerCase().trim();
+        if (!clean || clean === resolvedOwnerEmail || seenMutuals.has(clean)) continue;
+        seenMutuals.add(clean);
+        resolvedMutualTargets.push(clean);
+        if (resolvedMutualTargets.length >= 50) break;
+      }
+    } catch {
+      resolvedMutualTargets = [];
+    }
+  }
+
   const payload: Record<string, unknown> = {
     ...(editingId ? { id: editingId } : {}),
     user_email: resolvedOwnerEmail,
@@ -235,7 +283,7 @@ export async function handleSubmitAd(
     ad_content: adContent.slice(0, 2000),
     ad_media_type: String(src?.ad_media_type ?? src?.adMediaType ?? "image"),
     ad_media: mediaCheck.sanitized,
-    hls_url: src?.hls_url ?? src?.hlsUrl ?? null,
+    hls_url: hlsCheck.sanitized,
     custom_sponsor_name:
       isAdmin && (src?.custom_sponsor_name ?? src?.customSponsorName ?? src?.custom_brand_name ?? src?.customBrandName)
         ? String(src?.custom_sponsor_name ?? src?.customSponsorName ?? src?.custom_brand_name ?? src?.customBrandName)
@@ -268,9 +316,9 @@ export async function handleSubmitAd(
     action_whatsapp: src?.action_whatsapp ?? src?.actionWhatsapp ?? null,
     action_website: ctaCheck.sanitized,
     action_email: src?.action_email ?? src?.actionEmail ?? null,
-    action_ios: src?.action_ios ?? src?.actionIos ?? null,
-    action_android: src?.action_android ?? src?.actionAndroid ?? null,
-    action_watch_now: src?.action_watch_now ?? src?.actionWatchNow ?? null,
+    action_ios: iosCheck.sanitized,
+    action_android: androidCheck.sanitized,
+    action_watch_now: watchNowCheck.sanitized,
     product_cta_type: src?.product_cta_type ?? src?.productCtaType ?? null,
     product_cta_link: prodCtaCheck.sanitized,
     poll_question: pollValidation.hasPoll ? pollValidation.pollQuestion : null,
@@ -281,7 +329,8 @@ export async function handleSubmitAd(
         ? null
         : [],
     poll_total_votes: 0,
-    display_mutual_button: Boolean(src?.display_mutual_button ?? src?.displayMutualButton),
+    display_mutual_button: displayMutualButton,
+    mutual_targets: resolvedMutualTargets,
     allow_bookmark: (src?.allow_bookmark ?? src?.allowBookmark) !== false,
     targeting_all: Boolean(src?.targeting_all ?? src?.targetingAll),
     is_ai_content: Boolean(src?.is_ai_content ?? src?.isAiContent),
@@ -315,6 +364,7 @@ export async function handleSubmitAd(
       ? {
           completed_at: null,
           impression_count: 0,
+          mutual_impression_count: 0,
           daily_impression_count: 0,
           clicks_phone: 0,
           clicks_whatsapp: 0,
@@ -353,6 +403,7 @@ export async function handleSubmitAd(
     delete fallbackPayload.hls_url;
     delete fallbackPayload.title;
     delete fallbackPayload.clicks_product_cta;
+    delete fallbackPayload.mutual_impression_count;
     delete fallbackPayload.clicks_ios;
     delete fallbackPayload.clicks_android;
     delete fallbackPayload.clicks_watch_now;

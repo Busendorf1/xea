@@ -69,6 +69,8 @@ export interface CampaignCandidate {
   cost_per_impression?: number | null;
   impressions?: number | null;
   impression_count?: number | null;
+  mutual_targets?: string[] | null;
+  mutual_impression_count?: number | null;
   seen_count?: number | null;
   admin_statement?: string | null;
   status?: string | null;
@@ -244,6 +246,17 @@ export function evaluateAdTargeting(
       eligible: Boolean(ad.targeting_all || ad.is_admin_post || (!hasGeoRestriction && !hasDemoRestriction)),
       relevanceScore: 1,
     };
+  }
+
+  // Priority Mutual Network Match: Advertiser's mutuals receive the ad directly (non-earning Mutual Ad)
+  const viewerEmailLower = String(viewer.email || "").toLowerCase().trim();
+  if (viewerEmailLower && Array.isArray(ad.mutual_targets) && ad.mutual_targets.length > 0) {
+    const isMutualTarget = ad.mutual_targets.some(
+      (entry) => String(entry ?? "").toLowerCase().trim() === viewerEmailLower,
+    );
+    if (isMutualTarget) {
+      return { eligible: true, relevanceScore: 150 };
+    }
   }
 
   if (ad.targeting_all === true || ad.is_admin_post === true) {

@@ -11,7 +11,7 @@ import { getCachedProfile, getCachedHighlights } from "@/lib/utils/cache";
 import { signAdImpressionToken, evaluateAdTargeting, computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
 import { sanitizePublicFeedItems } from "./feed/publisherProfiles";
 import { hydrateFeedPollAndStyleMetadata } from "./feed/pollVoteCache";
-import { decryptProfilePII } from "@/lib/security/piiCrypto";
+import { decryptProfilePII, maskPhoneNumber } from "@/lib/security/piiCrypto";
 import {
   autoProvisionDashboardUser,
   checkDashboardAccountAccess,
@@ -417,12 +417,19 @@ export async function getUserProfileForDashboard(
     }
   } catch {}
 
-  // Strip sensitive credentials and decrypt PII from RSC client payload
+  // Strip sensitive credentials, decrypt PII, and mask phone number in RSC client payload
   const decrypted = decryptProfilePII(user) || user;
   const specialRole = getSpecialRoleProfile(email, decrypted);
+  const maskedPhone =
+    typeof decrypted.phone === "string" && decrypted.phone.trim() !== ""
+      ? maskPhoneNumber(decrypted.phone)
+      : "";
   const sanitizedUser = {
     ...decrypted,
+    phone: maskedPhone,
+    has_phone: Boolean(maskedPhone),
     passphrase: "",
+    is_admin: isAdminEmail(email),
     is_career: specialRole.isCareer,
     is_affiliate: specialRole.isAffiliate,
     affiliate_role: specialRole.affiliateRole,

@@ -4,6 +4,7 @@ import { checkAccountBlockedEdge, getVerifiedUserEmail } from "../_shared/auth.t
 import { errorResponse, handleCorsOptions, withCors } from "../_shared/cors.ts";
 import { checkEdgeRateLimit } from "../_shared/rateLimit.ts";
 import {
+  handleGetBeneficiaries,
   handleInitialize,
   handleResolveRecipient,
   handleTransfer,
@@ -82,6 +83,9 @@ serve(async (req: Request) => {
       }
     }
 
+    if (action === "beneficiaries") {
+      return withCors(await handleGetBeneficiaries(supabase, cleanEmail), req);
+    }
     if (action === "resolve_recipient") {
       return withCors(await handleResolveRecipient(supabase, cleanEmail, body), req);
     }

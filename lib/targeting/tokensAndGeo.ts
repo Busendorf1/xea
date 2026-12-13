@@ -49,17 +49,65 @@ export function getEarnTokenSecret(): string {
   return getEarnTokenCandidateSecrets()[0] || "";
 }
 
+export type ImpressionTokenScope = "feed" | "bookmark" | "shared";
+
+export function parseImpressionTokenScope(token: unknown): ImpressionTokenScope {
+  const raw = typeof token === "string" ? token.trim() : "";
+  if (raw.startsWith("bm:")) return "bookmark";
+  if (raw.startsWith("sh:")) return "shared";
+  return "feed";
+}
+
 /**
- * Signs an ad impression token for a specific viewer and timestamp using CNSA 2.0 HMAC-SHA-384.
+ * Signs an ad impression token for a specific viewer, timestamp, and channel scope using CNSA 2.0 HMAC-SHA-384.
+ * Bookmark (`bm:`) and shared (`sh:`) tokens cryptographically bind their scope so callers cannot strip flags
+ * to bypass bookmark non-earnable rules, 8-hour CTA caps, or feed location requirements.
  */
 export function signAdImpressionToken(
   adId: string,
   viewerEmail: string,
-  servedAt: number
+  servedAt: number,
+  scope: ImpressionTokenScope = "feed"
 ): string {
   const secretKey = getEarnTokenSecret();
-  const payload = `${adId}:${viewerEmail.toLowerCase().trim()}:${servedAt}`;
+  const cleanEmail = viewerEmail.toLowerCase().trim();
+  if (scope === "bookmark") {
+    const payload = `bm:${adId}:${cleanEmail}:${servedAt}`;
+    return `bm:${crypto.createHmac("sha384", secretKey).update(payload).digest("hex")}`;
+  }
+  if (scope === "shared") {
+    const payload = `sh:${adId}:${cleanEmail}:${servedAt}`;
+    return `sh:${crypto.createHmac("sha384", secretKey).update(payload).digest("hex")}`;
+  }
+  const payload = `${adId}:${cleanEmail}:${servedAt}`;
   return crypto.createHmac("sha384", secretKey).update(payload).digest("hex");
+}
+
+/**
+ * Verifies a channel-scoped impression token (`feed`, `bm:` bookmark, or `sh:` shared) in constant time.
+ */
+export function verifyScopedImpressionToken(params: {
+  adId: string;
+  emails: string[];
+  servedAt: number | string;
+  token: string;
+  candidateKeys: string[];
+}): { valid: boolean; scope: ImpressionTokenScope } {
+  const rawToken = String(params.token || "").trim();
+  const scope = parseImpressionTokenScope(rawToken);
+  const cleanEmails = Array.from(new Set(params.emails.map((e) => e.trim()).filter(Boolean)));
+  if (scope === "bookmark") {
+    const hexPart = rawToken.slice(3);
+    const payloads = cleanEmails.map((e) => `bm:${params.adId}:${e}:${params.servedAt}`);
+    return { valid: verifyHmacSignature(payloads, hexPart, params.candidateKeys), scope };
+  }
+  if (scope === "shared") {
+    const hexPart = rawToken.slice(3);
+    const payloads = cleanEmails.map((e) => `sh:${params.adId}:${e}:${params.servedAt}`);
+    return { valid: verifyHmacSignature(payloads, hexPart, params.candidateKeys), scope };
+  }
+  const payloads = cleanEmails.map((e) => `${params.adId}:${e}:${params.servedAt}`);
+  return { valid: verifyHmacSignature(payloads, rawToken, params.candidateKeys), scope };
 }
 
 /**

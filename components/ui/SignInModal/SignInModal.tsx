@@ -6,6 +6,7 @@ import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, AlertCircle } from "lucide-react";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
+import MemberCountBadge from "@/components/ui/MemberCountBadge/MemberCountBadge";
 import styles from "./SignInModal.module.css";
 
 interface SignInModalProps {
@@ -102,6 +103,9 @@ export default function SignInModal({ isOpen, onClose }: SignInModalProps) {
               <p className={styles.subtitle}>
                 One tap to access your campaigns, attention earnings, and dashboard.
               </p>
+              <div style={{ display: "flex", justifyContent: "center", marginTop: "0.9rem" }}>
+                <MemberCountBadge active={isOpen} />
+              </div>
             </div>
 
             <div className={styles.buttonsWrapper}>

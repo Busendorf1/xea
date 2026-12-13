@@ -126,6 +126,8 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
     delete cloned.user_email;
     delete cloned.email;
     delete cloned.mutual_targets;
+    delete cloned.target_user_emails;
+    delete cloned.target_behavior_segments;
     if (pubKey) cloned.publisher_key = pubKey;
 
     const cleanProfile = matchedProfile

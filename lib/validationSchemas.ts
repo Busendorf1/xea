@@ -403,7 +403,7 @@ export const transferApiSchema = z.object({
   amount: z
     .union([z.number(), z.string()])
     .transform((val) => (typeof val === "string" ? parseFloat(val) : val))
-    .refine((n) => !isNaN(n) && n > 0, "Transfer amount must be greater than 0"),
+    .refine((n) => Number.isFinite(n) && n >= 1, "Transfer amount must be at least ₦1"),
   idempotencyKey: z.string().min(8, "Idempotency key must be at least 8 characters").optional(),
   pin: z.string().optional(),
   walletUnlockToken: z.string().max(256).optional(),

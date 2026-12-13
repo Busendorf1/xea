@@ -932,6 +932,19 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       const mockDb = {
         from: vi.fn(makeBuilder),
         rpc: vi.fn(async (fn: string, params: Record<string, unknown>) => {
+          if (fn === "resolve_transfer_recipient") {
+            return {
+              data: [
+                {
+                  email: "bob@paayh.com",
+                  username: "bob_handle",
+                  firstName: "Bob",
+                  lastName: "User",
+                },
+              ],
+              error: null,
+            };
+          }
           rpcCalls.push({ fn, params });
           return { data: rpcResponse, error: null };
         }),

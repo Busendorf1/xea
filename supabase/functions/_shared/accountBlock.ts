@@ -38,7 +38,17 @@ export async function evaluateAccountBlockRows(
       };
     }
 
-    if (status === "temp_blocked" || status === "suspended") {
+    if (Boolean(deact) || status === "deactivated") {
+      return {
+        blocked: true,
+        blockType: "permanent",
+        blockedUntil: null,
+        reason: banReason || deactReason || "deactivated",
+        message: "This account has been deactivated and cannot access Paayh.",
+      };
+    }
+
+    if (status === "temp_blocked" || status === "temp_banned" || status === "suspended") {
       const rawUntil = userRow?.suspended_until || null;
       const untilMs = rawUntil ? new Date(rawUntil).getTime() : NaN;
       if (Number.isFinite(untilMs) && untilMs <= Date.now()) {
@@ -161,7 +171,7 @@ export async function checkAccountBlockedEdge(
   }
 
   try {
-    const [{ data: deact }, { data: userRow }] = await Promise.all([
+    const [{ data: deact, error: deactErr }, { data: userRow, error: userErr }] = await Promise.all([
       supabase
         .from("deactivated_users")
         .select("reason")
@@ -173,6 +183,16 @@ export async function checkAccountBlockedEdge(
         .eq("email", cleanEmail)
         .maybeSingle(),
     ]);
+
+    if (deactErr || userErr) {
+      return {
+        blocked: true,
+        blockType: "temporary",
+        blockedUntil: null,
+        reason: "account_status_unavailable",
+        message: "Unable to verify account status right now. Please try again shortly.",
+      };
+    }
 
     const status = await evaluateAccountBlockRows(supabase, deact, userRow);
     const ttlMs = computeBlockCacheTtlMs(status);
@@ -191,6 +211,12 @@ export async function checkAccountBlockedEdge(
 
     return status;
   } catch {
-    return { blocked: false };
+    return {
+      blocked: true,
+      blockType: "temporary",
+      blockedUntil: null,
+      reason: "account_status_unavailable",
+      message: "Unable to verify account status right now. Please try again shortly.",
+    };
   }
 }

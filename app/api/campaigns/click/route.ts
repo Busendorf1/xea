@@ -12,7 +12,10 @@ import {
 import { dispatchImpressionWebhook } from "@/lib/webhookDispatcher";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
-import { getEarnTokenCandidateSecrets, verifyHmacSignature } from "@/lib/targetingEngine";
+import {
+  getEarnTokenCandidateSecrets,
+  verifyScopedImpressionToken,
+} from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
 import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
 import { evaluateKinematics } from "@/lib/security/kinematicsEvaluator";
@@ -112,8 +115,14 @@ export async function POST(request: NextRequest) {
     }
 
     const rawEmail = email.trim();
-    const payloads = [`${adId}:${emailLower}:${servedAt}`, `${adId}:${rawEmail}:${servedAt}`];
-    if (!verifyHmacSignature(payloads, String(token), candidateKeys)) {
+    const verifiedToken = verifyScopedImpressionToken({
+      adId: String(adId),
+      emails: [emailLower, rawEmail],
+      servedAt,
+      token: String(token),
+      candidateKeys,
+    });
+    if (!verifiedToken.valid) {
       await recordFraudIntercepted(String(adId)).catch(() => {});
       return NextResponse.json(
         { error: "Cryptographic token verification failed.", code: "FRAUD_INTERCEPTED", intercepted: true },
@@ -277,6 +286,7 @@ export async function POST(request: NextRequest) {
     }
 
     const isBookmarkSource =
+      verifiedToken.scope === "bookmark" ||
       String((body as any)?.source || "").toLowerCase().trim() === "bookmark" ||
       Boolean((body as any)?.isBookmarkView);
     const bmUniqueKey = `ad:bm_click:${emailLower}:${adId}:${canonicalClickType}`;
@@ -395,7 +405,7 @@ export async function POST(request: NextRequest) {
 
     // 5. Burn unified `used:feed_progress:<tokenHash>` so at most ONE progression/seen credit
     //    is ever awarded per ad view across /earn, /seen, /monetize, and all CTA click types
-    const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
+    const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
     const progressBurnKey = `used:feed_progress:${tokenHash}`;
     let canCreditProgress = false;
     const l1BurnExp = l1ProgressBurn.get(progressBurnKey);

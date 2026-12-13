@@ -19,6 +19,7 @@ import {
   parseTargetEmailsInput,
   sanitizeBehavioralSegments,
 } from "../targeting/behavioralSegments";
+import { getCanonicalHighlightFloorRateNgn } from "../utils/currency";
 
 const MIGRATION_NEW_HIGHLIGHT_COLUMNS = [
   "post_style",
@@ -68,13 +69,49 @@ export async function handleAdminHighlightCampaignAction(
       .maybeSingle();
 
     const isDeliveringActive = !!activeHl;
-    const origDays = activeHl?.campaign_days || 1;
-    const origRate = activeHl?.is_bidded && activeHl?.bid_price ? Number(activeHl.bid_price) : 1000;
+    const hlOwnerEmail = String(pendingHighlight.user_email || activeHl?.user_email || "").toLowerCase().trim();
+    let ownerCountry: string | null = null;
+    if (isDeliveringActive && hlOwnerEmail) {
+      const { data: ownerRow } = await supabaseAdmin
+        .from("users")
+        .select("country")
+        .eq("email", hlOwnerEmail)
+        .maybeSingle();
+      ownerCountry = ownerRow?.country || null;
+    }
+    const computeCanonicalDailyRate = (hl: Record<string, any> | null | undefined): number => {
+      if (!hl) return 0;
+      const hlType = String(hl.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
+      let floorRate = getCanonicalHighlightFloorRateNgn(ownerCountry, hlType);
+      if (hlType === "feed") {
+        const cap = Math.max(1, Math.min(3, Math.floor(Number(hl.daily_retarget_cap || 1))));
+        for (let i = 1; i < cap; i++) floorRate = Number((floorRate * 2.75).toFixed(2));
+      }
+      const rawBid = hl.is_bidded && hl.bid_price ? Number(hl.bid_price) : 0;
+      return Math.max(floorRate, Number.isFinite(rawBid) ? rawBid : 0);
+    };
+    const origDays = Math.max(1, Number(activeHl?.campaign_days || 1));
+    const origRate = computeCanonicalDailyRate(activeHl);
     const origCost = origDays * origRate;
-    const newDays = pendingHighlight.campaign_days || 1;
-    const newRate = pendingHighlight.is_bidded && pendingHighlight.bid_price ? Number(pendingHighlight.bid_price) : 1000;
+    const newDays = Math.max(1, Number(pendingHighlight.campaign_days || 1));
+    const newRate = computeCanonicalDailyRate(pendingHighlight);
     const newCost = newDays * newRate;
-    const isBudgetIncreased = pendingHighlight.payment_status === "unpaid" && newCost > origCost;
+    const hlPayStatusLower = String(pendingHighlight.payment_status || "").toLowerCase().trim();
+    const isBudgetIncreased =
+      hlPayStatusLower === "unpaid" &&
+      (newCost > origCost || newDays > origDays);
+
+    // Security (Active-Edit TOCTOU): Never republish an expired/completed highlight for free
+    if (hlPayStatusLower === "active_edit" && !isDeliveringActive) {
+      await supabaseAdmin.from("news").delete().eq("id", id);
+      return NextResponse.json(
+        {
+          error:
+            "This live highlight already expired or completed before the edit was approved. It cannot be republished without a new paid order.",
+        },
+        { status: 409 }
+      );
+    }
 
     if (isDeliveringActive && !isBudgetIncreased) {
       const updatedHlFields = pickAllowedFields(pendingHighlight, ALLOWED_HIGHLIGHT_EDIT_FIELDS);
@@ -124,13 +161,86 @@ export async function handleAdminHighlightCampaignAction(
     }
 
     const approvedStatement = `APPROVED:${now}`;
-    await supabaseAdmin
+
+    // If the highlight was already paid prior to approval, publish live immediately with server-computed expires_at
+    if (hlPayStatusLower === "paid") {
+      const {
+        status: _st,
+        approved_at: _aa,
+        payment_status: _ps,
+        editing_id: _eid,
+        ...publishHlPayload
+      } = pendingHighlight;
+      const days = Math.max(1, Math.min(90, Math.floor(Number(pendingHighlight.campaign_days || 1))));
+      const parsedStartMs = pendingHighlight.scheduled_start_at
+        ? new Date(pendingHighlight.scheduled_start_at).getTime()
+        : NaN;
+      const startMs = Number.isFinite(parsedStartMs) && parsedStartMs > Date.now() ? parsedStartMs : Date.now();
+      const serverExpiresAt = new Date(startMs + days * 86400 * 1000).toISOString();
+
+      const { error: pubHlErr } = await supabaseAdmin
+        .from("newsactive")
+        .upsert(
+          [
+            {
+              ...publishHlPayload,
+              campaign_days: days,
+              expires_at: serverExpiresAt,
+              admin_statement: approvedStatement,
+              is_paused: false,
+            },
+          ],
+          { onConflict: "id" }
+        );
+      if (pubHlErr) throw pubHlErr;
+
+      await supabaseAdmin.from("news").delete().eq("id", id);
+
+      const notifRow = {
+        user_email: String(pendingHighlight.user_email || "").toLowerCase().trim(),
+        title: "Highlight Approved & Live",
+        message: "Your paid highlight was approved and is now live!",
+      };
+      await supabaseAdmin.from("notifications").insert([notifRow]);
+      await invalidateUserNotificationCaches(notifRow.user_email);
+      dispatchNotificationWebhook(notifRow).catch(() => {});
+
+      await invalidateAdminCampaignCache(adminEmail, action, id, payload?.statement || payload?.reason, payload, pendingHighlight.user_email);
+      return NextResponse.json({
+        success: true,
+        message: "Paid highlight approved and published live immediately!",
+      });
+    }
+
+    let { error: approveHlErr } = await supabaseAdmin
       .from("news")
       .update({
         admin_statement: approvedStatement,
+        status: "approved_pending_publish",
+        approved_at: now,
         is_paused: false,
       })
       .eq("id", id);
+
+    if (
+      approveHlErr &&
+      (approveHlErr.code === "42703" ||
+        String(approveHlErr.message || "").includes("approved_at") ||
+        String(approveHlErr.message || "").includes("status"))
+    ) {
+      const fb = await supabaseAdmin
+        .from("news")
+        .update({
+          admin_statement: approvedStatement,
+          is_paused: false,
+        })
+        .eq("id", id);
+      approveHlErr = fb.error;
+    }
+
+    if (approveHlErr) {
+      throw approveHlErr;
+    }
 
     const notifRow = {
       user_email: String(pendingHighlight.user_email || "").toLowerCase().trim(),

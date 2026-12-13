@@ -5,6 +5,7 @@ import supabase from "@/lib/utils/db";
 import { Ad, AnalyticsSeriesPoint, AnalyticsSummary } from "./types";
 import {
   getAdSeenCount,
+  getAdTotalSeenCount,
   getTotalAdClicks,
   buildFallbackAnalyticsSeries,
   computeFallbackAnalyticsSummary,
@@ -141,16 +142,30 @@ export function useMyAdsDerivedAndRealtime({
       .on("broadcast", { event: "campaign_impression" }, (msg: any) => {
         const p = msg?.payload;
         if (!p?.adId) return;
-        const updateImp = (ad: Ad) =>
-          String(ad.id) === String(p.adId)
-            ? {
-                ...ad,
-                impression_count:
-                  typeof p.impressionCount === "number"
-                    ? Math.max(Number(ad.impression_count || 0), p.impressionCount)
-                    : Number(ad.impression_count || 0) + 1,
-              }
-            : ad;
+        const updateImp = (ad: Ad) => {
+          if (String(ad.id) !== String(p.adId)) return ad;
+          const isMutualPayload =
+            p.isMutualView === true || typeof p.mutualImpressionCount === "number";
+          return {
+            ...ad,
+            ...(isMutualPayload
+              ? {
+                  mutual_impression_count:
+                    typeof p.mutualImpressionCount === "number"
+                      ? Math.max(Number(ad.mutual_impression_count || 0), p.mutualImpressionCount)
+                      : Number(ad.mutual_impression_count || 0) + 1,
+                }
+              : {}),
+            ...(!p.isMutualView
+              ? {
+                  impression_count:
+                    typeof p.impressionCount === "number"
+                      ? Math.max(Number(ad.impression_count || 0), p.impressionCount)
+                      : Number(ad.impression_count || 0) + 1,
+                }
+              : {}),
+          };
+        };
         setActiveAds((prev) => prev.map(updateImp));
         setReviewAds((prev) => prev.map(updateImp));
       })
@@ -253,7 +268,7 @@ export function useMyAdsDerivedAndRealtime({
     };
 
     const sortFn = (a: Ad, b: Ad) => {
-      if (sortBy === "views") return getAdSeenCount(b) - getAdSeenCount(a);
+      if (sortBy === "views") return getAdTotalSeenCount(b) - getAdTotalSeenCount(a);
       if (sortBy === "clicks") return getTotalAdClicks(b) - getTotalAdClicks(a);
       if (sortBy === "bid") return Number(b.cost_per_impression || 15) - Number(a.cost_per_impression || 15);
       return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
@@ -317,7 +332,7 @@ export function useMyAdsDerivedAndRealtime({
   );
 
   const totalImpressionsDelivered = useMemo(
-    () => activeAds.reduce((acc, a) => acc + getAdSeenCount(a), 0),
+    () => activeAds.reduce((acc, a) => acc + getAdTotalSeenCount(a), 0),
     [activeAds]
   );
   const totalClicksCount = useMemo(

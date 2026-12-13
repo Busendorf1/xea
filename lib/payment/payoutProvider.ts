@@ -122,6 +122,7 @@ export class PayoutProvider {
     success: boolean;
     status: string;
     amount: number; // in Naira
+    currency?: string;
     reference: string;
     metadata?: Record<string, unknown>;
   }> {
@@ -132,6 +133,7 @@ export class PayoutProvider {
       success: normalized === "success" || normalized === "successful",
       status: normalized,
       amount: res.amount,
+      currency: res.currency,
       reference: res.reference,
       metadata: res.metadata,
     };

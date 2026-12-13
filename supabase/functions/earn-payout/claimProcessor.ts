@@ -205,6 +205,29 @@ export async function handleEarnClaim(
     });
   }
 
+  const rawMutualTargets = Array.isArray(adRow.mutual_targets)
+    ? adRow.mutual_targets
+    : typeof adRow.mutual_targets === "string"
+      ? adRow.mutual_targets
+          .trim()
+          .replace(/^\{|\}$/g, "")
+          .split(",")
+          .map((s: string) => s.trim().replace(/^["']+|["']+$/g, ""))
+      : [];
+  const isMutualTargetViewer = rawMutualTargets.some(
+    (entry: unknown) => String(entry ?? "").toLowerCase().trim() === cleanEmail,
+  );
+  if (isMutualTargetViewer) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "MUTUAL_AD_NOT_EARNABLE",
+        error: "Mutual ads do not pay earning rewards.",
+      },
+      400,
+    );
+  }
+
   // Server-Side Poll Gate: Reject with HTTP 400 POLL_REQUIRED ("Vote to earn") without counting as fraud
   const pollSatisfied = await checkPollVoteSatisfiedEdge(supabase, adId, cleanEmail, adRow);
   if (!pollSatisfied) {
@@ -363,6 +386,8 @@ export async function handleEarnClaim(
       const status =
         code === "ALREADY_EARNED" || code === "FREQUENCY_CAP_REACHED"
           ? 409
+          : code === "MUTUAL_AD_NOT_EARNABLE"
+          ? 400
           : code === "ACCOUNT_DEACTIVATED" ||
             code === "USER_SUSPENDED" ||
             code === "MONETIZATION_REQUIRED"
@@ -512,7 +537,31 @@ export async function handleEarnClaim(
     });
   }
 
-  // Direct DB Fallback when RPC itself failed/unavailable
+  // Only fall back to direct DB updates when the RPC itself is not deployed yet (42883/PGRST202).
+  // On transient DB errors or timeouts, fail closed (503) so non-atomic balance updates can never clobber concurrent wallet writes.
+  const rpcErrRec = (rpcError && typeof rpcError === "object" ? (rpcError as Record<string, unknown>) : null);
+  const rpcErrCode = String(rpcErrRec?.code || "");
+  const rpcErrMsg = String(rpcErrRec?.message || rpcError || "").toLowerCase();
+  const isMissingRpcFn =
+    rpcErrCode === "42883" ||
+    rpcErrCode === "PGRST202" ||
+    rpcErrMsg.includes("could not find the function") ||
+    (rpcErrMsg.includes("claim_ad_earning_atomic") && rpcErrMsg.includes("does not exist"));
+
+  if (!isMissingRpcFn) {
+    if (budgetSlot.reserved) await releaseEdgeAdBudgetSlot(adId);
+    console.error("claim_ad_earning_atomic transient failure (failing closed):", rpcErrMsg || "no result");
+    return jsonResponse(
+      {
+        success: false,
+        code: "SERVICE_UNAVAILABLE",
+        error: "Reward processing is temporarily busy. Please try again in a moment.",
+      },
+      503,
+    );
+  }
+
+  // Direct DB Fallback ONLY when RPC function has not yet been migrated
   return executeDirectDbEarnFallback({
     supabase,
     adId,

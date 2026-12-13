@@ -7,6 +7,51 @@ import {
   validatePayableResource,
 } from "../_shared/paymentActivation.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
+import {
+  checkEdgeFinancialSecurityGuards,
+  checkEdgeTransferVelocityAndRecipients,
+  recordEdgeTransferRecipient,
+} from "../_shared/securityControls.ts";
+
+const EDGE_WALLET_UNLOCK_LUA =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+async function acquireEdgeWalletMutex(
+  cleanEmail: string,
+  ttlSec = 15,
+): Promise<{ acquired: true; lockKey: string; token: string; lockedInRedis: boolean } | { acquired: false }> {
+  const lockKey = `lock:wallet:${cleanEmail}`;
+  const token = crypto.randomUUID();
+  const res = await upstashPipeline([["SET", lockKey, token, "NX", "EX", ttlSec]]).catch(() => null);
+  if (res !== null) {
+    if (res[0]?.result !== "OK") {
+      return { acquired: false };
+    }
+    return { acquired: true, lockKey, token, lockedInRedis: true };
+  }
+  return { acquired: true, lockKey, token, lockedInRedis: false };
+}
+
+async function releaseEdgeWalletMutex(lock: {
+  lockKey: string;
+  token: string;
+  lockedInRedis: boolean;
+}): Promise<void> {
+  if (!lock.lockedInRedis) return;
+  await upstashPipeline([["EVAL", EDGE_WALLET_UNLOCK_LUA, 1, lock.lockKey, lock.token]]).catch(
+    () => null,
+  );
+}
+
+async function deriveDeterministicEdgeIdempotencyKey(prefix: string, seed: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(seed));
+  const hex = Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 24);
+  return `${prefix}_${hex}`;
+}
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{2,30}$/;
@@ -287,6 +332,11 @@ export async function handleTransfer(
     return errorResponse("You cannot transfer funds to yourself.", 400);
   }
 
+  const securityGuard = await checkEdgeFinancialSecurityGuards(supabase, cleanEmail, "transfer");
+  if (!securityGuard.allowed) {
+    return errorResponse(securityGuard.error || "Transfers are temporarily restricted.", securityGuard.statusCode);
+  }
+
   const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
   if (!pinCheck.valid) {
     return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
@@ -351,6 +401,12 @@ export async function handleTransfer(
     return errorResponse("You cannot transfer funds to yourself.", 400);
   }
 
+  // Enforce per-minute velocity & 6-unique-recipient/24h cap (parity with web /api/payments/transfer)
+  const velCheck = await checkEdgeTransferVelocityAndRecipients(cleanEmail, recipientEmail);
+  if (!velCheck.allowed) {
+    return errorResponse(velCheck.error || "Transfer limit exceeded.", velCheck.statusCode);
+  }
+
   const [{ data: recTomb }, { data: recSecurityRow }] = await Promise.all([
     supabase
       .from("deactivated_users")
@@ -384,56 +440,79 @@ export async function handleTransfer(
     return errorResponse("This account is temporarily unavailable. Please try again later.", 403);
   }
 
-  const idempotencyKey =
-    String(body?.idempotencyKey || body?.idempotency_key || body?.reference || "").trim() ||
-    `tr_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
   const amountKobo = Math.round(amount * 100);
+  const providedIdemKey = String(
+    body?.idempotencyKey || body?.idempotency_key || body?.reference || "",
+  ).trim();
+  const idempotencyKey =
+    providedIdemKey.length >= 8
+      ? await deriveDeterministicEdgeIdempotencyKey("tr", `${cleanEmail}:${providedIdemKey}`)
+      : await deriveDeterministicEdgeIdempotencyKey(
+          "tr_auto",
+          `${cleanEmail}|${recipientEmail}|${amountKobo}|${Math.floor(Date.now() / 15_000)}`,
+        );
 
-  let { data: rpcRes, error: rpcErr } = await supabase.rpc(
-    "execute_p2p_transfer_atomic",
-    {
-      p_sender_email: cleanEmail,
-      p_recipient_email: recipientEmail,
-      p_amount_kobo: amountKobo,
-      p_idempotency_key: idempotencyKey,
-      p_sender_username: sender.username || null,
-      p_recipient_username: recipientUsername,
-    },
-  );
-
-  if (rpcErr && String(rpcErr.message || "").includes("execute_p2p_transfer_atomic")) {
-    const legacyRes = await supabase.rpc("process_ledger_transfer", {
-      p_sender_email: cleanEmail,
-      p_recipient_email: recipientEmail,
-      p_amount_kobo: amountKobo,
-      p_idempotency_key: idempotencyKey,
-    });
-    rpcRes = legacyRes.data;
-    rpcErr = legacyRes.error;
-  }
-
-  if (rpcErr || !rpcRes?.success) {
+  const walletMutex = await acquireEdgeWalletMutex(cleanEmail, 15);
+  if (!walletMutex.acquired) {
     return errorResponse(
-      rpcRes?.error || rpcErr?.message || "Transfer failed. Please check balance.",
-      400,
+      "Another wallet transaction is currently in progress. Please wait a few seconds and retry.",
+      409,
     );
   }
 
-  const recipientDisplayHandle = String(
-    rpcRes.recipient_handle ||
-      (recipientUsername ? `@${recipientUsername.replace(/^@+/, "")}` : `@${recipientEmail.split("@")[0]}`),
-  );
+  try {
+    let { data: rpcRes, error: rpcErr } = await supabase.rpc(
+      "execute_p2p_transfer_atomic",
+      {
+        p_sender_email: cleanEmail,
+        p_recipient_email: recipientEmail,
+        p_amount_kobo: amountKobo,
+        p_idempotency_key: idempotencyKey,
+        p_sender_username: sender.username || null,
+        p_recipient_username: recipientUsername,
+      },
+    );
 
-  return jsonResponse({
-    success: true,
-    alreadyProcessed: Boolean(rpcRes.already_processed),
-    reference: rpcRes.reference || idempotencyKey,
-    amount,
-    recipient: recipientDisplayHandle,
-    recipient_username: recipientDisplayHandle,
-    newBalance: Number(rpcRes.new_sender_balance ?? rpcRes.sender_new_balance ?? rpcRes.new_balance ?? 0),
-    message: `Successfully transferred ₦${amount.toLocaleString()} to ${recipientDisplayHandle}.`,
-  });
+    if (rpcErr && String(rpcErr.message || "").includes("execute_p2p_transfer_atomic")) {
+      const legacyRes = await supabase.rpc("process_ledger_transfer", {
+        p_sender_email: cleanEmail,
+        p_recipient_email: recipientEmail,
+        p_amount_kobo: amountKobo,
+        p_idempotency_key: idempotencyKey,
+      });
+      rpcRes = legacyRes.data;
+      rpcErr = legacyRes.error;
+    }
+
+    if (rpcErr || !rpcRes?.success) {
+      return errorResponse(
+        rpcRes?.error || rpcErr?.message || "Transfer failed. Please check balance.",
+        400,
+      );
+    }
+
+    if (!rpcRes.already_processed) {
+      await recordEdgeTransferRecipient(cleanEmail, recipientEmail);
+    }
+
+    const recipientDisplayHandle = String(
+      rpcRes.recipient_handle ||
+        (recipientUsername ? `@${recipientUsername.replace(/^@+/, "")}` : `@${recipientEmail.split("@")[0]}`),
+    );
+
+    return jsonResponse({
+      success: true,
+      alreadyProcessed: Boolean(rpcRes.already_processed),
+      reference: rpcRes.reference || idempotencyKey,
+      amount,
+      recipient: recipientDisplayHandle,
+      recipient_username: recipientDisplayHandle,
+      newBalance: Number(rpcRes.new_sender_balance ?? rpcRes.sender_new_balance ?? rpcRes.new_balance ?? 0),
+      message: `Successfully transferred ₦${amount.toLocaleString()} to ${recipientDisplayHandle}.`,
+    });
+  } finally {
+    await releaseEdgeWalletMutex(walletMutex);
+  }
 }
 
 export async function handleWalletPay(
@@ -453,6 +532,10 @@ export async function handleWalletPay(
   }
 
   const isAdmin = isAdminEmail(cleanEmail);
+  const securityGuard = await checkEdgeFinancialSecurityGuards(supabase, cleanEmail, "wallet_pay");
+  if (!securityGuard.allowed) {
+    return errorResponse(securityGuard.error || "Wallet payments are temporarily restricted.", securityGuard.statusCode);
+  }
   const { data: tomb } = await supabase
     .from("deactivated_users")
     .select("email")
@@ -462,144 +545,456 @@ export async function handleWalletPay(
     return errorResponse("Account is deactivated.", 403);
   }
 
-  const validation = await validatePayableResource(supabase, {
-    payType,
-    userEmail: cleanEmail,
-    metadata,
-    requestedAmount,
-  });
-
-  if (!validation.valid) {
+  const walletMutex = await acquireEdgeWalletMutex(cleanEmail, 20);
+  if (!walletMutex.acquired) {
     return errorResponse(
-      validation.error || "Invalid campaign or payment resource.",
-      validation.statusCode,
-      validation.capacityCapped
-        ? {
-            capacityCapped: true,
-            maxOrderableImpressions: validation.maxOrderableImpressions,
-          }
-        : {},
+      "Another wallet payment is currently in progress. Please wait a few seconds and retry.",
+      409,
     );
   }
 
-  const serverCost = validation.serverCost;
-  if (!isAdmin && (!Number.isFinite(serverCost) || serverCost <= 0)) {
-    return errorResponse("Calculated payment amount must be greater than zero.", 400);
-  }
-  if (!Number.isFinite(serverCost) || serverCost < 0) {
-    return errorResponse("Calculated payment amount is invalid.", 400);
-  }
+  try {
+    const validation = await validatePayableResource(supabase, {
+      payType,
+      userEmail: cleanEmail,
+      metadata,
+      requestedAmount,
+    });
 
-  const effectiveCost = isAdmin && (serverCost === 0 || requestedAmount <= 0) ? 0 : serverCost;
-  const skipPinForFreeAdmin = isAdmin && effectiveCost <= 0;
-
-  if (!skipPinForFreeAdmin) {
-    const { data: holdRow } = await supabase
-      .from("users")
-      .select("security_hold_until")
-      .eq("email", cleanEmail)
-      .maybeSingle();
-    if (
-      holdRow?.security_hold_until &&
-      new Date(holdRow.security_hold_until).getTime() > Date.now()
-    ) {
-      const diffMs = Math.max(60_000, new Date(holdRow.security_hold_until).getTime() - Date.now());
-      const mins = Math.ceil(diffMs / 60_000);
-      const h = Math.floor(mins / 60);
-      const m = mins % 60;
-      const remLabel =
-        h > 0 && m > 0
-          ? ` (about ${h}h ${m}m remaining)`
-          : h > 0
-            ? ` (about ${h}h remaining)`
-            : ` (about ${m}m remaining)`;
+    if (!validation.valid) {
       return errorResponse(
-        `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Payments are restricted until the hold expires${remLabel}.`,
-        403,
-        { securityHoldUntil: holdRow.security_hold_until },
+        validation.error || "Invalid campaign or payment resource.",
+        validation.statusCode,
+        validation.capacityCapped
+          ? {
+              capacityCapped: true,
+              maxOrderableImpressions: validation.maxOrderableImpressions,
+            }
+          : {},
       );
     }
 
-    const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
-    if (!pinCheck.valid) {
-      return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
-        attemptsLeft: pinCheck.attemptsLeft,
-        retryAfter: pinCheck.retryAfter,
-      });
+    const serverCost = validation.serverCost;
+    if (!isAdmin && (!Number.isFinite(serverCost) || serverCost <= 0)) {
+      return errorResponse("Calculated payment amount must be greater than zero.", 400);
     }
-  }
-
-  const payRef = `wpay_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-  let newBalance: number | undefined = undefined;
-
-  if (effectiveCost > 0) {
-    const deduction = await deductWalletAtomic(
-      supabase,
-      cleanEmail,
-      effectiveCost,
-      payType,
-      payRef,
-    );
-    if (!deduction.success) {
-      return errorResponse(deduction.error || "Insufficient wallet balance.", 400);
+    if (!Number.isFinite(serverCost) || serverCost < 0) {
+      return errorResponse("Calculated payment amount is invalid.", 400);
     }
-    newBalance = deduction.newBalance;
-  }
 
-  const activation = await activatePaidResource(
-    supabase,
-    payType,
-    cleanEmail,
-    effectiveCost,
-    { ...metadata, is_admin_post: isAdmin || Boolean(metadata.is_admin_post), reference: payRef },
-  );
+    const effectiveCost = isAdmin && (serverCost === 0 || requestedAmount <= 0) ? 0 : serverCost;
+    const skipPinForFreeAdmin = isAdmin && effectiveCost <= 0;
 
-  if (!activation.success) {
+    if (!skipPinForFreeAdmin) {
+      const { data: holdRow } = await supabase
+        .from("users")
+        .select("security_hold_until")
+        .eq("email", cleanEmail)
+        .maybeSingle();
+      if (
+        holdRow?.security_hold_until &&
+        new Date(holdRow.security_hold_until).getTime() > Date.now()
+      ) {
+        const diffMs = Math.max(60_000, new Date(holdRow.security_hold_until).getTime() - Date.now());
+        const mins = Math.ceil(diffMs / 60_000);
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        const remLabel =
+          h > 0 && m > 0
+            ? ` (about ${h}h ${m}m remaining)`
+            : h > 0
+              ? ` (about ${h}h remaining)`
+              : ` (about ${m}m remaining)`;
+        return errorResponse(
+          `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Payments are restricted until the hold expires${remLabel}.`,
+          403,
+          { securityHoldUntil: holdRow.security_hold_until },
+        );
+      }
+
+      const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
+      if (!pinCheck.valid) {
+        return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
+          attemptsLeft: pinCheck.attemptsLeft,
+          retryAfter: pinCheck.retryAfter,
+        });
+      }
+    }
+
+    const providedIdemKey = String(body?.idempotencyKey || body?.idempotency_key || "").trim();
+    const payRef =
+      providedIdemKey.length >= 8
+        ? await deriveDeterministicEdgeIdempotencyKey("wpay", `${cleanEmail}:${providedIdemKey}`)
+        : `wpay_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    let newBalance: number | undefined = undefined;
+
     if (effectiveCost > 0) {
-      await refundWalletAtomic(
+      const deduction = await deductWalletAtomic(
         supabase,
         cleanEmail,
         effectiveCost,
-        `${payType}_activation_rollback`,
-        `refund_${payRef}`,
+        payType,
+        payRef,
+      );
+      if (!deduction.success) {
+        return errorResponse(deduction.error || "Insufficient wallet balance.", 400);
+      }
+      if (deduction.alreadyProcessed) {
+        return errorResponse("Duplicate wallet payment detected. This payment was already processed.", 409, {
+          already_processed: true,
+          reference: payRef,
+        });
+      }
+      newBalance = deduction.newBalance;
+    }
+
+    const activationMeta = validation.validatedMeta
+      ? { ...validation.validatedMeta, is_admin_post: isAdmin, reference: payRef }
+      : { ...metadata, is_admin_post: isAdmin, reference: payRef };
+    const activation = await activatePaidResource(
+      supabase,
+      payType,
+      cleanEmail,
+      effectiveCost,
+      activationMeta,
+    );
+
+    if (!activation.success) {
+      if (effectiveCost > 0) {
+        await refundWalletAtomic(
+          supabase,
+          cleanEmail,
+          effectiveCost,
+          `${payType}_activation_rollback`,
+          `refund_${payRef}`,
+        );
+      }
+      return errorResponse(
+        activation.error ||
+          (effectiveCost > 0
+            ? "Activation failed; wallet balance has been refunded."
+            : "Activation failed."),
+        400,
       );
     }
-    return errorResponse(
-      activation.error ||
-        (effectiveCost > 0
-          ? "Activation failed; wallet balance has been refunded."
-          : "Activation failed."),
-      400,
-    );
-  }
 
-  await supabase.from("payments").insert([
-    {
-      user_email: cleanEmail,
+    await supabase.from("payments").insert([
+      {
+        user_email: cleanEmail,
+        reference: payRef,
+        amount: effectiveCost,
+        status: "success",
+        type: payType,
+        description: effectiveCost === 0 && isAdmin
+          ? `Admin free publish (${payType})`
+          : `Wallet payment (${payType})`,
+        metadata: {
+          ...metadata,
+          type: payType,
+          user_email: cleanEmail,
+          activated_id: activation.activatedId || null,
+          is_admin_post: isAdmin || undefined,
+          via: effectiveCost === 0 && isAdmin ? "admin_free" : "wallet",
+        },
+      },
+    ]);
+
+    return jsonResponse({
+      success: true,
       reference: payRef,
       amount: effectiveCost,
-      status: "success",
-      type: payType,
-      description: effectiveCost === 0 && isAdmin
-        ? `Admin free publish (${payType})`
-        : `Wallet payment (${payType})`,
-      metadata: {
-        ...metadata,
-        type: payType,
-        user_email: cleanEmail,
-        activated_id: activation.activatedId || null,
-        is_admin_post: isAdmin || undefined,
-        via: effectiveCost === 0 && isAdmin ? "admin_free" : "wallet",
-      },
-    },
-  ]);
+      newBalance,
+      activatedId: activation.activatedId,
+      message: activation.message || "Payment successful.",
+    });
+  } finally {
+    await releaseEdgeWalletMutex(walletMutex);
+  }
+}
+
+export async function handleGetBeneficiaries(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  cleanEmail: string,
+): Promise<Response> {
+  const { data: rows, error } = await supabase
+    .from("payments")
+    .select("id, reference, amount, status, type, description, metadata, created_at")
+    .eq("user_email", cleanEmail)
+    .eq("type", "transfer_sent")
+    .order("created_at", { ascending: false })
+    .limit(200);
+
+  if (error) {
+    return errorResponse("Could not load beneficiaries.", 500);
+  }
+
+  const transferRows = Array.isArray(rows) ? rows : [];
+  const recipientEmails = new Set<string>();
+  const descRe = /sent\s+(?:money|funds|reward)\s+to\s+([^\s,()]+)/i;
+
+  const extractHints = (row: Record<string, unknown>) => {
+    const meta = (row.metadata && typeof row.metadata === "object"
+      ? row.metadata
+      : {}) as Record<string, unknown>;
+    const rawEmailCandidates = [
+      meta.recipient_email,
+      meta.recipientEmail,
+      meta.counterparty_email,
+    ];
+    let email: string | null = null;
+    for (const c of rawEmailCandidates) {
+      if (typeof c === "string" && EMAIL_PATTERN.test(c.trim().toLowerCase())) {
+        email = c.trim().toLowerCase();
+        break;
+      }
+    }
+    const rawHandleCandidates = [
+      meta.recipient_username,
+      meta.recipientUsername,
+      meta.counterparty_username,
+    ];
+    let handle: string | null = null;
+    for (const c of rawHandleCandidates) {
+      if (typeof c === "string") {
+        const clean = c.trim().replace(/^@+/, "");
+        if (clean && !clean.includes("@") && USERNAME_PATTERN.test(clean)) {
+          handle = `@${clean}`;
+          break;
+        }
+      }
+    }
+    const desc = typeof row.description === "string" ? row.description.trim() : "";
+    const match = desc.match(descRe);
+    if (match && match[1]) {
+      const tok = match[1].replace(/[.!?]+$/, "").trim();
+      if (!email && EMAIL_PATTERN.test(tok.toLowerCase())) {
+        email = tok.toLowerCase();
+      }
+      if (!handle) {
+        const clean = tok.replace(/^@+/, "");
+        if (clean && !clean.includes("@") && USERNAME_PATTERN.test(clean)) {
+          handle = `@${clean}`;
+        }
+      }
+    }
+    return { email, handle };
+  };
+
+  const historicalHandleToEmail = new Map<string, string>();
+  const isSyntheticEmailHandle = (handleVal: string | null, emailVal: string | null): boolean => {
+    if (!handleVal || !emailVal) return false;
+    const localPart = emailVal.split("@")[0]?.toLowerCase().trim() || "";
+    const strippedHandle = handleVal.replace(/^@+/, "").toLowerCase().trim();
+    return Boolean(localPart && strippedHandle === localPart);
+  };
+
+  for (const row of transferRows) {
+    const statusNorm = String(row?.status || "success").toLowerCase().trim();
+    if (statusNorm === "failed" || statusNorm === "cancelled" || statusNorm === "reversed") {
+      continue;
+    }
+    const { email, handle } = extractHints(row);
+    if (email && email !== cleanEmail) {
+      recipientEmails.add(email);
+      if (handle) {
+        const hKey = handle.toLowerCase();
+        if (!historicalHandleToEmail.has(hKey)) {
+          historicalHandleToEmail.set(hKey, email);
+        }
+      }
+    }
+  }
+
+  const profilesByEmail = new Map<
+    string,
+    { username: string | null; firstName: string | null; profileImage: string | null }
+  >();
+  if (recipientEmails.size > 0) {
+    const emailList = Array.from(recipientEmails).slice(0, 100);
+    let userRes = await supabase
+      .from("users")
+      .select('email, username, "firstName", "profileImage"')
+      .in("email", emailList);
+    if (userRes.error) {
+      userRes = await supabase
+        .from("users")
+        .select('email, username, "firstName"')
+        .in("email", emailList);
+    }
+    if (!userRes.error && Array.isArray(userRes.data)) {
+      for (const u of userRes.data) {
+        if (u?.email) {
+          const norm = String(u.email).toLowerCase().trim();
+          let firstName: string | null = null;
+          if (typeof u.firstName === "string" && u.firstName.trim()) {
+            let dec = u.firstName.trim();
+            if (/^enc:v[12]:/i.test(dec)) {
+              try {
+                dec = (await decryptSensitiveFieldEdge(dec)) || "";
+              } catch {
+                dec = "";
+              }
+            }
+            if (dec && !/^enc:v[12]:/i.test(dec) && !isEmailLikeEdge(dec) && dec.toLowerCase() !== "user") {
+              firstName = dec;
+            }
+          }
+          profilesByEmail.set(norm, {
+            username: typeof u.username === "string" ? u.username.trim().replace(/^@+/, "") : null,
+            firstName,
+            profileImage: typeof u.profileImage === "string" && /^https?:\/\//i.test(u.profileImage.trim())
+              ? u.profileImage.trim()
+              : null,
+          });
+        }
+      }
+    }
+  }
+
+  type GroupAcc = {
+    key: string;
+    email: string | null;
+    recordedHandle: string | null;
+    transferCount: number;
+    totalAmountSent: number;
+    lastAmountSent: number;
+    lastSentAt: string;
+    lastSentMs: number;
+    history: Array<{
+      id: string;
+      reference: string;
+      amount: number;
+      status: string;
+      createdAt: string;
+      description: string;
+    }>;
+  };
+
+  const handleToEmail = new Map<string, string>();
+  profilesByEmail.forEach((prof, normEmail) => {
+    if (prof.username && !isEmailLikeEdge(prof.username)) {
+      handleToEmail.set(`@${prof.username.toLowerCase()}`, normEmail);
+    }
+  });
+
+  const groups = new Map<string, GroupAcc>();
+  const seenRefs = new Set<string>();
+
+  for (const row of transferRows) {
+    const statusNorm = String(row?.status || "success").toLowerCase().trim();
+    if (statusNorm === "failed" || statusNorm === "cancelled" || statusNorm === "reversed") {
+      continue;
+    }
+    const amt = Number(row?.amount || 0);
+    if (!Number.isFinite(amt) || amt <= 0) continue;
+
+    const ref = String(row?.reference || row?.id || "").trim();
+    if (ref) {
+      if (seenRefs.has(ref)) continue;
+      seenRefs.add(ref);
+    }
+
+    const hints = extractHints(row);
+    let email = hints.email;
+    const handle = hints.handle;
+    if (!email && handle) {
+      const hKey = handle.toLowerCase();
+      email = handleToEmail.get(hKey) || historicalHandleToEmail.get(hKey) || null;
+    }
+    if (email && email === cleanEmail) continue;
+
+    const key = email ? `email:${email}` : handle ? `handle:${handle.toLowerCase()}` : null;
+    if (!key) continue;
+
+    const createdAt = typeof row?.created_at === "string" ? row.created_at : new Date(0).toISOString();
+    const ms = Date.parse(createdAt) || 0;
+    const item = {
+      id: String(row?.id ?? ref ?? `${key}_${ms}`),
+      reference: ref || `trf_${ms}`,
+      amount: Math.round(amt * 100) / 100,
+      status: statusNorm || "success",
+      createdAt,
+      description: typeof row?.description === "string" && row.description.trim()
+        ? row.description.trim()
+        : `Sent money to ${handle || "Paayh User"}`,
+    };
+
+    let acc = groups.get(key);
+    if (!acc) {
+      acc = {
+        key,
+        email,
+        recordedHandle: handle,
+        transferCount: 0,
+        totalAmountSent: 0,
+        lastAmountSent: item.amount,
+        lastSentAt: createdAt,
+        lastSentMs: ms,
+        history: [],
+      };
+      groups.set(key, acc);
+    }
+    if (!acc.email && email) acc.email = email;
+    if (!acc.recordedHandle && handle) acc.recordedHandle = handle;
+    acc.transferCount += 1;
+    acc.totalAmountSent = Math.round((acc.totalAmountSent + item.amount) * 100) / 100;
+    if (ms > acc.lastSentMs) {
+      acc.lastSentMs = ms;
+      acc.lastSentAt = createdAt;
+      acc.lastAmountSent = item.amount;
+    }
+    acc.history.push(item);
+  }
+
+  const beneficiaries = Array.from(groups.values())
+    .map((acc) => {
+      acc.history.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+      const prof = acc.email ? profilesByEmail.get(acc.email) : undefined;
+      let handle: string | null = null;
+      let displayName = "Verified Paayh User";
+      let recipientInput = "";
+
+      if (prof) {
+        const liveHandle = prof.username && !isEmailLikeEdge(prof.username) ? `@${prof.username}` : null;
+        handle = liveHandle;
+        displayName = prof.firstName || liveHandle || "Verified Paayh User";
+        recipientInput = liveHandle || acc.email || "";
+      } else if (acc.email) {
+        const safeRecorded = isSyntheticEmailHandle(acc.recordedHandle, acc.email)
+          ? null
+          : acc.recordedHandle;
+        handle = safeRecorded;
+        displayName = safeRecorded || "Verified Paayh User";
+        recipientInput = safeRecorded || acc.email;
+      } else if (acc.recordedHandle) {
+        handle = acc.recordedHandle;
+        displayName = acc.recordedHandle;
+        recipientInput = acc.recordedHandle;
+      }
+
+      return {
+        id: acc.key,
+        displayName,
+        handle,
+        recipientInput,
+        avatarUrl: prof?.profileImage ?? null,
+        transferCount: acc.transferCount,
+        totalAmountSent: acc.totalAmountSent,
+        lastAmountSent: acc.history[0]?.amount ?? acc.lastAmountSent,
+        lastSentAt: acc.history[0]?.createdAt ?? acc.lastSentAt,
+        history: acc.history.slice(0, 30),
+      };
+    })
+    .filter((b) => Boolean(b.recipientInput))
+    .sort((a, b) => (Date.parse(b.lastSentAt) || 0) - (Date.parse(a.lastSentAt) || 0))
+    .slice(0, 50);
+
+  const totalTransfers = beneficiaries.reduce((sum, b) => sum + b.transferCount, 0);
 
   return jsonResponse({
-    success: true,
-    reference: payRef,
-    amount: effectiveCost,
-    newBalance,
-    activatedId: activation.activatedId,
-    message: activation.message || "Payment successful.",
+    beneficiaries,
+    totalBeneficiaries: beneficiaries.length,
+    totalTransfers,
   });
 }

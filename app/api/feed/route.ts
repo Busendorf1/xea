@@ -28,6 +28,7 @@ import { resolveSharedAdForFeed } from "../../../lib/feed/sharedAdResolver";
 import { hydrateFeedPollAndStyleMetadata } from "../../../lib/feed/pollVoteCache";
 import { getL1UserAdImpressions } from "@/lib/impressionBuffer";
 import { isBookmarkDbCircuitOpen } from "@/lib/bookmarks/bookmarkCostGuard";
+import { isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
 import {
   createImpressionDbVerifier,
   raceWithTimeout,
@@ -162,7 +163,7 @@ export async function GET(req: NextRequest) {
     }
 
     const origin = req.nextUrl.origin || "https://paayh.com";
-    const signFeedAds = (adsToSign: Ad[]) =>
+    const signFeedAds = (adsToSign: Ad[], scope: "feed" | "shared" = "feed") =>
       adsToSign.map((ad: Ad) => {
         const isPlatformPost = Boolean(
           ad.is_admin_post ||
@@ -172,7 +173,7 @@ export async function GET(req: NextRequest) {
             !ad.impressions ||
             Number(ad.impressions) <= 0
         );
-        const token = signAdImpressionToken(String(ad.id), emailKey, servedAt);
+        const token = signAdImpressionToken(String(ad.id), emailKey, servedAt, scope);
         return {
           ...ad,
           ad_media: transformMediaUrlsToCdn(ad.ad_media, origin),
@@ -202,6 +203,7 @@ export async function GET(req: NextRequest) {
     // Dedicated single-ad branch: return ONLY the shared ad (never other feed ads)
     if (sharedAdId) {
       let sharedViewerMutuals: string[] | null = null;
+      let sharedViewerHasLocation = false;
       try {
         const cachedSharedProfile = await raceWithTimeout(
           getCachedProfile<ViewerTargetingProfile>(emailKey).catch(() => null),
@@ -210,13 +212,17 @@ export async function GET(req: NextRequest) {
         );
         if (cachedSharedProfile && (cachedSharedProfile as any).mutuals !== undefined) {
           sharedViewerMutuals = normalizeViewerMutualsList((cachedSharedProfile as any).mutuals);
+          const c = String((cachedSharedProfile as any).country || "").trim();
+          sharedViewerHasLocation = Boolean(c && c.toUpperCase() !== "PLACEHOLDER");
         } else {
           const { data: viewerMutualRow } = await supabaseReadOnly
             .from("users")
-            .select("mutuals")
+            .select("mutuals, country")
             .eq("email", emailKey)
             .maybeSingle();
           sharedViewerMutuals = normalizeViewerMutualsList(viewerMutualRow?.mutuals);
+          const c = String((viewerMutualRow as any)?.country || "").trim();
+          sharedViewerHasLocation = Boolean(c && c.toUpperCase() !== "PLACEHOLDER");
         }
       } catch {
         sharedViewerMutuals = null;
@@ -233,7 +239,10 @@ export async function GET(req: NextRequest) {
         sharedResult.pageAds,
         emailKey
       );
-      const signedSharedAds = signFeedAds(hydratedSharedAds);
+      const signedSharedAds = signFeedAds(
+        hydratedSharedAds,
+        sharedViewerHasLocation ? "feed" : "shared"
+      );
       const sanitizedShared = sanitizePublicFeedItems(signedSharedAds, sharedResult.profilesMap, {
         viewerEmail: emailKey,
         viewerMutuals: sharedViewerMutuals,
@@ -384,14 +393,16 @@ export async function GET(req: NextRequest) {
       if (!needsAny) return ads;
 
       const snap = needsSnap ? await getBehaviorSnapOnce() : null;
-      return ads.filter((a) =>
-        matchesBehavioralTargeting({
-          segments: a.target_behavior_segments,
-          targetEmails: a.target_user_emails,
-          viewerEmail: emailKey,
-          isMonetized: isViewerMonetized,
-          snapshot: snap,
-        })
+      return ads.filter(
+        (a) =>
+          isEmailInMutualTargets(a?.mutual_targets, emailKey) ||
+          matchesBehavioralTargeting({
+            segments: a.target_behavior_segments,
+            targetEmails: a.target_user_emails,
+            viewerEmail: emailKey,
+            isMonetized: isViewerMonetized,
+            snapshot: snap,
+          })
       );
     };
 

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import redisConnection, { isRedisReady } from "../redis";
 import supabaseAdmin from "../utils/dbAdmin";
+import { getTrustedClientIp } from "../edgeRateLimit";
 
 // Security Thresholds to Contain Compromised Admin Blast Radius
 export const DUAL_APPROVAL_THRESHOLD_NAIRA = 50000;      // > ₦50k requires 2nd admin approval
@@ -12,6 +13,7 @@ const FINANCIAL_AUDIT_ACTIONS = [
   "dual_approved_balance_adjustment",
   "initiate_dual_auth_balance_adjustment",
   "reverse_transfer",
+  "reverse_user_transfer",
   "initiate_dual_auth_transfer_reversal",
 ];
 
@@ -237,16 +239,7 @@ export async function recordAdminAuditTrail(params: {
   let userAgent = "unknown";
 
   if (req) {
-    const cfConnectingIp = req.headers.get("cf-connecting-ip")?.trim();
-    const xRealIp = req.headers.get("x-real-ip")?.trim();
-    const xForwardedFor = req.headers.get("x-forwarded-for") || "";
-    const forwardedIps = xForwardedFor
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    // Use rightmost x-forwarded-for entry (appended by trusted reverse proxy), never spoofable leftmost entry
-    const rightmostForwardedIp = forwardedIps.length > 0 ? forwardedIps[forwardedIps.length - 1] : undefined;
-    ip = cfConnectingIp || xRealIp || rightmostForwardedIp || "unknown";
+    ip = getTrustedClientIp(req) || "unknown";
     userAgent = req.headers.get("user-agent") || "unknown";
   }
 

@@ -9,6 +9,7 @@ import {
   resolvePublisherHandle,
 } from "@/lib/utils/profileDisplay";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
+import { sanitizeSafeHttpHref } from "@/lib/utils/adShare";
 import {
   getHref,
   getSharedPlayObserver,
@@ -127,9 +128,7 @@ export function useAdCardDerivedMeta({
     if (guardedAd.action_phone) return getHref("action_phone", guardedAd.action_phone, guardedAd);
     if (guardedAd.action_email) return getHref("action_email", guardedAd.action_email, guardedAd);
     if (guardedAd.product_cta_link) {
-      return guardedAd.product_cta_link.startsWith("http")
-        ? guardedAd.product_cta_link
-        : `https://${guardedAd.product_cta_link}`;
+      return sanitizeSafeHttpHref(guardedAd.product_cta_link);
     }
     if (guardedAd.action_ios) return getHref("action_ios", guardedAd.action_ios, guardedAd);
     if (guardedAd.action_android) return getHref("action_android", guardedAd.action_android, guardedAd);
@@ -247,6 +246,7 @@ export function useAdCardViewportObservers({
   cardRef,
   adId,
   isPlatformPost,
+  shouldObserveAutoSeen,
   isAdSeen,
   setIsPreloadWarm,
   setIsCardVisible,
@@ -256,6 +256,7 @@ export function useAdCardViewportObservers({
   cardRef: React.RefObject<HTMLDivElement | null>;
   adId: string;
   isPlatformPost: boolean;
+  shouldObserveAutoSeen?: boolean;
   isAdSeen: boolean;
   setIsPreloadWarm: (v: boolean) => void;
   setIsCardVisible: (v: boolean) => void;
@@ -300,8 +301,10 @@ export function useAdCardViewportObservers({
     return () => window.removeEventListener("xea:feed-video-unmute", onOtherVideoUnmute);
   }, [adId, setIsMuted]);
 
+  const observeAutoSeen = Boolean(shouldObserveAutoSeen ?? isPlatformPost);
+
   useEffect(() => {
-    if (!isPlatformPost || isAdSeen) return;
+    if (!observeAutoSeen || isAdSeen) return;
     const el = cardRef.current;
     if (!el || typeof window === "undefined" || typeof IntersectionObserver === "undefined") {
       setIsPlatformViewable(true);
@@ -328,5 +331,5 @@ export function useAdCardViewportObservers({
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [cardRef, isPlatformPost, isAdSeen, adId, setIsPlatformViewable]);
+  }, [cardRef, observeAutoSeen, isAdSeen, adId, setIsPlatformViewable]);
 }

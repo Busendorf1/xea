@@ -20,20 +20,24 @@ const ALLOWED_CONNECTIONS = new Set([
 
 const ALLOWED_SCREEN_HINTS = new Set(["login", "signup"]);
 const ALLOWED_PROMPTS = new Set(["login", "consent", "select_account"]);
+const DEFAULT_POST_LOGIN_PATH = "/logged-in?view=feed";
 
 function sanitizeReturnTo(raw: string | null): string {
-  if (!raw || typeof raw !== "string") return "/";
+  if (!raw || typeof raw !== "string") return DEFAULT_POST_LOGIN_PATH;
   const trimmed = raw.trim();
   // Strictly allow only same-origin relative paths (reject //evil.com, https://, javascript:, backslashes)
   if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
-    return "/";
+    return DEFAULT_POST_LOGIN_PATH;
   }
   try {
     const parsed = new URL(trimmed, "https://paayh.com");
-    if (parsed.origin !== "https://paayh.com") return "/";
+    if (parsed.origin !== "https://paayh.com") return DEFAULT_POST_LOGIN_PATH;
+    if ((parsed.pathname === "/" || parsed.pathname === "/login") && !parsed.search && !parsed.hash) {
+      return DEFAULT_POST_LOGIN_PATH;
+    }
     return `${parsed.pathname}${parsed.search}${parsed.hash}`;
   } catch {
-    return "/";
+    return DEFAULT_POST_LOGIN_PATH;
   }
 }
 

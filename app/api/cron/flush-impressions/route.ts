@@ -4,12 +4,17 @@ import { flushImpressionBuffersToDB } from "@/lib/impressionBuffer";
 import { flushAtwScoreBufferToDB } from "@/lib/atwBuffer";
 import { flushMarketTelemetryBuffersToDB } from "@/lib/admin/marketTelemetryBuffer";
 import { flushBookmarkBuffersToDB } from "@/lib/bookmarks/bookmarkBuffers";
-import { isAdminEmail } from "@/lib/adminHelper";
-import { getAuthenticatedEmail } from "@/lib/authHelper";
+import { verifyAdminUser } from "@/lib/authHelper";
 import redisConnection, * as redisModule from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 
 export const dynamic = "force-dynamic";
+
+function isTimingSafeCronMatch(actual: string, expected: string): boolean {
+  const a = Buffer.from(actual, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 function isRedisAvailable(): boolean {
   try {
@@ -24,31 +29,41 @@ function isRedisAvailable(): boolean {
  * Protected by distributed Redis lock `lock:flush:impressions` (NX PX 8000) so concurrent triggers never race.
  */
 export async function GET(request: NextRequest) {
+  return handleFlushImpressions(request, false);
+}
+
+export async function POST(request: NextRequest) {
+  return handleFlushImpressions(request, true);
+}
+
+async function handleFlushImpressions(request: NextRequest, allowAdminSession: boolean) {
   const lockKey = "lock:flush:impressions";
   const lockOwner = crypto.randomUUID();
   let lockAcquired = false;
 
   try {
-    const authHeader = request.headers.get("authorization");
-    const cronSecret = process.env.CRON_SECRET;
+    const authHeader = request.headers.get("authorization") || "";
+    const cronSecret = (process.env.CRON_SECRET || "").trim();
 
-    const isCronAuthorized = cronSecret && authHeader === `Bearer ${cronSecret}`;
+    const isCronAuthorized = Boolean(
+      cronSecret && isTimingSafeCronMatch(authHeader, `Bearer ${cronSecret}`)
+    );
     let isUserAdmin = false;
 
-    if (!isCronAuthorized) {
-      const email = await getAuthenticatedEmail(request).catch(() => null);
-      if (email && isAdminEmail(email)) {
+    if (!isCronAuthorized && allowAdminSession) {
+      const admin = await verifyAdminUser(request).catch(() => null);
+      if (admin?.email) {
         isUserAdmin = true;
       }
     }
 
-    if (!isCronAuthorized && !isUserAdmin && process.env.NODE_ENV === "production") {
+    if (!isCronAuthorized && !isUserAdmin) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     if (isRedisAvailable() && typeof (redisConnection as any)?.set === "function") {
       const acquired = await redisConnection
-        .set(lockKey, lockOwner, "PX", 8000, "NX")
+        .set(lockKey, lockOwner, "PX", 15000, "NX")
         .catch(() => null);
       if (!acquired) {
         return NextResponse.json({
@@ -109,12 +124,23 @@ export async function GET(request: NextRequest) {
   } catch (error: any) {
     console.error("❌ Cron flush impressions error:", error);
     return NextResponse.json(
-      { success: false, error: error?.message || "Internal error" },
+      { success: false, error: "Internal error" },
       { status: 500 }
     );
   } finally {
-    if (lockAcquired && isRedisAvailable() && typeof (redisConnection as any)?.del === "function") {
-      await redisConnection.del(lockKey).catch(() => {});
+    if (lockAcquired && isRedisAvailable()) {
+      if (typeof (redisConnection as any)?.eval === "function") {
+        await (redisConnection as any)
+          .eval(
+            'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) end return 0',
+            1,
+            lockKey,
+            lockOwner
+          )
+          .catch(() => {});
+      } else if (typeof (redisConnection as any)?.del === "function") {
+        await redisConnection.del(lockKey).catch(() => {});
+      }
     }
   }
 }

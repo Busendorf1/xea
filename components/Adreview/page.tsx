@@ -13,6 +13,7 @@ import {
   type ProfileDisplayLike,
 } from "../../lib/utils/profileDisplay";
 import styles from "../Adreview/page.module.css"; // Your CSS module
+import { sanitizeSafeHttpHref } from "@/lib/utils/adShare";
 
 interface AdPreviewCardProps {
   mediaFiles: File[];
@@ -108,8 +109,14 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
       case "ios":
       case "android":
       case "watch_now": {
-        const val = actionDetails?.[type] || "";
-        return val ? (val.startsWith("http") ? val : `https://${val}`) : "#";
+        const val = String(actionDetails?.[type] || "").replace(/[\u0000-\u001F\u007F]+/g, "").trim();
+        if (!val || val.startsWith("//")) return "#";
+        const schemeMatch = val.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+        if (schemeMatch) {
+          const scheme = schemeMatch[1].toLowerCase();
+          return scheme === "http" || scheme === "https" ? val : "#";
+        }
+        return `https://${val}`;
       }
       default:
         return "#";
@@ -277,7 +284,7 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
               {formatCurrency(productPrice || 0)}
             </span>
             <a
-              href={productCtaLink ? (productCtaLink.startsWith("http") ? productCtaLink : `https://${productCtaLink}`) : "#"}
+              href={productCtaLink ? sanitizeSafeHttpHref(productCtaLink) : "#"}
               target="_blank"
               rel="noopener noreferrer"
               className={styles.productCtaButton}
@@ -326,7 +333,7 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
           <div className={styles.actionButtons}>
             {productCtaLink && (
               <a
-                href={productCtaLink.startsWith("http") ? productCtaLink : `https://${productCtaLink}`}
+                href={sanitizeSafeHttpHref(productCtaLink)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className={`${styles.productCtaButton} ${styles.productCtaButtonMargin}`}

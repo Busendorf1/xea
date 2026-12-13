@@ -343,6 +343,34 @@ export function normalizeWhatsAppDigits(raw: string, countryHint?: string | null
 /**
  * Formats CTA hrefs cleanly so WhatsApp & Email carry the ad context + link.
  */
+export function sanitizeSafeHttpHref(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== "string") return "#";
+  // Strip ASCII control characters / whitespace tricks (e.g. java\tscript:)
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F]+/g, "").trim();
+  if (!cleaned) return "#";
+  // Block any dangerous or custom protocol scheme
+  const schemeMatch = cleaned.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (scheme !== "http" && scheme !== "https") {
+      return "#";
+    }
+    try {
+      const parsed = new URL(cleaned);
+      return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : "#";
+    } catch {
+      return "#";
+    }
+  }
+  if (cleaned.startsWith("//")) return "#";
+  try {
+    const parsed = new URL(`https://${cleaned}`);
+    return parsed.protocol === "https:" ? parsed.toString() : "#";
+  } catch {
+    return "#";
+  }
+}
+
 export function buildAdActionHref(
   type: string,
   value: string,
@@ -358,7 +386,8 @@ export function buildAdActionHref(
   }
 
   if (type === "action_email") {
-    const rawEmail = value.trim();
+    const rawEmail = value.replace(/[\r\n\u0000-\u001F]+/g, "").trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) return "#";
     const subject = ad?.product_name?.trim()
       ? `I'm interested: ${ad.product_name.trim().slice(0, 60)}`
       : "I'm interested in your ad on Paayh";
@@ -367,16 +396,20 @@ export function buildAdActionHref(
   }
 
   if (type === "action_phone") {
-    return `tel:${value.replace(/[^0-9+]/g, "")}`;
+    const digits = value.replace(/[^0-9+]/g, "");
+    return digits ? `tel:${digits}` : "#";
   }
 
-  if (type === "action_website") {
-    const clean = value.trim();
-    if (/^https?:\/\//i.test(clean)) return clean;
-    return `https://${clean}`;
+  if (
+    type === "action_website" ||
+    type === "action_ios" ||
+    type === "action_android" ||
+    type === "action_watch_now"
+  ) {
+    return sanitizeSafeHttpHref(value);
   }
 
-  return value;
+  return sanitizeSafeHttpHref(value);
 }
 
 /**

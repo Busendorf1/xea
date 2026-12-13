@@ -56,6 +56,55 @@ async function clearAdBookmarksEdge(
   }
 }
 
+function isAdminPauseStatementEdge(rawStmt: unknown): boolean {
+  const stmt = String(rawStmt || "").trim();
+  if (!stmt) return false;
+  const upper = stmt.toUpperCase();
+  if (upper.startsWith("APPROVED:") || upper.startsWith("STATUS:")) return false;
+  return true;
+}
+
+async function isNewsStoragePathSafeToDeleteEdge(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  storagePath: string,
+  ownerEmailLower: string,
+): Promise<boolean> {
+  if (
+    !storagePath ||
+    storagePath.startsWith("/") ||
+    storagePath.includes("\\") ||
+    storagePath.includes("\0") ||
+    storagePath.split("/").some((seg) => seg === ".." || seg === ".")
+  ) {
+    return false;
+  }
+  const cleanPrefix = ownerEmailLower.replace(/[^a-z0-9]/g, "_").slice(0, 24);
+  const lowerPath = storagePath.toLowerCase();
+  const basename = lowerPath.split("/").pop() || lowerPath;
+  if (
+    cleanPrefix.length >= 3 &&
+    (lowerPath.startsWith(`${cleanPrefix}/`) ||
+      lowerPath.startsWith(`${cleanPrefix}_`) ||
+      basename.startsWith(`${cleanPrefix}_`) ||
+      new RegExp(`^\\d+_${cleanPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}_`).test(basename))
+  ) {
+    return true;
+  }
+  const escaped = storagePath.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+  const pattern = `%/${escaped}%`;
+  try {
+    const [draftRef, activeRef] = await Promise.all([
+      supabase.from("news").select("id, user_email").like("image_url", pattern).neq("user_email", ownerEmailLower).limit(1),
+      supabase.from("newsactive").select("id, user_email").like("image_url", pattern).neq("user_email", ownerEmailLower).limit(1),
+    ]);
+    if (draftRef.error || activeRef.error) return false;
+    return (!draftRef.data || draftRef.data.length === 0) && (!activeRef.data || activeRef.data.length === 0);
+  } catch {
+    return false;
+  }
+}
+
 export async function handlePauseOrCancel(
   // deno-lint-ignore no-explicit-any
   supabase: any,
@@ -65,10 +114,40 @@ export async function handlePauseOrCancel(
 ): Promise<Response> {
   if (action === "pause_ad") {
     const adId = String(body?.adId || "").trim();
+    if (!adId) return errorResponse("Campaign ID is required.", 400);
     const isPaused = Boolean(body?.isPaused);
+
+    const rl = await checkEdgeRateLimit(`pause_ad:${cleanEmail}:${adId}`, 5, 43_200);
+    if (!rl.allowed) {
+      return errorResponse(
+        "Pause/resume limit reached (max 5 actions per 12 hours per campaign).",
+        429,
+        { retryAfter: rl.retryAfter },
+      );
+    }
+
+    const [{ data: activeRow }, { data: draftRow }] = await Promise.all([
+      supabase.from("addsactive").select("id, is_paused, admin_statement").eq("id", adId).eq("user_email", cleanEmail).maybeSingle(),
+      supabase.from("adds").select("id, is_paused, admin_statement").eq("id", adId).eq("user_email", cleanEmail).maybeSingle(),
+    ]);
+    if (!activeRow && !draftRow) {
+      return errorResponse("Campaign not found or unauthorized.", 404);
+    }
+    const targetRow = activeRow || draftRow;
+    if (!isPaused && isAdminPauseStatementEdge(targetRow?.admin_statement)) {
+      return errorResponse(
+        "This campaign was paused or moderated by an administrator and cannot be resumed.",
+        403,
+      );
+    }
+
     const [activeRes, addsRes] = await Promise.all([
-      supabase.from("addsactive").update({ is_paused: isPaused }).eq("id", adId).eq("user_email", cleanEmail),
-      supabase.from("adds").update({ is_paused: isPaused }).eq("id", adId).eq("user_email", cleanEmail),
+      activeRow
+        ? supabase.from("addsactive").update({ is_paused: isPaused }).eq("id", adId).eq("user_email", cleanEmail)
+        : Promise.resolve({ error: null }),
+      draftRow
+        ? supabase.from("adds").update({ is_paused: isPaused }).eq("id", adId).eq("user_email", cleanEmail)
+        : Promise.resolve({ error: null }),
     ]);
     if (activeRes.error && addsRes.error) {
       return errorResponse("Could not update campaign status.", 400);
@@ -78,10 +157,40 @@ export async function handlePauseOrCancel(
 
   if (action === "pause_highlight") {
     const highlightId = String(body?.highlightId || "").trim();
+    if (!highlightId) return errorResponse("Highlight ID is required.", 400);
     const isPaused = Boolean(body?.isPaused);
+
+    const rl = await checkEdgeRateLimit(`pause_hl:${cleanEmail}:${highlightId}`, 5, 43_200);
+    if (!rl.allowed) {
+      return errorResponse(
+        "Pause/resume limit reached (max 5 actions per 12 hours per highlight).",
+        429,
+        { retryAfter: rl.retryAfter },
+      );
+    }
+
+    const [{ data: activeRow }, { data: draftRow }] = await Promise.all([
+      supabase.from("newsactive").select("id, is_paused, admin_statement").eq("id", highlightId).eq("user_email", cleanEmail).maybeSingle(),
+      supabase.from("news").select("id, is_paused, admin_statement").eq("id", highlightId).eq("user_email", cleanEmail).maybeSingle(),
+    ]);
+    if (!activeRow && !draftRow) {
+      return errorResponse("Highlight not found or unauthorized.", 404);
+    }
+    const targetRow = activeRow || draftRow;
+    if (!isPaused && isAdminPauseStatementEdge(targetRow?.admin_statement)) {
+      return errorResponse(
+        "This highlight was paused or moderated by an administrator and cannot be resumed.",
+        403,
+      );
+    }
+
     const [activeRes, newsRes] = await Promise.all([
-      supabase.from("newsactive").update({ is_paused: isPaused }).eq("id", highlightId).eq("user_email", cleanEmail),
-      supabase.from("news").update({ is_paused: isPaused }).eq("id", highlightId).eq("user_email", cleanEmail),
+      activeRow
+        ? supabase.from("newsactive").update({ is_paused: isPaused }).eq("id", highlightId).eq("user_email", cleanEmail)
+        : Promise.resolve({ error: null }),
+      draftRow
+        ? supabase.from("news").update({ is_paused: isPaused }).eq("id", highlightId).eq("user_email", cleanEmail)
+        : Promise.resolve({ error: null }),
     ]);
     if (activeRes.error && newsRes.error) {
       return errorResponse("Could not update highlight status.", 400);
@@ -215,6 +324,9 @@ export async function handlePauseOrCancel(
       supabase.from("adds").select("*").eq("id", adId).eq("user_email", cleanEmail).maybeSingle(),
       supabase.from("completed_ads").select("*").eq("id", adId).eq("user_email", cleanEmail).maybeSingle(),
     ]);
+    if (!draftRow && !completedRow) {
+      return errorResponse("Campaign not found or unauthorized.", 404);
+    }
     if (draftRow) {
       await archiveRowsToRecoveryTrashEdge(supabase, {
         actionType: "mobile_user_cancel_ad",
@@ -262,21 +374,25 @@ export async function handlePauseOrCancel(
     reason: "Publisher removed highlight (mobile)",
   });
   const imgUrl = String(targetHl.image_url || "").trim();
-  if (imgUrl) {
-    const marker = "/storage/v1/object/public/news/";
-    const idx = imgUrl.indexOf(marker);
-    if (idx >= 0) {
-      const storagePath = decodeURIComponent(imgUrl.slice(idx + marker.length).split("?")[0]);
-      if (storagePath) {
-        await supabase.storage.from("news").remove([storagePath]).catch(() => {});
-      }
-    }
-  }
   await Promise.allSettled([
     supabase.from("bidded_highlights").delete().eq("highlight_id", highlightId),
     supabase.from("news").delete().eq("id", highlightId).eq("user_email", cleanEmail),
     supabase.from("newsactive").delete().eq("id", highlightId).eq("user_email", cleanEmail),
   ]);
+  if (imgUrl) {
+    const marker = "/news/";
+    const idx = imgUrl.indexOf(marker);
+    if (idx >= 0) {
+      try {
+        const storagePath = decodeURIComponent(imgUrl.slice(idx + marker.length).split("?")[0]).trim();
+        if (storagePath && (await isNewsStoragePathSafeToDeleteEdge(supabase, storagePath, cleanEmail))) {
+          await supabase.storage.from("news").remove([storagePath]).catch(() => {});
+        }
+      } catch {
+        // Skip malformed URI
+      }
+    }
+  }
   return jsonResponse({ success: true });
 }
 

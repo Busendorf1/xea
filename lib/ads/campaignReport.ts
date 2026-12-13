@@ -170,6 +170,18 @@ export function extractChosenCtaBreakdown(ad: Record<string, any>): CtaBreakdown
 export function buildCampaignPerformanceReport(ad: Record<string, any>): CampaignPerformanceReport {
   const impressionsGoal = Math.max(0, Math.floor(Number(ad?.impressions || 0)));
   const attentionsReached = Math.max(0, Math.floor(Number(ad?.impression_count || 0)));
+  const mutualSeen = Math.max(0, Math.floor(Number(ad?.mutual_impression_count || 0)));
+  const mutualTarget =
+    typeof ad?.mutual_target_count === "number"
+      ? Math.max(0, Math.floor(ad.mutual_target_count))
+      : Array.isArray(ad?.mutual_targets)
+      ? ad.mutual_targets.filter((e: unknown) => String(e ?? "").trim().length > 0).length
+      : 0;
+  const totalReach = attentionsReached + mutualSeen;
+  const mutualSuffix =
+    mutualTarget > 0 || mutualSeen > 0
+      ? ` + ${mutualSeen.toLocaleString()}${mutualTarget > 0 ? `/${mutualTarget.toLocaleString()}` : ""} mutuals (${totalReach.toLocaleString()} total)`
+      : "";
 
   const rawPct =
     impressionsGoal > 0
@@ -186,8 +198,8 @@ export function buildCampaignPerformanceReport(ad: Record<string, any>): Campaig
   );
   const summaryText =
     ctaParts.length > 0
-      ? `Reached ${attentionsReached.toLocaleString()} attention (${successPercentage}% — ${rating}), got ${ctaParts.join(", ")}.`
-      : `Reached ${attentionsReached.toLocaleString()} of ${impressionsGoal.toLocaleString()} attention (${successPercentage}% — ${rating}).`;
+      ? `Reached ${attentionsReached.toLocaleString()} attention (${successPercentage}% — ${rating})${mutualSuffix}, got ${ctaParts.join(", ")}.`
+      : `Reached ${attentionsReached.toLocaleString()} of ${impressionsGoal.toLocaleString()} attention (${successPercentage}% — ${rating})${mutualSuffix}.`;
 
   const adviceText =
     bucket === "unsuccessful"
@@ -236,6 +248,10 @@ export function buildInsightArchivalRecord(
     targeting_all: Boolean(src.targeting_all ?? raw.targeting_all),
     impressions: Math.max(0, Number(src.impressions ?? raw.impressions ?? 0)),
     impression_count: Math.max(0, Number(src.impression_count ?? raw.impression_count ?? 0)),
+    mutual_impression_count: Math.max(
+      0,
+      Number(src.mutual_impression_count ?? raw.mutual_impression_count ?? 0)
+    ),
     clicks_phone: Math.max(0, Number(src.clicks_phone ?? raw.clicks_phone ?? 0)),
     clicks_whatsapp: Math.max(0, Number(src.clicks_whatsapp ?? raw.clicks_whatsapp ?? 0)),
     clicks_website: Math.max(0, Number(src.clicks_website ?? raw.clicks_website ?? 0)),

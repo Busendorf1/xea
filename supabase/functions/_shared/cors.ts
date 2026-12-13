@@ -124,23 +124,20 @@ export function errorResponse(
 
 export function isAdminEmail(email: string): boolean {
   const clean = email.toLowerCase().trim();
-  const configured = (Deno.env.get("ADMIN_EMAILS") || "")
+  if (!clean) return false;
+  const configured = (Deno.env.get("ADMIN_EMAIL") || "")
     .split(",")
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
-  return (
-    clean === "nonsom019@gmail.com" ||
-    clean === "nonsom2023@gmail.com" ||
-    clean === "admin@paayh.com" ||
-    clean === "support@paayh.com" ||
-    configured.includes(clean)
-  );
+  return configured.includes(clean);
 }
 
-export const AFFILIATE_EMAILS = new Set([
-  "nonsom019@gmail.com",
-  "nonsom2023@gmail.com",
-]);
+export const AFFILIATE_EMAILS = new Set<string>(
+  (Deno.env.get("AFFILIATE_EMAILS") || "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean),
+);
 
 export function sanitizeCsvArray(val: unknown): string[] {
   if (Array.isArray(val)) {

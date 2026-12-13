@@ -44,12 +44,15 @@ export async function handleGetHighlights(
   body: Record<string, unknown>,
 ): Promise<Response> {
   const verifiedEmail = await getVerifiedUserEmail(req);
+  // Zero-Trust: NEVER trust client-supplied body.email or x-user-email unless authenticated as service_role
   const viewerEmail =
     verifiedEmail && verifiedEmail !== "service_role"
       ? verifiedEmail
-      : String(body?.email || req.headers.get("x-user-email") || "")
-          .toLowerCase()
-          .trim();
+      : verifiedEmail === "service_role"
+        ? String(req.headers.get("x-user-email") || body?.email || "")
+            .toLowerCase()
+            .trim()
+        : "";
 
   const [hlRes, blockedAdvRes, viewerRes] = await Promise.all([
     supabase

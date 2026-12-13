@@ -6,6 +6,7 @@ import styles from "../adminStyles";
 import localStyles from "../AdminAdIntelligenceModal.module.css";
 import { AdminAdMediaBox } from "../AdminAdMediaBox";
 import { AdminPollResultsBox } from "../AdminPollResultsBox";
+import { sanitizeSafeHttpHref } from "@/lib/utils/adShare";
 import {
   getAdClickBreakdown,
   getAdPollSummary,
@@ -330,7 +331,7 @@ export function AdIntelligenceDetailsTab({
                 <div className={localStyles.urlLinkWrap}>
                   <Globe size={15} className={localStyles.shrinkIcon} />
                   <a
-                    href={String(targetUrl)}
+                    href={sanitizeSafeHttpHref(String(targetUrl))}
                     target="_blank"
                     rel="noopener noreferrer"
                   >

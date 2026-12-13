@@ -5,7 +5,7 @@ import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import * as cacheUtils from "@/lib/utils/cache";
 import { getCachedProfile, setCachedProfile } from "@/lib/utils/cache";
 import redisConnection, { isRedisReady } from "@/lib/redis";
-import { decryptProfilePII, encryptSensitiveField } from "@/lib/security/piiCrypto";
+import { decryptProfilePII, encryptSensitiveField, maskPhoneNumber } from "@/lib/security/piiCrypto";
 import {
   isCancelledMonetizationFlag,
   isExplicitlyDisabledMonetized,
@@ -15,9 +15,26 @@ export const dynamic = "force-dynamic";
 
 let useBaselineProfileColumnsUntil = 0;
 
-function sanitizeProfileResponse(rawUser: Record<string, any> | null) {
+function sanitizeProfileResponse(rawUser: Record<string, any> | null, emailLower?: string) {
   if (!rawUser) return null;
-  return decryptProfilePII(rawUser);
+  const decrypted = decryptProfilePII(rawUser);
+  if (!decrypted) return null;
+  const targetEmail = (emailLower || decrypted.email || "").toLowerCase().trim();
+  const isAdminFlag =
+    Boolean(decrypted.is_admin || decrypted.role === "admin") ||
+    Boolean(targetEmail && typeof authHelper.isAdminEmail === "function" && authHelper.isAdminEmail(targetEmail));
+  if (typeof decrypted.phone === "string" && decrypted.phone.trim() !== "") {
+    return {
+      ...decrypted,
+      phone: maskPhoneNumber(decrypted.phone),
+      has_phone: true,
+      is_admin: isAdminFlag,
+    };
+  }
+  return {
+    ...decrypted,
+    is_admin: isAdminFlag,
+  };
 }
 
 async function applyLiveMonetizationAndCooldown(
@@ -146,7 +163,7 @@ export async function GET(req: NextRequest) {
       await evaluateInactivitySafely(user, emailLower);
       await applyLiveMonetizationAndCooldown(user, emailLower, `user:live_clicks:v2:${emailLower}`);
 
-      return NextResponse.json(sanitizeProfileResponse(user));
+      return NextResponse.json(sanitizeProfileResponse(user, emailLower));
     }
 
     const BASELINE_COLUMNS = `id, "profileImage", username, "firstName", "lastName", "lastUpdated", has_updated_profile, bio, interest, email, industry, behavior, lifestyle, personality, gender, monetized, monetized_at, created_at, monetized_until, monetization_type, country, state, location, phone, business_name, mutuals, mutual_count, balance, withdrawal, monetization_clicks, last_active_at, wallet_pin_hash, ad_account_status, has_cancelled_monetization`;
@@ -243,6 +260,10 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ error: "Try again later" }, { status: 500 });
       }
 
+      if (isRedisReady()) {
+        redisConnection.del("public:member_count:v1").catch(() => {});
+      }
+
       const { data: newUserRows, error: fetchError } = await supabaseAdmin
         .from("users")
         .select(Date.now() < useBaselineProfileColumnsUntil ? BASELINE_COLUMNS : PROFILE_COLUMNS)
@@ -273,7 +294,7 @@ export async function GET(req: NextRequest) {
         } catch {}
       }
       await evaluateInactivitySafely(user, emailLower);
-      user = sanitizeProfileResponse(user);
+      user = sanitizeProfileResponse(user, emailLower);
       await applyLiveMonetizationAndCooldown(user, emailLower, `user:live_clicks:v2:${emailLower}`);
       await setCachedProfile(emailLower, user);
     }

@@ -194,6 +194,8 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
       delete cloned.user_email;
       delete cloned.email;
       delete cloned.mutual_targets;
+      delete cloned.target_user_emails;
+      delete cloned.target_behavior_segments;
       if (pubKey) cloned.publisher_key = pubKey;
 
       const resolvedName =
@@ -242,6 +244,7 @@ export async function signEarnTokenEdge(
   adId: string,
   viewerEmail: string,
   servedAt: number,
+  scope: "feed" | "bookmark" | "shared" = "feed",
 ): Promise<string | null> {
   const secret =
     Deno.env.get("EARN_TOKEN_SECRET") ||
@@ -258,14 +261,17 @@ export async function signEarnTokenEdge(
       false,
       ["sign"],
     );
+    const scopePrefix =
+      scope === "bookmark" ? "bm:" : scope === "shared" ? "sh:" : "";
     const sig = await crypto.subtle.sign(
       "HMAC",
       key,
-      enc.encode(`${adId}:${viewerEmail.toLowerCase().trim()}:${servedAt}`),
+      enc.encode(`${scopePrefix}${adId}:${viewerEmail.toLowerCase().trim()}:${servedAt}`),
     );
-    return Array.from(new Uint8Array(sig))
+    const hex = Array.from(new Uint8Array(sig))
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
+    return `${scopePrefix}${hex}`;
   } catch {
     return null;
   }

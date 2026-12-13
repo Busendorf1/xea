@@ -4,6 +4,26 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { invalidateCachedProfile, invalidateCachedRecipient } from "@/lib/utils/cache";
+import { getUserCurrency } from "@/lib/utils/currency";
+
+const COUNTRY_TIER_COOLDOWN_DAYS = 30;
+const COUNTRY_TIER_COOLDOWN_SECONDS = COUNTRY_TIER_COOLDOWN_DAYS * 24 * 60 * 60;
+const EMPTY_COUNTRY_SENTINELS = new Set(["", "placeholder", "null", "undefined"]);
+const l1CountryTierCooldown = new Map<string, number>();
+const MAX_L1_COUNTRY_TIER_COOLDOWN_ENTRIES = 10_000;
+
+function hasUnpaidPendingDraft(rows: Array<Record<string, any>> | null | undefined): boolean {
+  if (!Array.isArray(rows) || rows.length === 0) return false;
+  return rows.some((row) => {
+    const paymentStatus = String(row?.payment_status ?? "").toLowerCase().trim();
+    if (paymentStatus === "paid") return false;
+    const status = String(row?.status ?? "").toLowerCase().trim();
+    if (status === "rejected" || status === "completed") return false;
+    const adminStmt = String(row?.admin_statement ?? "").toUpperCase().trim();
+    if (adminStmt.startsWith("REJECTED:")) return false;
+    return true;
+  });
+}
 
 const RESERVED_USERNAMES = new Set([
   "admin",
@@ -66,7 +86,7 @@ export async function POST(req: NextRequest) {
     if (typeof data?.bio === "string" && data.bio.length > 500) {
       return NextResponse.json({ error: "Bio cannot exceed 500 characters." }, { status: 400 });
     }
-    for (const field of ["firstName", "lastName", "business_name", "country", "state", "location"] as const) {
+    for (const field of ["firstName", "lastName", "business_name", "businessName", "country", "state", "location"] as const) {
       if (typeof data?.[field] === "string" && data[field].length > 100) {
         return NextResponse.json({ error: `${field} cannot exceed 100 characters.` }, { status: 400 });
       }
@@ -122,6 +142,161 @@ export async function POST(req: NextRequest) {
         },
         { status: 429 }
       );
+    }
+
+    // 1b. Geo-Currency Arbitrage Protection (NGN vs USD pricing tier switch guard)
+    // Allow first-time profile setup (empty/PLACEHOLDER existing country) and same-tier switches freely.
+    // For established users switching pricing tier (NGN <-> USD), enforce a 30-day cooldown AND block
+    // switching while any pending/approved unpaid drafts exist in `adds` or `news`.
+    const existingCountryRaw = String(existingUser?.country ?? "").trim();
+    const hasEstablishedCountry = !EMPTY_COUNTRY_SENTINELS.has(existingCountryRaw.toLowerCase());
+    const incomingCountryRaw =
+      data?.country !== undefined && data?.country !== null ? String(data.country).trim() : "";
+
+    if (!isAdmin && hasEstablishedCountry && data?.country !== undefined) {
+      if (incomingCountryRaw.toLowerCase() === "placeholder") {
+        return NextResponse.json(
+          { error: "Please provide a valid country." },
+          { status: 400 }
+        );
+      }
+    }
+
+    let isCurrencyTierSwitch = false;
+    if (
+      !isAdmin &&
+      hasEstablishedCountry &&
+      incomingCountryRaw.length > 0 &&
+      !EMPTY_COUNTRY_SENTINELS.has(incomingCountryRaw.toLowerCase())
+    ) {
+      const existingCurrency = getUserCurrency(existingCountryRaw);
+      const incomingCurrency = getUserCurrency(incomingCountryRaw);
+      isCurrencyTierSwitch = existingCurrency !== incomingCurrency;
+    }
+
+    if (isCurrencyTierSwitch) {
+      const countryTierCooldownKey = `cooldown:country_tier:${emailLower}`;
+      const legacyTierCooldownKey = `currency_tier_cooldown:${emailLower}`;
+      let blockedUntilMs = 0;
+
+      try {
+        const redisMod = await import("@/lib/redis");
+        const redis = redisMod.default;
+        const isRedisReady = redisMod.isRedisReady;
+        if (typeof isRedisReady === "function" && isRedisReady()) {
+          const [rawPrimary, rawLegacy] = await Promise.all([
+            redis.get(countryTierCooldownKey).catch(() => null),
+            redis.get(legacyTierCooldownKey).catch(() => null),
+          ]);
+          const rawCooldown = rawPrimary || rawLegacy;
+          const activeKey = rawPrimary ? countryTierCooldownKey : legacyTierCooldownKey;
+          if (rawCooldown) {
+            const parsedMs = /^\d+$/.test(String(rawCooldown)) && String(rawCooldown).length > 4
+              ? Number(rawCooldown)
+              : Date.parse(String(rawCooldown));
+            if (Number.isFinite(parsedMs) && parsedMs > Date.now()) {
+              blockedUntilMs = parsedMs;
+            } else {
+              let ttlSec = 0;
+              try {
+                if (typeof (redis as any).ttl === "function") {
+                  ttlSec = Number(await (redis as any).ttl(activeKey)) || 0;
+                }
+              } catch {}
+              blockedUntilMs =
+                Date.now() + (ttlSec > 0 ? ttlSec * 1000 : COUNTRY_TIER_COOLDOWN_SECONDS * 1000);
+            }
+          }
+        }
+      } catch {
+        // Graceful fallback to L1 cooldown map if Redis is unavailable
+      }
+
+      const l1UntilMs = l1CountryTierCooldown.get(emailLower) || 0;
+      if (l1UntilMs > Date.now()) {
+        blockedUntilMs = Math.max(blockedUntilMs, l1UntilMs);
+      } else if (l1UntilMs > 0) {
+        l1CountryTierCooldown.delete(emailLower);
+      }
+
+      if (blockedUntilMs > Date.now()) {
+        const daysRemaining = Math.max(
+          1,
+          Math.ceil((blockedUntilMs - Date.now()) / (24 * 60 * 60 * 1000))
+        );
+        return NextResponse.json(
+          {
+            error: `You can only switch your billing region/currency tier once every ${COUNTRY_TIER_COOLDOWN_DAYS} days. (${daysRemaining} day(s) remaining)`,
+            nextAvailableDate: new Date(blockedUntilMs).toISOString(),
+            daysRemaining,
+          },
+          { status: 429 }
+        );
+      }
+
+      const [addsDraftRes, newsDraftRes] = await Promise.all([
+        supabaseAdmin
+          .from("adds")
+          .select("id, status, payment_status, admin_statement")
+          .eq("user_email", emailLower)
+          .limit(20),
+        supabaseAdmin
+          .from("news")
+          .select("id, status, payment_status, admin_statement")
+          .eq("user_email", emailLower)
+          .limit(20),
+      ]);
+
+      let pendingAdsRows = addsDraftRes.data;
+      let pendingAdsErr = addsDraftRes.error;
+      if (
+        pendingAdsErr &&
+        (pendingAdsErr.code === "42703" || String(pendingAdsErr.message || "").includes("column"))
+      ) {
+        const fb = await supabaseAdmin
+          .from("adds")
+          .select("id")
+          .eq("user_email", emailLower)
+          .limit(1);
+        pendingAdsRows = fb.data as any;
+        pendingAdsErr = fb.error;
+      }
+
+      let pendingNewsRows = newsDraftRes.data;
+      let pendingNewsErr = newsDraftRes.error;
+      if (
+        pendingNewsErr &&
+        (pendingNewsErr.code === "42703" || String(pendingNewsErr.message || "").includes("column"))
+      ) {
+        const fb = await supabaseAdmin
+          .from("news")
+          .select("id")
+          .eq("user_email", emailLower)
+          .limit(1);
+        pendingNewsRows = fb.data as any;
+        pendingNewsErr = fb.error;
+      }
+
+      if (pendingAdsErr || pendingNewsErr) {
+        console.error(
+          "❌ Failed to verify pending drafts during currency-tier switch:",
+          pendingAdsErr || pendingNewsErr
+        );
+        return NextResponse.json(
+          { error: "Unable to verify pending campaign drafts right now. Please try again later." },
+          { status: 503 }
+        );
+      }
+
+      if (hasUnpaidPendingDraft(pendingAdsRows) || hasUnpaidPendingDraft(pendingNewsRows)) {
+        return NextResponse.json(
+          {
+            error:
+              "You cannot switch your country pricing currency tier while you have pending or approved unpaid campaign or highlight drafts. Please settle payment or delete your pending drafts first.",
+          },
+          { status: 400 }
+        );
+      }
     }
 
     // 2. Check phone uniqueness via indexed `phone_hash` blind indexes (HMAC + legacy SHA-256 fallback)
@@ -211,7 +386,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Build the update payload dynamically
+    // Build the update payload dynamically (NEVER allow passphrase here — Wallet PIN is strictly managed via /api/wallet/pin)
     const allowedFields = [
       "username",
       "dob",
@@ -219,7 +394,6 @@ export async function POST(req: NextRequest) {
       "state",
       "location",
       "phone",
-      "passphrase",
       "industry",
       "interest",
       "behavior",
@@ -460,6 +634,44 @@ export async function POST(req: NextRequest) {
         }
       } catch {
         // Non-blocking welcome notification
+      }
+    }
+
+    // Record 30-day currency-tier switch cooldown after DB persistence succeeds
+    if (isCurrencyTierSwitch) {
+      const nextSwitchUntilMs = Date.now() + COUNTRY_TIER_COOLDOWN_SECONDS * 1000;
+      const nextSwitchIso = new Date(nextSwitchUntilMs).toISOString();
+      if (l1CountryTierCooldown.size >= MAX_L1_COUNTRY_TIER_COOLDOWN_ENTRIES) {
+        const oldestKey = l1CountryTierCooldown.keys().next().value;
+        if (oldestKey) l1CountryTierCooldown.delete(oldestKey);
+      }
+      l1CountryTierCooldown.set(emailLower, nextSwitchUntilMs);
+      try {
+        const redisMod = await import("@/lib/redis");
+        const redis = redisMod.default;
+        const isRedisReady = redisMod.isRedisReady;
+        if (typeof isRedisReady === "function" && isRedisReady()) {
+          await Promise.all([
+            redis
+              .set(
+                `cooldown:country_tier:${emailLower}`,
+                nextSwitchIso,
+                "EX",
+                COUNTRY_TIER_COOLDOWN_SECONDS
+              )
+              .catch(() => {}),
+            redis
+              .set(
+                `currency_tier_cooldown:${emailLower}`,
+                nextSwitchIso,
+                "EX",
+                COUNTRY_TIER_COOLDOWN_SECONDS
+              )
+              .catch(() => {}),
+          ]);
+        }
+      } catch {
+        // Graceful fallback already recorded in L1 map
       }
     }
 

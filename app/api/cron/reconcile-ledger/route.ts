@@ -1,6 +1,14 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
+
+function isTimingSafeCronMatch(actual: string, expected: string): boolean {
+  const bufA = Buffer.from(actual, "utf8");
+  const bufB = Buffer.from(expected, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 export async function GET(req: NextRequest) {
   return handleReconciliation(req);
@@ -12,9 +20,9 @@ export async function POST(req: NextRequest) {
 
 async function handleReconciliation(req: NextRequest) {
   try {
-    const authHeader = req.headers.get("authorization");
-    const cronSecret = process.env.CRON_SECRET;
-    if ((process.env.NODE_ENV === "production" && !cronSecret) || (cronSecret && authHeader !== `Bearer ${cronSecret}`)) {
+    const authHeader = req.headers.get("authorization") || "";
+    const cronSecret = (process.env.CRON_SECRET || "").trim();
+    if (!cronSecret || !isTimingSafeCronMatch(authHeader, `Bearer ${cronSecret}`)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
@@ -58,17 +66,40 @@ async function handleReconciliation(req: NextRequest) {
     const isHealthy = varianceKobo === 0;
     const status = isHealthy ? "HEALTHY" : "FLAGGED";
 
-    // 2. Automated Circuit Breaker Activation if Discrepancy Found
+    // 2. Automated Circuit Breaker Activation if Discrepancy Found (Durable Postgres + Redis)
     if (!isHealthy) {
       console.error(`🚨 FINANCIAL DISCREPANCY DETECTED! Total Sent: ₦${(totalSentKobo/100).toFixed(2)}, Total Received: ₦${(totalRcvKobo/100).toFixed(2)}, Mismatch: ₦${varianceNaira.toFixed(2)}`);
-      
-      // Auto-trigger Emergency Circuit Breaker Flag in Redis
-      try {
-        await redisConnection.set("system:transfers_paused", "true");
-        console.log("🔒 Automated Circuit Breaker activated: Paused P2P transfers in Redis.");
-      } catch (redisErr) {
-        console.error("❌ Failed to activate Redis emergency pause:", redisErr);
-      }
+
+      const pauseReason = `Nightly ledger reconciliation discrepancy (₦${varianceNaira.toFixed(2)} variance)`;
+      await Promise.allSettled([
+        redisConnection.set("system:transfers_paused", "true"),
+        supabaseAdmin.from("system_controls").upsert(
+          {
+            id: "primary",
+            transfers_paused: true,
+            withdrawals_paused: true,
+            updated_by: "system:reconcile-ledger",
+            reason: pauseReason,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "id" }
+        ),
+        supabaseAdmin.from("admin_audit_logs").insert([
+          {
+            admin_email: "system:reconcile-ledger",
+            action: "auto_trip_emergency_circuit_breaker",
+            target_id: "global_transfers",
+            target_type: "system_setting",
+            reason: pauseReason,
+            new_state: {
+              transfers_paused: true,
+              withdrawals_paused: true,
+              variance_naira: varianceNaira,
+            },
+          },
+        ]),
+      ]);
+      console.log("🔒 Automated Circuit Breaker activated durably in system_controls, admin_audit_logs, and Redis.");
     } else {
       console.log("✅ Reconciliation Audit PASSED: System Ledgers 100% Balanced (₦0.00 Variance).");
     }
@@ -110,6 +141,6 @@ async function handleReconciliation(req: NextRequest) {
     });
   } catch (err: any) {
     console.error("❌ Reconciliation cron error:", err);
-    return NextResponse.json({ error: err.message || "Reconciliation failed" }, { status: 500 });
+    return NextResponse.json({ error: "Reconciliation failed" }, { status: 500 });
   }
 }

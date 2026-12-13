@@ -29,9 +29,10 @@ try {
 const supabase = createClient(supabaseUrl, supabaseKey);
 
 async function check() {
-  console.log("Calling get_user_feed for nonsom019@gmail.com:");
+  const testEmail = (process.env.ADMIN_EMAILS || "").split(",")[0]?.trim() || "admin@paayh.com";
+  console.log(`Calling get_user_feed for ${testEmail}:`);
   const { data, error } = await supabase.rpc('get_user_feed', {
-    p_user_email: 'nonsom019@gmail.com',
+    p_user_email: testEmail,
     p_limit: 10,
     p_offset: 0
   });

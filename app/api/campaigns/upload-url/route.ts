@@ -44,9 +44,8 @@ export async function POST(request: NextRequest) {
     }
 
     const cleanEmailPrefix = email.toLowerCase().trim().replace(/[^a-z0-9]/g, "_").slice(0, 24);
-    const finalPath = sanitizedBase.startsWith(`${Date.now().toString().slice(0, 5)}`)
-      ? sanitizedBase
-      : `${Date.now()}_${cleanEmailPrefix}_${sanitizedBase}`;
+    // Security: Always bind uploaded object path to the authenticated user's sanitized email prefix
+    const finalPath = `${Date.now()}_${cleanEmailPrefix}_${sanitizedBase}`;
 
     const { data: signedData, error: signErr } = await supabaseAdmin.storage
       .from(bucket)

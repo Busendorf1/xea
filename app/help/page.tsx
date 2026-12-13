@@ -10,11 +10,21 @@ export const metadata = {
 
 export default async function HelpCenterPage() {
   const session = await auth0.getSession();
+  const clientSafeSession = session?.user
+    ? {
+        user: {
+          email: typeof session.user.email === "string" ? session.user.email : undefined,
+          name: typeof session.user.name === "string" ? session.user.name : undefined,
+          picture: typeof session.user.picture === "string" ? session.user.picture : undefined,
+          sub: typeof session.user.sub === "string" ? session.user.sub : undefined,
+        },
+      }
+    : null;
 
   return (
     <>
       <Header />
-      <HelpCenter session={session ?? null} />
+      <HelpCenter session={clientSafeSession} />
       <Footer />
     </>
   );

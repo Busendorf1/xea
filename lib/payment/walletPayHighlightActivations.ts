@@ -160,7 +160,7 @@ export async function executeWalletPublishHighlight(
 export async function executeWalletHighlightSubmission(
   params: WalletActivationParams
 ): Promise<NextResponse | null> {
-  const { emailLower, metadata, rollbackWallet, markDeductionCompleted } = params;
+  const { emailLower, amountNum, metadata, rollbackWallet, markDeductionCompleted } = params;
   const {
     title,
     content,
@@ -191,62 +191,80 @@ export async function executeWalletHighlightSubmission(
       ? Math.max(1, Math.min(3, Math.floor(Number(rawRetargetCap ?? rawRetargetCapAlt ?? 1))))
       : 1;
 
+  if (typeof image_url === "string" && image_url.trim()) {
+    const cleanImg = image_url.trim();
+    const isSafeHighlightImage =
+      cleanImg.startsWith("/cdn/storage/") ||
+      cleanImg.startsWith("/api/media/") ||
+      /^https:\/\/[a-z0-9.-]+\//i.test(cleanImg);
+    if (!isSafeHighlightImage) {
+      await rollbackWallet("highlight_invalid_image_url");
+      return NextResponse.json({ error: "Invalid highlight image URL." }, { status: 400 });
+    }
+  }
+
   if (editingId) {
     const editLimitKey = `ratelimit:edit_highlight:${editingId}`;
     await redisConnection.set(editLimitKey, "1", "EX", 86400).catch(() => {});
 
-    const [newsUpdateRes, newsActiveUpdateRes] = await Promise.all([
-      supabaseAdmin
-        .from("news")
-        .update({
-          title,
-          content,
-          image_url,
-          interest,
-          country: country || null,
-          state: state || null,
-          province: province || null,
-          campaign_days: campaign_days || 1,
-          highlight_type: hlType,
-          daily_retarget_cap: retargetCap,
-          broadening_stage: 0,
-          is_bidded: !!is_bidded,
-          bid_price: bid_price ? parseFloat(bid_price) : null,
-          custom_sponsor_name: custom_sponsor_name || null,
-          custom_sponsor_handle: custom_sponsor_handle || null,
-          is_ai_content: isAiContent,
-        })
-        .eq("id", editingId)
-        .eq("user_email", emailLower)
-        .select("id"),
-      supabaseAdmin
-        .from("newsactive")
-        .update({
-          title,
-          content,
-          image_url,
-          interest,
-          country: country || null,
-          state: state || null,
-          province: province || null,
-          campaign_days: campaign_days || 1,
-          highlight_type: hlType,
-          daily_retarget_cap: retargetCap,
-          broadening_stage: 0,
-          is_bidded: !!is_bidded,
-          bid_price: bid_price ? parseFloat(bid_price) : null,
-          custom_sponsor_name: custom_sponsor_name || null,
-          custom_sponsor_handle: custom_sponsor_handle || null,
-          is_ai_content: isAiContent,
-        })
-        .eq("id", editingId)
-        .eq("user_email", emailLower)
-        .select("id"),
+    // Security (H-8): Never overwrite live `newsactive` content directly without admin review.
+    // Route edits into `news` pending moderation (`status: "pending_review"`, `admin_statement: null`).
+    const [{ data: existingDraft }, { data: existingActive }] = await Promise.all([
+      supabaseAdmin.from("news").select("id, user_email").eq("id", editingId).eq("user_email", emailLower).maybeSingle(),
+      supabaseAdmin.from("newsactive").select("*").eq("id", editingId).eq("user_email", emailLower).maybeSingle(),
     ]);
 
-    const updatedCount =
-      (newsUpdateRes.data?.length || 0) + (newsActiveUpdateRes.data?.length || 0);
-    if (updatedCount === 0 || newsUpdateRes.error || newsActiveUpdateRes.error) {
+    if (!existingDraft && !existingActive) {
+      await rollbackWallet("highlight_edit_failed");
+      return NextResponse.json({ error: "Highlight not found or unauthorized for editing" }, { status: 404 });
+    }
+
+    const moderatedEditPayload = {
+      title,
+      content,
+      image_url,
+      interest,
+      country: country || null,
+      state: state || null,
+      province: province || null,
+      campaign_days: campaign_days || 1,
+      highlight_type: hlType,
+      daily_retarget_cap: retargetCap,
+      broadening_stage: 0,
+      is_bidded: !!is_bidded,
+      bid_price: bid_price ? parseFloat(bid_price) : null,
+      custom_sponsor_name: custom_sponsor_name || null,
+      custom_sponsor_handle: custom_sponsor_handle || null,
+      is_ai_content: isAiContent,
+      status: "pending_review",
+      admin_statement: null,
+      payment_status: existingActive ? "active_edit" : "paid",
+    };
+
+    const writeRes = existingDraft
+      ? await supabaseAdmin
+          .from("news")
+          .update(moderatedEditPayload)
+          .eq("id", editingId)
+          .eq("user_email", emailLower)
+          .select("id")
+      : await supabaseAdmin
+          .from("news")
+          .upsert(
+            [
+              {
+                id: editingId,
+                user_email: emailLower,
+                total_cost: Number(existingActive?.total_cost || amountNum || 0),
+                ...moderatedEditPayload,
+              },
+            ],
+            { onConflict: "id" }
+          )
+          .select("id");
+
+    const updatedCount = writeRes.data?.length || 0;
+    if (updatedCount === 0 || writeRes.error) {
       await rollbackWallet("highlight_edit_failed");
       return NextResponse.json(
         { error: "Failed to update highlight. Wallet balance has been restored." },

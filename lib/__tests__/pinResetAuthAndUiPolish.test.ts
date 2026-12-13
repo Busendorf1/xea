@@ -15,7 +15,11 @@ describe("Email-only PIN reset, Edge auth hardening, and UI polish (Web + Edge +
 
     expect(apiPin).not.toContain("Phone verification failed");
     expect(apiPin).not.toContain("normalizePhoneLast10");
-    expect(apiPin).toContain("ensurePinAttemptResetForEpoch");
+    // Security audit fix: temporary 30-day lockout wipe (`wallet_pin_attempts_cleared_20261203` / `ensurePinAttemptResetForEpoch`)
+    // was removed to prevent cross-platform Mobile->Web PIN lockout bypasses.
+    expect(apiPin).not.toContain("ensurePinAttemptResetForEpoch");
+    expect(apiPin).not.toContain("wallet_pin_attempts_cleared_20261203");
+    expect(apiPin).toContain("acquirePinVerificationMutex");
 
     expect(edgePin).not.toContain("Registered phone verification failed");
     expect(edgePin).toContain("if (!confirmEmail || confirmEmail !== cleanEmail)");

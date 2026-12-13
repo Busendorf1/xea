@@ -101,11 +101,8 @@ export async function handleSubmitHighlight(
       ? String(h?.scheduled_start_at ?? h?.scheduledStartAt)
       : null;
   const startMs = scheduledStartAt ? new Date(scheduledStartAt).getTime() : Date.now();
-  const safeStartMs = Number.isFinite(startMs) ? startMs : Date.now();
-  const expiresAt =
-    h?.expires_at || h?.expiresAt
-      ? String(h?.expires_at ?? h?.expiresAt)
-      : new Date(safeStartMs + campaignDays * 86400 * 1000).toISOString();
+  const safeStartMs = Number.isFinite(startMs) && startMs > Date.now() ? startMs : Date.now();
+  const expiresAt = new Date(safeStartMs + campaignDays * 86400 * 1000).toISOString();
 
   const customLogoCheck = validateSafeUrl(
     h?.custom_logo_url ?? h?.customLogoUrl ?? h?.custom_sponsor_logo ?? h?.customSponsorLogo,

@@ -86,7 +86,7 @@ export function AdCardHeaderRow({
   onShowToast: (msg: string) => void;
 }) {
   const sponsorBadgeText = (() => {
-    if (isMutualTarget || isAlreadyMutual) return "Mutual Ad";
+    if (isMutualTarget) return "Mutual Ad";
     const category = (
       ad.ad_type ||
       (Array.isArray(ad.industry) ? ad.industry[0] : ad.industry) ||

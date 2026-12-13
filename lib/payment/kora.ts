@@ -357,7 +357,12 @@ export class KoraService {
       };
     }
 
-    const response = await fetch(`${this.getBaseUrl()}/transactions/${reference}`, {
+    const cleanRef = String(reference || "").trim();
+    if (!cleanRef || /[\/\\]|\.\./.test(cleanRef)) {
+      throw new Error("Invalid Kora payout reference format");
+    }
+
+    const response = await fetch(`${this.getBaseUrl()}/transactions/${encodeURIComponent(cleanRef)}`, {
       method: "GET",
       headers: {
         Authorization: `Bearer ${this.getSecretKey()}`,

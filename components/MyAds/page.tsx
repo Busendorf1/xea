@@ -381,7 +381,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
         onClose={() => setPublishingAd(null)}
         ad={publishingAd}
         userBalance={userWalletBalance}
-        isAdmin={isAdminEmail(session?.user?.email)}
+        isAdmin={Boolean((session?.user as any)?.isAdmin || isAdminEmail(session?.user?.email))}
         onSuccess={(_publishedAd) => {
           setPublishingAd(null);
           setActiveTab("active");
@@ -400,7 +400,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
         reportsCount={boosterAd ? reportsMap[boosterAd.id] || 0 : 0}
         userBalance={userWalletBalance}
         userCountry={userCountry}
-        isAdmin={isAdminEmail(session?.user?.email)}
+        isAdmin={Boolean((session?.user as any)?.isAdmin || isAdminEmail(session?.user?.email))}
         onSuccess={(msg) => {
           setNoticeModal({
             title: "Campaign Boosted!",

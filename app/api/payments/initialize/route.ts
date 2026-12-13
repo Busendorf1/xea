@@ -138,7 +138,10 @@ export async function POST(req: NextRequest) {
       }
       const isUsdUser = getUserCurrency(userCountry) === "USD";
       const usdThreshold = hlType === "feed" ? 2000 : 500;
-      const rawBid = metadata?.bid_price ? parseFloat(metadata.bid_price) : 0;
+      const rawBid = metadata?.bid_price ? parseFloat(String(metadata.bid_price)) : 0;
+      if (!Number.isFinite(rawBid) || rawBid < 0) {
+        return NextResponse.json({ error: "Invalid highlight bid price." }, { status: 400 });
+      }
       const bidNgn = rawBid > 0 ? (isUsdUser && rawBid < usdThreshold ? convertUsdToNgn(rawBid) : rawBid) : floorRateNgn;
       const dailyRateNgn = isBidded ? Math.max(floorRateNgn, bidNgn) : floorRateNgn;
       verifiedAmount = Math.round(dailyRateNgn * days);
@@ -147,15 +150,28 @@ export async function POST(req: NextRequest) {
         metadata.bid_price = dailyRateNgn;
       }
 
-      // Enforce 1 Edit per 24 Hours Rate Limit for Advertisers if editing
+      // Verify ownership of caller-supplied editingId BEFORE checking/setting 24h edit rate limit
       const editingId = metadata?.editingId;
       if (editingId) {
-        const editLimitKey = `ratelimit:edit_highlight:${editingId}`;
-        const isEditLimited = await redisConnection.get(editLimitKey).catch(() => null);
-        if (isEditLimited) {
-          return NextResponse.json({ error: "Limit reached, try again later." }, { status: 429 });
+        const [{ data: hlDraft }, { data: hlActive }] = await Promise.all([
+          supabaseAdmin.from("news").select("id, user_email").eq("id", editingId).maybeSingle(),
+          supabaseAdmin.from("newsactive").select("id, user_email").eq("id", editingId).maybeSingle(),
+        ]);
+        const ownerEmail = String((hlActive || hlDraft)?.user_email || "").toLowerCase().trim();
+        if ((hlDraft || hlActive) && ownerEmail && ownerEmail !== email.toLowerCase().trim()) {
+          return NextResponse.json(
+            { error: "Forbidden: You do not own this highlight." },
+            { status: 403 }
+          );
         }
-        await redisConnection.set(editLimitKey, "1", "EX", 86400).catch(() => {});
+        if (hlDraft || hlActive) {
+          const editLimitKey = `ratelimit:edit_highlight:${editingId}`;
+          const isEditLimited = await redisConnection.get(editLimitKey).catch(() => null);
+          if (isEditLimited) {
+            return NextResponse.json({ error: "Limit reached, try again later." }, { status: 429 });
+          }
+          await redisConnection.set(editLimitKey, "1", "EX", 86400).catch(() => {});
+        }
       }
     } else if (type === "ad") {
       const adData = metadata?.adData;
@@ -232,12 +248,22 @@ export async function POST(req: NextRequest) {
       adData.bidPrice = pricing.isBidded ? pricing.canonicalRateNgn : null;
       adData.totalCost = verifiedAmount;
 
-      // Enforce 1 Edit per 24 Hours Rate Limit for Advertisers
+      // Verify ownership of caller-supplied adData.id BEFORE checking/setting 24h edit rate limit (prevents edit DoS / hijack)
       const adId = adData.id;
       if (adId) {
-        const { data: existingAd } = await supabaseAdmin.from("adds").select("id").eq("id", adId).maybeSingle();
-        const { data: existingActiveAd } = await supabaseAdmin.from("addsactive").select("id").eq("id", adId).maybeSingle();
-        if (existingAd || existingActiveAd) {
+        const [{ data: existingAd }, { data: existingActiveAd }] = await Promise.all([
+          supabaseAdmin.from("adds").select("id, user_email").eq("id", adId).maybeSingle(),
+          supabaseAdmin.from("addsactive").select("id, user_email").eq("id", adId).maybeSingle(),
+        ]);
+        const existingRow = existingActiveAd || existingAd;
+        if (existingRow) {
+          const ownerEmail = String(existingRow.user_email || "").toLowerCase().trim();
+          if (ownerEmail && ownerEmail !== email.toLowerCase().trim()) {
+            return NextResponse.json(
+              { error: "Forbidden: You do not own this campaign." },
+              { status: 403 }
+            );
+          }
           const editLimitKey = `ratelimit:edit_ad:${adId}`;
           const isEditLimited = await redisConnection.get(editLimitKey).catch(() => null);
           if (isEditLimited) {
@@ -469,11 +495,11 @@ export async function POST(req: NextRequest) {
     }
 
     const paymentMetadata = {
+      ...(metadata || {}),
       type,
       user_email: emailLower,
       non_refundable: true,
       provider: PayoutProvider.getActiveGateway(),
-      ...(metadata || {}),
     };
 
     const rawCallback =

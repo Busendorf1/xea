@@ -12,7 +12,9 @@ export {
   WILDCARD_VALUES,
   getEarnTokenSecret,
   getEarnTokenCandidateSecrets,
+  parseImpressionTokenScope,
   signAdImpressionToken,
+  verifyScopedImpressionToken,
   signAdViewStartToken,
   verifyHmacSignature,
   normalizeStringArray,
@@ -22,6 +24,7 @@ export {
   getViewerAge,
   matchesAgeRange,
 } from "./targeting/tokensAndGeo";
+export type { ImpressionTokenScope } from "./targeting/tokensAndGeo";
 
 export { evaluateAdTargeting } from "./targeting/matchEvaluator";
 export { rankAndFilterTargetedAds, spaceFeedAdsByAdvertiser } from "./targeting/ranker";

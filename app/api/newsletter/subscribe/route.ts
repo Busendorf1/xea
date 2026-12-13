@@ -1,29 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
-import redisConnection from "@/lib/redis";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { newsletterSchema } from "@/lib/validationSchemas";
+
+const SUBSCRIPTION_SUCCESS_MESSAGE =
+  "Thank you! Your newsletter subscription request has been received.";
 
 export async function POST(req: NextRequest) {
   try {
-    // 1. IP-Based Anti-Bot & Velocity Rate Limiting (Max 5 requests per 15 minutes per IP)
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "anonymous";
-    const ipRateLimitKey = `ratelimit:newsletter_ip:${ip}`;
-
-    try {
-      const currentIpCount = await redisConnection.incr(ipRateLimitKey);
-      if (currentIpCount === 1) {
-        await redisConnection.expire(ipRateLimitKey, 900); // 15 Minutes TTL
-      }
-
-      if (currentIpCount > 5) {
-        return NextResponse.json(
-          { error: "Too many newsletter subscription requests from your IP. Please try again in 15 minutes." },
-          { status: 429 }
-        );
-      }
-    } catch (redisErr) {
-      console.warn("⚠️ Newsletter Redis IP rate limit warning:", redisErr);
+    // 1. Trusted-IP Anti-Bot & Velocity Rate Limiting (Max 5 requests per 15 minutes per trusted IP)
+    const rl = await checkRateLimit(req, {
+      limit: 5,
+      windowSeconds: 900,
+      identifierPrefix: "newsletter_ip",
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: "Too many newsletter subscription requests from your IP. Please try again in 15 minutes." },
+        { status: 429 }
+      );
     }
 
     // 2. Parse & Validate Payload using Zod
@@ -55,14 +51,13 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 4. Insert Subscriber Record
+    // 4. Insert Subscriber Record (unified response prevents subscriber email enumeration)
     const { error: insertErr } = await supabaseAdmin.from("newsletter_subscribers").insert({
       email: cleanEmail,
       added_by_user: cleanUserEmail,
     });
 
     if (insertErr) {
-      // Duplicate email check
       if (
         insertErr.code === "23505" ||
         insertErr.message?.includes("already exists") ||
@@ -70,7 +65,7 @@ export async function POST(req: NextRequest) {
       ) {
         return NextResponse.json({
           success: true,
-          message: "You are already subscribed to our newsletter updates!",
+          message: SUBSCRIPTION_SUCCESS_MESSAGE,
         });
       }
       console.error("❌ Error inserting newsletter subscriber:", insertErr.message);
@@ -79,7 +74,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      message: "Thank you for subscribing to Paayh newsletter updates!",
+      message: SUBSCRIPTION_SUCCESS_MESSAGE,
     });
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/newsletter/subscribe:", err);

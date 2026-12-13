@@ -7,6 +7,7 @@ import suiteStyles from "./AdminUserSuiteExtras.module.css";
 import { AdminAdMediaBox } from "./AdminAdMediaBox";
 import { AdminPollResultsBox } from "./AdminPollResultsBox";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
+import { sanitizeSafeHttpHref } from "@/lib/utils/adShare";
 import {
   getAdSeenCount,
   getAdTargetImpressions,
@@ -194,7 +195,7 @@ export function AdminUserSuiteCampaignInspectorModal({
                 <Globe size={16} color="var(--primary)" />
                 <span className={suiteStyles.targetUrlLabel}>Target URL:</span>
                 <a
-                  href={targetUrl}
+                  href={sanitizeSafeHttpHref(targetUrl)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className={suiteStyles.targetUrlAnchor}
@@ -203,7 +204,7 @@ export function AdminUserSuiteCampaignInspectorModal({
                 </a>
               </div>
               <a
-                href={targetUrl}
+                href={sanitizeSafeHttpHref(targetUrl)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className={`${styles.btnAction} ${suiteStyles.visitLinkBtn}`}

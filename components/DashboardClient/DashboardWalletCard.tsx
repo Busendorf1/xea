@@ -16,9 +16,11 @@ import styles from "./DashboardWallet.module.css";
 interface DashboardWalletCardProps {
   user: UserProfile;
   showBalance: boolean;
+  walletUnlockToken?: string;
+  pinReauthRequest?: { action: "withdraw" | "send"; nonce: number } | null;
   onToggleShowBalance: (nextState?: boolean) => void;
   onPinConfigured?: () => void;
-  onPinUnlocked?: (pin: string) => void;
+  onPinUnlocked?: (unlockToken: string) => void;
   formatCurrency: (amount: number | string) => string;
   onOpenWithdrawModal: () => void;
   onOpenSendMoneyModal: () => void;
@@ -30,6 +32,8 @@ type PendingWalletAction = "none" | "withdraw" | "send";
 export default function DashboardWalletCard({
   user,
   showBalance,
+  walletUnlockToken = "",
+  pinReauthRequest = null,
   onToggleShowBalance,
   onPinConfigured,
   onPinUnlocked,
@@ -144,7 +148,7 @@ export default function DashboardWalletCard({
       onToggleShowBalance(false);
       setPinMode("closed");
       resetPinInputs();
-    }, 5 * 60 * 1000);
+    }, 4.5 * 60 * 1000);
     return () => clearTimeout(autoLockTimer);
   }, [showBalance, onToggleShowBalance]);
 
@@ -156,8 +160,14 @@ export default function DashboardWalletCard({
     setPinSuccessMsg("");
   };
 
-  const openPinPrompt = async (actionAfterUnlock: PendingWalletAction = "none") => {
+  const openPinPrompt = async (
+    actionAfterUnlock: PendingWalletAction = "none",
+    initialError = ""
+  ) => {
     resetPinInputs();
+    if (initialError) {
+      setPinError(initialError);
+    }
     setPendingAction(actionAfterUnlock);
     let effectiveHasPin = hasPin;
     if (!effectiveHasPin) {
@@ -180,11 +190,27 @@ export default function DashboardWalletCard({
     }, 60);
   };
 
+  useEffect(() => {
+    if (!pinReauthRequest) return;
+    void openPinPrompt(
+      pinReauthRequest.action,
+      "Your wallet unlock session expired. Please re-enter your 4-digit PIN."
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinReauthRequest]);
+
   const handleEyeClick = () => {
     if (showBalance) {
       onToggleShowBalance(false);
+      onPinUnlocked?.("");
       setPinMode("closed");
       resetPinInputs();
+      // Revoke active walletUnlockToken server-side immediately on re-lock
+      void fetch("/api/wallet/pin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "lock" }),
+      }).catch(() => {});
       return;
     }
     if (pinMode !== "closed") {
@@ -196,7 +222,7 @@ export default function DashboardWalletCard({
   };
 
   const handleWithdrawClick = () => {
-    if (!showBalance) {
+    if (!showBalance || !walletUnlockToken) {
       openPinPrompt("withdraw");
       return;
     }
@@ -204,21 +230,19 @@ export default function DashboardWalletCard({
   };
 
   const handleSendMoneyClick = () => {
-    if (!showBalance) {
+    if (!showBalance || !walletUnlockToken) {
       openPinPrompt("send");
       return;
     }
     onOpenSendMoneyModal();
   };
 
-  const completeUnlock = (configuredNewPin = false, verifiedPin?: string) => {
+  const completeUnlock = (configuredNewPin = false, unlockToken?: string) => {
     if (configuredNewPin) {
       setHasPin(true);
       onPinConfigured?.();
     }
-    if (verifiedPin) {
-      onPinUnlocked?.(verifiedPin);
-    }
+    onPinUnlocked?.(unlockToken || "");
     onToggleShowBalance(true);
     setPinMode("closed");
     const nextAct = pendingAction;
@@ -248,7 +272,7 @@ export default function DashboardWalletCard({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.verified) {
-        completeUnlock(false, fourDigitPin);
+        completeUnlock(false, String(data.walletUnlockToken || ""));
       } else if (data?.error === "PIN_NOT_SET") {
         setHasPin(false);
         resetPinInputs();
@@ -289,7 +313,7 @@ export default function DashboardWalletCard({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
-        completeUnlock(true, pin);
+        completeUnlock(true, String(data.walletUnlockToken || ""));
       } else if (
         data?.error &&
         (data.error.includes("already set") || data.error.includes("already configured"))
@@ -346,7 +370,7 @@ export default function DashboardWalletCard({
       if (res.ok && data?.success) {
         setResetEmail("");
         setResetPhone("");
-        completeUnlock(true, newPin);
+        completeUnlock(true, String(data.walletUnlockToken || ""));
       } else {
         setPinError(
           toClientFriendlyApiError(res.status, data, "Verification failed. Check your registered account email.")
@@ -394,7 +418,7 @@ export default function DashboardWalletCard({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
-        onPinUnlocked?.(newPin);
+        onPinUnlocked?.(String(data.walletUnlockToken || ""));
         setPinSuccessMsg("PIN updated!");
         setTimeout(() => {
           setPinMode("closed");

@@ -55,6 +55,7 @@ export function verifyModerationWindowAndBuildActiveAd(
           rollover_started_at: null,
           rollover_notified_at: null,
           impression_count: 0,
+          mutual_impression_count: 0,
           clicks_phone: 0,
           clicks_whatsapp: 0,
           clicks_website: 0,
@@ -223,6 +224,38 @@ export async function validateAndSubmitAdCampaignRpc(
   const isBidded = !!adData.isBidded;
   const bidPrice = adData.bidPrice ? parseFloat(adData.bidPrice as string) : null;
   const effectiveRate = isBidded && bidPrice ? bidPrice : adData.costPerImpression;
+  const cleanOwnerEmail = String(user_email || "").toLowerCase().trim();
+
+  // Defense-in-depth: verify existing campaign ownership before invoking `submit_ad_campaign`
+  // so a supplied `adData.id` can never collide with or overwrite another advertiser's row.
+  if (adData.id) {
+    try {
+      const [addsRes, activeRes] = await Promise.all([
+        supabaseAdmin
+          .from("adds")
+          .select("user_email")
+          .eq("id", adData.id)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("addsactive")
+          .select("user_email")
+          .eq("id", adData.id)
+          .maybeSingle(),
+      ]);
+      const existingAddsOwner = String(addsRes?.data?.user_email || "").toLowerCase().trim();
+      const existingActiveOwner = String(activeRes?.data?.user_email || "").toLowerCase().trim();
+      if (
+        (existingAddsOwner && existingAddsOwner !== cleanOwnerEmail) ||
+        (existingActiveOwner && existingActiveOwner !== cleanOwnerEmail)
+      ) {
+        throw new Error("Unauthorized: campaign ID belongs to another account.");
+      }
+    } catch (ownerErr: any) {
+      if (String(ownerErr?.message || "").includes("Unauthorized: campaign ID belongs")) {
+        throw ownerErr;
+      }
+    }
+  }
 
   // Call submit_ad_campaign RPC using supabaseAdmin
   const { error: rpcError } = await supabaseAdmin.rpc("submit_ad_campaign", {
@@ -270,7 +303,6 @@ export async function validateAndSubmitAdCampaignRpc(
   }
 
   // Ensure newly submitted ad is only in 'adds' review queue and not in addsactive (ownership-scoped)
-  const cleanOwnerEmail = String(user_email || "").toLowerCase().trim();
   await supabaseAdmin
     .from("addsactive")
     .delete()

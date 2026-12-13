@@ -432,10 +432,80 @@ export async function verifyTransactionPinEdge(
     };
   }
 
+async function isWalletUnlockTokenRevokedEdge(
+  cleanEmail: string,
+  token: string,
+): Promise<boolean> {
+  const rest = token.slice(WALLET_UNLOCK_TOKEN_PREFIX.length);
+  const colonIdx = rest.indexOf(":");
+  if (colonIdx <= 0) return true;
+  const expMs = Number(rest.slice(0, colonIdx));
+  if (!Number.isFinite(expMs)) return true;
+  const issuedAtApproxMs = expMs - WALLET_UNLOCK_TOKEN_TTL_MS;
+
+  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim().replace(/\/+$/, "");
+  const auth = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+  if (!url || !auth) return false;
+  try {
+    const res = await fetch(
+      `${url}/get/${encodeURIComponent(`wallet_unlock_revoked_before:${cleanEmail}`)}`,
+      {
+        headers: { Authorization: `Bearer ${auth}` },
+        signal: AbortSignal.timeout(1500),
+      },
+    );
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    const revokedMs = Number(data?.result);
+    if (Number.isFinite(revokedMs) && revokedMs > 0 && issuedAtApproxMs <= revokedMs) {
+      return true;
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+  return false;
+}
+
+async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired: boolean; release: () => Promise<void> }> {
+  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim().replace(/\/+$/, "");
+  const auth = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+  if (!url || !auth) return { acquired: true, release: async () => {} };
+  const lockKey = `lock:pin_verify:${cleanEmail}`;
+  try {
+    const res = await fetch(
+      `${url}/set/${encodeURIComponent(lockKey)}/1/EX/5/NX`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${auth}` },
+        signal: AbortSignal.timeout(1500),
+      },
+    );
+    if (!res.ok) return { acquired: true, release: async () => {} };
+    const data = await res.json().catch(() => null);
+    if (data?.result !== "OK") {
+      return { acquired: false, release: async () => {} };
+    }
+    return {
+      acquired: true,
+      release: async () => {
+        await fetch(`${url}/del/${encodeURIComponent(lockKey)}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${auth}` },
+          signal: AbortSignal.timeout(1500),
+        }).catch(() => {});
+      },
+    };
+  } catch {
+    return { acquired: true, release: async () => {} };
+  }
+}
+
   // Zero-PIN-in-RAM path: accept a valid CNSA 2.0 walletUnlockToken bound to
-  // (email, expMs, sha384(storedPinHash)) so raw 4-digit PINs never live in client memory.
+  // (email, expMs, sha384(storedPinHash)) and NOT revoked by wallet re-lock or logout.
   if (tokenStr) {
-    const tokenOk = await verifyWalletUnlockTokenEdge(tokenStr, cleanEmail, storedPinHash);
+    const tokenOk =
+      (await verifyWalletUnlockTokenEdge(tokenStr, cleanEmail, storedPinHash)) &&
+      !(await isWalletUnlockTokenRevokedEdge(cleanEmail, tokenStr));
     if (tokenOk) {
       return { valid: true, statusCode: 200 };
     }
@@ -460,32 +530,46 @@ export async function verifyTransactionPinEdge(
     };
   }
 
-  const isMatch = await verifyWalletPinEdge(pinStr, cleanEmail, storedPinHash);
-  if (!isMatch) {
-    const afterFail = await recordPinAttemptDb(supabaseAdmin, cleanEmail, false);
-    if (afterFail.locked) {
-      const msg = formatLockMessage(afterFail.secondsLeft);
-      return {
-        valid: false,
-        statusCode: 429,
-        error: msg.error,
-        retryAfter: msg.secondsLeft,
-      };
-    }
+  // Serialize per-user PIN verification to block parallel 4-digit PBKDF2 brute-force bursts
+  const pinLock = await acquirePinVerifyLockEdge(cleanEmail);
+  if (!pinLock.acquired) {
     return {
       valid: false,
-      statusCode: 401,
-      error: `Incorrect Wallet PIN (${afterFail.remainingAttempts} attempt${
-        afterFail.remainingAttempts === 1 ? "" : "s"
-      } left before 45-min lockout).`,
-      attemptsLeft: afterFail.remainingAttempts,
+      statusCode: 429,
+      error: "A Wallet PIN check is already in progress. Please wait a moment and try again.",
     };
   }
 
-  if (hasPendingFailures) {
-    await recordPinAttemptDb(supabaseAdmin, cleanEmail, true);
+  try {
+    const isMatch = await verifyWalletPinEdge(pinStr, cleanEmail, storedPinHash);
+    if (!isMatch) {
+      const afterFail = await recordPinAttemptDb(supabaseAdmin, cleanEmail, false);
+      if (afterFail.locked) {
+        const msg = formatLockMessage(afterFail.secondsLeft);
+        return {
+          valid: false,
+          statusCode: 429,
+          error: msg.error,
+          retryAfter: msg.secondsLeft,
+        };
+      }
+      return {
+        valid: false,
+        statusCode: 401,
+        error: `Incorrect Wallet PIN (${afterFail.remainingAttempts} attempt${
+          afterFail.remainingAttempts === 1 ? "" : "s"
+        } left before 45-min lockout).`,
+        attemptsLeft: afterFail.remainingAttempts,
+      };
+    }
+
+    if (hasPendingFailures) {
+      await recordPinAttemptDb(supabaseAdmin, cleanEmail, true);
+    }
+    return { valid: true, statusCode: 200 };
+  } finally {
+    await pinLock.release();
   }
-  return { valid: true, statusCode: 200 };
 }
 
 export const WEAK_WALLET_PINS = new Set([

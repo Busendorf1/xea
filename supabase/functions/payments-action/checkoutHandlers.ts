@@ -10,58 +10,93 @@ import {
 } from "../_shared/payoutProvider.ts";
 import { validateSafeUrl } from "../_shared/urlValidation.ts";
 
+const ALLOWED_WEB_CALLBACK_HOSTS = new Set([
+  "paayh.com",
+  "www.paayh.com",
+  "app.paayh.com",
+  "xea.vercel.app",
+]);
+
+function isProductionRuntime(): boolean {
+  const env = (Deno.env.get("NODE_ENV") || Deno.env.get("DENO_ENV") || "").toLowerCase();
+  if (env === "production") return true;
+  const supaUrl = (Deno.env.get("SUPABASE_URL") || "").toLowerCase();
+  return Boolean(supaUrl && !supaUrl.includes("localhost") && !supaUrl.includes("127.0.0.1"));
+}
+
 function isSafeCallbackUrl(url: unknown): string {
   const raw = String(url || "").trim();
   if (!raw) return "xea-auth://payment-callback";
-  if (raw.startsWith("xea-auth://") || raw.startsWith("xea://") || raw.startsWith("exp://")) {
+  const isProd = isProductionRuntime();
+  if (raw.startsWith("xea-auth://") || raw.startsWith("xea://") || raw.startsWith("paayh://")) {
+    return raw;
+  }
+  if (!isProd && raw.startsWith("exp://")) {
     return raw;
   }
   const checked = validateSafeUrl(raw, { allowRelativePath: false });
-  return checked.valid && checked.sanitized
-    ? checked.sanitized
-    : "xea-auth://payment-callback";
+  if (checked.valid && checked.sanitized) {
+    try {
+      const parsed = new URL(checked.sanitized);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        (parsed.protocol === "https:" && ALLOWED_WEB_CALLBACK_HOSTS.has(host)) ||
+        (!isProd && (host === "localhost" || host === "127.0.0.1"))
+      ) {
+        return parsed.toString();
+      }
+    } catch {
+      // Fall back below
+    }
+  }
+  return "xea-auth://payment-callback";
 }
 
 function preserveCheckoutMetadata(
   payType: string,
   cleanEmail: string,
   metadata: Record<string, unknown>,
+  validatedMeta?: Record<string, unknown>,
 ): Record<string, unknown> {
+  const src = validatedMeta ? { ...metadata, ...validatedMeta } : metadata;
   const cleanMeta: Record<string, unknown> = {
     type: payType,
     user_email: cleanEmail,
   };
 
-  const adId = metadata.ad_id ?? metadata.adId;
+  const adId = src.ad_id ?? src.adId;
   if (adId) cleanMeta.ad_id = String(adId).slice(0, 64);
 
-  const highlightId = metadata.highlight_id ?? metadata.highlightId;
+  const highlightId = src.highlight_id ?? src.highlightId;
   if (highlightId) cleanMeta.highlight_id = String(highlightId).slice(0, 64);
 
-  const editingId = metadata.editingId ?? metadata.editing_id;
+  const editingId = src.editingId ?? src.editing_id;
   if (editingId) cleanMeta.editingId = String(editingId).slice(0, 64);
 
   const addImps =
-    metadata.additional_impressions ??
-    metadata.additionalImpressions ??
-    metadata.addImpressions ??
-    metadata.add_impressions;
+    src.additional_impressions ??
+    src.additionalImpressions ??
+    src.addImpressions ??
+    src.add_impressions;
   if (addImps !== undefined && addImps !== null && addImps !== "") {
     cleanMeta.additional_impressions = Number(addImps);
     cleanMeta.addImpressions = Number(addImps);
   }
 
   const addDays =
-    metadata.additional_days ?? metadata.addDays ?? metadata.additionalDays;
+    src.additional_days ?? src.addDays ?? src.additionalDays;
   if (addDays !== undefined && addDays !== null && addDays !== "") {
     cleanMeta.additional_days = Number(addDays);
     cleanMeta.addDays = Number(addDays);
   }
 
-  const newCpi =
-    metadata.newCostPerImpression ?? metadata.new_cpi ?? metadata.cost_per_impression;
+  // Security: for boost_campaign, ONLY persist server-validated newCostPerImpression (never raw cost_per_impression!)
+  const newCpi = validatedMeta?.newCostPerImpression ?? (payType === "boost_campaign" ? undefined : (src.newCostPerImpression ?? src.new_cpi));
   if (newCpi !== undefined && newCpi !== null && newCpi !== "") {
     cleanMeta.newCostPerImpression = Number(newCpi);
+  }
+  if (validatedMeta?.validated_server_cost !== undefined) {
+    cleanMeta.validated_server_cost = Number(validatedMeta.validated_server_cost);
   }
 
   const newBid = metadata.newBidPrice ?? metadata.new_bid_price;
@@ -136,11 +171,28 @@ export async function handleInitialize(
   }
 
   if (!isAdminEmail(cleanEmail)) {
-    const { data: holdRow } = await supabase
-      .from("users")
-      .select("security_hold_until")
-      .eq("email", cleanEmail)
-      .maybeSingle();
+    const [{ data: deactRow }, { data: holdRow }] = await Promise.all([
+      supabase.from("deactivated_users").select("email").eq("email", cleanEmail).maybeSingle(),
+      supabase
+        .from("users")
+        .select("security_hold_until, ad_account_status, suspended_until")
+        .eq("email", cleanEmail)
+        .maybeSingle(),
+    ]);
+    if (deactRow) {
+      return errorResponse("This account has been deactivated.", 403);
+    }
+    const acctStatus = String(holdRow?.ad_account_status || "").toLowerCase().trim();
+    if (
+      acctStatus === "banned" ||
+      acctStatus === "perm_banned" ||
+      acctStatus === "temp_blocked" ||
+      acctStatus === "temp_banned" ||
+      acctStatus === "deactivated" ||
+      (holdRow?.suspended_until && new Date(holdRow.suspended_until).getTime() > Date.now())
+    ) {
+      return errorResponse("Your account is currently restricted from making payments.", 403);
+    }
     if (
       holdRow?.security_hold_until &&
       new Date(holdRow.security_hold_until).getTime() > Date.now()
@@ -185,7 +237,7 @@ export async function handleInitialize(
 
   const finalAmount = validation.serverCost;
   const reference = `pay_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-  const cleanMeta = preserveCheckoutMetadata(payType, cleanEmail, metadata);
+  const cleanMeta = preserveCheckoutMetadata(payType, cleanEmail, metadata, validation.validatedMeta);
 
   const initRes = await initializePayment({
     email: cleanEmail,
@@ -439,20 +491,29 @@ export async function handleVerify(
   );
 
   if (!activation.success) {
-    await refundWalletAtomic(
-      supabase,
-      recordOwner,
-      expectedAmount,
-      `gateway_activation_fallback:${payType}`,
-      `fallback_${canonicalRef}`,
+    // Closed-loop non-refundable policy: NEVER convert a failed inbound gateway charge into
+    // withdrawable wallet cash (blocks draft-boost -> wallet-withdrawal laundering).
+    await supabase
+      .from("payments")
+      .update({
+        status: "activation_failed",
+        metadata: {
+          ...(claimed.metadata || {}),
+          needs_manual_review: true,
+          activation_error: activation.error || "Activation failed after gateway settlement",
+          activation_failed_at: new Date().toISOString(),
+        },
+      })
+      .eq("reference", canonicalRef);
+
+    return errorResponse(
+      `Payment was received, but campaign activation could not complete (${activation.error || "invalid target"}). Your payment reference (${canonicalRef}) has been flagged for support review.`,
+      409,
+      {
+        reference: canonicalRef,
+        needsManualReview: true,
+      },
     );
-    return jsonResponse({
-      success: true,
-      status: "success",
-      fallbackCredited: true,
-      reference: canonicalRef,
-      message: `Payment succeeded, but activation could not complete (${activation.error}). Funds have been safely credited to your wallet.`,
-    });
   }
 
   return jsonResponse({

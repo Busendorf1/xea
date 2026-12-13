@@ -145,6 +145,16 @@ export async function handleAgentOptOut({
     if (!agentEmail) {
       return { success: false, message: "", error: "No active connection found." };
     }
+    const currentOptOutStatus = String(
+      upRow?.opt_out_status ?? memEdge?.optOutStatus ?? "none"
+    ).toLowerCase().trim();
+    if (currentOptOutStatus !== "agent_requested") {
+      return {
+        success: false,
+        message: "",
+        error: "No pending agent removal request exists to respond to.",
+      };
+    }
 
     if (action === "referee_accept") {
       await Promise.all([
@@ -208,6 +218,16 @@ export async function handleAgentOptOut({
     const memEdge = memoryReferralEdges.get(cleanReferee);
     if (!edgeRow && (!memEdge || memEdge.referrerEmail !== cleanActor)) {
       return { success: false, message: "", error: "User not in your invites." };
+    }
+    const currentOptOutStatus = String(
+      edgeRow?.opt_out_status ?? memEdge?.optOutStatus ?? "none"
+    ).toLowerCase().trim();
+    if (currentOptOutStatus !== "requested") {
+      return {
+        success: false,
+        message: "",
+        error: "No pending follower unfollow request exists for this user.",
+      };
     }
 
     if (action === "accept") {

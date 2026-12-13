@@ -56,6 +56,7 @@ export function useInteractionEarnEventsAndBonus({
   setTabVisible,
   isPlatformPost,
   isOwner,
+  isMutualTarget = false,
   fraudIntercepted,
   stage,
   isMonetizedUser,
@@ -79,6 +80,7 @@ export function useInteractionEarnEventsAndBonus({
   setTabVisible: React.Dispatch<React.SetStateAction<boolean>>;
   isPlatformPost: boolean;
   isOwner: boolean;
+  isMutualTarget?: boolean;
   fraudIntercepted: boolean;
   stage: "countdown" | "challenge" | "unlocked";
   isMonetizedUser: boolean;
@@ -138,6 +140,7 @@ export function useInteractionEarnEventsAndBonus({
     if (
       isPlatformPost ||
       isOwner ||
+      isMutualTarget ||
       fraudIntercepted ||
       stage !== "unlocked" ||
       !isMonetizedUser ||
@@ -169,6 +172,7 @@ export function useInteractionEarnEventsAndBonus({
   }, [
     isPlatformPost,
     isOwner,
+    isMutualTarget,
     stage,
     fraudIntercepted,
     isMonetizedUser,

@@ -13,7 +13,23 @@ interface CachedUser {
 const MAX_EDGE_TOKEN_CACHE = 2000;
 const EDGE_TOKEN_CACHE_TTL_MS = 5 * 60 * 1000; // 5m L1 TTL (capped by JWT exp)
 const tokenCache = new Map<string, CachedUser>();
-const jwksKeyCache = new Map<string, { key: CryptoKey; expiresAt: number }>();
+let jwksCache: {
+  keysByKid: Map<string, CryptoKey>;
+  defaultKey: CryptoKey | null;
+  expiresAt: number;
+} | null = null;
+let lastJwksRefreshMs = 0;
+
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  const aBytes = new TextEncoder().encode(a);
+  const bBytes = new TextEncoder().encode(b);
+  const len = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < len; i++) {
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
+  }
+  return diff === 0;
+}
 
 function getEdgeTokenCache(token: string): CachedUser | null {
   const cached = tokenCache.get(token);
@@ -53,12 +69,19 @@ const MAX_EDGE_REV_NEG = 5000;
 const EDGE_REV_NEG_TTL_MS = 10 * 1000;
 const revNegCache = new Map<string, number>();
 
+function isGenuineAppleRelayEdge(sub: unknown, email: unknown): boolean {
+  const cleanSub = typeof sub === "string" ? sub.trim() : "";
+  if (!cleanSub.startsWith("apple|")) return false;
+  const cleanEmail = typeof email === "string" ? email.toLowerCase().trim() : "";
+  return !cleanEmail || cleanEmail.endsWith("@privaterelay.appleid.com");
+}
+
 async function isTokenRevokedEdge(
   email: string,
   iatMs?: number,
   tokenDigest?: string
 ): Promise<boolean> {
-  if (!iatMs && !tokenDigest) return false;
+  if (!email && !tokenDigest) return false;
   const negKey = `${email}|${tokenDigest || ""}|${iatMs || 0}`;
   const negExp = revNegCache.get(negKey);
   if (negExp !== undefined) {
@@ -78,7 +101,7 @@ async function isTokenRevokedEdge(
   const cmds: Array<string[]> = [];
   let revokedBeforeIdx = -1;
   let revokedTokenIdx = -1;
-  if (iatMs) {
+  if (email) {
     revokedBeforeIdx = cmds.length;
     cmds.push(["GET", `revoked_before:${email}`]);
   }
@@ -101,10 +124,11 @@ async function isTokenRevokedEdge(
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
-    if (!res.ok) return false;
+    // Fail closed when Upstash revocation store is configured but returns an error
+    if (!res.ok) return true;
 
     const data = await res.json().catch(() => null);
-    if (!Array.isArray(data)) return false;
+    if (!Array.isArray(data)) return true;
 
     const revokedTokenFlag =
       revokedTokenIdx >= 0 && data[revokedTokenIdx]?.result != null
@@ -119,8 +143,14 @@ async function isTokenRevokedEdge(
         ? String(data[revokedBeforeIdx].result)
         : null;
     const revokedBeforeMs = Number(revokedBeforeRaw);
-    if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0 && iatMs && iatMs + 2000 < revokedBeforeMs) {
-      return true;
+    if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0) {
+      // Opaque tokens lack iatMs -> cannot prove issuance after logout -> reject!
+      if (!iatMs) {
+        return true;
+      }
+      if (iatMs < revokedBeforeMs) {
+        return true;
+      }
     }
 
     if (revNegCache.has(negKey)) {
@@ -131,7 +161,8 @@ async function isTokenRevokedEdge(
     }
     revNegCache.set(negKey, Date.now() + EDGE_REV_NEG_TTL_MS);
   } catch {
-    // Non-blocking revocation lookup fallback
+    // Fail closed when configured revocation store cannot be reached
+    return true;
   }
   return false;
 }
@@ -163,40 +194,70 @@ function decodeBase64UrlToJson(b64url: string): Record<string, any> | null {
   }
 }
 
-async function getAuth0PublicKey(kid?: string): Promise<CryptoKey | null> {
-  const cacheKey = kid || "default";
-  const cached = jwksKeyCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.key;
+async function loadAuth0Jwks(forceRefresh = false): Promise<typeof jwksCache> {
+  const now = Date.now();
+  if (!forceRefresh && jwksCache && jwksCache.expiresAt > now) {
+    return jwksCache;
   }
-
+  // Rate-limit forced JWKS refreshes on unknown kid (max once per 60s) to block JWKS fetch DoS
+  if (forceRefresh && now - lastJwksRefreshMs < 60_000 && jwksCache) {
+    return jwksCache;
+  }
+  lastJwksRefreshMs = now;
   try {
-    const res = await fetch(`https://${cleanDomain}/.well-known/jwks.json`);
-    if (!res.ok) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch(`https://${cleanDomain}/.well-known/jwks.json`, {
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return jwksCache;
     const jwks = await res.json();
     // deno-lint-ignore no-explicit-any
     const keys: any[] = Array.isArray(jwks?.keys) ? jwks.keys : [];
-    const matched =
-      (kid ? keys.find((k) => k.kid === kid && k.kty === "RSA") : null) ||
-      keys.find((k) => k.kty === "RSA" && (!k.use || k.use === "sig"));
-    if (!matched) return null;
+    const keysByKid = new Map<string, CryptoKey>();
+    let defaultKey: CryptoKey | null = null;
 
-    const cryptoKey = await crypto.subtle.importKey(
-      "jwk",
-      matched,
-      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-      false,
-      ["verify"],
-    );
+    for (const jwk of keys.slice(0, 32)) {
+      if (jwk?.kty !== "RSA" || (jwk.use && jwk.use !== "sig")) continue;
+      try {
+        const imported = await crypto.subtle.importKey(
+          "jwk",
+          jwk,
+          { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+          false,
+          ["verify"],
+        );
+        if (typeof jwk.kid === "string" && jwk.kid.trim()) {
+          keysByKid.set(jwk.kid.trim(), imported);
+        }
+        if (!defaultKey) defaultKey = imported;
+      } catch {
+        // Skip malformed key entry
+      }
+    }
 
-    jwksKeyCache.set(cacheKey, {
-      key: cryptoKey,
+    jwksCache = {
+      keysByKid,
+      defaultKey,
       expiresAt: Date.now() + 60 * 60 * 1000,
-    });
-    return cryptoKey;
+    };
+    return jwksCache;
   } catch {
-    return null;
+    return jwksCache;
   }
+}
+
+async function getAuth0PublicKey(kid?: string): Promise<CryptoKey | null> {
+  const cleanKid = typeof kid === "string" ? kid.trim() : "";
+  const store = await loadAuth0Jwks(false);
+  if (cleanKid) {
+    const found = store?.keysByKid.get(cleanKid);
+    if (found) return found;
+    // Allow throttled refresh once for genuine key rotation; never cache or fall back on unknown kid
+    const refreshed = await loadAuth0Jwks(true);
+    return refreshed?.keysByKid.get(cleanKid) || null;
+  }
+  return store?.defaultKey || null;
 }
 
 function extractNormalizedEmail(
@@ -225,10 +286,11 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
   const apikey = req.headers.get("apikey") || "";
   const authHeader = req.headers.get("authorization") || "";
 
-  // 1. Allow internal service-role calls (crons, backend worker jobs)
+  // 1. Allow internal service-role calls (crons, backend worker jobs) using constant-time comparison
   if (
     serviceKey &&
-    (apikey === serviceKey || authHeader === `Bearer ${serviceKey}`)
+    (timingSafeEqualStrings(apikey, serviceKey) ||
+      timingSafeEqualStrings(authHeader, `Bearer ${serviceKey}`))
   ) {
     const internalEmail = req.headers.get("x-user-email") || "";
     return internalEmail ? internalEmail.toLowerCase().trim() : "service_role";
@@ -277,23 +339,32 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
         const raw = typeof rJson?.result === "string" ? rJson.result.trim() : "";
         let rEmail = "";
         let rIatMs: number | undefined;
+        let rExpMs: number | undefined;
         if (raw.startsWith("{")) {
           const parsed = JSON.parse(raw);
           if (typeof parsed?.email === "string" && parsed.email.includes("@")) {
             rEmail = parsed.email.toLowerCase().trim();
             rIatMs = typeof parsed.iatMs === "number" ? parsed.iatMs : undefined;
+            rExpMs = typeof parsed.expMs === "number" ? parsed.expMs : undefined;
           }
         } else if (raw.includes("@")) {
           rEmail = raw.toLowerCase();
         }
         if (rEmail) {
+          if (rExpMs !== undefined && rExpMs <= Date.now()) {
+            return null;
+          }
           if (await isTokenRevokedEdge(rEmail, rIatMs, tokenDigest)) {
             return null;
           }
+          const l1ExpiresAt =
+            rExpMs !== undefined
+              ? Math.min(rExpMs, Date.now() + EDGE_TOKEN_CACHE_TTL_MS)
+              : Date.now() + EDGE_TOKEN_CACHE_TTL_MS;
           setEdgeTokenCache(token, {
             email: rEmail,
             iatMs: rIatMs,
-            expiresAt: Date.now() + EDGE_TOKEN_CACHE_TTL_MS,
+            expiresAt: l1ExpiresAt,
           });
           return rEmail;
         }
@@ -312,9 +383,8 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
       if (header?.alg === "RS256" && claims) {
         const sub = typeof claims.sub === "string" ? claims.sub : "";
         const claimEmail = typeof claims.email === "string" ? claims.email.trim().toLowerCase() : "";
-        const isApplePrivateRelay =
-          sub.startsWith("apple|") || claimEmail.endsWith("@privaterelay.appleid.com");
-        if (claims.email_verified === false && !isApplePrivateRelay) {
+        const isApplePrivateRelay = isGenuineAppleRelayEdge(sub, claimEmail);
+        if (claims.email_verified !== true && !isApplePrivateRelay) {
           return null;
         }
 
@@ -402,9 +472,8 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
         const userInfo = await userinfoRes.json();
         const sub = typeof userInfo?.sub === "string" ? userInfo.sub : "";
         const email = extractNormalizedEmail(userInfo || {});
-        const isApplePrivateRelay =
-          sub.startsWith("apple|") || email.endsWith("@privaterelay.appleid.com");
-        if (userInfo?.email_verified === false && !isApplePrivateRelay) {
+        const isApplePrivateRelay = isGenuineAppleRelayEdge(sub, email);
+        if (userInfo?.email_verified !== true && !isApplePrivateRelay) {
           return null;
         }
         if (email) {

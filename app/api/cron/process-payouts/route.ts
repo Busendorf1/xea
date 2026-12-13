@@ -5,10 +5,11 @@ import { KoraService } from "@/lib/payment/kora";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
+import { checkEmergencyPause } from "@/lib/security/rateLimiter";
+import { isUserAccountFrozen } from "@/lib/security/discrepancyAuditor";
 
 // Kora supports up to 50 payouts per bulk batch; use 45 as a safe threshold.
 const BATCH_SIZE = 45;
-const COOLDOWN_MS = 5000;
 
 const RELEASE_LOCK_LUA = `
 if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -16,8 +17,6 @@ if redis.call("GET", KEYS[1]) == ARGV[1] then
 end
 return 0
 `;
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function isTimingSafeEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, "utf8");
@@ -141,21 +140,126 @@ async function handleCron(req: NextRequest) {
       );
     }
 
-    // 3. Fetch all pending and queued withdrawals, oldest first
-    const { data: pendingPayments, error: fetchErr } = await supabaseAdmin
+    // 2b. Mandatory Emergency Circuit Breaker check (halts automated Kora disbursement during emergency pause)
+    const emergencyPause = await checkEmergencyPause();
+    if (!emergencyPause.allowed) {
+      console.warn("🚨 Payout cron halted: Emergency circuit breaker is active.");
+      return NextResponse.json(
+        {
+          success: true,
+          paused: true,
+          message: emergencyPause.reason || "Payouts are paused by emergency circuit breaker.",
+        },
+        { status: 503 }
+      );
+    }
+
+    // 3. Fetch bounded pending and queued withdrawals, oldest first (excludes needs_reconciliation rows below)
+    const { data: rawPendingPayments, error: fetchErr } = await supabaseAdmin
       .from("payments")
       .select("*")
       .eq("type", "withdrawal")
       .in("status", ["pending", "queued"])
-      .order("created_at", { ascending: true });
+      .order("created_at", { ascending: true })
+      .limit(100);
 
     if (fetchErr) {
       console.error("❌ Cron: Error fetching pending payouts:", fetchErr);
       return NextResponse.json({ error: "Failed to fetch payouts" }, { status: 500 });
     }
 
+    // Never auto-dispatch rows flagged needs_reconciliation OR belonging to banned/suspended/deactivated/frozen accounts
+    const uniqueEmails = Array.from(
+      new Set(
+        (rawPendingPayments || [])
+          .map((r: any) => String(r?.user_email || "").toLowerCase().trim())
+          .filter(Boolean)
+      )
+    );
+    const restrictedEmails = new Set<string>();
+    if (uniqueEmails.length > 0) {
+      try {
+        const userQuery: any = supabaseAdmin
+          .from("users")
+          ?.select("email, ad_account_status, suspended_until");
+        const deactQuery: any = supabaseAdmin
+          .from("deactivated_users")
+          ?.select("email");
+
+        if (userQuery && typeof userQuery.in === "function" && deactQuery && typeof deactQuery.in === "function") {
+          const [{ data: userRows, error: userErr }, { data: deactRows, error: deactErr }] = await Promise.all([
+            userQuery.in("email", uniqueEmails),
+            deactQuery.in("email", uniqueEmails),
+          ]);
+          if (userErr || deactErr) {
+            throw userErr || deactErr;
+          }
+          const nowMs = Date.now();
+          for (const u of userRows || []) {
+            const em = String((u as any).email || "").toLowerCase().trim();
+            const st = String((u as any).ad_account_status || "").toLowerCase().trim();
+            const suspMs = (u as any).suspended_until ? new Date((u as any).suspended_until).getTime() : 0;
+            if (
+              st === "banned" ||
+              st === "perm_banned" ||
+              st === "temp_blocked" ||
+              st === "suspended" ||
+              st === "deactivated" ||
+              (Number.isFinite(suspMs) && suspMs > nowMs)
+            ) {
+              restrictedEmails.add(em);
+            }
+          }
+          for (const d of deactRows || []) {
+            const em = String((d as any).email || "").toLowerCase().trim();
+            if (em) restrictedEmails.add(em);
+          }
+        }
+      } catch (acctCheckErr) {
+        console.error("❌ Payout cron failed verifying recipient account statuses (fail-closed):", acctCheckErr);
+        return NextResponse.json(
+          { error: "Failed to verify payout recipient security status." },
+          { status: 503 }
+        );
+      }
+
+      await Promise.all(
+        uniqueEmails.map(async (em) => {
+          if (restrictedEmails.has(em)) return;
+          try {
+            const frozen = await isUserAccountFrozen(em);
+            if (frozen?.frozen) restrictedEmails.add(em);
+          } catch {}
+        })
+      );
+    }
+
+    const pendingPayments: any[] = [];
+    let heldRestrictedCount = 0;
+    for (const row of rawPendingPayments || []) {
+      if (row?.metadata?.needs_reconciliation === true) {
+        await supabaseAdmin
+          .from("payments")
+          .update({ status: "processing" })
+          .eq("id", row.id)
+          .in("status", ["pending", "queued"]);
+        continue;
+      }
+      const rowEmail = String(row?.user_email || "").toLowerCase().trim();
+      if (rowEmail && restrictedEmails.has(rowEmail)) {
+        heldRestrictedCount += 1;
+        console.warn(`🛡️ Cron: Holding queued payout ${row.reference} for restricted/frozen account.`);
+        continue;
+      }
+      pendingPayments.push(row);
+    }
+
     if (!pendingPayments || pendingPayments.length === 0) {
-      return NextResponse.json({ success: true, message: "No pending or queued payouts to process." });
+      return NextResponse.json({
+        success: true,
+        heldRestrictedCount,
+        message: "No pending or queued payouts to process.",
+      });
     }
 
     console.log(`🏦 Cron: Found ${pendingPayments.length} pending/queued payouts. Using gateway: [KORA].`);
@@ -233,6 +337,49 @@ async function handleCron(req: NextRequest) {
         if (!claimed) {
           console.warn(`⚠️ Cron: Payment ${payment.reference} already claimed by another worker. Skipping.`);
           continue;
+        }
+
+        // Cross-check Kora before dispatching any previously attempted or pending payout
+        if (
+          payment.status === "pending" ||
+          Boolean(payment.metadata?.dispatched_at) ||
+          Boolean(payment.metadata?.ambiguous_error_at)
+        ) {
+          try {
+            const existingPayout = await KoraService.verifyPayout(payment.reference);
+            const existingStatus = String(existingPayout?.status || "").toLowerCase().trim();
+            if (existingStatus === "success" || existingStatus === "successful") {
+              paymentUpdates.push(
+                settleWithdrawalByReference(payment.reference, "success", "Reconciled via Kora verifyPayout before dispatch")
+              );
+              processedCount++;
+              continue;
+            }
+            if (existingStatus === "processing" || existingStatus === "pending") {
+              reconciliationHoldCount++;
+              paymentUpdates.push(
+                updatePaymentStatus(payment.id, "processing", {
+                  ...(payment.metadata || {}),
+                  needs_reconciliation: true,
+                  reconciliation_reason: `Already ${existingStatus} on Kora`,
+                })
+              );
+              continue;
+            }
+          } catch (verifyErr: any) {
+            const vMsg = String(verifyErr?.message || "").toLowerCase();
+            if (!vMsg.includes("not found") && !vMsg.includes("404") && !vMsg.includes("does not exist")) {
+              reconciliationHoldCount++;
+              paymentUpdates.push(
+                updatePaymentStatus(payment.id, "processing", {
+                  ...(payment.metadata || {}),
+                  needs_reconciliation: true,
+                  reconciliation_reason: `Pre-dispatch verifyPayout ambiguous: ${verifyErr?.message || "error"}`,
+                })
+              );
+              continue;
+            }
+          }
         }
 
         validPayouts.push({
@@ -388,10 +535,6 @@ async function handleCron(req: NextRequest) {
       }
 
       await Promise.all(paymentUpdates);
-
-      if (idx < chunks.length - 1) {
-        await sleep(COOLDOWN_MS);
-      }
     }
 
     // 6. Clean up processed references from Redis queue:payouts

@@ -161,7 +161,9 @@ export default function AdInteractionHandler({
 
   const secondsLeft = externalSecondsLeft !== undefined ? externalSecondsLeft : localSecondsLeft;
   const setSecondsLeft = onSecondsLeftChange || setLocalSecondsLeft;
-  const stage = externalStage !== undefined ? externalStage : localStage;
+  const rawStage = externalStage !== undefined ? externalStage : localStage;
+  // Mutual target ads show ONLY the Seen button immediately (no 16s countdown or PoH challenge).
+  const stage: "countdown" | "challenge" | "unlocked" = isMutualTarget ? "unlocked" : rawStage;
   const setStage = onStageChange || setLocalStage;
   const inView = forceInView || observedInView;
 
@@ -217,6 +219,7 @@ export default function AdInteractionHandler({
 
   const isAutoSeenTriggered = useRef(false);
   const hasTakenAction = useRef(false);
+  const hasBeenInViewRef = useRef(Boolean(forceInView));
   const viewStartDataRef = useRef<{
     adId: string;
     servedAt: string;
@@ -237,7 +240,7 @@ export default function AdInteractionHandler({
 
   const ensureViewStarted = useCallback(
     async (debounceMs = 0) => {
-      if (isPlatformPost || isOwner || !adId) return null;
+      if (isPlatformPost || isOwner || isMutualTarget || !isMonetizedUser || !adId) return null;
       const cacheKey = `${adId}:${adServedAt}`;
       if (
         viewStartDataRef.current &&
@@ -292,7 +295,7 @@ export default function AdInteractionHandler({
         if (viewStartInFlightRef.current === task) viewStartInFlightRef.current = null;
       }
     },
-    [adId, adToken, adServedAt, isPlatformPost, isOwner]
+    [adId, adToken, adServedAt, isPlatformPost, isOwner, isMutualTarget, isMonetizedUser]
   );
 
   useEffect(() => {
@@ -300,6 +303,7 @@ export default function AdInteractionHandler({
     bonusTimerCancelled.current = false;
     isAutoSeenTriggered.current = false;
     hasTakenAction.current = false;
+    hasBeenInViewRef.current = Boolean(forceInView);
     if (
       viewStartDataRef.current &&
       (viewStartDataRef.current.adId !== ad.id || viewStartDataRef.current.servedAt !== adServedAt)
@@ -317,13 +321,13 @@ export default function AdInteractionHandler({
   useInteractionEarnEventsAndBonus({
     adId: ad.id, pohStatusKey, maxPohRetries: MAX_POH_RETRIES_PER_AD, perAdPohStatusMap,
     setPohRetryCount, setFraudIntercepted, setPohNotice, setTabVisible,
-    isPlatformPost, isOwner, fraudIntercepted, stage, isMonetizedUser, isCooldownActive,
+    isPlatformPost, isOwner, isMutualTarget, fraudIntercepted, stage, isMonetizedUser, isCooldownActive,
     successAction, activeAction, bonusTimerCancelled, bonusSecondsLeft, setBonusSecondsLeft,
     inView, tabVisible, getLastFastScrollTimestamp,
   });
 
   useEffect(() => {
-    if (isPlatformPost || isOwner || !inView || !tabVisible) return;
+    if (isPlatformPost || isOwner || isMutualTarget || !isMonetizedUser || !inView || !tabVisible) return;
     if (
       viewStartDataRef.current?.adId === ad.id &&
       viewStartDataRef.current?.servedAt === adServedAt
@@ -339,10 +343,14 @@ export default function AdInteractionHandler({
   }, [ad.id, isPlatformPost, isOwner, inView, tabVisible, ensureViewStarted]);
 
   useEffect(() => {
+    if (inView) {
+      hasBeenInViewRef.current = true;
+    }
     if (
       !isPlatformPost &&
       !isOwner &&
       stage === "unlocked" &&
+      hasBeenInViewRef.current &&
       !inView &&
       !activeAction &&
       !successAction &&
@@ -377,6 +385,7 @@ export default function AdInteractionHandler({
         !isPlatformPostRef.current &&
         !isOwnerRef.current &&
         stageRef.current === "unlocked" &&
+        hasBeenInViewRef.current &&
         !activeActionRef.current &&
         !successActionRef.current &&
         !hasTakenAction.current &&
@@ -392,7 +401,7 @@ export default function AdInteractionHandler({
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (isPlatformPost || isOwner || stage !== "countdown") return;
+    if (isPlatformPost || isOwner || isMutualTarget || stage !== "countdown") return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
     const scheduleTick = (delayMs: number) => {
@@ -414,7 +423,7 @@ export default function AdInteractionHandler({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [isPlatformPost, isOwner, inView, tabVisible, secondsLeft, stage, setSecondsLeft, challenges.activateRandomChallenge]);
+  }, [isPlatformPost, isOwner, isMutualTarget, inView, tabVisible, secondsLeft, stage, setSecondsLeft, challenges.activateRandomChallenge]);
 
   if (
     isPlatformPost ||
@@ -517,6 +526,7 @@ export default function AdInteractionHandler({
         }
         if (
           outcome?.code === "ALREADY_EARNED" ||
+          outcome?.code === "MUTUAL_AD_NOT_EARNABLE" ||
           outcome?.code === "FREQUENCY_CAP_REACHED" ||
           outcome?.code === "CAMPAIGN_COMPLETED" ||
           outcome?.code === "RETARGET_COOLDOWN" ||

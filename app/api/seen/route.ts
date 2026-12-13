@@ -14,6 +14,7 @@ import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgress";
 import { bufferAdImpressionTelemetry } from "@/lib/admin/marketTelemetryBuffer";
 import { recordLiveTimeseriesTick } from "@/lib/admin/timeseriesBuffer";
+import { getMutualTargetCount, isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
 
 export const dynamic = "force-dynamic";
 
@@ -38,9 +39,9 @@ export async function POST(request: NextRequest) {
 
     const emailKey = email.toLowerCase().trim();
 
-    // 1. User-keyed Edge Rate Limit: Max 15 seen actions per minute
+    // 1. User-keyed Edge Rate Limit: Max 60 seen actions per minute (aligned with Edge; supports auto-seen scrolling)
     const rateLimit = await checkRateLimit(request, {
-      limit: 15,
+      limit: 60,
       windowSeconds: 60,
       identifierPrefix: "seen",
       identifier: emailKey,
@@ -56,7 +57,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "adId is required" }, { status: 400 });
     }
 
+    const tokenStr = typeof token === "string" ? token.trim() : "";
     const isBookmarkSource =
+      tokenStr.startsWith("bm:") ||
       String((body as any)?.source || "").toLowerCase().trim() === "bookmark" ||
       Boolean((body as any)?.isBookmarkView);
     if (isBookmarkSource) {
@@ -84,11 +87,12 @@ export async function POST(request: NextRequest) {
       }
       const candidateKeys = getEarnTokenCandidateSecrets();
       const rawEmail = (email || "").trim();
-      const payloads = [
-        `${adId}:${emailKey}:${servedAt}`,
-        `${adId}:${rawEmail}:${servedAt}`,
-      ];
-      const isValidToken = verifyHmacSignature(payloads, String(token), candidateKeys);
+      const isSharedToken = tokenStr.startsWith("sh:");
+      const verifyHex = isSharedToken ? tokenStr.slice(3) : tokenStr;
+      const payloads = isSharedToken
+        ? [`sh:${adId}:${emailKey}:${servedAt}`, `sh:${adId}:${rawEmail}:${servedAt}`]
+        : [`${adId}:${emailKey}:${servedAt}`, `${adId}:${rawEmail}:${servedAt}`];
+      const isValidToken = verifyHmacSignature(payloads, verifyHex, candidateKeys);
       if (!isValidToken) {
         console.warn("🚨 Potential fraud: Invalid verification token on ad seen:", adId, "user:", emailKey);
         await recordFraudIntercepted(String(adId)).catch(() => {});
@@ -110,19 +114,22 @@ export async function POST(request: NextRequest) {
     const l1SeenKey = `${emailKey}:${adId}`;
     const existingSeenExpiry = l1SeenLocks.get(l1SeenKey);
     const existingPaceExpiry = l1PaceLocks.get(emailKey);
-    if ((existingSeenExpiry && existingSeenExpiry > now) || (existingPaceExpiry && existingPaceExpiry > now)) {
+    const isSameAdLocked = Boolean(existingSeenExpiry && existingSeenExpiry > now);
+    const isGlobalPaceLocked = !isSameAdLocked && Boolean(existingPaceExpiry && existingPaceExpiry > now);
+    if (isSameAdLocked || isGlobalPaceLocked) {
       const fallbackClicks = isRedisReady()
         ? Number(await redisConnection.get(`user:live_clicks:v2:${emailKey}`).catch(() => 0)) || undefined
         : undefined;
       return NextResponse.json({
         success: true,
         duplicate: true,
+        ...(isGlobalPaceLocked ? { paceLimited: true } : {}),
         clicksCount: fallbackClicks,
         isMonetized: fallbackClicks !== undefined ? fallbackClicks >= 500 : undefined,
       });
     }
     l1SeenLocks.set(l1SeenKey, now + 2500);
-    l1PaceLocks.set(emailKey, now + 500);
+    l1PaceLocks.set(emailKey, now + 250);
     if (l1SeenLocks.size > 5000) {
       for (const [k, exp] of l1SeenLocks) {
         if (exp <= now) l1SeenLocks.delete(k);
@@ -144,10 +151,23 @@ export async function POST(request: NextRequest) {
     let adCpi = 0;
     let dbImpressionsTarget = 0;
     let dbImpressionCount = 0;
+    let dbMutualImpressionCount = 0;
+    let dbMutualTargetCount = 0;
+    let isMutualView = false;
     let adMetaForCap: Record<string, any> | null = null;
 
     let existingLifetimeCached: string | null = null;
     let freqSeeded = false;
+
+    if (!isRedisReady() && token && process.env.NODE_ENV === "production" && !process.env.VITEST) {
+      return NextResponse.json(
+        {
+          error: "Replay protection service temporarily unavailable. Please retry shortly.",
+          code: "REPLAY_GUARD_UNAVAILABLE",
+        },
+        { status: 503 }
+      );
+    }
 
     if (isRedisReady()) {
       try {
@@ -163,7 +183,7 @@ export async function POST(request: NextRequest) {
           freqSeededRaw,
         ] = await Promise.all([
           redisConnection.set(lockKey, "1", "EX", 3, "NX"),
-          redisConnection.set(globalPaceKey, "1", "PX", 500, "NX"),
+          redisConnection.set(globalPaceKey, "1", "PX", 250, "NX"),
           redisConnection.get(`ad:detail:${adId}`).catch(() => null),
           redisConnection.hget(`user:freq_lifetime:${emailKey}`, adId).catch(() => null),
           redisConnection.get(`user:cooldown:${emailKey}`).catch(() => null),
@@ -192,16 +212,22 @@ export async function POST(request: NextRequest) {
 
         if (!lockAcquired || !paceAcquired) {
           const fallbackClicks = Number(await redisConnection.get(`user:live_clicks:v2:${emailKey}`).catch(() => 0)) || undefined;
+          const isRedisPaceOnly = Boolean(lockAcquired && !paceAcquired);
+          if (isRedisPaceOnly) {
+            l1SeenLocks.delete(l1SeenKey);
+            await redisConnection.del(lockKey).catch(() => {});
+          }
           return NextResponse.json({
             success: true,
             duplicate: true,
+            ...(isRedisPaceOnly ? { paceLimited: true } : {}),
             clicksCount: fallbackClicks,
             isMonetized: fallbackClicks !== undefined ? fallbackClicks >= 500 : undefined,
           });
         }
 
         if (token) {
-          const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
+          const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
           const tokenBurnKey = `used:feed_progress:${tokenHash}`;
           const tokenFresh = await redisConnection.set(tokenBurnKey, "1", "EX", 1800, "NX");
           if (!tokenFresh) {
@@ -222,6 +248,9 @@ export async function POST(request: NextRequest) {
             adCpi = Number(parsed.cost_per_impression || 0);
             dbImpressionsTarget = Number(parsed.impressions || 0);
             dbImpressionCount = Number(parsed.impression_count || 0);
+            dbMutualImpressionCount = Number(parsed.mutual_impression_count || 0);
+            dbMutualTargetCount = getMutualTargetCount(parsed);
+            isMutualView = isEmailInMutualTargets(parsed.mutual_targets, emailKey);
             isPlatformPost = plan.isPlatformPost ?? Boolean(
               parsed.is_admin_post ||
               !parsed.cost_per_impression ||
@@ -238,13 +267,24 @@ export async function POST(request: NextRequest) {
     // Resolve ad metadata BEFORE evaluating frequency cap when cache misses
     if (!checkedFromCache) {
       try {
-        const { data: adRow } = await supabaseAdmin
+        const primaryAdRes = await supabaseAdmin
           .from("addsactive")
           .select(
-            "is_admin_post, cost_per_impression, impressions, impression_count, user_frequency_cap, user_email, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at"
+            "is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, user_email, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at"
           )
           .eq("id", adId)
           .maybeSingle();
+        let adRow = primaryAdRes.data;
+        if (primaryAdRes.error) {
+          const fb = await supabaseAdmin
+            .from("addsactive")
+            .select(
+              "is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, user_frequency_cap, user_email, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at"
+            )
+            .eq("id", adId)
+            .maybeSingle();
+          adRow = fb.data as any;
+        }
         if (adRow) {
           adMetaForCap = adRow as Record<string, any>;
           const plan = computeCampaignBroadeningPlan(adRow as any);
@@ -254,6 +294,9 @@ export async function POST(request: NextRequest) {
           adCpi = Number(adRow.cost_per_impression || 0);
           dbImpressionsTarget = Number(adRow.impressions || 0);
           dbImpressionCount = Number(adRow.impression_count || 0);
+          dbMutualImpressionCount = Number((adRow as any).mutual_impression_count || 0);
+          dbMutualTargetCount = getMutualTargetCount(adRow as any);
+          isMutualView = isEmailInMutualTargets((adRow as any).mutual_targets, emailKey);
           isPlatformPost = plan.isPlatformPost ?? Boolean(
             adRow.is_admin_post ||
             !adRow.cost_per_impression ||
@@ -298,16 +341,29 @@ export async function POST(request: NextRequest) {
           }
           if (isRedisReady()) {
             const freqKey = `user:freq_lifetime:${emailKey}`;
-            const tasks: Promise<unknown>[] = [
-              redisConnection.set(`user:freq_seeded:${emailKey}`, "1", "EX", 86400 * 30).catch(() => {}),
-            ];
-            if (Object.keys(seedMap).length > 0 && typeof (redisConnection as any).hset === "function") {
-              for (const [k, v] of Object.entries(seedMap)) {
-                tasks.push(redisConnection.hset(freqKey, k, v).catch(() => {}));
+            const entries = Object.entries(seedMap);
+            if (typeof (redisConnection as any).pipeline === "function") {
+              const pipe = (redisConnection as any).pipeline();
+              pipe.set(`user:freq_seeded:${emailKey}`, "1", "EX", 86400 * 30);
+              if (entries.length > 0) {
+                for (const [k, v] of entries) {
+                  pipe.hset(freqKey, k, v);
+                }
+                pipe.expire(freqKey, 86400 * 30);
               }
-              tasks.push(redisConnection.expire(freqKey, 86400 * 30).catch(() => {}));
+              void pipe.exec().catch(() => {});
+            } else {
+              const tasks: Promise<unknown>[] = [
+                redisConnection.set(`user:freq_seeded:${emailKey}`, "1", "EX", 86400 * 30).catch(() => {}),
+              ];
+              if (entries.length > 0 && typeof (redisConnection as any).hset === "function") {
+                for (const [k, v] of entries) {
+                  tasks.push(redisConnection.hset(freqKey, k, v).catch(() => {}));
+                }
+                tasks.push(redisConnection.expire(freqKey, 86400 * 30).catch(() => {}));
+              }
+              Promise.allSettled(tasks).catch(() => {});
             }
-            Promise.allSettled(tasks).catch(() => {});
           }
         } else {
           const { data: impRow } = await supabaseAdmin
@@ -323,12 +379,17 @@ export async function POST(request: NextRequest) {
       } catch {}
     }
 
-    if (!isAdminEmail(emailKey) && currentLifetimeViews >= userCap) {
+    // Each mutual target is counted at most once in the separate mutual impression counter
+    // so mutual_impression_count accurately reflects unique active mutual reach (0..50).
+    const effectiveUserCap = isMutualView ? 1 : userCap;
+    const effectiveMaxCap = isMutualView ? 1 : maxPossibleCap;
+
+    if (!isAdminEmail(emailKey) && currentLifetimeViews >= effectiveUserCap) {
       if (isRedisReady()) {
         const ops: Promise<any>[] = [
           redisConnection.hset(`user:freq_lifetime:${emailKey}`, adId, String(currentLifetimeViews)).catch(() => {}),
         ];
-        if (isPlatformPost || currentLifetimeViews >= maxPossibleCap) {
+        if (isPlatformPost || isMutualView || currentLifetimeViews >= effectiveMaxCap) {
           ops.push(
             redisConnection.sadd(`seen:ads:${emailKey}`, adId).catch(() => {}),
             redisConnection.expire(`seen:ads:${emailKey}`, 86400 * 30).catch(() => {})
@@ -340,8 +401,9 @@ export async function POST(request: NextRequest) {
         success: true,
         duplicate: true,
         frequencyCapped: true,
+        isMutualView,
         views: currentLifetimeViews,
-        cap: userCap,
+        cap: effectiveUserCap,
       });
     }
 
@@ -359,34 +421,47 @@ export async function POST(request: NextRequest) {
       "Global";
 
     const newLifetimeViews = currentLifetimeViews + 1;
-    const markSeenAds = isPlatformPost || newLifetimeViews >= maxPossibleCap;
+    const markSeenAds = isPlatformPost || isMutualView || newLifetimeViews >= effectiveMaxCap;
 
     // Run impression recording (+ optional budget decrement & referral qualification) and click progress concurrently
     let impressionCount: number | undefined;
+    let mutualImpressionCount: number | undefined;
 
     const [, progressResult] = await Promise.all([
       (async () => {
         try {
+          // Mutual target views are tracked separately and MUST NEVER decrement paid ad:budget_rem!
           const budgetTask =
-            !isPlatformPost && isRedisReady() && typeof (redisConnection as any).eval === "function"
+            !isPlatformPost &&
+            !isMutualView &&
+            isRedisReady() &&
+            typeof (redisConnection as any).eval === "function"
               ? (redisConnection as any)
                   .eval(DECREMENT_BUDGET_IF_INIT_LUA, 1, `ad:budget_rem:${adId}`)
                   .catch(() => null)
               : Promise.resolve(null);
 
-          const [updatedImpCount] = await Promise.all([
+          const [updatedCount] = await Promise.all([
             recordCoalescedAdSeen(adId, emailKey, {
-              userCap,
+              userCap: effectiveUserCap,
               isPlatformPost,
+              isMutualView,
               adOwnerEmail,
               dbImpressionsTarget,
               dbImpressionCount,
+              dbMutualImpressionCount,
+              dbMutualTargetCount,
               markSeenAds,
             }),
             budgetTask,
           ]);
-          if (typeof updatedImpCount === "number") {
-            impressionCount = updatedImpCount;
+          if (typeof updatedCount === "number") {
+            if (isMutualView) {
+              mutualImpressionCount = updatedCount;
+              impressionCount = dbImpressionCount;
+            } else {
+              impressionCount = updatedCount;
+            }
           }
         } catch {}
 
@@ -394,7 +469,7 @@ export async function POST(request: NextRequest) {
           {
             ad_id: adId,
             user_email: emailKey,
-            cost_per_impression: adCpi,
+            cost_per_impression: isMutualView ? 0 : adCpi,
             interaction_type: "view",
             device_type: deviceType,
             country: geoCountry,
@@ -410,7 +485,7 @@ export async function POST(request: NextRequest) {
 
     const isViewerMonetized = Boolean(progressResult.isMonetized || progressResult.isExempt);
     if (!isPlatformPost && (!adOwnerEmail || adOwnerEmail.toLowerCase().trim() !== emailKey)) {
-      const platformRetainedDelta = !isViewerMonetized && adCpi > 0 ? adCpi : 0;
+      const platformRetainedDelta = !isMutualView && !isViewerMonetized && adCpi > 0 ? adCpi : 0;
       bufferAdImpressionTelemetry(adId, emailKey, 16, 0, 1, platformRetainedDelta).catch(() => {});
       recordLiveTimeseriesTick("views", 1).catch(() => {});
       if (platformRetainedDelta > 0) {
@@ -448,6 +523,8 @@ export async function POST(request: NextRequest) {
         holdingCap: tierDetails.isUnlimited ? null : tierDetails.holdingCap,
         impressionCount,
         seen: impressionCount,
+        isMutualView,
+        ...(typeof mutualImpressionCount === "number" ? { mutualImpressionCount } : {}),
         milestoneNotified: progressResult.milestoneNotified,
         monetizationUnlocked: progressResult.monetizationUnlocked,
         atwUpgraded: progressResult.atwUpgraded,

@@ -26,6 +26,7 @@ export const CLICK_TYPE_TO_COLUMN: Record<CanonicalClickType, string> = {
 };
 
 export const REDIS_KEY_IMPRESSIONS = "buffer:ad_impressions";
+export const REDIS_KEY_MUTUAL_IMPRESSIONS = "buffer:ad_mutual_impressions";
 export const REDIS_KEY_HIGHLIGHT_IMPRESSIONS = "buffer:highlight_impressions";
 export const REDIS_KEY_POLL_VOTES = "buffer:ad_poll_votes";
 export const REDIS_KEY_MUTUAL_ADDS = "buffer:ad_mutual_adds";
@@ -87,6 +88,10 @@ export const l1PendingSeen = new Map<string, PendingSeenBatch>();
 export const l1InFlightSeen = new Map<string, number>();
 export const l1ActiveSeenFlushers = new Set<string>();
 export const l1LastKnownImpCount = new Map<string, { count: number; updatedAt: number }>();
+export const l1PendingMutualSeen = new Map<string, PendingSeenBatch>();
+export const l1InFlightMutualSeen = new Map<string, number>();
+export const l1ActiveMutualSeenFlushers = new Set<string>();
+export const l1LastKnownMutualImpCount = new Map<string, { count: number; updatedAt: number }>();
 const MAX_L1_LAST_KNOWN_IMP = 5000;
 export const l1InFlightHighlightImpressions = new Map<string, number>();
 
@@ -101,6 +106,17 @@ export function setL1LastKnownImpCount(adId: string, count: number): void {
   l1LastKnownImpCount.set(adId, { count, updatedAt: Date.now() });
 }
 
+export function setL1LastKnownMutualImpCount(adId: string, count: number): void {
+  if (!adId) return;
+  if (l1LastKnownMutualImpCount.has(adId)) {
+    l1LastKnownMutualImpCount.delete(adId);
+  } else if (l1LastKnownMutualImpCount.size >= MAX_L1_LAST_KNOWN_IMP) {
+    const oldestKey = l1LastKnownMutualImpCount.keys().next().value;
+    if (oldestKey !== undefined) l1LastKnownMutualImpCount.delete(oldestKey);
+  }
+  l1LastKnownMutualImpCount.set(adId, { count, updatedAt: Date.now() });
+}
+
 export function addL1InFlightSeen(adId: string, delta: number): void {
   if (!adId || delta <= 0) return;
   l1InFlightSeen.set(adId, (l1InFlightSeen.get(adId) || 0) + delta);
@@ -111,6 +127,18 @@ export function removeL1InFlightSeen(adId: string, delta: number): void {
   const rem = (l1InFlightSeen.get(adId) || 0) - delta;
   if (rem <= 0) l1InFlightSeen.delete(adId);
   else l1InFlightSeen.set(adId, rem);
+}
+
+export function addL1InFlightMutualSeen(adId: string, delta: number): void {
+  if (!adId || delta <= 0) return;
+  l1InFlightMutualSeen.set(adId, (l1InFlightMutualSeen.get(adId) || 0) + delta);
+}
+
+export function removeL1InFlightMutualSeen(adId: string, delta: number): void {
+  if (!adId || delta <= 0) return;
+  const rem = (l1InFlightMutualSeen.get(adId) || 0) - delta;
+  if (rem <= 0) l1InFlightMutualSeen.delete(adId);
+  else l1InFlightMutualSeen.set(adId, rem);
 }
 
 export function addL1InFlightClicks(adId: string, entries: Array<[CanonicalClickType, number]>): void {

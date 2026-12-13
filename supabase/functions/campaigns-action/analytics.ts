@@ -46,7 +46,9 @@ export function computeAdSpendMetricsEdge(item: Record<string, unknown> | null |
     return { total_spend: 0, effective_cpc: null, total_clicks: 0, ctr: 0 };
   }
   const totalClicks = getTotalAdClicksEdge(item);
-  const views = Math.max(0, Number(item.impression_count ?? item.seen ?? 0));
+  const paidViews = Math.max(0, Number(item.impression_count ?? item.seen ?? 0));
+  const mutualViews = Math.max(0, Number(item.mutual_impression_count ?? 0));
+  const views = paidViews + mutualViews;
   const ctr = views > 0 ? Number(((totalClicks / views) * 100).toFixed(2)) : 0;
   if (item.is_admin_post) {
     return { total_spend: 0, effective_cpc: null, total_clicks: totalClicks, ctr };
@@ -224,7 +226,9 @@ export async function buildEdgeCampaignAnalyticsPayload(params: {
     if (!ad) continue;
     const adId = ad.id ? String(ad.id) : "";
     const { total_spend, total_clicks } = computeAdSpendMetricsEdge(ad);
-    const adViews = Math.max(0, Number(ad.impression_count || 0));
+    const paidViews = Math.max(0, Number(ad.impression_count || 0));
+    const mutualViews = Math.max(0, Number(ad.mutual_impression_count || 0));
+    const adViews = paidViews + mutualViews;
     totalSpend += total_spend;
     totalViews += adViews;
     totalClicks += total_clicks;

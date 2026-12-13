@@ -98,14 +98,24 @@ export async function handleRecordSeen(
     incrementFraudOnMissingToken: false,
   });
   if (!tokenCheck.ok) return tokenCheck.response;
-  const { token, nowMs } = tokenCheck;
+  const { token, nowMs, tokenScope } = tokenCheck;
+
+  // Cryptographically enforce bookmark non-earnable / non-seen rule even if client strips source flag
+  if (tokenScope === "bookmark") {
+    return jsonResponse({
+      success: true,
+      duplicate: true,
+      bookmarkViewsDisabled: true,
+      windowCapped: true,
+    });
+  }
 
   const progressAllowed = await tryBurnSeenFeedProgress(token);
   if (!progressAllowed) {
     return jsonResponse({ success: true, duplicate: true, progressAlreadyRecorded: true });
   }
 
-  const [{ data: user }, { data: activeAdRow }] = await Promise.all([
+  const [{ data: user }, adQueryRes] = await Promise.all([
     supabase
       .from("users")
       .select(
@@ -115,10 +125,22 @@ export async function handleRecordSeen(
       .maybeSingle(),
     supabase
       .from("addsactive")
-      .select("id, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at")
+      .select("id, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at")
       .eq("id", adId)
       .maybeSingle(),
   ]);
+
+  let activeAdRow = adQueryRes?.data;
+  let hasMutualImpressionColumn = true;
+  if (adQueryRes?.error && !activeAdRow) {
+    hasMutualImpressionColumn = false;
+    const fb = await supabase
+      .from("addsactive")
+      .select("id, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at")
+      .eq("id", adId)
+      .maybeSingle();
+    activeAdRow = fb?.data;
+  }
 
   if (!user || user.ad_account_status === "deactivated") {
     return errorResponse("Account not active.", 403);
@@ -133,6 +155,19 @@ export async function handleRecordSeen(
     return jsonResponse({ success: true, isOwner: true });
   }
 
+  const rawMutualTargets = Array.isArray(activeAdRow.mutual_targets)
+    ? activeAdRow.mutual_targets
+    : typeof activeAdRow.mutual_targets === "string"
+      ? activeAdRow.mutual_targets
+          .trim()
+          .replace(/^\{|\}$/g, "")
+          .split(",")
+          .map((s: string) => s.trim().replace(/^["']+|["']+$/g, ""))
+      : [];
+  const isMutualView = rawMutualTargets.some(
+    (entry: unknown) => String(entry ?? "").toLowerCase().trim() === cleanEmail,
+  );
+
   const broadeningPlan = computeCampaignBroadeningPlanEdge(activeAdRow, nowMs);
   const { data: impBefore } = await supabase
     .from("ad_impressions")
@@ -140,13 +175,20 @@ export async function handleRecordSeen(
     .eq("ad_id", adId)
     .eq("user_email", cleanEmail)
     .maybeSingle();
-  const capBefore = Math.max(1, Number(broadeningPlan.effectiveUserCap || activeAdRow.user_frequency_cap || 1));
+  const capBefore = isMutualView
+    ? 1
+    : Math.max(1, Number(broadeningPlan.effectiveUserCap || activeAdRow.user_frequency_cap || 1));
   if (Number(impBefore?.view_count || 0) >= capBefore) {
-    return jsonResponse({ success: true, duplicate: true, frequencyCapped: true });
+    return jsonResponse({ success: true, duplicate: true, frequencyCapped: true, isMutualView });
   }
 
+  // On pre-migration DBs (missing mutual_impression_count), skip calling legacy record_ad_seen
+  // for mutual views so paid impression_count is NEVER polluted by a mutual view.
+  const skipLegacyRpcForPreMigrationMutual = isMutualView && !hasMutualImpressionColumn;
   const [{ data: seenRpcRes, error: rpcErr }, { data: clickProgress }] = await Promise.all([
-    supabase.rpc("record_ad_seen", { p_ad_id: adId, p_user_email: cleanEmail }),
+    skipLegacyRpcForPreMigrationMutual
+      ? Promise.resolve({ data: null, error: { message: "pre_migration_mutual_fallback" } })
+      : supabase.rpc("record_ad_seen", { p_ad_id: adId, p_user_email: cleanEmail }),
     supabase.rpc("increment_user_click_progress", { p_email: cleanEmail, p_count: 1 }),
   ]);
 
@@ -160,6 +202,10 @@ export async function handleRecordSeen(
     !seenFailed && typeof seenRpcRes === "object" && seenRpcRes !== null && typeof (seenRpcRes as { impression_count?: number }).impression_count === "number"
       ? Number((seenRpcRes as { impression_count: number }).impression_count)
       : undefined;
+  const mutualImpressionCount: number | undefined =
+    !seenFailed && typeof seenRpcRes === "object" && seenRpcRes !== null && typeof (seenRpcRes as { mutual_impression_count?: number }).mutual_impression_count === "number"
+      ? Number((seenRpcRes as { mutual_impression_count: number }).mutual_impression_count)
+      : undefined;
 
   if (seenFailed) {
     impressionCount = await applySeenFallbackWrites({
@@ -167,9 +213,13 @@ export async function handleRecordSeen(
       adId,
       cleanEmail,
       capBefore,
+      isMutualView,
+      hasMutualImpressionColumn,
     });
   } else if (impressionCount === undefined) {
-    impressionCount = Number(activeAdRow.impression_count || 0) + 1;
+    impressionCount = isMutualView
+      ? Number(activeAdRow.impression_count || 0)
+      : Number(activeAdRow.impression_count || 0) + 1;
   }
 
   return finalizeSeenUserProgress({
@@ -178,6 +228,8 @@ export async function handleRecordSeen(
     cleanEmail,
     clickProgress,
     impressionCount,
+    isMutualView,
+    mutualImpressionCount,
   });
 }
 
@@ -276,6 +328,7 @@ export async function handleRecordClick(
   }
 
   const isBookmarkSource =
+    tokenCheck.tokenScope === "bookmark" ||
     String(body?.source || "").toLowerCase().trim() === "bookmark" ||
     Boolean(body?.isBookmarkView);
   const bmUniqueKey = `ad:bm_click:${cleanEmail}:${adId}:${canonicalClickType}`;

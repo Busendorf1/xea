@@ -7,7 +7,7 @@ import { formatCurrency } from "@/lib/utils/currency";
 import AdInteractionHandler from "@/components/ui/AdInteractionHandler";
 import type { Ad } from "@/components/ui/AdCard";
 import type { InteractionData } from "@/lib/hooks/useFeedActions";
-import { shareAdToDeviceOrClipboard } from "@/lib/utils/adShare";
+import { sanitizeSafeHttpHref, shareAdToDeviceOrClipboard } from "@/lib/utils/adShare";
 import { useBookmarkSummary } from "@/lib/hooks/useBookmarks";
 
 export interface AdCardActionBarProps {
@@ -103,7 +103,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
             {formatCurrency(ad.product_price || 0, isPlatformPost ? undefined : ad.country)}
           </span>
           <a
-            href={ad.product_cta_link ? (ad.product_cta_link.startsWith("http") ? ad.product_cta_link : `https://${ad.product_cta_link}`) : "#"}
+            href={ad.product_cta_link ? sanitizeSafeHttpHref(ad.product_cta_link) : "#"}
             target="_blank"
             rel="noopener noreferrer"
             className={styles.productCtaButton}
@@ -231,7 +231,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
       <div className={styles.ctaButtonsGroup}>
         {ad.product_cta_link && ad.product_cta_type?.toLowerCase() !== "none" && (
           <a
-            href={ad.product_cta_link.startsWith("http") ? ad.product_cta_link : `https://${ad.product_cta_link}`}
+            href={sanitizeSafeHttpHref(ad.product_cta_link)}
             target="_blank"
             rel="noopener noreferrer"
             className={styles.productCtaButton}

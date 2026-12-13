@@ -341,8 +341,14 @@ export async function resolveCachedFeedSlice(params: {
         const plan = computeCampaignBroadeningPlan(ad as any, nowMs);
         if (plan.isScheduledFuture || plan.isExpiredPlatformPost) continue;
 
+        const isMutualTargetViewer =
+          Array.isArray((ad as any).mutual_targets) &&
+          (ad as any).mutual_targets.some(
+            (entry: unknown) => String(entry ?? "").toLowerCase().trim() === emailKey
+          );
+
         const dailyCap = Number((ad as any).daily_impression_cap || 0);
-        if (dailyCap > 0 && (ad as any).last_reset_date === todayDate) {
+        if (!isMutualTargetViewer && dailyCap > 0 && (ad as any).last_reset_date === todayDate) {
           const effectiveDailyCap = dailyCap + Math.max(0, Number((ad as any).rollover_balance || 0));
           if (Number((ad as any).daily_impression_count || 0) >= effectiveDailyCap) continue;
         }
@@ -365,7 +371,8 @@ export async function resolveCachedFeedSlice(params: {
           ad.is_admin_post && Number(ad.user_frequency_cap) > 0
             ? Math.max(1, Math.floor(Number(ad.user_frequency_cap)))
             : null;
-        if (!ad.is_admin_post && totalViews >= plan.effectiveUserCap) continue;
+        if (isMutualTargetViewer && totalViews >= 1) continue;
+        if (!isMutualTargetViewer && !ad.is_admin_post && totalViews >= plan.effectiveUserCap) continue;
         if (explicitAdminCap !== null && totalViews >= explicitAdminCap) continue;
 
         if (totalViews > 0) {
@@ -484,6 +491,38 @@ export async function resolveColdFeedPool(params: {
 
   if (rawAds.length === 0) {
     rawAds = await loadSharedActiveAdsForCountry(viewerProfile?.country || "");
+  }
+
+  // Also include cross-country active ads that explicitly target this viewer via mutual_targets
+  if (emailKey) {
+    try {
+      const fetchMutualAds = async (selectFields: string) => {
+        const mQ: any = supabaseReadOnly
+          .from("addsactive")
+          .select(selectFields)
+          .is("completed_at", null)
+          .or("is_paused.is.null,is_paused.eq.false");
+        if (typeof mQ?.contains !== "function") return { data: null, error: null };
+        return raceWithTimeout(
+          mQ.contains("mutual_targets", [emailKey]).limit(25),
+          1200,
+          () => ({ data: null, error: null }) as any
+        );
+      };
+      let mutualRes = await fetchMutualAds(AD_SELECT_FIELDS);
+      if (mutualRes?.error) {
+        mutualRes = await fetchMutualAds(AD_SELECT_FIELDS_FALLBACK);
+      }
+      if (!mutualRes?.error && Array.isArray(mutualRes?.data) && mutualRes.data.length > 0) {
+        const seenIds = new Set(rawAds.map((a: any) => String(a?.id || "")));
+        for (const mAd of mutualRes.data) {
+          if (mAd?.id && !seenIds.has(String(mAd.id))) {
+            rawAds = [...rawAds, mAd];
+            seenIds.add(String(mAd.id));
+          }
+        }
+      }
+    } catch {}
   }
 
   if (rawAds.length > 0) {

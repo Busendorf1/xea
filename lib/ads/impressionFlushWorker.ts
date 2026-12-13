@@ -241,6 +241,67 @@ async function flushMutualAddsChunkFallback(
   }
 }
 
+async function incrementMutualImpressionsInTable(
+  table: "addsactive" | "adds" | "completed_ads",
+  adId: string,
+  delta: number
+): Promise<boolean> {
+  const { data: row, error: selErr } = await supabaseAdmin
+    .from(table)
+    .select("mutual_impression_count, mutual_targets")
+    .eq("id", adId)
+    .maybeSingle();
+
+  if (selErr) {
+    const code = String((selErr as any).code || "");
+    const msg = String((selErr as any).message || "");
+    if (code === "42703" || msg.includes("mutual_impression_count")) return false;
+    throw selErr;
+  }
+  if (!row) return false;
+
+  const cap = Array.isArray((row as any).mutual_targets) ? (row as any).mutual_targets.length : 0;
+  const rawNext = Math.max(0, Number((row as any).mutual_impression_count || 0)) + delta;
+  const nextCount = cap > 0 ? Math.min(cap, rawNext) : rawNext;
+  const { error: updErr } = await supabaseAdmin
+    .from(table)
+    .update({ mutual_impression_count: nextCount })
+    .eq("id", adId);
+
+  if (updErr) {
+    const code = String((updErr as any).code || "");
+    const msg = String((updErr as any).message || "");
+    if (code === "42703" || msg.includes("mutual_impression_count")) return false;
+    throw updErr;
+  }
+  return true;
+}
+
+async function flushMutualImpressionsChunkFallback(
+  chunk: Array<{ adId: string; delta: number }>
+): Promise<void> {
+  const LEGACY_CHUNK_SIZE = 10;
+  for (let j = 0; j < chunk.length; j += LEGACY_CHUNK_SIZE) {
+    const subChunk = chunk.slice(j, j + LEGACY_CHUNK_SIZE);
+    await Promise.all(
+      subChunk.map(async ({ adId, delta }) => {
+        const bulkOut = await supabaseAdmin.rpc("increment_ad_mutual_impressions_bulk", {
+          p_ad_id: adId,
+          p_delta: delta,
+        });
+        if (!bulkOut?.error) return;
+        const activeUpdated = await incrementMutualImpressionsInTable("addsactive", adId, delta);
+        if (activeUpdated) {
+          await incrementMutualImpressionsInTable("adds", adId, delta).catch(() => {});
+        } else {
+          await incrementMutualImpressionsInTable("completed_ads", adId, delta);
+          await incrementMutualImpressionsInTable("adds", adId, delta).catch(() => {});
+        }
+      })
+    );
+  }
+}
+
 /**
  * Bulk Flush Worker: Flushes accumulated Redis impression, click, poll vote & mutual add counts
  * to PostgreSQL safely. Guarantees Zero Data Loss via orphan recovery, per-chunk HDEL, and rollback.
@@ -248,6 +309,7 @@ async function flushMutualAddsChunkFallback(
 export async function runTwoPhaseImpressionAndClickFlush(params: {
   drainL1: () => Promise<void>;
   redisKeyImpressions: string;
+  redisKeyMutualImpressions?: string;
   clickBufferRedisKeys: Record<string, string>;
   redisKeyPollVotes?: string;
   redisKeyMutualAdds?: string;
@@ -529,6 +591,53 @@ export async function runTwoPhaseImpressionAndClickFlush(params: {
         console.error("❌ DB error during mutual adds flush, rolling back remaining items:", dbErr);
         await redisConnection
           .eval(LUA_RESTORE_PROCESSING_BUFFER, 2, processingMutualKey, mutualAddsKey)
+          .catch(() => {});
+      }
+    }
+
+    // 5. Flush Separate Mutual Impression Buffers (`buffer:ad_mutual_impressions`)
+    // Never increments paid `impression_count` and never triggers paid completion/archival.
+    const mutualImpKey = params.redisKeyMutualImpressions || "buffer:ad_mutual_impressions";
+    await recoverOrphanedProcessingKeys(mutualImpKey);
+    const processingMutualImpKey = `${mutualImpKey}:processing:${batchId}`;
+    const rawMutualImpPairs = (await redisConnection.eval(
+      LUA_RENAME_TO_PROCESSING,
+      2,
+      mutualImpKey,
+      processingMutualImpKey
+    )) as string[];
+
+    if (rawMutualImpPairs && rawMutualImpPairs.length > 0) {
+      const mutualImpUpdates: Array<{ adId: string; delta: number }> = [];
+      for (let i = 0; i < rawMutualImpPairs.length; i += 2) {
+        const adId = String(rawMutualImpPairs[i] || "").trim();
+        const delta = parseInt(rawMutualImpPairs[i + 1], 10);
+        if (adId && delta > 0) {
+          mutualImpUpdates.push({ adId, delta });
+        }
+      }
+      mutualImpUpdates.sort((a, b) => a.adId.localeCompare(b.adId));
+
+      try {
+        for (let i = 0; i < mutualImpUpdates.length; i += BATCH_CHUNK_SIZE) {
+          const chunk = mutualImpUpdates.slice(i, i + BATCH_CHUNK_SIZE);
+          const batchMutualOut = await supabaseAdmin.rpc("increment_ad_mutual_impressions_batch", {
+            p_ad_ids: chunk.map((m) => m.adId),
+            p_deltas: chunk.map((m) => m.delta),
+          });
+          if (!isBatchRpcSupportedResponse(batchMutualOut)) {
+            await flushMutualImpressionsChunkFallback(chunk);
+          }
+          await hdelCommittedChunk(
+            processingMutualImpKey,
+            chunk.map((m) => m.adId)
+          );
+        }
+        await redisConnection.del(processingMutualImpKey);
+      } catch (dbErr) {
+        console.error("❌ DB error during mutual impression flush, rolling back remaining items:", dbErr);
+        await redisConnection
+          .eval(LUA_RESTORE_PROCESSING_BUFFER, 2, processingMutualImpKey, mutualImpKey)
           .catch(() => {});
       }
     }

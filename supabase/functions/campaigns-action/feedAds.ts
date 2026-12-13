@@ -110,12 +110,15 @@ export async function handleGetFeed(
   body: Record<string, unknown>,
 ): Promise<Response> {
   const verifiedEmail = await getVerifiedUserEmail(req);
+  // Zero-Trust: NEVER trust client-supplied body.email or x-user-email unless authenticated as service_role
   const viewerEmail =
     verifiedEmail && verifiedEmail !== "service_role"
       ? verifiedEmail
-      : String(body?.email || req.headers.get("x-user-email") || "")
-          .toLowerCase()
-          .trim();
+      : verifiedEmail === "service_role"
+        ? String(req.headers.get("x-user-email") || body?.email || "")
+            .toLowerCase()
+            .trim()
+        : "";
 
   const limit = Math.max(1, Math.min(50, Number(body?.limit || 25)));
   const offset = Math.max(0, Number(body?.offset || 0));
@@ -222,10 +225,24 @@ export async function handleGetFeed(
       .limit(sliceLimit);
   };
 
-  const [mainAdsRes, standardAdsRes, rolloverAdsRes] = await Promise.all([
+  const buildMutualQuery = () => {
+    if (!viewerEmail) return Promise.resolve({ data: [], error: null });
+    const q = supabase
+      .from("addsactive")
+      .select("*")
+      .is("completed_at", null)
+      .or("is_paused.is.null,is_paused.eq.false");
+    if (typeof q?.contains !== "function") {
+      return Promise.resolve({ data: [], error: null });
+    }
+    return q.contains("mutual_targets", [viewerEmail]).limit(25);
+  };
+
+  const [mainAdsRes, standardAdsRes, rolloverAdsRes, mutualAdsRes] = await Promise.all([
     buildPoolQuery("main"),
     Promise.resolve(buildPoolQuery("standard")).catch(() => ({ data: [], error: null })),
     Promise.resolve(buildPoolQuery("rollover")).catch(() => ({ data: [], error: null })),
+    Promise.resolve(buildMutualQuery()).catch(() => ({ data: [], error: null })),
   ]);
 
   const mergedById = new Map<string, CampaignCandidate>();
@@ -239,6 +256,11 @@ export async function handleGetFeed(
   }
   if (!rolloverAdsRes.error) {
     for (const ad of rolloverAdsRes.data || []) {
+      if (ad?.id && !mergedById.has(String(ad.id))) mergedById.set(String(ad.id), ad as CampaignCandidate);
+    }
+  }
+  if (!mutualAdsRes.error) {
+    for (const ad of mutualAdsRes.data || []) {
       if (ad?.id && !mergedById.has(String(ad.id))) mergedById.set(String(ad.id), ad as CampaignCandidate);
     }
   }
@@ -352,8 +374,15 @@ export async function handleGetFeed(
     const curImps = Number(ad.impression_count || 0);
     if (!ad.is_admin_post && targetImps > 0 && curImps >= targetImps) continue;
 
+    const isMutualTargetViewer =
+      Boolean(viewerEmail) &&
+      Array.isArray(ad.mutual_targets) &&
+      ad.mutual_targets.some(
+        (entry: unknown) => String(entry ?? "").toLowerCase().trim() === viewerEmail,
+      );
+
     const dailyCap = Number(ad.daily_impression_cap || 0);
-    if (dailyCap > 0 && String(ad.last_reset_date || "") === todayDate) {
+    if (!isMutualTargetViewer && dailyCap > 0 && String(ad.last_reset_date || "") === todayDate) {
       const effectiveDailyCap = dailyCap + Math.max(0, Number(ad.rollover_balance || 0));
       if (Number(ad.daily_impression_count || 0) >= effectiveDailyCap) continue;
     }
@@ -371,7 +400,10 @@ export async function handleGetFeed(
     const seenCount = Math.max(rawSeenCount, todayViews);
 
     if (viewerEmail) {
-      if (!ad.is_admin_post) {
+      if (isMutualTargetViewer) {
+        // Each targeted mutual receives the Mutual Ad at most once (matches separate 0..50 counter)
+        if (seenCount >= 1) continue;
+      } else if (!ad.is_admin_post) {
         if (seenCount >= plan.effectiveUserCap) continue;
         if (seenCount > 0) {
           if (todayViews >= plan.dailyUserCap) continue;
@@ -385,7 +417,13 @@ export async function handleGetFeed(
       }
     }
 
-    const strictCheck = evaluateAdTargeting(ad, viewerProfile, {
+    const effectiveViewerProfile: ViewerTargetingProfile | null = viewerProfile
+      ? { ...viewerProfile, email: viewerProfile.email || viewerEmail || undefined }
+      : viewerEmail
+        ? ({ email: viewerEmail } as ViewerTargetingProfile)
+        : null;
+
+    const strictCheck = evaluateAdTargeting(ad, effectiveViewerProfile, {
       allowRolloverPsychographics: plan.broadeningStage >= 1,
       broadeningStage: plan.broadeningStage,
     });
@@ -398,7 +436,7 @@ export async function handleGetFeed(
       continue;
     }
 
-    const relaxedCheck = evaluateAdTargeting(ad, viewerProfile, {
+    const relaxedCheck = evaluateAdTargeting(ad, effectiveViewerProfile, {
       allowRolloverPsychographics: true,
       broadeningStage: plan.broadeningStage,
     });
@@ -526,10 +564,11 @@ export async function handleGetFeed(
     };
   });
 
-  const ranked = viewerEmail
+  const canSignFeedTokens = Boolean(verifiedEmail && verifiedEmail !== "service_role" && viewerEmail);
+  const ranked = canSignFeedTokens
     ? await Promise.all(
         hydratedSliced.map(async (ad) => {
-          const earnToken = await signEarnTokenEdge(String(ad.id || ""), viewerEmail, servedAt);
+          const earnToken = await signEarnTokenEdge(String(ad.id || ""), viewerEmail, servedAt, "feed");
           return earnToken
             ? {
                 ...ad,

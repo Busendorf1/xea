@@ -47,7 +47,14 @@ function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
-function parseCachedBearerRecord(raw: string): { email: string; iatMs?: number } | null {
+function isGenuineAppleRelay(sub: unknown, email: unknown): boolean {
+  const cleanSub = typeof sub === "string" ? sub.trim() : "";
+  if (!cleanSub.startsWith("apple|")) return false;
+  const cleanEmail = typeof email === "string" ? email.toLowerCase().trim() : "";
+  return !cleanEmail || cleanEmail.endsWith("@privaterelay.appleid.com");
+}
+
+function parseCachedBearerRecord(raw: string): { email: string; iatMs?: number; expMs?: number } | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (trimmed.startsWith("{")) {
@@ -57,6 +64,7 @@ function parseCachedBearerRecord(raw: string): { email: string; iatMs?: number }
         return {
           email: parsed.email.toLowerCase().trim(),
           iatMs: typeof parsed.iatMs === "number" ? parsed.iatMs : undefined,
+          expMs: typeof parsed.expMs === "number" ? parsed.expMs : undefined,
         };
       }
     } catch {
@@ -99,22 +107,30 @@ export async function resolveAuthenticatedEmailCore(
           const redisRaw = await redisConnection.get(redisTokenKey);
           const parsedRecord = redisRaw ? parseCachedBearerRecord(redisRaw) : null;
           if (parsedRecord) {
-            const access = await evaluateAccess(
-              parsedRecord.email,
-              parsedRecord.iatMs,
-              tokenDigest
-            );
-            if (!access.allowed) {
+            if (parsedRecord.expMs && parsedRecord.expMs <= Date.now()) {
               tokenCache.delete(token);
               await redisConnection.del(redisTokenKey).catch(() => {});
-              return { email: null, blocked: access.blockedStatus };
+            } else {
+              const access = await evaluateAccess(
+                parsedRecord.email,
+                parsedRecord.iatMs,
+                tokenDigest
+              );
+              if (!access.allowed) {
+                tokenCache.delete(token);
+                await redisConnection.del(redisTokenKey).catch(() => {});
+                return { email: null, blocked: access.blockedStatus };
+              }
+              const boundedExp = parsedRecord.expMs
+                ? Math.min(Date.now() + 900_000, parsedRecord.expMs)
+                : Date.now() + 300_000;
+              tokenCache.set(token, {
+                email: parsedRecord.email,
+                expiresAt: boundedExp,
+                iatMs: parsedRecord.iatMs,
+              });
+              return { email: parsedRecord.email };
             }
-            tokenCache.set(token, {
-              email: parsedRecord.email,
-              expiresAt: Date.now() + 900_000,
-              iatMs: parsedRecord.iatMs,
-            });
-            return { email: parsedRecord.email };
           }
         }
       } catch {}
@@ -144,10 +160,8 @@ export async function resolveAuthenticatedEmailCore(
         });
 
         email = (payload["https://xea.app/email"] || payload.email) as string | undefined;
-        const isAppleJwt =
-          Boolean(payload.sub && String(payload.sub).startsWith("apple|")) ||
-          (typeof email === "string" && email.toLowerCase().endsWith("@privaterelay.appleid.com"));
-        if (!isAppleJwt && payload.email_verified === false) {
+        const isAppleJwt = isGenuineAppleRelay(payload.sub, email);
+        if (!isAppleJwt && payload.email_verified !== true) {
           return { email: null };
         }
         if (!email && payload.sub && String(payload.sub).startsWith("apple|")) {
@@ -183,11 +197,8 @@ export async function resolveAuthenticatedEmailCore(
             if (res.ok) {
               const userInfo = await res.json();
               const candidateEmail = userInfo.email || userInfo["https://xea.app/email"];
-              const isAppleUserInfo =
-                Boolean(userInfo.sub && String(userInfo.sub).startsWith("apple|")) ||
-                (typeof candidateEmail === "string" &&
-                  candidateEmail.toLowerCase().endsWith("@privaterelay.appleid.com"));
-              if (!isAppleUserInfo && userInfo.email_verified === false) {
+              const isAppleUserInfo = isGenuineAppleRelay(userInfo.sub, candidateEmail);
+              if (!isAppleUserInfo && userInfo.email_verified !== true) {
                 return { email: null };
               }
               email = candidateEmail;
@@ -230,7 +241,7 @@ export async function resolveAuthenticatedEmailCore(
             const ttlSeconds = Math.max(60, Math.min(3600, Math.floor((expiresAt - Date.now()) / 1000)));
             await redisConnection.set(
               redisTokenKey,
-              JSON.stringify({ email: normalizedEmail, iatMs: tokenIatMs }),
+              JSON.stringify({ email: normalizedEmail, iatMs: tokenIatMs, expMs: expiresAt }),
               "EX",
               ttlSeconds
             );
@@ -239,6 +250,9 @@ export async function resolveAuthenticatedEmailCore(
 
         return { email: normalizedEmail };
       }
+      // Security (H11): When an explicit Authorization: Bearer header is supplied and fails verification,
+      // fail closed instead of falling through to cookie session auth (which could bypass CSRF Origin checks).
+      return { email: null };
     }
   }
 
@@ -250,9 +264,9 @@ export async function resolveAuthenticatedEmailCore(
     if (session?.user?.email) {
       const sessionSub = String((session.user as Record<string, unknown>)?.sub || "");
       const candidateEmail = session.user.email.toLowerCase().trim();
-      const isAppleSession =
-        sessionSub.startsWith("apple|") || candidateEmail.endsWith("@privaterelay.appleid.com");
-      if (!isAppleSession && (session.user as Record<string, unknown>)?.email_verified === false) {
+      const isAppleSession = isGenuineAppleRelay(sessionSub, candidateEmail);
+      const emailVerified = (session.user as Record<string, unknown>)?.email_verified;
+      if (!isAppleSession && emailVerified !== true) {
         return { email: null };
       }
       resolvedCookieEmail = candidateEmail;
@@ -275,9 +289,8 @@ export async function resolveAuthenticatedEmailCore(
       if (sessionWithReq?.user?.email) {
         const sessionSub = String(sessionWithReq.user.sub || "");
         const candidateEmail = sessionWithReq.user.email.toLowerCase().trim();
-        const isAppleSession =
-          sessionSub.startsWith("apple|") || candidateEmail.endsWith("@privaterelay.appleid.com");
-        if (!isAppleSession && sessionWithReq.user.email_verified === false) {
+        const isAppleSession = isGenuineAppleRelay(sessionSub, candidateEmail);
+        if (!isAppleSession && sessionWithReq.user.email_verified !== true) {
           return { email: null };
         }
         resolvedCookieEmail = candidateEmail;

@@ -52,6 +52,112 @@ function stripDraftOnlyColumns(payload: Record<string, unknown>) {
   delete payload.editing_id;
 }
 
+function getUpstashRestConfigEdge(): { url: string; token: string } | null {
+  if (typeof Deno === "undefined") return null;
+  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
+  const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
+  if (!url || !token) return null;
+  return { url: url.replace(/\/+$/, ""), token };
+}
+
+async function runUpstashPipelineEdge(
+  cfg: { url: string; token: string },
+  commands: Array<Array<string | number>>,
+  timeoutMs = 1500,
+): Promise<Array<{ result?: unknown; error?: string }> | null> {
+  if (commands.length === 0) return [];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${cfg.url}/pipeline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        "Content-Type": "application/json",
+      },
+      signal: controller.signal,
+      body: JSON.stringify(commands),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function scanAndDeleteEdgePattern(
+  cfg: { url: string; token: string },
+  pattern: string,
+  excludeKeys?: Set<string>,
+): Promise<void> {
+  const keysToDelete: string[] = [];
+  let cursor = "0";
+  const maxIterations = 20;
+  const maxKeys = 500;
+
+  for (let i = 0; i < maxIterations; i++) {
+    const scanRes = await runUpstashPipelineEdge(cfg, [
+      ["SCAN", cursor, "MATCH", pattern, "COUNT", 100],
+    ]);
+    const tuple = scanRes?.[0]?.result;
+    if (!Array.isArray(tuple) || tuple.length < 2) break;
+    cursor = String(tuple[0] ?? "0");
+    const batch = Array.isArray(tuple[1]) ? tuple[1] : [];
+    for (const rawKey of batch) {
+      const k = String(rawKey || "");
+      if (!k || excludeKeys?.has(k)) continue;
+      keysToDelete.push(k);
+      if (keysToDelete.length >= maxKeys) break;
+    }
+    if (cursor === "0" || keysToDelete.length >= maxKeys) break;
+  }
+
+  if (keysToDelete.length === 0) return;
+
+  const delCommands: Array<Array<string | number>> = [];
+  const chunkSize = 100;
+  for (let i = 0; i < keysToDelete.length; i += chunkSize) {
+    delCommands.push(["DEL", ...keysToDelete.slice(i, i + chunkSize)]);
+  }
+  await runUpstashPipelineEdge(cfg, delCommands);
+}
+
+async function invalidateActivatedAdCacheEdge(adId: string): Promise<void> {
+  const cfg = getUpstashRestConfigEdge();
+  if (!cfg) return;
+  try {
+    const directKeys = ["campaigns:shared_pool:v1", "bids:zset:global"];
+    if (adId) {
+      directKeys.push(`ad:detail:${adId}`, `ad:public:status:${adId}`);
+    }
+    await Promise.allSettled([
+      runUpstashPipelineEdge(cfg, [["DEL", ...directKeys]]),
+      scanAndDeleteEdgePattern(cfg, "pool:country:zset:*"),
+    ]);
+  } catch {
+    // Best-effort cache invalidation must never block paid resource activation
+  }
+}
+
+async function invalidateActivatedHighlightCacheEdge(): Promise<void> {
+  const cfg = getUpstashRestConfigEdge();
+  if (!cfg) return;
+  try {
+    await Promise.allSettled([
+      runUpstashPipelineEdge(cfg, [
+        ["DEL", "highlights:active_pool:v3"],
+        ["INCR", "highlights:v3:ver"],
+      ]),
+      scanAndDeleteEdgePattern(cfg, "highlights:*", new Set(["highlights:v3:ver"])),
+    ]);
+  } catch {
+    // Best-effort cache invalidation must never block paid resource activation
+  }
+}
+
 export async function activatePaidResource(
   // deno-lint-ignore no-explicit-any
   supabaseAdmin: any,
@@ -62,7 +168,7 @@ export async function activatePaidResource(
 ): Promise<{ success: boolean; error?: string; activatedId?: string; message?: string }> {
   const payType = payTypeRaw.toLowerCase().trim();
   const cleanEmail = userEmail.toLowerCase().trim();
-  const isAdmin = Boolean(metadata.is_admin_post || isAdminEmail(cleanEmail));
+  const isAdmin = isAdminEmail(cleanEmail);
 
   if (!payType || payType === "wallet_fund") {
     return { success: false, error: "Direct wallet funding is disabled." };
@@ -96,8 +202,32 @@ export async function activatePaidResource(
         preservedBookmarkCount = Math.max(preservedBookmarkCount, liveBmCount);
       }
     } catch {}
+    let resolvedMutualTargets: string[] = Array.isArray(compAd.mutual_targets)
+      ? compAd.mutual_targets.map((e: unknown) => String(e ?? "").toLowerCase().trim()).filter(Boolean)
+      : [];
+    if (compAd.display_mutual_button !== false) {
+      try {
+        const { data: ownerProf } = await supabaseAdmin
+          .from("users")
+          .select("mutuals")
+          .eq("email", cleanEmail)
+          .maybeSingle();
+        const rawMutuals = Array.isArray(ownerProf?.mutuals) ? ownerProf.mutuals : [];
+        const fresh = Array.from(
+          new Set(
+            rawMutuals
+              .map((m: unknown) => String(m ?? "").toLowerCase().trim())
+              .filter((m: string) => Boolean(m) && m !== cleanEmail)
+          )
+        ).slice(0, 50) as string[];
+        if (fresh.length > 0) resolvedMutualTargets = fresh;
+      } catch {}
+    } else {
+      resolvedMutualTargets = [];
+    }
     const activePayload: Record<string, unknown> = {
       ...restAd,
+      mutual_targets: resolvedMutualTargets,
       bookmark_count: preservedBookmarkCount,
       approved_at: compAd.approved_at || new Date().toISOString(),
       admin_statement: null,
@@ -109,6 +239,7 @@ export async function activatePaidResource(
       completed_at: null,
       created_at: new Date().toISOString(),
       impression_count: 0,
+      mutual_impression_count: 0,
       clicks_phone: 0,
       clicks_whatsapp: 0,
       clicks_website: 0,
@@ -140,7 +271,9 @@ export async function activatePaidResource(
       isBidded: activePayload.is_bidded,
       isAdminPost: isAdAdmin,
     });
-    return { success: true, activatedId: String(insAd?.id || adId), message: "Campaign continued & live!" };
+    const continuedAdId = String(insAd?.id || adId);
+    await invalidateActivatedAdCacheEdge(continuedAdId);
+    return { success: true, activatedId: continuedAdId, message: "Campaign continued & live!" };
   }
 
   if (payType === "publish_ad") {
@@ -154,6 +287,16 @@ export async function activatePaidResource(
     }
 
     const isAdAdmin = isAdmin || Boolean(draft.is_admin_post);
+    if (!isAdAdmin) {
+      const stmt = String(draft.admin_statement || "").trim();
+      if (!stmt.startsWith("APPROVED:")) {
+        return { success: false, error: "Campaign must be approved by an administrator before publishing." };
+      }
+      const approvedMs = Date.parse(stmt.slice("APPROVED:".length).trim());
+      if (Number.isFinite(approvedMs) && Date.now() - approvedMs > 72 * 60 * 60 * 1000) {
+        return { success: false, error: "Campaign approval window (72 hours) has expired. Please resubmit." };
+      }
+    }
     const editingId = String(draft.editing_id || metadata.editingId || metadata.editing_id || "").trim();
     if (editingId) {
       const { data: activeRow } = await supabaseAdmin
@@ -223,12 +366,38 @@ export async function activatePaidResource(
         isAdminPost: isAdAdmin,
       });
       await supabaseAdmin.from("adds").delete().eq("id", adId);
+      await invalidateActivatedAdCacheEdge(editingId);
       return { success: true, activatedId: editingId, message: "Campaign updated and published." };
     }
 
     const activePayload: Record<string, unknown> = { ...draft };
     stripDraftOnlyColumns(activePayload);
     activePayload.impression_count = draft.impression_count || 0;
+    activePayload.mutual_impression_count = draft.mutual_impression_count || 0;
+    if (draft.display_mutual_button !== false) {
+      const existingTargets = Array.isArray(draft.mutual_targets)
+        ? draft.mutual_targets.map((e: unknown) => String(e ?? "").toLowerCase().trim()).filter(Boolean)
+        : [];
+      if (existingTargets.length === 0) {
+        try {
+          const { data: ownerProf } = await supabaseAdmin
+            .from("users")
+            .select("mutuals")
+            .eq("email", cleanEmail)
+            .maybeSingle();
+          const rawMutuals = Array.isArray(ownerProf?.mutuals) ? ownerProf.mutuals : [];
+          activePayload.mutual_targets = Array.from(
+            new Set(
+              rawMutuals
+                .map((m: unknown) => String(m ?? "").toLowerCase().trim())
+                .filter((m: string) => Boolean(m) && m !== cleanEmail)
+            )
+          ).slice(0, 50);
+        } catch {}
+      }
+    } else {
+      activePayload.mutual_targets = [];
+    }
     if (isAdAdmin) {
       activePayload.is_admin_post = true;
       activePayload.cost_per_impression = 0;
@@ -256,6 +425,7 @@ export async function activatePaidResource(
       isAdminPost: isAdAdmin,
     });
     await supabaseAdmin.from("adds").delete().eq("id", adId);
+    await invalidateActivatedAdCacheEdge(activatedAdId);
     return { success: true, activatedId: activatedAdId, message: "Campaign published live!" };
   }
 
@@ -270,10 +440,20 @@ export async function activatePaidResource(
     }
 
     const isHlAdmin = isAdmin || Boolean(draft.is_admin_post);
-    const days = Math.max(1, Math.min(90, Number(draft.campaign_days || metadata.campaign_days || 1)));
-    const startAt = draft.scheduled_start_at ? new Date(draft.scheduled_start_at) : new Date();
-    const expiresAt = draft.expires_at || draft.scheduled_end_at ||
-      new Date(startAt.getTime() + days * 86400 * 1000).toISOString();
+    if (!isHlAdmin) {
+      const stmt = String(draft.admin_statement || "").trim();
+      if (!stmt.startsWith("APPROVED:")) {
+        return { success: false, error: "Highlight must be approved by an administrator before publishing." };
+      }
+      const approvedMs = Date.parse(stmt.slice("APPROVED:".length).trim());
+      if (Number.isFinite(approvedMs) && Date.now() - approvedMs > 72 * 60 * 60 * 1000) {
+        return { success: false, error: "Highlight approval window (72 hours) has expired. Please resubmit." };
+      }
+    }
+    const days = Math.max(1, Math.min(90, Math.floor(Number(draft.campaign_days || metadata.campaign_days || 1))));
+    const parsedStartMs = draft.scheduled_start_at ? new Date(draft.scheduled_start_at).getTime() : NaN;
+    const startMs = Number.isFinite(parsedStartMs) && parsedStartMs > Date.now() ? parsedStartMs : Date.now();
+    const expiresAt = new Date(startMs + days * 86400 * 1000).toISOString();
 
     const editingId = String(draft.editing_id || metadata.editingId || metadata.editing_id || "").trim();
     if (editingId) {
@@ -320,6 +500,7 @@ export async function activatePaidResource(
         .eq("id", editingId);
       if (updErr) return { success: false, error: updErr.message };
       await supabaseAdmin.from("news").delete().eq("id", hlId);
+      await invalidateActivatedHighlightCacheEdge();
       return { success: true, activatedId: editingId, message: "Highlight updated live!" };
     }
 
@@ -341,6 +522,7 @@ export async function activatePaidResource(
       .single();
     if (insErr) return { success: false, error: insErr.message };
     await supabaseAdmin.from("news").delete().eq("id", hlId);
+    await invalidateActivatedHighlightCacheEdge();
     return { success: true, activatedId: String(inserted?.id || hlId), message: "Highlight published live!" };
   }
 
@@ -359,8 +541,29 @@ export async function activatePaidResource(
 
     const { data: ad } = await supabaseAdmin.from("addsactive").select("*").eq("id", adId).maybeSingle();
     if (!ad) return { success: false, error: "Active campaign not found." };
+    if (String(ad.user_email || "").toLowerCase().trim() !== cleanEmail && !isAdmin) {
+      return { success: false, error: "Unauthorized campaign boost activation." };
+    }
 
     const isAdAdminPost = isAdmin || Boolean(ad.is_admin_post);
+    const adStmt = String(ad.admin_statement || "").trim();
+    const adStmtUpper = adStmt.toUpperCase();
+    const isPausedByAdmin = Boolean(
+      adStmt &&
+        !adStmt.startsWith("APPROVED:") &&
+        !adStmt.toLowerCase().startsWith("status:") &&
+        !adStmt.startsWith("REJECTED:")
+    );
+    if (
+      !isAdAdminPost &&
+      (ad.is_paused === true ||
+        adStmtUpper.startsWith("REJECTED:") ||
+        adStmtUpper.startsWith("BLOCKED:") ||
+        isPausedByAdmin)
+    ) {
+      return { success: false, error: "Campaign cannot be boosted while paused or under moderation review." };
+    }
+
     const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
     const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
     const adCategory = String(ad.ad_type || "individual").trim().toLowerCase();
@@ -368,9 +571,28 @@ export async function activatePaidResource(
     const adFloorRate = isUsdUser ? convertUsdToNgnEdge(floorLocal) : floorLocal;
     const eps = isUsdUser ? 0.0005 : 0.001;
 
+    const currentCpi = Math.max(adFloorRate, Number(ad.bid_price || ad.cost_per_impression || adFloorRate));
+    // Security: NEVER fall back to unvalidated raw metadata.cost_per_impression during activation.
+    const rawValidatedCpi =
+      metadata.newCostPerImpression !== undefined && metadata.newCostPerImpression !== null && metadata.newCostPerImpression !== ""
+        ? Number(metadata.newCostPerImpression)
+        : currentCpi;
     const newCpi = isAdAdminPost
       ? 0
-      : Number(metadata.newCostPerImpression || metadata.new_cpi || metadata.cost_per_impression || ad.cost_per_impression || adFloorRate);
+      : Number.isFinite(rawValidatedCpi) && rawValidatedCpi >= currentCpi - eps
+        ? rawValidatedCpi
+        : currentCpi;
+
+    // Defense-in-depth invariant: verify amountPaid actually covers addImps * newCpi + upgradeCost
+    if (!isAdAdminPost) {
+      const remaining = Math.max(0, Math.max(0, Number(ad.impressions || 0)) - Math.max(0, Number(ad.impression_count || 0)));
+      const upgradeCost = newCpi > currentCpi ? (newCpi - currentCpi) * remaining : 0;
+      const requiredPaid = Math.round((addImps * newCpi + upgradeCost) * 100) / 100;
+      if (!Number.isFinite(amountPaid) || amountPaid + 1 < requiredPaid) {
+        return { success: false, error: "Paid amount does not cover requested campaign boost CPI and impressions." };
+      }
+    }
+
     const nextImps = Number(ad.impressions || 0) + addImps;
     const nextTotal = isAdAdminPost ? 0 : Number(ad.total_cost || 0) + amountPaid;
     const isBidded = !isAdAdminPost && (Boolean(ad.is_bidded) || newCpi > adFloorRate + eps);
@@ -407,6 +629,7 @@ export async function activatePaidResource(
       isAdminPost: isAdAdminPost,
     });
     await supabaseAdmin.from("adds").update(updatePayload).eq("id", adId);
+    await invalidateActivatedAdCacheEdge(adId);
     return { success: true, activatedId: adId, message: "Campaign boosted successfully." };
   }
 
@@ -414,6 +637,22 @@ export async function activatePaidResource(
     const hlId = String(metadata.highlight_id || metadata.highlightId || metadata.ad_id || "").trim();
     const { data: hl } = await supabaseAdmin.from("newsactive").select("*").eq("id", hlId).maybeSingle();
     if (!hl) return { success: false, error: "Active highlight not found." };
+
+    const hlOwner = String(hl.user_email || "").toLowerCase().trim();
+    if (!isAdmin && hlOwner && hlOwner !== cleanEmail) {
+      return { success: false, error: "Highlight ownership verification failed." };
+    }
+    const hlStmtRaw = String(hl.admin_statement || "").trim();
+    const hlStmtUpper = hlStmtRaw.toUpperCase();
+    const hlPausedByAdmin = Boolean(
+      hlStmtRaw &&
+        !hlStmtRaw.startsWith("APPROVED:") &&
+        !hlStmtRaw.toLowerCase().startsWith("status:") &&
+        !hlStmtRaw.startsWith("REJECTED:"),
+    );
+    if (hlStmtUpper.startsWith("REJECTED:") || hlStmtUpper.startsWith("BLOCKED:") || hlPausedByAdmin || hl.is_paused === true) {
+      return { success: false, error: "Moderated, paused, or blocked highlights cannot be boosted." };
+    }
 
     const isHlAdminPost = isAdmin || Boolean(hl.is_admin_post);
     const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
@@ -429,16 +668,32 @@ export async function activatePaidResource(
     const nextDays = Math.min(90, currentDays + addDays);
 
     const currentDaily = Number(hl.bid_price || 0) > 0 ? Number(hl.bid_price) : floorNgn;
+    const canonicalCustomNgn = Number(metadata.custom_priority_bid_ngn ?? 0);
     const rawCustomPriority = Number(metadata.customPriorityBid ?? metadata.custom_priority_bid ?? 0);
-    const customPriorityNgn = Number.isFinite(rawCustomPriority) && rawCustomPriority > 0
-      ? (isUsdUser && rawCustomPriority < 2000 ? convertUsdToNgnEdge(rawCustomPriority) : rawCustomPriority)
-      : 0;
+    const customPriorityNgn =
+      Number.isFinite(canonicalCustomNgn) && canonicalCustomNgn > 0
+        ? canonicalCustomNgn
+        : Number.isFinite(rawCustomPriority) && rawCustomPriority > 0
+          ? isUsdUser && rawCustomPriority < 2000
+            ? convertUsdToNgnEdge(rawCustomPriority)
+            : rawCustomPriority
+          : 0;
     const rawNewBid = metadata.newBidPrice ?? metadata.new_bid_price ?? metadata.cost_per_impression;
-    let newBid = isHlAdminPost ? 0 : Math.max(currentDaily, floorNgn) + customPriorityNgn;
+    const baseDaily = Math.max(currentDaily, floorNgn);
+    let newBid = isHlAdminPost
+      ? 0
+      : Math.round((baseDaily + customPriorityNgn / Math.max(1, nextDays)) * 100) / 100;
     if (!isHlAdminPost && customPriorityNgn <= 0 && rawNewBid !== undefined && rawNewBid !== null && Number.isFinite(Number(rawNewBid)) && Number(rawNewBid) > 0) {
       const parsedBid = Number(rawNewBid);
       const normalizedBid = isUsdUser && parsedBid < 2000 ? convertUsdToNgnEdge(parsedBid) : parsedBid;
-      newBid = Math.max(currentDaily, floorNgn, normalizedBid);
+      newBid = Math.max(baseDaily, normalizedBid);
+    }
+    if (!isHlAdminPost) {
+      const maxFundedDailyBid =
+        Math.round(((Number(hl.total_cost || 0) + Math.max(0, amountPaid) + 1) / Math.max(1, nextDays)) * 100) / 100;
+      if (Number.isFinite(maxFundedDailyBid) && maxFundedDailyBid > 0) {
+        newBid = Math.min(newBid, Math.max(baseDaily, maxFundedDailyBid));
+      }
     }
 
     const curExpiry = hl.expires_at
@@ -477,6 +732,7 @@ export async function activatePaidResource(
       .eq("id", hlId);
     if (updErr) return { success: false, error: updErr.message };
     await supabaseAdmin.from("news").update(hlBoostUpdate).eq("id", hlId);
+    await invalidateActivatedHighlightCacheEdge();
     return { success: true, activatedId: hlId, message: "Highlight boosted successfully." };
   }
 

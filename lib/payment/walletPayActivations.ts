@@ -9,6 +9,7 @@ import {
   getUserCurrency,
 } from "@/lib/utils/currency";
 import { validateAdCtasForCategory } from "@/lib/ads/ctaRestrictions";
+import { normalizeMutualTargets } from "@/lib/ads/mutualTargets";
 import {
   executeWalletHighlightSubmission,
   executeWalletPublishHighlight,
@@ -149,6 +150,27 @@ export async function executeWalletActivation(
 
     const isFreeAdminAd = isAdmin || Boolean(adToPublish.is_admin_post) || amountNum <= 0;
     const isContinue = type === "continue_campaign";
+    let resolvedMutualTargets = normalizeMutualTargets(
+      cleanAd.mutual_targets,
+      cleanAd.user_email || emailLower
+    );
+    if (
+      cleanAd.display_mutual_button !== false &&
+      (resolvedMutualTargets.length === 0 || isContinue)
+    ) {
+      try {
+        const ownerEmail = String(cleanAd.user_email || emailLower).toLowerCase().trim();
+        const { data: ownerProf } = await supabaseAdmin
+          .from("users")
+          .select("mutuals")
+          .eq("email", ownerEmail)
+          .maybeSingle();
+        const freshMutuals = normalizeMutualTargets(ownerProf?.mutuals, ownerEmail);
+        if (freshMutuals.length > 0) {
+          resolvedMutualTargets = freshMutuals;
+        }
+      } catch {}
+    }
     let preservedBookmarkCount = Math.max(0, Number(cleanAd.bookmark_count || 0));
     if (isContinue) {
       try {
@@ -163,6 +185,7 @@ export async function executeWalletActivation(
     }
     const activeAd = {
       ...cleanAd,
+      mutual_targets: cleanAd.display_mutual_button !== false ? resolvedMutualTargets : [],
       approved_at: adToPublish.approved_at || new Date().toISOString(),
       admin_statement: null,
       is_paused: false,
@@ -176,6 +199,7 @@ export async function executeWalletActivation(
             rollover_started_at: null,
             rollover_notified_at: null,
             impression_count: 0,
+            mutual_impression_count: 0,
             clicks_phone: 0,
             clicks_whatsapp: 0,
             clicks_website: 0,
@@ -325,6 +349,25 @@ export async function executeWalletActivation(
       return NextResponse.json({ error: ctaValidation.error }, { status: ctaValidation.status });
     }
     if (adData.id) {
+      try {
+        const [addsOwnerRes, activeOwnerRes] = await Promise.all([
+          supabaseAdmin.from("adds").select("user_email").eq("id", adData.id).maybeSingle(),
+          supabaseAdmin.from("addsactive").select("user_email").eq("id", adData.id).maybeSingle(),
+        ]);
+        const addsOwner = String(addsOwnerRes?.data?.user_email || "").toLowerCase().trim();
+        const activeOwner = String(activeOwnerRes?.data?.user_email || "").toLowerCase().trim();
+        if (
+          (addsOwner && addsOwner !== emailLower) ||
+          (activeOwner && activeOwner !== emailLower)
+        ) {
+          await rollbackWallet("ad_owner_mismatch");
+          return NextResponse.json(
+            { error: "Unauthorized: campaign ID belongs to another account." },
+            { status: 403 }
+          );
+        }
+      } catch {}
+
       const editLimitKey = `ratelimit:edit_ad:${adData.id}`;
       await redisConnection.set(editLimitKey, "1", "EX", 86400).catch(() => {});
     }

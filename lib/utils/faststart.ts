@@ -13,13 +13,12 @@
  * Result: Video begins playing instantly within <50ms of the first byte arriving!
  */
 
-import { exec, execFile } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs";
 import os from "os";
 import path from "path";
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
 interface Mp4Box {
@@ -412,6 +411,8 @@ export async function probeVideoDurationWithFfprobe(
       [
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file",
         "-show_entries",
         "format=duration",
         "-of",
@@ -438,8 +439,10 @@ export async function probeVideoDurationWithFfprobe(
  */
 function adjustChunkOffsets(moovBuffer: Buffer, shift: number): void {
   const CONTAINER_BOXES = new Set(["moov", "trak", "mdia", "minf", "stbl", "edts"]);
+  const MAX_BOX_DEPTH = 16;
 
-  function walkBoxes(buf: Buffer, start: number, end: number) {
+  function walkBoxes(buf: Buffer, start: number, end: number, depth = 0) {
+    if (depth > MAX_BOX_DEPTH) return;
     let pos = start;
     while (pos + 8 <= end) {
       let boxSize = buf.readUInt32BE(pos);
@@ -486,7 +489,7 @@ function adjustChunkOffsets(moovBuffer: Buffer, shift: number): void {
           }
         }
       } else if (CONTAINER_BOXES.has(boxType)) {
-        walkBoxes(buf, pos + headerSize, pos + boxSize);
+        walkBoxes(buf, pos + headerSize, pos + boxSize, depth + 1);
       }
 
       pos += boxSize;
@@ -578,22 +581,28 @@ export async function ensureFaststartMp4(input: Buffer | string): Promise<Buffer
     console.warn("⚠️ Pure TS faststart notice:", pureErr);
   }
 
-  // Fallback to FFmpeg binary if present
+  // Fallback to FFmpeg binary if present (execFile with file-only protocol whitelist & guaranteed temp cleanup)
+  let tempDir: string | null = null;
   try {
-    const tempDir = path.join(os.tmpdir(), `faststart_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
-    fs.mkdirSync(tempDir, { recursive: true });
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "faststart_"));
     const inPath = path.join(tempDir, "input.mp4");
     const outPath = path.join(tempDir, "output.mp4");
     fs.writeFileSync(inPath, buffer);
 
-    await execAsync(`ffmpeg -y -i "${inPath}" -c copy -movflags +faststart "${outPath}"`);
-    const resultBuffer = fs.readFileSync(outPath);
-    try {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    } catch {}
-    return resultBuffer;
+    await execFileAsync(
+      "ffmpeg",
+      ["-y", "-protocol_whitelist", "file", "-i", inPath, "-c", "copy", "-movflags", "+faststart", outPath],
+      { timeout: 15_000 }
+    );
+    return fs.readFileSync(outPath);
   } catch {
     // If FFmpeg is also unavailable, return original buffer gracefully
     return buffer;
+  } finally {
+    if (tempDir) {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
   }
 }

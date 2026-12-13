@@ -10,6 +10,7 @@ import { purgeDeletedUserFromAgentCaches } from "@/lib/agent/agentCache";
 import { deleteAuth0IdentitiesByEmail } from "@/lib/security/auth0Management";
 import { getMinWithdrawalAmount } from "@/lib/utils/currency";
 import { recordLiveTimeseriesTick } from "@/lib/admin/timeseriesBuffer";
+import { extractStoragePaths, purgeStorageMedia } from "@/lib/utils/storageCleaner";
 
 export async function POST(req: NextRequest) {
   try {
@@ -44,12 +45,41 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 0. Verify User Balance Status & Pending Withdrawals
+    // 0. Verify User Balance Status, Wallet PIN & Pending Withdrawals
     const { data: userProfile } = await supabaseAdmin
       .from("users")
-      .select('username, balance, country, "profileImage"')
+      .select('username, balance, country, "profileImage", wallet_pin_hash, passphrase')
       .eq("email", emailLower)
       .maybeSingle();
+
+    // Security: Require Wallet PIN verification when user has a Wallet PIN configured
+    const { resolveStoredWalletPinHash, verifyTransactionPin, revokeWalletUnlockTokens } = await import(
+      "@/lib/security/walletPinHelper"
+    );
+    const storedPinHash = resolveStoredWalletPinHash(userProfile as any);
+    if (storedPinHash) {
+      const providedPin = body?.pin ?? body?.walletPin ?? body?.transactionPin ?? null;
+      const pinResult = await verifyTransactionPin({
+        email: emailLower,
+        pin: typeof providedPin === "string" ? providedPin : null,
+        storedPinHash,
+        // Never allow passive balance-view unlock tokens to authorize permanent account deletion
+        walletUnlockToken: null,
+      });
+      if (!pinResult.valid) {
+        return NextResponse.json(
+          {
+            error:
+              pinResult.error ||
+              "Your 4-digit Wallet PIN is required to confirm account deactivation.",
+            code: pinResult.code || "PIN_REQUIRED",
+            attemptsRemaining: pinResult.attemptsRemaining,
+            retryAfter: pinResult.retryAfter,
+          },
+          { status: pinResult.statusCode || 401 }
+        );
+      }
+    }
 
     try {
       const pendingQuery: any = supabaseAdmin
@@ -77,6 +107,19 @@ export async function POST(req: NextRequest) {
 
     const currentBalance = parseFloat(userProfile?.balance || 0);
     const minWithdrawal = getMinWithdrawalAmount((userProfile as any)?.country);
+
+    // Security (Parity with Mobile Edge): Block self-service deactivation/forfeiture for balances >= ₦10,000
+    if (currentBalance >= 10000) {
+      return NextResponse.json(
+        {
+          error: "BALANCE_TOO_HIGH_FOR_FORFEITURE",
+          message:
+            "Accounts with a wallet balance of ₦10,000 or more cannot be deactivated with forfeiture. Please withdraw your funds first.",
+          balance: currentBalance,
+        },
+        { status: 400 }
+      );
+    }
 
     if (currentBalance > 0 && !forfeitConfirmed) {
       const formattedBal = new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN" }).format(currentBalance);
@@ -114,8 +157,8 @@ export async function POST(req: NextRequest) {
           console.warn("⚠️ Warning: Could not insert into forfeited_balances:", forfeitErr.message);
         }
 
-        // 0b. Notify all system administrators
-        const envAdminEmails = (process.env.ADMIN_EMAILS || "")
+        // 0b. Notify all system administrators (strictly ADMIN_EMAIL + DB admin flags)
+        const envAdminEmails = (process.env.ADMIN_EMAIL || "")
           .split(",")
           .map((e) => e.trim().toLowerCase())
           .filter(Boolean);
@@ -165,10 +208,18 @@ export async function POST(req: NextRequest) {
 
     console.log(`👤 Permanently deactivating and deleting account (Forfeited Balance: ₦${currentBalance})`);
 
-    // 1. Capture storage asset paths BEFORE atomic DB deletion removes rows, then purge storage cleanly
+    // 1. Capture storage asset URLs BEFORE atomic DB deletion removes rows, then purge safely via ownership-checked storageCleaner
+    const adUrlsToPurge: string[] = [];
+    const newsUrlsToPurge: string[] = [];
+    const avatarUrlToPurge: string | null =
+      typeof userProfile?.profileImage === "string" && userProfile.profileImage.trim()
+        ? userProfile.profileImage.trim()
+        : null;
     const adFilesToRemove: string[] = [];
     const newsFilesToRemove: string[] = [];
-    let avatarPathToRemove: string | null = null;
+    const avatarPathToRemove: string | null = avatarUrlToPurge
+      ? extractStoragePaths(avatarUrlToPurge, "dp")[0] || null
+      : null;
     try {
       const [userAds, userActiveAds, userNews, userActiveNews] = await Promise.all([
         supabaseAdmin.from("adds").select("ad_media, custom_sponsor_logo").eq("user_email", emailLower),
@@ -177,33 +228,18 @@ export async function POST(req: NextRequest) {
         supabaseAdmin.from("newsactive").select("image_url").eq("user_email", emailLower),
       ]);
 
-      if (userProfile?.profileImage && userProfile.profileImage.includes("storage.supabase")) {
-        const parts = userProfile.profileImage.split("/");
-        avatarPathToRemove = `${parts.at(-2)}/${parts.at(-1)}`;
-      }
-
       [...(userAds.data || []), ...(userActiveAds.data || [])].forEach((ad: any) => {
-        const rawMedia = [ad.ad_media, ad.custom_sponsor_logo].filter(Boolean).join(",");
-        if (rawMedia) {
-          rawMedia.split(",").forEach((url: string) => {
-            const trimmed = url.trim();
-            if (trimmed.includes("/ad-media/")) {
-              const filename = trimmed.split("/ad-media/").pop()?.split("?")[0];
-              if (filename) adFilesToRemove.push(filename);
-            }
-          });
-        }
+        if (ad?.ad_media) adUrlsToPurge.push(String(ad.ad_media));
+        if (ad?.custom_sponsor_logo) adUrlsToPurge.push(String(ad.custom_sponsor_logo));
       });
+      adFilesToRemove.push(...extractStoragePaths(adUrlsToPurge, "ad-media"));
 
       [...(userNews.data || []), ...(userActiveNews.data || [])].forEach((item: any) => {
-        if (item.image_url && typeof item.image_url === "string") {
-          const trimmed = item.image_url.trim();
-          if (trimmed.includes("/news/")) {
-            const filename = trimmed.split("/news/").pop()?.split("?")[0];
-            if (filename) newsFilesToRemove.push(filename);
-          }
+        if (item?.image_url && typeof item.image_url === "string") {
+          newsUrlsToPurge.push(item.image_url.trim());
         }
       });
+      newsFilesToRemove.push(...extractStoragePaths(newsUrlsToPurge, "news"));
     } catch (storageErr) {
       console.warn("⚠️ Storage media path scan notice:", storageErr);
     }
@@ -355,22 +391,16 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 3. Purge Captured Storage Files, Set Redis Tombstone & Invalidate All Caches Instantly
+    // 3. Purge Captured Storage Files (with cross-user ownership verification), Set Redis Tombstone & Invalidate All Caches Instantly
     const storageCleanupTasks: Promise<unknown>[] = [];
-    if (avatarPathToRemove && supabaseAdmin.storage?.from) {
-      storageCleanupTasks.push(
-        supabaseAdmin.storage.from("dp").remove([avatarPathToRemove]).catch(() => {})
-      );
+    if (avatarUrlToPurge) {
+      storageCleanupTasks.push(purgeStorageMedia(avatarUrlToPurge, "dp", emailLower).catch(() => {}));
     }
-    if (adFilesToRemove.length > 0 && supabaseAdmin.storage?.from) {
-      storageCleanupTasks.push(
-        supabaseAdmin.storage.from("ad-media").remove(Array.from(new Set(adFilesToRemove))).catch(() => {})
-      );
+    if (adUrlsToPurge.length > 0) {
+      storageCleanupTasks.push(purgeStorageMedia(adUrlsToPurge, "ad-media", emailLower).catch(() => {}));
     }
-    if (newsFilesToRemove.length > 0 && supabaseAdmin.storage?.from) {
-      storageCleanupTasks.push(
-        supabaseAdmin.storage.from("news").remove(Array.from(new Set(newsFilesToRemove))).catch(() => {})
-      );
+    if (newsUrlsToPurge.length > 0) {
+      storageCleanupTasks.push(purgeStorageMedia(newsUrlsToPurge, "news", emailLower).catch(() => {}));
     }
 
     const cleanUsername = userProfile?.username

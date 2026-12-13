@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { flushImpressionBuffersToDB } from "@/lib/impressionBuffer";
 
@@ -5,27 +6,37 @@ let workerInterval: NodeJS.Timeout | null = null;
 let isFlushing = false;
 
 const FLUSH_INTERVAL_MS = 5000; // 5 seconds interval
-const DISTRIBUTED_LOCK_KEY = "lock:cron:flush_impressions";
-const DISTRIBUTED_LOCK_TTL_SEC = 4;
+const DISTRIBUTED_LOCK_KEY = "lock:flush:impressions";
+const DISTRIBUTED_LOCK_TTL_MS = 15000;
+const RELEASE_LOCK_LUA = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("del", KEYS[1])
+end
+return 0
+`;
 
 /**
  * High-Throughput Background Impression Flush Worker (500M+ Scale Protection).
  * Periodically drains Redis and L1 impression & click buffers and flushes them to PostgreSQL.
- * Uses a distributed Redis NX lock so that across multi-container / multi-pod environments,
- * only 1 instance performs the batched SQL commit per 5-second window.
+ * Shares `lock:flush:impressions` with `/api/cron/flush-impressions` using owner-token Lua release.
  */
 export async function runImpressionFlushTick(): Promise<{ flushedImpressions: number; flushedClicks: number } | null> {
   if (isFlushing) return null;
   if (!isRedisReady() || !redisConnection) return null;
 
+  const lockOwner = crypto.randomUUID();
+  let lockAcquired = false;
+
   try {
     isFlushing = true;
-    // Acquire distributed lock so only 1 worker flushes at a time across all servers
-    const locked = await redisConnection.set(DISTRIBUTED_LOCK_KEY, "1", "EX", DISTRIBUTED_LOCK_TTL_SEC, "NX").catch(() => null);
+    // Acquire unified distributed lock so worker and cron never overlap
+    const locked = await redisConnection
+      .set(DISTRIBUTED_LOCK_KEY, lockOwner, "PX", DISTRIBUTED_LOCK_TTL_MS, "NX")
+      .catch(() => null);
     if (!locked) {
-      // Another worker/server instance is already performing the flush
       return null;
     }
+    lockAcquired = true;
 
     const result = await flushImpressionBuffersToDB();
     if (result.flushedImpressions > 0 || result.flushedClicks > 0) {
@@ -38,6 +49,13 @@ export async function runImpressionFlushTick(): Promise<{ flushedImpressions: nu
     console.error("❌ Error in impression flush worker tick:", err);
     return null;
   } finally {
+    if (lockAcquired && isRedisReady() && redisConnection) {
+      if (typeof (redisConnection as any).eval === "function") {
+        await (redisConnection as any).eval(RELEASE_LOCK_LUA, 1, DISTRIBUTED_LOCK_KEY, lockOwner).catch(() => {});
+      } else if (typeof (redisConnection as any).del === "function") {
+        await redisConnection.del(DISTRIBUTED_LOCK_KEY).catch(() => {});
+      }
+    }
     isFlushing = false;
   }
 }

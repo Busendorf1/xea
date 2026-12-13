@@ -253,8 +253,38 @@ export async function getAccountAccessStatus(email: string): Promise<AccountAcce
 
     return resolved;
   } catch {
+    if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+      return {
+        state: "temp_blocked",
+        blocked: true,
+        blockType: "temporary",
+        blockedUntil: null,
+        reason: "Account verification temporarily unavailable.",
+        message: "Account verification is temporarily unavailable. Please try again shortly.",
+      };
+    }
     return { state: "active", blocked: false };
   }
+}
+
+export async function isSessionRevokedByLogout(
+  email: string,
+  loginAtMs?: number
+): Promise<boolean> {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  if (!cleanEmail) return true;
+  try {
+    const { default: redisConnection, isRedisReady } = await import("./redis");
+    if (!isRedisReady()) return false;
+    const rawRevoked = await redisConnection.get(`revoked_before:${cleanEmail}`).catch(() => null);
+    const revokedBeforeMs = rawRevoked ? Number(rawRevoked) : 0;
+    if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0) {
+      if (!loginAtMs || !Number.isFinite(loginAtMs) || loginAtMs < revokedBeforeMs) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
 }
 
 export async function isEmailPermanentlyBanned(email: string): Promise<boolean> {
@@ -364,7 +394,8 @@ async function evaluateBearerOrSessionAccess(
       if (isRedisReady()) {
         const readKeys: Array<{ field: string; key: string }> = [];
         if (!hasRevNegHit) {
-          if (iatMs) readKeys.push({ field: "revokedBefore", key: `revoked_before:${cleanEmail}` });
+          // Always check revoked_before (even for opaque tokens lacking iatMs) so web logout invalidates stolen opaque tokens
+          readKeys.push({ field: "revokedBefore", key: `revoked_before:${cleanEmail}` });
           if (tokenDigest) readKeys.push({ field: "revokedToken", key: `auth:revoked_token:${tokenDigest}` });
         }
         if (!status) {
@@ -401,8 +432,12 @@ async function evaluateBearerOrSessionAccess(
           if (results.revokedToken) {
             return { allowed: false };
           }
-          if (iatMs && results.revokedBefore && iatMs + 2000 < Number(results.revokedBefore)) {
-            return { allowed: false };
+          const revokedBeforeMs = results.revokedBefore ? Number(results.revokedBefore) : 0;
+          if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0) {
+            // Reject both opaque tokens and legacy cookie sessions lacking iatMs/loginAt once logout revocation is recorded
+            if (!iatMs || iatMs < revokedBeforeMs) {
+              return { allowed: false };
+            }
           }
           setL1TokenRevocationNegCache(negKey, now);
         }

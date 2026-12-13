@@ -110,7 +110,10 @@ export async function POST(req: NextRequest) {
       targetId: cleanRef,
       targetType: "transfer",
       reason,
-      newState: reversalResult,
+      newState: {
+        ...(typeof reversalResult === "object" && reversalResult ? reversalResult : {}),
+        amountNaira,
+      },
       req,
     });
 

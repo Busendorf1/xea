@@ -18,6 +18,7 @@ export interface ResourceValidationResult {
   error?: string;
   serverCost: number;
   draftRow?: Record<string, unknown>;
+  validatedMeta?: Record<string, unknown>;
   capacityCapped?: boolean;
   maxOrderableImpressions?: number;
 }
@@ -187,6 +188,41 @@ async function validateBoostCampaign(
     return fail(403, "Unauthorized campaign boost.");
   }
 
+  // Moderation & admin-pause guards (parity with web /api/campaigns/boost)
+  const activeStmt = String(activeAd.admin_statement || "").trim();
+  const activeStmtUpper = activeStmt.toUpperCase();
+  const isPausedByAdmin = Boolean(
+    activeStmt &&
+      !activeStmt.startsWith("APPROVED:") &&
+      !activeStmt.toLowerCase().startsWith("status:") &&
+      !activeStmt.startsWith("REJECTED:")
+  );
+  if (
+    !isAdmin &&
+    (activeAd.is_paused === true ||
+      activeStmtUpper.startsWith("REJECTED:") ||
+      activeStmtUpper.startsWith("BLOCKED:") ||
+      isPausedByAdmin)
+  ) {
+    return fail(400, "Boosting Unavailable: This campaign is paused, blocked, or under moderation review.");
+  }
+
+  if (!isAdmin) {
+    try {
+      const { data: activeReports } = await supabaseAdmin
+        .from("ad_reports")
+        .select("id")
+        .eq("ad_id", adId)
+        .in("status", ["pending", "reviewed"])
+        .limit(1);
+      if (Array.isArray(activeReports) && activeReports.length > 0) {
+        return fail(400, "Boosting Unavailable: This campaign is currently under content safety review.");
+      }
+    } catch {
+      // Optional table in test environments
+    }
+  }
+
   const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
   const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
   const adCategory = String(activeAd.ad_type || "individual").trim().toLowerCase();
@@ -204,9 +240,17 @@ async function validateBoostCampaign(
   }
 
   const currentCpi = Math.max(adFloorRate, Number(activeAd.bid_price || activeAd.cost_per_impression || adFloorRate));
-  const newCpi = Number(meta.newCostPerImpression || meta.new_cpi || currentCpi);
+  const rawCpiInput =
+    meta.newCostPerImpression !== undefined && meta.newCostPerImpression !== null && meta.newCostPerImpression !== ""
+      ? meta.newCostPerImpression
+      : meta.new_cpi !== undefined && meta.new_cpi !== null && meta.new_cpi !== ""
+        ? meta.new_cpi
+        : meta.cost_per_impression !== undefined && meta.cost_per_impression !== null && meta.cost_per_impression !== ""
+          ? meta.cost_per_impression
+          : currentCpi;
+  const newCpi = Number(rawCpiInput);
   const eps = isUsdUser ? 0.0005 : 0.001;
-  if (!isAdmin && (!Number.isFinite(newCpi) || newCpi < currentCpi - eps || newCpi < adFloorRate - eps)) {
+  if (!isAdmin && (!Number.isFinite(newCpi) || newCpi < currentCpi - eps || newCpi < adFloorRate - eps || newCpi > 1_000_000)) {
     return fail(400, `Boost CPI cannot be lowered below category floor (${adFloorRate}) or current CPI (${currentCpi}).`);
   }
 
@@ -258,7 +302,23 @@ async function validateBoostCampaign(
   if (!isAdmin && (!Number.isFinite(serverCost) || serverCost <= 0)) {
     return fail(400, "Computed boost cost must be greater than zero.");
   }
-  return { valid: true, statusCode: 200, serverCost, draftRow: activeAd };
+  const canonicalCpi = isAdmin ? 0 : Math.round(newCpi * 10000) / 10000;
+  const validatedMeta: Record<string, unknown> = {
+    type: "boost_campaign",
+    ad_id: adId,
+    additional_impressions: addImp,
+    additional_days: addDays,
+    newCostPerImpression: canonicalCpi,
+    validated_server_cost: serverCost,
+    ...(hasFreq ? { user_frequency_cap: normalizedFreqCap } : {}),
+    ...(meta.gender !== undefined ? { gender: meta.gender } : {}),
+    ...(meta.country !== undefined ? { country: meta.country } : {}),
+    ...(meta.state !== undefined ? { state: meta.state } : {}),
+    ...(meta.province !== undefined ? { province: meta.province } : {}),
+    ...(meta.industry !== undefined ? { industry: meta.industry } : {}),
+    ...(meta.interest !== undefined ? { interest: meta.interest } : {}),
+  };
+  return { valid: true, statusCode: 200, serverCost, draftRow: activeAd, validatedMeta };
 }
 
 export async function validatePayableResource(
@@ -370,6 +430,23 @@ export async function validatePayableResource(
     if (!activeHl) return fail(404, "Active highlight not found.");
     if (String(activeHl.user_email || "").toLowerCase().trim() !== cleanEmail) {
       return fail(403, "Unauthorized highlight boost.");
+    }
+    const hlStmt = String(activeHl.admin_statement || "").trim();
+    const hlStmtUpper = hlStmt.toUpperCase();
+    const isHlPausedByAdmin = Boolean(
+      hlStmt &&
+        !hlStmt.startsWith("APPROVED:") &&
+        !hlStmt.toLowerCase().startsWith("status:") &&
+        !hlStmt.startsWith("REJECTED:")
+    );
+    if (
+      !isAdmin &&
+      (activeHl.is_paused === true ||
+        hlStmtUpper.startsWith("REJECTED:") ||
+        hlStmtUpper.startsWith("BLOCKED:") ||
+        isHlPausedByAdmin)
+    ) {
+      return fail(400, "Boosting Unavailable: This highlight is paused, blocked, or under moderation review.");
     }
 
     const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);

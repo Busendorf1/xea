@@ -153,6 +153,7 @@ export function useFeedActions({
             errData?.code === "FREQUENCY_CAP_REACHED" ||
             errData?.code === "CAMPAIGN_COMPLETED" ||
             errData?.code === "SELF_EARN_FORBIDDEN" ||
+            errData?.code === "MUTUAL_AD_NOT_EARNABLE" ||
             errData?.code === "RETARGET_COOLDOWN" ||
             errData?.code === "TOKEN_REPLAYED"
           ) {
@@ -165,11 +166,13 @@ export function useFeedActions({
                 ? "This campaign has ended."
                 : errData.code === "SELF_EARN_FORBIDDEN"
                   ? "You cannot earn from your own campaign."
-                  : errData.code === "RETARGET_COOLDOWN"
-                    ? "Reward cooldown active for this retargeted ad."
-                    : errData.code === "TOKEN_REPLAYED"
-                      ? "Reward verification already processed for this view."
-                      : "Maximum views reached for this ad.");
+                  : errData.code === "MUTUAL_AD_NOT_EARNABLE"
+                    ? "Mutual ads do not pay earning rewards."
+                    : errData.code === "RETARGET_COOLDOWN"
+                      ? "Reward cooldown active for this retargeted ad."
+                      : errData.code === "TOKEN_REPLAYED"
+                        ? "Reward verification already processed for this view."
+                        : "Maximum views reached for this ad.");
             dispatchToast(capMsg, "warning");
             interactionData?.onEarnOutcome?.({ ok: false, code: errData.code, message: capMsg });
             return false;

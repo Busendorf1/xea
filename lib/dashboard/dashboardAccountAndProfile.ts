@@ -312,6 +312,10 @@ export async function autoProvisionDashboardUser(
     }
   }
 
+  if (provisionSucceeded && isRedisReady()) {
+    redisConnection.del("public:member_count:v1").catch(() => {});
+  }
+
   return resolvedUser;
 }
 

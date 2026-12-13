@@ -40,6 +40,18 @@ export async function readTransfersPausedState(): Promise<boolean> {
 
   if (isPausedRaw === null) {
     try {
+      const { data: ctrl, error: ctrlErr } = await supabaseAdmin
+        .from("system_controls")
+        .select("transfers_paused")
+        .eq("id", "primary")
+        .maybeSingle();
+
+      if (!ctrlErr && ctrl && typeof ctrl.transfers_paused === "boolean") {
+        return ctrl.transfers_paused;
+      }
+    } catch {}
+
+    try {
       const { data: latestAudit } = await supabaseAdmin
         .from("admin_audit_logs")
         .select("new_state")
@@ -75,6 +87,20 @@ export async function handleToggleEmergencyPause(
     } catch (redisErr) {
       console.warn("⚠️ Redis toggle_pause set warning:", redisErr);
     }
+
+    try {
+      await supabaseAdmin.from("system_controls").upsert(
+        {
+          id: "primary",
+          transfers_paused: true,
+          withdrawals_paused: true,
+          updated_by: userEmail,
+          reason: "Emergency Pause Triggered by Admin",
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "id" }
+      );
+    } catch {}
 
     await recordAdminAuditTrail({
       adminEmail: userEmail,

@@ -789,7 +789,7 @@ export async function handleGetBookmarks(
       bookmarkedAdIds.push(id);
       const ownerEmail = String(ad.user_email || ad.email || "").toLowerCase().trim();
       if (ownerEmail) ownerEmails.push(ownerEmail);
-      const token = await signEarnTokenEdge(id, cleanEmail, servedAt);
+      const token = await signEarnTokenEdge(id, cleanEmail, servedAt, "bookmark");
       const postStyle =
         typeof ad.post_style === "string" ? String(ad.post_style).trim().toLowerCase() : "standard";
       let rawOpts: unknown = ad.poll_options;

@@ -8,6 +8,7 @@ import authModalStyles from "./authAndModal.module.css";
 const styles = { ...heroStyles, ...authModalStyles };
 import Link from "next/link";
 import { X } from "lucide-react";
+import MemberCountBadge from "@/components/ui/MemberCountBadge/MemberCountBadge";
 
 export default function FrontText() {
   const [isOpen, setIsOpen] = useState(false);
@@ -124,6 +125,9 @@ export default function FrontText() {
             <div className={styles.cardHeader}>
               <h3>Get Started</h3>
               <p>Sign in or register with one tap</p>
+              <div style={{ display: "flex", justifyContent: "center", marginTop: "0.75rem" }}>
+                <MemberCountBadge active />
+              </div>
             </div>
 
             <div className={styles.ctaWrapper}>

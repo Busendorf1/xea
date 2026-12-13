@@ -21,6 +21,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: WORKER_ROLE
+        value: core
       - key: UV_THREADPOOL_SIZE
         value: "32"
       - key: REDIS_HOST
@@ -37,11 +39,21 @@ services:
         sync: false
       - key: SUPABASE_READONLY_URL
         sync: false
+      - key: SUPABASE_READONLY_SERVICE_ROLE_KEY
+        sync: false
       - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
       - key: AUTH0_SECRET
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: WEBHOOK_SECRET_KEY
+        sync: false
+      - key: PII_ENCRYPTION_KEY
+        sync: false
+      - key: EARN_TOKEN_SECRET
         sync: false
       - key: CLICKHOUSE_HOST
         sync: false
@@ -51,3 +63,47 @@ services:
         sync: false
       - key: CLICKHOUSE_DATABASE
         value: "default"
+
+  # Dedicated CPU-isolated FFmpeg HLS video transcoding worker
+  # Keeps CPU-intensive video transcoding completely separated from latency-sensitive
+  # payment, feed, campaign, and impression-flush queues on xea-background-worker.
+  - type: worker
+    name: xea-hls-worker
+    env: node
+    region: oregon
+    plan: standard
+    numInstances: 1
+    scaling:
+      minInstances: 1
+      maxInstances: 4
+      targetCPUPercent: 70
+      targetMemoryPercent: 80
+    # Ensure ffmpeg binary is available on PATH (node_modules/.bin is automatically added by npm run)
+    buildCommand: >-
+      npm install && (command -v ffmpeg >/dev/null 2>&1 || (npm install --no-save ffmpeg-static && ln -sf "$(node -e 'console.log(require("ffmpeg-static"))')" ./node_modules/.bin/ffmpeg))
+    startCommand: WORKER_ROLE=hls npm run worker
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: WORKER_ROLE
+        value: hls
+      - key: UV_THREADPOOL_SIZE
+        value: "16"
+      - key: REDIS_HOST
+        sync: false
+      - key: REDIS_PORT
+        sync: false
+      - key: REDIS_PASSWORD
+        sync: false
+      - key: REDIS_TLS
+        value: "true"
+      - key: REDIS_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: AUTH0_SECRET
+        sync: false

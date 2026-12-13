@@ -51,7 +51,7 @@ export async function validateEarnSecurityAndPoh(
 
   // 2. Earn-specific PoH kinematics BEFORE burning unified feed_token / attention_pace (C-16)
   if (type === "earn") {
-    const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
+    const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
 
     // Proof of Human: Kinematic Motor Biometrics
     let isKinematicsHuman = true;

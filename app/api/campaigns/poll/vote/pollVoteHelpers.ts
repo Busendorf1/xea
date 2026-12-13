@@ -7,7 +7,11 @@ import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 import * as impressionBuffer from "@/lib/impressionBuffer";
 import { dispatchImpressionWebhook } from "@/lib/webhookDispatcher";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
-import { getEarnTokenCandidateSecrets, verifyHmacSignature } from "@/lib/targetingEngine";
+import {
+  getEarnTokenCandidateSecrets,
+  parseImpressionTokenScope,
+  verifyScopedImpressionToken,
+} from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
 import { l1AdDetailsCache, l1SharedCampaignsPool } from "@/lib/feed/feedCaches";
 import {
@@ -57,7 +61,28 @@ export function syncPollCountsIntoFeedCaches(
     }
   }
   if (isRedisReady()) {
-    redisConnection.del(`ad:detail:${adId}`).catch(() => {});
+    // Patch ad:detail:<adId> in-place instead of DEL so poolLoader country ZSET cache stays 100% warm
+    const detailKey = `ad:detail:${adId}`;
+    void (async () => {
+      try {
+        const raw = await redisConnection.get(detailKey);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object") return;
+        const patched = {
+          ...parsed,
+          poll_vote_counts: counts,
+          poll_total_votes: totalVotes,
+          clicks_poll: clicksPoll,
+        };
+        const ttl =
+          typeof (redisConnection as any).ttl === "function"
+            ? await (redisConnection as any).ttl(detailKey).catch(() => 300)
+            : 300;
+        const safeTtl = Number.isFinite(ttl) && ttl > 10 ? ttl : 300;
+        await redisConnection.set(detailKey, JSON.stringify(patched), "EX", safeTtl);
+      } catch {}
+    })();
   }
 }
 
@@ -73,14 +98,19 @@ export function verifyPollSignedToken(params: {
   if (!token || servedAt === undefined || servedAt === null) return false;
   const candidateKeys = getEarnTokenCandidateSecrets();
   const rawEmail = email.trim();
-  const payloads = [`${adId}:${emailLower}:${servedAt}`, `${adId}:${rawEmail}:${servedAt}`];
   const parsedServedAt = Number.parseInt(String(servedAt), 10);
   if (
     candidateKeys.length > 0 &&
     Number.isFinite(parsedServedAt) &&
     parsedServedAt <= now + 60_000 &&
     now - parsedServedAt <= 1_800_000 &&
-    verifyHmacSignature(payloads, String(token), candidateKeys)
+    verifyScopedImpressionToken({
+      adId,
+      emails: [emailLower, rawEmail],
+      servedAt: String(servedAt),
+      token: String(token),
+      candidateKeys,
+    }).valid
   ) {
     return true;
   }
@@ -315,11 +345,12 @@ export async function processNewPollVoteSideEffects(params: {
   // Credit monetization click & seen progression at most ONCE per ad view when signed feed token is provided
   // (Skipped in Bookmarks view; normal feed poll votes run without the 8h rule)
   const isBookmarkSource =
+    parseImpressionTokenScope(token) === "bookmark" ||
     String(body?.source || "").toLowerCase().trim() === "bookmark" ||
     Boolean(body?.isBookmarkView);
   let canCreditProgress = false;
   if (!isBookmarkSource && validSignedToken && token && !isRecentlyCompleted) {
-    const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
+    const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
     const progressBurnKey = `used:feed_progress:${tokenHash}`;
     const l1BurnExp = l1PollProgressBurn.get(progressBurnKey);
     if (!l1BurnExp || l1BurnExp <= now) {

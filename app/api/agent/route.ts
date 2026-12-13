@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
-import { checkRateLimit } from "@/lib/edgeRateLimit";
+import { checkRateLimit, getTrustedClientIp } from "@/lib/edgeRateLimit";
+import {
+  decryptSensitiveField,
+  encryptSensitiveField,
+  isEncryptedFieldValue,
+} from "@/lib/security/piiCrypto";
 import {
   getAgentNetworkData,
   registerUserAsAgent,
@@ -13,6 +18,75 @@ import {
 
 export const dynamic = "force-dynamic";
 
+function sanitizeAgentNetworkForClient<T extends Record<string, any>>(networkData: T): T {
+  const cleanInvites = Array.isArray(networkData?.invites)
+    ? networkData.invites.map((inv: any) => {
+        const rawKey = String(inv?.refereeKey || inv?.refereeEmail || inv?.email || "").trim();
+        let opaqueKey = inv?.id || "";
+        if (rawKey) {
+          try {
+            opaqueKey = encryptSensitiveField(rawKey) || opaqueKey;
+          } catch {
+            opaqueKey = inv?.id || "";
+          }
+        }
+        const safeProfile = inv?.profile && typeof inv.profile === "object"
+          ? (() => {
+              const p = { ...inv.profile };
+              delete p.email;
+              delete p.user_email;
+              return p;
+            })()
+          : inv?.profile;
+        const nextInv = { ...inv, refereeKey: opaqueKey, profile: safeProfile };
+        delete nextInv.email;
+        delete nextInv.refereeEmail;
+        return nextInv;
+      })
+    : networkData?.invites;
+
+  const cleanUpline = networkData?.uplineAgent && typeof networkData.uplineAgent === "object"
+    ? (() => {
+        const up = { ...networkData.uplineAgent };
+        delete up.email;
+        delete up.referrerEmail;
+        if (up.profile && typeof up.profile === "object") {
+          const p = { ...up.profile };
+          delete p.email;
+          delete p.user_email;
+          up.profile = p;
+        }
+        return up;
+      })()
+    : networkData?.uplineAgent;
+
+  let opaqueCursor = networkData?.nextCursor ?? null;
+  if (typeof opaqueCursor === "string" && opaqueCursor.includes("::")) {
+    try {
+      opaqueCursor = encryptSensitiveField(opaqueCursor) || null;
+    } catch {
+      opaqueCursor = null;
+    }
+  }
+
+  return {
+    ...networkData,
+    invites: cleanInvites,
+    uplineAgent: cleanUpline,
+    ...(opaqueCursor !== undefined ? { nextCursor: opaqueCursor } : {}),
+  };
+}
+
+function resolveOpaqueAgentInput(rawValue?: string | null): string | undefined {
+  if (!rawValue || typeof rawValue !== "string") return undefined;
+  const trimmed = rawValue.trim();
+  if (!trimmed) return undefined;
+  if (isEncryptedFieldValue(trimmed)) {
+    return decryptSensitiveField(trimmed) || undefined;
+  }
+  return trimmed;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const email = await getAuthenticatedEmail(req);
@@ -22,8 +96,8 @@ export async function GET(req: NextRequest) {
 
     const emailLower = email.toLowerCase().trim();
     const pendingRefCookie = req.cookies.get("paayh_ref_code")?.value?.trim();
-    const queryRefCode = req.nextUrl.searchParams.get("bindRef")?.trim();
-    const codeToBind = queryRefCode || pendingRefCookie;
+    // Security (H10): Never mutate referral binding via GET query params (?bindRef= CSRF); use POST /api/agent or first-party cookie.
+    const codeToBind = pendingRefCookie;
 
     const rl = await checkRateLimit(req, {
       limit: codeToBind ? 15 : 60,
@@ -36,10 +110,7 @@ export async function GET(req: NextRequest) {
     }
 
     if (codeToBind) {
-      const forwardedFor = req.headers.get("x-forwarded-for");
-      const ipAddress = forwardedFor
-        ? forwardedFor.split(",")[0].trim()
-        : req.headers.get("x-real-ip") || "127.0.0.1";
+      const ipAddress = getTrustedClientIp(req);
 
       await bindUserToAgentByCode({
         refereeEmail: emailLower,
@@ -49,7 +120,8 @@ export async function GET(req: NextRequest) {
     }
 
     const fresh = req.nextUrl.searchParams.get("fresh") === "1" || Boolean(codeToBind);
-    const cursor = req.nextUrl.searchParams.get("cursor")?.trim() || null;
+    const rawCursor = req.nextUrl.searchParams.get("cursor")?.trim() || null;
+    const cursor = resolveOpaqueAgentInput(rawCursor) || null;
     const rawLimit = Number(req.nextUrl.searchParams.get("limit") || 50);
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, rawLimit) : 50;
     const networkData = await getAgentNetworkData(emailLower, {
@@ -59,7 +131,7 @@ export async function GET(req: NextRequest) {
     });
     const response = NextResponse.json({
       success: true,
-      ...networkData,
+      ...sanitizeAgentNetworkForClient(networkData),
     });
 
     if (pendingRefCookie) {
@@ -106,7 +178,7 @@ export async function POST(req: NextRequest) {
           success: true,
           alreadyAgent: true,
           message: "You are already registered as a Paayh Agent!",
-          ...networkData,
+          ...sanitizeAgentNetworkForClient(networkData),
         });
       }
 
@@ -129,7 +201,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         message: "You are now registered as a Paayh Agent!",
-        ...networkData,
+        ...sanitizeAgentNetworkForClient(networkData),
       });
     }
 
@@ -137,10 +209,7 @@ export async function POST(req: NextRequest) {
       if (!referralCode) {
         return NextResponse.json({ error: "Referral code is required" }, { status: 400 });
       }
-      const forwardedFor = req.headers.get("x-forwarded-for");
-      const ipAddress = forwardedFor
-        ? forwardedFor.split(",")[0].trim()
-        : req.headers.get("x-real-ip") || "127.0.0.1";
+      const ipAddress = getTrustedClientIp(req);
 
       const bindResult = await bindUserToAgentByCode({
         refereeEmail: emailLower,
@@ -159,7 +228,7 @@ export async function POST(req: NextRequest) {
       const response = NextResponse.json({
         success: true,
         message: "Referral code linked successfully!",
-        ...networkData,
+        ...sanitizeAgentNetworkForClient(networkData),
       });
       response.cookies.set("paayh_ref_code", "", { path: "/", maxAge: 0 });
       return response;
@@ -188,10 +257,12 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      const resolvedRefereeEmail = resolveOpaqueAgentInput(refereeEmail);
+
       const optOutResult = await handleAgentOptOut({
         actorEmail: emailLower,
         action: optOutAction,
-        targetRefereeEmail: refereeEmail,
+        targetRefereeEmail: resolvedRefereeEmail,
       });
 
       if (optOutResult.success && optOutAction === "force") {
@@ -209,7 +280,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         message: optOutResult.message,
-        ...networkData,
+        ...sanitizeAgentNetworkForClient(networkData),
       });
     }
 

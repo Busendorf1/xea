@@ -8,6 +8,7 @@ import { bufferAdImpression } from "@/lib/impressionBuffer";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
 import { computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
+import { isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
 
 export interface EarnClaimFallbackInput {
   adId: string;
@@ -139,7 +140,7 @@ export async function runEarnClaimFallback(
   let { data: adRow, error: adFetchErr } = await supabaseAdmin
     .from("addsactive")
     .select(
-      "cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, ad_type, is_bidded, poll_options, custom_brand_name, custom_sponsor_name, product_name"
+      "cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, mutual_targets, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, ad_type, is_bidded, poll_options, custom_brand_name, custom_sponsor_name, product_name"
     )
     .eq("id", adId)
     .maybeSingle();
@@ -148,7 +149,7 @@ export async function runEarnClaimFallback(
     const fbAd = await supabaseAdmin
       .from("addsactive")
       .select(
-        "cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, campaign_days, created_at, approved_at, ad_type, is_bidded, poll_options, custom_brand_name, product_name"
+        "cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, mutual_targets, campaign_days, created_at, approved_at, ad_type, is_bidded, poll_options, custom_brand_name, product_name"
       )
       .eq("id", adId)
       .maybeSingle();
@@ -199,6 +200,19 @@ export async function runEarnClaimFallback(
           success: false,
           code: "SELF_EARN_FORBIDDEN",
           error: "You cannot earn from your own advertisement.",
+        },
+        { status: 400 }
+      )
+    );
+  }
+
+  if (isEmailInMutualTargets(adRow.mutual_targets, emailKey)) {
+    return emptyFailure(
+      NextResponse.json(
+        {
+          success: false,
+          code: "MUTUAL_AD_NOT_EARNABLE",
+          error: "Mutual ads do not pay earning rewards.",
         },
         { status: 400 }
       )

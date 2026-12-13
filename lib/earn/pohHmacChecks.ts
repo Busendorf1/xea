@@ -224,7 +224,8 @@ export async function verifyEarnHmacAndDwell(
       };
     }
 
-    const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
+    // Unified full 64-hex SHA-256 burn keys (parity with Edge earn-payout/tokenAndArchive.ts)
+    const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
     const tokenBurnKey = `used:feed_token:${tokenHash}`;
     const legacyBurnKey = `used:earn_token:${tokenHash}`;
 
@@ -321,7 +322,7 @@ export async function verifyEarnHmacAndDwell(
       };
     }
     if (isRedisReady()) {
-      const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
+      const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
       const unifiedTokenKey = `used:feed_token:${tokenHash}`;
       if (deferTokenBurn) {
         const alreadyUsed = await redisConnection.exists(unifiedTokenKey).catch(() => 0);

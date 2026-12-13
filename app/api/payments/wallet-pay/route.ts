@@ -125,7 +125,27 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 1. Pre-validate payload, ownership, approval, expiry, cost & rate limits BEFORE deducting balance
+    // 1. Acquire per-user wallet mutex BEFORE reading drafts to close TOCTOU double-activation/double-charge races
+    walletLockKey = `lock:wallet:${emailLower}`;
+    const redisMod = await import("@/lib/redis");
+    const redisAvailable = typeof redisMod.isRedisReady === "function" ? redisMod.isRedisReady() : true;
+    if (redisAvailable) {
+      const acquired = await redisConnection.set(walletLockKey, "1", "EX", 15, "NX").catch(() => null);
+      if (!acquired) {
+        return NextResponse.json(
+          { error: "Another wallet transaction is currently in progress. Please wait a moment." },
+          { status: 429 }
+        );
+      }
+      lockAcquired = true;
+    } else if (process.env.NODE_ENV === "production" && !process.env.VITEST && !isFreeAdminPublish) {
+      return NextResponse.json(
+        { error: "Wallet lock service temporarily unavailable. Please try again shortly." },
+        { status: 503 }
+      );
+    }
+
+    // 1b. Pre-validate payload, ownership, approval, expiry, cost & rate limits BEFORE deducting balance
     let prevalidatedAd: Record<string, any> | null = null;
     let prevalidatedHl: Record<string, any> | null = null;
 
@@ -376,22 +396,7 @@ export async function POST(req: NextRequest) {
       prevalidatedAd = compCheck;
     }
 
-    // 2. Acquire per-user wallet mutex to prevent concurrent double-spend (fail closed on lock conflict)
-    walletLockKey = `lock:wallet:${emailLower}`;
-    const redisMod = await import("@/lib/redis");
-    const redisAvailable = typeof redisMod.isRedisReady === "function" ? redisMod.isRedisReady() : true;
-    if (redisAvailable) {
-      const acquired = await redisConnection.set(walletLockKey, "1", "EX", 15, "NX").catch(() => null);
-      if (!acquired) {
-        return NextResponse.json(
-          { error: "Another wallet transaction is currently in progress. Please wait a moment." },
-          { status: 429 }
-        );
-      }
-      lockAcquired = true;
-    }
-
-    // 3. Check advertiser account restrictions
+    // 2. Check advertiser account restrictions (per-user wallet mutex already acquired above)
     const { data: user, error: userError } = await supabaseAdmin
       .from("users")
       .select("balance, ad_account_status, ad_ban_until, ad_ban_reason")
@@ -422,7 +427,14 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const reference = `wallet_${uuidv4()}`;
+    const rawClientIdem = String(
+      req.headers.get("x-idempotency-key") || body?.idempotencyKey || ""
+    ).trim();
+    const safeClientIdem =
+      rawClientIdem.length >= 8 && rawClientIdem.length <= 128 && /^[a-zA-Z0-9._:-]+$/.test(rawClientIdem)
+        ? rawClientIdem
+        : "";
+    const reference = safeClientIdem ? `wallet_${safeClientIdem}` : `wallet_${uuidv4()}`;
     referenceRef = reference;
 
     const rollbackWallet = async (reason: string) => {
@@ -450,12 +462,12 @@ export async function POST(req: NextRequest) {
       walletDeducted = true;
     }
 
-    // 5. Create payment record
+    // 5. Create payment record (server-authoritative fields placed AFTER spread so client metadata cannot spoof them)
     const walletPaymentMetadata = {
+      ...(metadata || {}),
       type,
       user_email: emailLower,
       non_refundable: true,
-      ...(metadata || {}),
     };
 
     const { error: insertPaymentError } = await supabaseAdmin.from("payments").insert({
@@ -521,7 +533,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Try again later" }, { status: 500 });
   } finally {
     if (lockAcquired && walletLockKey) {
-      await redisConnection.del(walletLockKey).catch(() => {});
+      await Promise.resolve(redisConnection.del(walletLockKey)).catch(() => {});
     }
   }
 }

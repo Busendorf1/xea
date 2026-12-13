@@ -1,19 +1,21 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X } from "lucide-react";
+import { X, Clock, ArrowLeft, Users } from "lucide-react";
 import { sendMoneySchema } from "@/lib/validationSchemas";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { UserProfile } from "./types";
 import { TransferSuccessData } from "@/components/ui/TransferSuccessModal";
+import type { TransferBeneficiary } from "@/lib/payments/beneficiariesHelper";
 import styles from "./DashboardModals.module.css";
 
 interface SendMoneyModalProps {
   isOpen: boolean;
   onClose: () => void;
   user: UserProfile;
-  defaultPin?: string;
+  walletUnlockToken?: string;
+  onUnlockExpired?: () => void;
   currentUserEmail: string;
   formatCurrency: (amount: number | string) => string;
   onSuccess: (data: TransferSuccessData) => void;
@@ -22,11 +24,58 @@ interface SendMoneyModalProps {
   onFetchNotifications: () => void;
 }
 
+const AVATAR_TONES = [
+  "#059669",
+  "#2563eb",
+  "#7c3aed",
+  "#d97706",
+  "#0891b2",
+  "#dc2626",
+  "#4f46e5",
+];
+
+function getBeneficiaryInitials(label: string): string {
+  const clean = String(label || "")
+    .replace(/^@+/, "")
+    .trim();
+  if (!clean) return "PU";
+  const parts = clean.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+
+function getBeneficiaryTone(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_TONES[hash % AVATAR_TONES.length];
+}
+
+function formatHistoryDate(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toLocaleDateString();
+  }
+}
+
 export default function SendMoneyModal({
   isOpen,
   onClose,
   user,
-  defaultPin = "",
+  walletUnlockToken = "",
+  onUnlockExpired,
   currentUserEmail,
   formatCurrency,
   onSuccess,
@@ -36,9 +85,15 @@ export default function SendMoneyModal({
 }: SendMoneyModalProps) {
   const [sendRecipientEmail, setSendRecipientEmail] = useState("");
   const [sendAmount, setSendAmount] = useState("");
-  const [walletPin, setWalletPin] = useState("");
   const [submittingSend, setSubmittingSend] = useState(false);
   const [sendMoneyError, setSendMoneyError] = useState("");
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [beneficiaries, setBeneficiaries] = useState<TransferBeneficiary[]>([]);
+  const [loadingBeneficiaries, setLoadingBeneficiaries] = useState(false);
+  const [beneficiarySearch, setBeneficiarySearch] = useState("");
+  const [failedAvatarIds, setFailedAvatarIds] = useState<Record<string, boolean>>({});
+  const [activeHistoryBeneficiary, setActiveHistoryBeneficiary] =
+    useState<TransferBeneficiary | null>(null);
   const [recipientLookup, setRecipientLookup] = useState<{
     status: "idle" | "resolving" | "resolved" | "not_found" | "error";
     key: string;
@@ -48,15 +103,129 @@ export default function SendMoneyModal({
     error?: string;
   }>({ status: "idle", key: "" });
   const lookupAbortRef = useRef<AbortController | null>(null);
+  const beneficiariesAbortRef = useRef<AbortController | null>(null);
+  const skipLookupKeyRef = useRef<string>("");
+  const needsFreshBeneficiariesRef = useRef<boolean>(false);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const amountInputRef = useRef<HTMLInputElement | null>(null);
+  const submittingSendRef = useRef<boolean>(false);
+  const transferIdempotencyRef = useRef<{ sig: string; key: string } | null>(null);
+
+  const loadBeneficiaries = useCallback(async (forceRefresh = false) => {
+    beneficiariesAbortRef.current?.abort();
+    const controller = new AbortController();
+    beneficiariesAbortRef.current = controller;
+    setLoadingBeneficiaries(true);
+    try {
+      const qs = forceRefresh ? "?refresh=true" : "";
+      const res = await fetch(`/api/payments/beneficiaries${qs}`, {
+        method: "GET",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (controller.signal.aborted) return;
+      if (Array.isArray(data?.beneficiaries)) {
+        setBeneficiaries(data.beneficiaries);
+        if (forceRefresh) {
+          needsFreshBeneficiariesRef.current = false;
+        }
+      }
+    } catch {
+      // Non-fatal: manual recipient entry still works
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoadingBeneficiaries(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const markFresh = () => {
+      needsFreshBeneficiariesRef.current = true;
+    };
+    window.addEventListener("paayh:transfer_completed", markFresh);
+    return () => {
+      window.removeEventListener("paayh:transfer_completed", markFresh);
+    };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
-      setWalletPin(defaultPin || "");
       setSendMoneyError("");
+      setBeneficiarySearch("");
+      setActiveHistoryBeneficiary(null);
+      if (formRef.current) {
+        formRef.current.scrollTop = 0;
+      }
+      const shouldForceRefresh = needsFreshBeneficiariesRef.current;
+      void loadBeneficiaries(shouldForceRefresh);
     } else {
       lookupAbortRef.current?.abort();
+      beneficiariesAbortRef.current?.abort();
     }
-  }, [isOpen, defaultPin]);
+  }, [isOpen, loadBeneficiaries]);
+
+  useEffect(() => {
+    if (!isOpen || typeof window === "undefined") {
+      setKeyboardOpen(false);
+      return;
+    }
+
+    const previousBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const updateViewport = () => {
+      const el = overlayRef.current;
+      const vv = window.visualViewport;
+      if (vv) {
+        const isKbOpen = window.innerHeight - vv.height > 120;
+        setKeyboardOpen(isKbOpen);
+        if (el) {
+          el.style.top = `${vv.offsetTop}px`;
+          el.style.height = `${vv.height}px`;
+        }
+      } else {
+        setKeyboardOpen(false);
+        if (el) {
+          el.style.removeProperty("top");
+          el.style.removeProperty("height");
+        }
+      }
+    };
+
+    updateViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", updateViewport);
+    vv?.addEventListener("scroll", updateViewport);
+    window.addEventListener("resize", updateViewport);
+
+    const overlayEl = overlayRef.current;
+    return () => {
+      document.body.style.overflow = previousBodyOverflow;
+      vv?.removeEventListener("resize", updateViewport);
+      vv?.removeEventListener("scroll", updateViewport);
+      window.removeEventListener("resize", updateViewport);
+      if (overlayEl) {
+        overlayEl.style.removeProperty("top");
+        overlayEl.style.removeProperty("height");
+      }
+    };
+  }, [isOpen]);
+
+  const handleFieldFocusCapture = useCallback((e: React.FocusEvent<HTMLFormElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (!target || !["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
+    const scrollTarget = () => {
+      try {
+        target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      } catch {}
+    };
+    scrollTarget();
+    window.setTimeout(scrollTarget, 180);
+  }, []);
 
   const isSyntacticallyResolvableRecipient = useCallback((rawValue: string): boolean => {
     const trimmed = rawValue.trim();
@@ -132,7 +301,8 @@ export default function SendMoneyModal({
         const failResult = {
           status: (isGenuineNotFound ? "not_found" : "error") as "not_found" | "error",
           key: lowerKey,
-          inputType: (data?.inputType || (trimmed.includes("@") && !trimmed.startsWith("@") ? "email" : "username")) as
+          inputType: (data?.inputType ||
+            (trimmed.includes("@") && !trimmed.startsWith("@") ? "email" : "username")) as
             | "username"
             | "email",
           error: errMsg,
@@ -152,8 +322,16 @@ export default function SendMoneyModal({
     if (!isOpen) return;
     lookupAbortRef.current?.abort();
     const trimmed = sendRecipientEmail.trim();
+    const lowerKey = trimmed.toLowerCase();
     if (!trimmed || !isSyntacticallyResolvableRecipient(trimmed)) {
-      setRecipientLookup({ status: "idle", key: trimmed.toLowerCase() });
+      skipLookupKeyRef.current = "";
+      setRecipientLookup({ status: "idle", key: lowerKey });
+      return;
+    }
+
+    // If pre-resolved via Beneficiaries click for this exact key, skip duplicate lookup
+    // without putting recipientLookup state in deps (which would self-abort or loop on not_found).
+    if (skipLookupKeyRef.current && skipLookupKeyRef.current === lowerKey) {
       return;
     }
 
@@ -167,11 +345,69 @@ export default function SendMoneyModal({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [isOpen, sendRecipientEmail, isSyntacticallyResolvableRecipient, resolveRecipientNow]);
+  }, [
+    isOpen,
+    sendRecipientEmail,
+    isSyntacticallyResolvableRecipient,
+    resolveRecipientNow,
+  ]);
+
+  const filteredBeneficiaries = useMemo(() => {
+    const q = beneficiarySearch.trim().toLowerCase();
+    if (!q) return beneficiaries;
+    return beneficiaries.filter((b) => {
+      const name = b.displayName.toLowerCase();
+      const handle = (b.handle || "").toLowerCase();
+      const input = b.recipientInput.toLowerCase();
+      return name.includes(q) || handle.includes(q) || input.includes(q);
+    });
+  }, [beneficiaries, beneficiarySearch]);
+
+  const matchedBeneficiary = useMemo(() => {
+    const clean = sendRecipientEmail.trim().toLowerCase();
+    if (!clean) return null;
+    const stripped = clean.replace(/^@+/, "");
+    return (
+      beneficiaries.find((b) => {
+        const inputNorm = b.recipientInput.toLowerCase();
+        const handleNorm = (b.handle || "").toLowerCase().replace(/^@+/, "");
+        return inputNorm === clean || (handleNorm && handleNorm === stripped);
+      }) || null
+    );
+  }, [beneficiaries, sendRecipientEmail]);
+
+  const handleSelectBeneficiary = useCallback(
+    (beneficiary: TransferBeneficiary, prefillAmount?: number) => {
+      const targetInput = beneficiary.recipientInput;
+      const isEmail =
+        targetInput.includes("@") && targetInput.includes(".") && !targetInput.startsWith("@");
+      skipLookupKeyRef.current = targetInput.toLowerCase();
+      setSendRecipientEmail(targetInput);
+      setRecipientLookup({
+        status: "resolved",
+        key: targetInput.toLowerCase(),
+        displayName: beneficiary.displayName,
+        handle: beneficiary.handle,
+        inputType: isEmail ? "email" : "username",
+      });
+      if (typeof prefillAmount === "number" && Number.isFinite(prefillAmount) && prefillAmount > 0) {
+        setSendAmount(String(prefillAmount));
+      }
+      setSendMoneyError("");
+      setActiveHistoryBeneficiary(null);
+      window.setTimeout(() => {
+        try {
+          amountInputRef.current?.focus();
+        } catch {}
+      }, 60);
+    },
+    []
+  );
 
   const handleSendMoneySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submittingSend) return;
+    // Synchronous mutex prevents rapid double-clicks and DevTools disabled-button bypasses
+    if (submittingSend || submittingSendRef.current) return;
     setSendMoneyError("");
 
     const rawRecipient = sendRecipientEmail.trim();
@@ -191,7 +427,10 @@ export default function SendMoneyModal({
     const userHandle = (user?.username || "").toLowerCase().trim().replace(/^@/, "");
     const cleanSearch = cleanEmail.replace(/^@/, "");
 
-    if (cleanEmail === currentUserEmail.toLowerCase().trim() || (userHandle && cleanSearch === userHandle)) {
+    if (
+      cleanEmail === currentUserEmail.toLowerCase().trim() ||
+      (userHandle && cleanSearch === userHandle)
+    ) {
       setSendMoneyError("You cannot send money to your own account.");
       return;
     }
@@ -209,9 +448,8 @@ export default function SendMoneyModal({
       return;
     }
 
-    const cleanPin = walletPin.trim();
-    if (!/^\d{4}$/.test(cleanPin)) {
-      setSendMoneyError("Please enter your 4-digit Wallet PIN.");
+    if (!walletUnlockToken) {
+      onUnlockExpired?.();
       return;
     }
 
@@ -220,21 +458,29 @@ export default function SendMoneyModal({
       return;
     }
 
+    submittingSendRef.current = true;
     setSubmittingSend(true);
     try {
       if (recipientLookup.key !== cleanEmail || recipientLookup.status !== "resolved") {
         const precheck = await resolveRecipientNow(rawRecipient);
         if (precheck && (precheck.status === "not_found" || precheck.status === "error")) {
           setSendMoneyError(precheck.error || "Recipient account could not be verified.");
+          submittingSendRef.current = false;
           setSubmittingSend(false);
           return;
         }
       }
 
-      const idempotencyKey =
-        typeof crypto !== "undefined" && crypto.randomUUID
-          ? `trf_web_${crypto.randomUUID()}`
-          : `trf_web_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
+      // Reuse a stable idempotency key per (recipient, amount) intent so network retries never double-debit
+      const intentSig = `${cleanEmail}|${amountNum.toFixed(2)}`;
+      if (!transferIdempotencyRef.current || transferIdempotencyRef.current.sig !== intentSig) {
+        const freshKey =
+          typeof crypto !== "undefined" && crypto.randomUUID
+            ? `trf_web_${crypto.randomUUID()}`
+            : `trf_web_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
+        transferIdempotencyRef.current = { sig: intentSig, key: freshKey };
+      }
+      const idempotencyKey = transferIdempotencyRef.current.key;
 
       const res = await fetch("/api/payments/transfer", {
         method: "POST",
@@ -246,30 +492,45 @@ export default function SendMoneyModal({
           recipientEmail: rawRecipient,
           amount: amountNum,
           idempotencyKey,
-          pin: cleanPin,
+          walletUnlockToken,
         }),
       });
 
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
+        transferIdempotencyRef.current = null;
+        needsFreshBeneficiariesRef.current = true;
+        skipLookupKeyRef.current = "";
         onClose();
         setSendRecipientEmail("");
         setSendAmount("");
         const finalBal =
-          typeof data.new_balance === "number" ? data.new_balance : Math.max(0, (user.balance || 0) - amountNum);
+          typeof data.new_balance === "number"
+            ? data.new_balance
+            : Math.max(0, (user.balance || 0) - amountNum);
         onUpdateBalance(finalBal);
 
         // Invalidate client-side statement cache and notify any mounted dashboard/statement views
         try {
           sessionStorage.removeItem("paayh_statement_cache");
-          window.dispatchEvent(new CustomEvent("paayh:payment_verified", { detail: { reference: data.reference } }));
-          window.dispatchEvent(new CustomEvent("paayh:transfer_completed", { detail: { reference: data.reference } }));
-          window.dispatchEvent(new CustomEvent("xea:wallet-updated", { detail: { newBalance: finalBal, reference: data.reference } }));
+          window.dispatchEvent(
+            new CustomEvent("paayh:payment_verified", { detail: { reference: data.reference } })
+          );
+          window.dispatchEvent(
+            new CustomEvent("paayh:transfer_completed", { detail: { reference: data.reference } })
+          );
+          window.dispatchEvent(
+            new CustomEvent("xea:wallet-updated", {
+              detail: { newBalance: finalBal, reference: data.reference },
+            })
+          );
           window.dispatchEvent(new CustomEvent("xea:notifications-updated"));
           window.dispatchEvent(new CustomEvent("xea:notifications-refresh"));
         } catch {}
 
-        const recipientUserHandle = data.recipient_username || (cleanEmail.includes("@") ? `@${cleanEmail.split("@")[0]}` : `@${cleanEmail}`);
+        const recipientUserHandle =
+          data.recipient_username ||
+          (cleanEmail.includes("@") ? `@${cleanEmail.split("@")[0]}` : `@${cleanEmail}`);
         onSuccess({
           amount: amountNum,
           recipientUsername: recipientUserHandle,
@@ -280,8 +541,9 @@ export default function SendMoneyModal({
         onRefreshProfile();
         onFetchNotifications();
       } else {
-        if (res.status === 401 || res.status === 429) {
-          setWalletPin("");
+        if (res.status === 401 && data?.code === "PIN_UNLOCK_EXPIRED") {
+          onUnlockExpired?.();
+          return;
         }
         setSendMoneyError(
           toClientFriendlyApiError(
@@ -294,6 +556,7 @@ export default function SendMoneyModal({
     } catch (e: any) {
       setSendMoneyError(toClientFriendlyError(e, "Try again later"));
     } finally {
+      submittingSendRef.current = false;
       setSubmittingSend(false);
     }
   };
@@ -302,11 +565,12 @@ export default function SendMoneyModal({
     <AnimatePresence>
       {isOpen && (
         <motion.div
+          ref={overlayRef}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className={styles.modalOverlay}
+          className={`${styles.modalOverlay} ${keyboardOpen ? styles.modalOverlayKeyboardOpen : ""}`}
           onClick={onClose}
         >
           <motion.div
@@ -318,116 +582,324 @@ export default function SendMoneyModal({
             onClick={(e) => e.stopPropagation()}
           >
             <div className={styles.modalHeader}>
-              <h3>Send Money to User</h3>
+              <h3>
+                {activeHistoryBeneficiary ? "Transfer History" : "Send Money to User"}
+              </h3>
               <button onClick={onClose} className={styles.closeBtn} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
-            <form onSubmit={handleSendMoneySubmit} className={styles.modalBody}>
-              <div className={styles.balanceRow}>
-                <span>Available Balance:</span>
-                <span className={styles.balanceValue}>{formatCurrency(user.balance ?? 0)}</span>
-              </div>
 
-              <div className={styles.balanceRowSub}>
-                <span>Max Transfer Limit (20%):</span>
-                <span className={styles.maxAllowedValue}>{formatCurrency((user.balance ?? 0) * 0.2)}</span>
-              </div>
+            {activeHistoryBeneficiary ? (
+              <div className={styles.modalBody}>
+                <div className={styles.historyViewWrap}>
+                  <div className={styles.historyTopBar}>
+                    <button
+                      type="button"
+                      className={styles.historyBackBtn}
+                      onClick={() => setActiveHistoryBeneficiary(null)}
+                    >
+                      <ArrowLeft size={14} />
+                      <span>Back to Send</span>
+                    </button>
+                  </div>
 
-              <div className={styles.formGroup}>
-                <label className={styles.formLabel}>Recipient (Username or Email)</label>
-                <input
-                  type="text"
-                  placeholder="Enter exact @username or email"
-                  value={sendRecipientEmail}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setSendRecipientEmail(nextVal);
-                    setRecipientLookup({ status: "idle", key: nextVal.trim().toLowerCase() });
-                    if (sendMoneyError) setSendMoneyError("");
-                  }}
-                  required
-                  autoComplete="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  className={styles.formInput}
-                />
-                {recipientLookup.status === "resolving" && (
-                  <div className={styles.resolvingPill}>Verifying recipient...</div>
-                )}
-                {recipientLookup.status === "resolved" && (
-                  <div className={styles.resolvedPill}>
-                    <span className={styles.resolvedNameCheck}>✓</span>
-                    <span className={styles.resolvedName}>
-                      {recipientLookup.displayName}
-                      {recipientLookup.handle &&
-                      recipientLookup.handle.toLowerCase() !==
-                        (recipientLookup.displayName || "").toLowerCase()
-                        ? ` (${recipientLookup.handle})`
-                        : ""}
-                    </span>
+                  <div className={styles.historyProfileCard}>
+                    <div className={styles.historyProfileLeft}>
+                      <div
+                        className={styles.beneficiaryAvatar}
+                        style={{
+                          backgroundColor: getBeneficiaryTone(activeHistoryBeneficiary.id),
+                        }}
+                      >
+                        {activeHistoryBeneficiary.avatarUrl &&
+                        !failedAvatarIds[activeHistoryBeneficiary.id] ? (
+                          <img
+                            src={activeHistoryBeneficiary.avatarUrl}
+                            alt={activeHistoryBeneficiary.displayName}
+                            className={styles.beneficiaryAvatarImg}
+                            onError={() =>
+                              setFailedAvatarIds((prev) => ({
+                                ...prev,
+                                [activeHistoryBeneficiary.id]: true,
+                              }))
+                            }
+                          />
+                        ) : (
+                          getBeneficiaryInitials(activeHistoryBeneficiary.displayName)
+                        )}
+                      </div>
+                      <div className={styles.historyProfileInfo}>
+                        <span className={styles.historyProfileName}>
+                          {activeHistoryBeneficiary.displayName}
+                        </span>
+                        <span className={styles.historyProfileHandle}>
+                          {activeHistoryBeneficiary.handle || activeHistoryBeneficiary.recipientInput}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.historySendAgainBtn}
+                      onClick={() => handleSelectBeneficiary(activeHistoryBeneficiary)}
+                    >
+                      Send Again
+                    </button>
+                  </div>
+
+                  <div className={styles.historyStatsGrid}>
+                    <div className={styles.historyStatBox}>
+                      <span className={styles.historyStatLabel}>Total Sent</span>
+                      <span className={styles.historyStatValue}>
+                        {formatCurrency(activeHistoryBeneficiary.totalAmountSent)}
+                      </span>
+                    </div>
+                    <div className={styles.historyStatBox}>
+                      <span className={styles.historyStatLabel}>Transfers</span>
+                      <span className={styles.historyStatValue}>
+                        {activeHistoryBeneficiary.transferCount}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className={styles.historyList}>
+                    {activeHistoryBeneficiary.history.map((item) => (
+                      <div key={item.id} className={styles.historyRow}>
+                        <div className={styles.historyRowLeft}>
+                          <span className={styles.historyRowAmount}>
+                            {formatCurrency(item.amount)}
+                          </span>
+                          <span className={styles.historyRowMeta}>
+                            {formatHistoryDate(item.createdAt)}
+                            {item.reference ? ` · #${item.reference.slice(-8)}` : ""}
+                          </span>
+                        </div>
+                        <div className={styles.historyRowRight}>
+                          <span className={styles.historyStatusPill}>Sent</span>
+                          <button
+                            type="button"
+                            className={styles.historyRepeatBtn}
+                            onClick={() =>
+                              handleSelectBeneficiary(activeHistoryBeneficiary, item.amount)
+                            }
+                          >
+                            Repeat
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <form
+                ref={formRef}
+                onSubmit={handleSendMoneySubmit}
+                onFocusCapture={handleFieldFocusCapture}
+                className={styles.modalBody}
+              >
+                <div className={styles.balanceRow}>
+                  <span>Available Balance:</span>
+                  <span className={styles.balanceValue}>{formatCurrency(user.balance ?? 0)}</span>
+                </div>
+
+                <div className={styles.balanceRowSub}>
+                  <span>Max Transfer Limit (20%):</span>
+                  <span className={styles.maxAllowedValue}>
+                    {formatCurrency((user.balance ?? 0) * 0.2)}
+                  </span>
+                </div>
+
+                {/* Fintech Beneficiaries Quick-Pick & History */}
+                {(loadingBeneficiaries || beneficiaries.length > 0) && (
+                  <div className={styles.beneficiariesSection} data-testid="beneficiaries-section">
+                    <div className={styles.beneficiariesHeader}>
+                      <div className={styles.beneficiariesTitleRow}>
+                        <Users size={13} />
+                        <span className={styles.beneficiariesTitle}>Beneficiaries</span>
+                        {beneficiaries.length > 0 && (
+                          <span className={styles.beneficiariesCountPill}>
+                            {beneficiaries.length}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {beneficiaries.length > 5 && (
+                      <input
+                        type="text"
+                        value={beneficiarySearch}
+                        onChange={(e) => setBeneficiarySearch(e.target.value)}
+                        placeholder="Search saved beneficiaries..."
+                        className={styles.beneficiariesSearchInput}
+                      />
+                    )}
+
+                    {loadingBeneficiaries && beneficiaries.length === 0 ? (
+                      <span className={styles.beneficiaryLoadingText}>
+                        Loading recent beneficiaries...
+                      </span>
+                    ) : filteredBeneficiaries.length === 0 ? (
+                      <span className={styles.beneficiaryLoadingText}>
+                        No saved beneficiaries match &ldquo;{beneficiarySearch.trim()}&rdquo;.
+                      </span>
+                    ) : (
+                      <div className={styles.beneficiariesRow}>
+                        {filteredBeneficiaries.map((b) => {
+                          const isSelected = matchedBeneficiary?.id === b.id;
+                          return (
+                            <div
+                              key={b.id}
+                              className={`${styles.beneficiaryChip} ${
+                                isSelected ? styles.beneficiaryChipActive : ""
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                className={styles.beneficiaryChipSelectBtn}
+                                onClick={() => handleSelectBeneficiary(b)}
+                                aria-label={`Select beneficiary ${b.displayName}`}
+                              >
+                                <div
+                                  className={styles.beneficiaryAvatar}
+                                  style={{ backgroundColor: getBeneficiaryTone(b.id) }}
+                                >
+                                  {b.avatarUrl && !failedAvatarIds[b.id] ? (
+                                    <img
+                                      src={b.avatarUrl}
+                                      alt={b.displayName}
+                                      className={styles.beneficiaryAvatarImg}
+                                      onError={() =>
+                                        setFailedAvatarIds((prev) => ({ ...prev, [b.id]: true }))
+                                      }
+                                    />
+                                  ) : (
+                                    getBeneficiaryInitials(b.displayName)
+                                  )}
+                                </div>
+                                <span className={styles.beneficiaryName}>{b.displayName}</span>
+                                <span className={styles.beneficiaryMeta}>
+                                  {b.handle || `${b.transferCount} sent`}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className={styles.beneficiaryChipHistoryBtn}
+                                onClick={() => setActiveHistoryBeneficiary(b)}
+                                aria-label={`View transfer history with ${b.displayName}`}
+                              >
+                                <Clock size={10} />
+                                <span>History ({b.transferCount})</span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {matchedBeneficiary && (
+                      <div className={styles.beneficiarySelectedSummary}>
+                        <span className={styles.beneficiarySelectedText}>
+                          Last sent {formatCurrency(matchedBeneficiary.lastAmountSent)} ·{" "}
+                          {matchedBeneficiary.transferCount}{" "}
+                          {matchedBeneficiary.transferCount === 1 ? "transfer" : "transfers"}
+                        </span>
+                        <button
+                          type="button"
+                          className={styles.beneficiaryHistoryActionBtn}
+                          onClick={() => setActiveHistoryBeneficiary(matchedBeneficiary)}
+                        >
+                          <Clock size={11} />
+                          <span>View History</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
-                {(recipientLookup.status === "not_found" || recipientLookup.status === "error") &&
-                  recipientLookup.error && (
-                    <div className={styles.errorText}>{recipientLookup.error}</div>
+
+                <div className={styles.formGroup}>
+                  <label className={styles.formLabel}>Recipient (Username or Email)</label>
+                  <input
+                    type="text"
+                    placeholder="Enter exact @username or email"
+                    value={sendRecipientEmail}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      skipLookupKeyRef.current = "";
+                      setSendRecipientEmail(nextVal);
+                      setRecipientLookup({ status: "idle", key: nextVal.trim().toLowerCase() });
+                      if (sendMoneyError) setSendMoneyError("");
+                    }}
+                    required
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className={styles.formInput}
+                  />
+                  {recipientLookup.status === "resolving" && (
+                    <div className={styles.resolvingPill}>Verifying recipient...</div>
                   )}
-                <span className={styles.formHintSmall}>Enter the exact @username (e.g. @alex) or registered email of the recipient.</span>
-              </div>
+                  {recipientLookup.status === "resolved" && (
+                    <div className={styles.resolvedPill}>
+                      <span className={styles.resolvedNameCheck}>✓</span>
+                      <span className={styles.resolvedName}>
+                        {recipientLookup.displayName}
+                        {recipientLookup.handle &&
+                        recipientLookup.handle.toLowerCase() !==
+                          (recipientLookup.displayName || "").toLowerCase()
+                          ? ` (${recipientLookup.handle})`
+                          : ""}
+                      </span>
+                    </div>
+                  )}
+                  {(recipientLookup.status === "not_found" || recipientLookup.status === "error") &&
+                    recipientLookup.error && (
+                      <div className={styles.errorText}>{recipientLookup.error}</div>
+                    )}
+                  <span className={styles.formHintSmall}>
+                    Enter the exact @username (e.g. @alex) or registered email of the recipient.
+                  </span>
+                </div>
 
-              <div className={styles.formGroup}>
-                <label className={styles.formLabel}>Amount to Send (₦)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min={1}
-                  max={user.balance * 0.2}
-                  placeholder={`Max ₦${((user.balance ?? 0) * 0.2).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                  value={sendAmount}
-                  onChange={(e) => setSendAmount(e.target.value)}
-                  required
-                  className={styles.formInput}
-                />
-                <span className={styles.formHintSmall}>
-                  Security Rules: Max 20% of your total balance at a time. Max 6 recipient users per day.
-                </span>
-              </div>
+                <div className={styles.formGroup}>
+                  <label className={styles.formLabel}>Amount to Send (₦)</label>
+                  <input
+                    ref={amountInputRef}
+                    type="number"
+                    step="0.01"
+                    min={1}
+                    max={user.balance * 0.2}
+                    placeholder={`Max ₦${((user.balance ?? 0) * 0.2).toLocaleString("en-NG", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}`}
+                    value={sendAmount}
+                    onChange={(e) => setSendAmount(e.target.value)}
+                    required
+                    className={styles.formInput}
+                  />
+                  <span className={styles.formHintSmall}>
+                    Security Rules: Max 20% of your total balance at a time. Max 6 recipient users
+                    per day.
+                  </span>
+                </div>
 
-              <div className={styles.formGroup}>
-                <label className={styles.formLabel}>4-Digit Wallet PIN</label>
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  maxLength={4}
-                  placeholder="Enter 4-digit PIN"
-                  value={walletPin}
-                  onChange={(e) => setWalletPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                  required
-                  autoComplete="off"
-                  className={styles.formInput}
-                />
-                <span className={styles.formHintSmall}>
-                  5 incorrect PIN attempts lock PIN verification for 45 minutes.
-                </span>
-              </div>
+                {sendMoneyError && <div className={styles.errorText}>{sendMoneyError}</div>}
 
-              {sendMoneyError && <div className={styles.errorText}>{sendMoneyError}</div>}
-
-              <button
-                type="submit"
-                disabled={
-                  submittingSend ||
-                  user.balance <= 0 ||
-                  !/^\d{4}$/.test(walletPin) ||
-                  recipientLookup.status === "resolving" ||
-                  recipientLookup.status === "not_found"
-                }
-                className={styles.submitBtn}
-              >
-                {submittingSend ? "Processing Transfer..." : "Send Funds Instantly"}
-              </button>
-            </form>
+                <button
+                  type="submit"
+                  disabled={
+                    submittingSend ||
+                    user.balance <= 0 ||
+                    recipientLookup.status === "resolving" ||
+                    recipientLookup.status === "not_found"
+                  }
+                  className={styles.submitBtn}
+                >
+                  {submittingSend ? "Processing Transfer..." : "Send Funds Instantly"}
+                </button>
+              </form>
+            )}
           </motion.div>
         </motion.div>
       )}

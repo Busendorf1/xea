@@ -339,7 +339,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
         onClose={() => setBoosterHighlight(null)}
         userBalance={userWalletBalance}
         userCountry={userCountry}
-        isAdmin={isAdminEmail(session?.user?.email)}
+        isAdmin={Boolean((session?.user as any)?.isAdmin || isAdminEmail(session?.user?.email))}
         onSuccess={(msg) => {
           setBoosterHighlight(null);
           setNoticeModal({
@@ -360,7 +360,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
         item={publishingHighlight}
         userBalance={userWalletBalance}
         userCountry={userCountry}
-        isAdmin={isAdminEmail(session?.user?.email)}
+        isAdmin={Boolean((session?.user as any)?.isAdmin || isAdminEmail(session?.user?.email))}
         onSuccess={(_publishedHl) => {
           setPublishingHighlight(null);
           setNoticeModal({

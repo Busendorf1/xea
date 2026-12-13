@@ -5,9 +5,13 @@ const redisPort = parseInt(process.env.REDIS_PORT || "6379", 10);
 const redisPassword = process.env.REDIS_PASSWORD;
 const redisTls = process.env.REDIS_TLS === "true" || process.env.REDIS_TLS === "1";
 
+const hasExplicitRedisConfig = Boolean(process.env.REDIS_URL || redisHost);
+
 const redisUrl = process.env.REDIS_URL || (redisHost && redisPassword
   ? `${redisTls ? "rediss" : "redis"}://:${encodeURIComponent(redisPassword)}@${redisHost}:${redisPort}`
-  : (process.env.NODE_ENV === "production" ? "" : "redis://127.0.0.1:6379"));
+  : (redisHost
+    ? `${redisTls ? "rediss" : "redis"}://${redisHost}:${redisPort}`
+    : (process.env.NODE_ENV === "production" ? "" : "redis://127.0.0.1:6379")));
 
 const globalForRedis = global as unknown as {
   redisRaw: Redis | undefined;
@@ -97,6 +101,18 @@ function createRawRedisClient(): Redis {
     console.log("⚡ Upstash Redis connected & ready");
     enforceRedisMemoryPolicy(client).catch(() => {});
   });
+
+  // Warm the TCP/TLS handshake immediately on serverless cold starts whenever Redis is
+  // explicitly configured, while keeping enableOfflineQueue: false and zero connect attempts
+  // in environments/unit tests where REDIS_URL & REDIS_HOST are absent.
+  if (hasExplicitRedisConfig && redisOptions.lazyConnect && Date.now() >= quotaExceededUntil) {
+    try {
+      const connectPromise = client.connect();
+      if (connectPromise && typeof connectPromise.catch === "function") {
+        connectPromise.catch(() => {});
+      }
+    } catch {}
+  }
 
   return client;
 }
@@ -341,6 +357,85 @@ export const isRedisReady = (): boolean => {
 export const isRedisDegradedOrCooldown = (): boolean => {
   return Date.now() < quotaExceededUntil || !rawClient || rawClient.status !== "ready";
 };
+
+/**
+ * Lightweight cold-start helper for serverless routes/crons:
+ * - Returns `true` immediately when Redis is already ready.
+ * - Returns `false` immediately when Redis is unconfigured or in quota cooldown (zero test/offline delay).
+ * - Otherwise triggers a non-blocking `connect()` if idle and awaits up to `timeoutMs` for the
+ *   handshake to reach `"ready"`, preserving `enableOfflineQueue: false` safety.
+ */
+export async function ensureRedisConnected(timeoutMs = 300): Promise<boolean> {
+  if (!rawClient || Date.now() < quotaExceededUntil) return false;
+  if (rawClient.status === "ready") return true;
+  if (!hasExplicitRedisConfig && !process.env.RENDER) return false;
+
+  const safeTimeoutMs = Math.max(0, Math.min(Number.isFinite(timeoutMs) ? timeoutMs : 300, 5000));
+
+  if (rawClient.status === "wait" || rawClient.status === "close" || rawClient.status === "end") {
+    try {
+      const connectPromise = rawClient.connect();
+      if (connectPromise && typeof connectPromise.catch === "function") {
+        connectPromise.catch(() => {});
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  if (isRedisReady()) return true;
+  if (safeTimeoutMs === 0) return false;
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (typeof rawClient.off === "function") {
+        rawClient.off("ready", onReady);
+        rawClient.off("error", onFail);
+        rawClient.off("close", onFail);
+        rawClient.off("end", onFail);
+      } else if (typeof rawClient.removeListener === "function") {
+        rawClient.removeListener("ready", onReady);
+        rawClient.removeListener("error", onFail);
+        rawClient.removeListener("close", onFail);
+        rawClient.removeListener("end", onFail);
+      }
+    };
+
+    const settle = (connected: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(connected);
+    };
+
+    const onReady = () => settle(isRedisReady());
+    const onFail = () => settle(false);
+
+    rawClient.once("ready", onReady);
+    rawClient.once("error", onFail);
+    rawClient.once("close", onFail);
+    rawClient.once("end", onFail);
+
+    if (isRedisReady()) {
+      settle(true);
+      return;
+    }
+
+    timer = setTimeout(() => {
+      settle(isRedisReady());
+    }, safeTimeoutMs);
+    if (typeof (timer as NodeJS.Timeout).unref === "function") {
+      (timer as NodeJS.Timeout).unref();
+    }
+  });
+}
 
 /**
  * Non-blocking cursor-based SCAN replacement for Redis `KEYS`.

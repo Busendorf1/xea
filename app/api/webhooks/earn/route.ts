@@ -31,7 +31,6 @@ export async function POST(req: NextRequest) {
 
     const webhookSecret =
       process.env.WEBHOOK_SECRET_KEY ||
-      process.env.AUTH0_SECRET ||
       (process.env.NODE_ENV === "production" ? "" : "xea-secure-webhook-secret");
 
     if (!webhookSecret) {

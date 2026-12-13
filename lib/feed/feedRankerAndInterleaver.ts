@@ -75,8 +75,14 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
     const plan = computeCampaignBroadeningPlan(ad, nowMs);
     if (plan.isScheduledFuture || plan.isExpiredPlatformPost) return;
 
+    const isMutualTargetViewer =
+      Array.isArray(ad.mutual_targets) &&
+      ad.mutual_targets.some(
+        (entry: unknown) => String(entry ?? "").toLowerCase().trim() === emailKey
+      );
+
     const dailyCap = Number(ad.daily_impression_cap || 0);
-    if (dailyCap > 0 && ad.last_reset_date === todayDate) {
+    if (!isMutualTargetViewer && dailyCap > 0 && ad.last_reset_date === todayDate) {
       const effectiveDailyCap = dailyCap + Math.max(0, Number(ad.rollover_balance || 0));
       if (Number(ad.daily_impression_count || 0) >= effectiveDailyCap) return;
     }
@@ -99,7 +105,12 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
         ? Math.max(1, Math.floor(Number(ad.user_frequency_cap)))
         : null;
 
-    if (!ad.is_admin_post && totalViews >= plan.effectiveUserCap) {
+    if (isMutualTargetViewer && totalViews >= 1) {
+      completedOrCappedAdIds.push(ad.id);
+      return;
+    }
+
+    if (!isMutualTargetViewer && !ad.is_admin_post && totalViews >= plan.effectiveUserCap) {
       // Only add to long-lived seen:ads Redis set once user reaches maximum possible rollover cap
       if (totalViews >= plan.maxPossibleUserCap) {
         completedOrCappedAdIds.push(ad.id);

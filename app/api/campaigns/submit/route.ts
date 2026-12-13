@@ -9,6 +9,7 @@ import {
   assessAdDeliveryCapacity,
   toPublicAdCapacityResponse,
 } from "../../../../lib/ads/capacityEstimator";
+import { normalizeMutualTargets } from "../../../../lib/ads/mutualTargets";
 
 export const dynamic = "force-dynamic";
 
@@ -32,10 +33,10 @@ export async function POST(req: NextRequest) {
       return rateLimit.response;
     }
 
-    // 2. Check advertiser account status & resolve pricing country from user record
+    // 2. Check advertiser account status & resolve pricing country + mutuals from user record
     const { data: userProfile } = await supabaseAdmin
       .from("users")
-      .select("ad_account_status, ad_ban_until, ad_ban_reason, country")
+      .select("ad_account_status, ad_ban_until, ad_ban_reason, country, mutuals")
       .eq("email", emailLower)
       .maybeSingle();
 
@@ -214,15 +215,15 @@ export async function POST(req: NextRequest) {
     const ctaValidation = validateAdCtasForCategory({
       adType: pricing.adCategory,
       adActionButtons: rawButtons,
-      actionPhone: adData.actionPhone,
-      actionWhatsapp: adData.actionWhatsapp,
-      actionWebsite: adData.actionWebsite,
-      actionEmail: adData.actionEmail,
-      actionIos: adData.actionIos,
-      actionAndroid: adData.actionAndroid,
-      actionWatchNow: adData.actionWatchNow,
+      actionPhone: adData.actionPhone ?? adData.action_phone,
+      actionWhatsapp: adData.actionWhatsapp ?? adData.action_whatsapp,
+      actionWebsite: adData.actionWebsite ?? adData.action_website,
+      actionEmail: adData.actionEmail ?? adData.action_email,
+      actionIos: adData.actionIos ?? adData.action_ios,
+      actionAndroid: adData.actionAndroid ?? adData.action_android,
+      actionWatchNow: adData.actionWatchNow ?? adData.action_watch_now,
       productCtaLink: resolvedProductCtaLink,
-      productCtaType: adData.productCtaType,
+      productCtaType: adData.productCtaType ?? adData.product_cta_type,
       actionDetails: adData.actionDetails,
     });
     if (!ctaValidation.ok) {
@@ -348,6 +349,20 @@ export async function POST(req: NextRequest) {
       await delDraft;
     }
 
+    const displayMutualBtn = (adData.displayMutualButton ?? adData.display_mutual_button) !== false;
+    let ownerMutualsRaw: unknown = userProfile?.mutuals;
+    if (resolvedOwnerEmail !== emailLower) {
+      const { data: ownerProf } = await supabaseAdmin
+        .from("users")
+        .select("mutuals")
+        .eq("email", resolvedOwnerEmail)
+        .maybeSingle();
+      ownerMutualsRaw = ownerProf?.mutuals;
+    }
+    const resolvedMutualTargets = displayMutualBtn
+      ? normalizeMutualTargets(ownerMutualsRaw, resolvedOwnerEmail)
+      : [];
+
     // 4. Submit directly to 'adds' table (Pending Moderation Queue) — never auto-insert into addsactive!
     const baseAdRow: Record<string, any> = {
       id: adId,
@@ -380,7 +395,8 @@ export async function POST(req: NextRequest) {
       bid_price: bidPrice,
       user_email: resolvedOwnerEmail,
       ad_media: adData.adMedia || adData.ad_media || null,
-      display_mutual_button: adData.displayMutualButton ?? adData.display_mutual_button ?? true,
+      display_mutual_button: displayMutualBtn,
+      mutual_targets: resolvedMutualTargets,
       allow_bookmark: (adData.allowBookmark ?? adData.allow_bookmark) !== false,
       product_price: adData.productPrice ?? adData.product_price ?? null,
       product_name: adData.productName ?? adData.product_name ?? null,
@@ -428,6 +444,7 @@ export async function POST(req: NextRequest) {
       ? {
           completed_at: null,
           impression_count: 0,
+          mutual_impression_count: 0,
           daily_impression_count: 0,
           clicks_phone: 0,
           clicks_whatsapp: 0,
@@ -456,7 +473,9 @@ export async function POST(req: NextRequest) {
       ...completedResetFields,
       status: "pending_review",
       approved_at: null,
-      payment_status: isDeliveringActive && !isBudgetIncreased ? "paid" : "unpaid",
+      // Security: Never tag active-campaign creative edits as "paid" so completing the live campaign
+      // before admin approval cannot republish a 0-impression campaign for free (TOCTOU fix).
+      payment_status: isDeliveringActive && !isBudgetIncreased ? "active_edit" : "unpaid",
       is_ai_content: !!(adData.isAiContent ?? adData.is_ai_content),
       ...(parsedScheduledStart ? { scheduled_start_at: parsedScheduledStart } : {}),
     });
@@ -518,6 +537,20 @@ export async function POST(req: NextRequest) {
     const postWriteOps: Promise<unknown>[] = [
       Promise.resolve(supabaseAdmin.from("notifications").insert([notifRow])).catch(() => {}),
       invalidateCachedUserCampaigns(resolvedOwnerEmail).catch(() => {}),
+      (async () => {
+        try {
+          const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
+          if (isRedisReady()) {
+            await redisConnection
+              .del(
+                "admin:campaigns:ad-approvals:0:10:",
+                "admin:overview:stats",
+                "admin:overview:stats:v2"
+              )
+              .catch(() => {});
+          }
+        } catch {}
+      })(),
     ];
     if (resolvedOwnerEmail !== emailLower) {
       postWriteOps.push(invalidateCachedUserCampaigns(emailLower).catch(() => {}));
