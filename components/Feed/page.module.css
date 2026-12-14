@@ -134,3 +134,35 @@
     max-width: 760px;
   }
 }
+
+/* Duo Book-Mode: keep Feed column & Toast centered cleanly inside Left Screen 0 0 */
+@media (horizontal-viewport-segments: 2) {
+  .feedContainer {
+    max-width: 100%;
+    border-left: none;
+    border-right: none;
+  }
+
+  .toastHud {
+    left: calc(env(viewport-segment-width 0 0, 50vw) / 2);
+    max-width: calc(env(viewport-segment-width 0 0, 50vw) - 24px);
+    white-space: normal;
+    text-align: center;
+  }
+}
+
+/* Duo Flex-Mode: keep Feed Toast above the horizontal fold inside Top Screen 0 0 */
+@media (vertical-viewport-segments: 2) {
+  .feedContainer {
+    max-width: 100%;
+    border-left: none;
+    border-right: none;
+  }
+
+  .toastHud {
+    bottom: calc(100dvh - env(viewport-segment-bottom 0 0, 50dvh) + 14px);
+    max-width: calc(100vw - 24px);
+    white-space: normal;
+    text-align: center;
+  }
+}

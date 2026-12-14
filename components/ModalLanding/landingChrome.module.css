@@ -150,3 +150,61 @@
     font-size: var(--font-size-md);
   }
 }
+
+/* Duo Book-Mode: keep brand quote & theme switcher cleanly inside Right Screen 1 0, toast inside Left Screen 0 0 */
+@media (horizontal-viewport-segments: 2) {
+  .floatingBottomRight {
+    left: calc(env(viewport-segment-left 1 0, 50vw) + 20px);
+    right: max(20px, var(--safe-right, env(safe-area-inset-right, 0px)));
+    bottom: max(1.25rem, var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+    max-width: calc(env(viewport-segment-width 1 0, 50vw) - 40px);
+    align-items: flex-end;
+  }
+
+  .themeSwitcherBtn {
+    position: static;
+  }
+
+  .bottomRightQuote {
+    display: block;
+    text-align: right;
+    font-size: clamp(0.9rem, 1.35vw, 1.05rem);
+  }
+
+  .adNoticeToast {
+    left: calc(env(viewport-segment-width 0 0, 50vw) / 2);
+    max-width: calc(env(viewport-segment-width 0 0, 50vw) - 24px);
+    white-space: normal;
+  }
+}
+
+/* Duo Flex-Mode: place quote & theme toggle cleanly inside Bottom Screen 0 1 below the fold */
+@media (vertical-viewport-segments: 2) {
+  .floatingBottomRight {
+    top: calc(env(viewport-segment-top 0 1, 50dvh) + 20px);
+    bottom: max(1rem, var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+    left: max(1rem, var(--safe-left, env(safe-area-inset-left, 0px)));
+    right: max(1rem, var(--safe-right, env(safe-area-inset-right, 0px)));
+    max-width: calc(100vw - 2rem);
+    justify-content: center;
+    align-items: center;
+  }
+
+  .themeSwitcherBtn {
+    position: fixed;
+    top: max(0.85rem, var(--safe-top, env(safe-area-inset-top, 0px)));
+    right: max(0.85rem, var(--safe-right, env(safe-area-inset-right, 0px)));
+    z-index: 30;
+  }
+
+  .bottomRightQuote {
+    display: block;
+    text-align: center;
+    max-width: min(520px, 90vw);
+  }
+
+  .adNoticeToast {
+    top: max(14px, var(--safe-top, env(safe-area-inset-top, 0px)));
+    max-width: calc(100vw - 28px);
+  }
+}

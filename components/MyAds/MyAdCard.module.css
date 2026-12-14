@@ -713,3 +713,24 @@
     gap: 0.2rem;
   }
 }
+
+/* Duo Book-Mode: keep campaign cards stacked cleanly inside single-screen segment 0 0 width */
+@media (horizontal-viewport-segments: 2) {
+  .rowBody {
+    flex-direction: column;
+    padding: 1rem 1rem 0.85rem;
+    gap: 0.9rem;
+  }
+
+  .mediaCol {
+    width: 100%;
+    height: 184px;
+  }
+}
+
+/* Duo Flex-Mode: compact vertical card padding */
+@media (vertical-viewport-segments: 2) {
+  .rowBody {
+    padding: 1rem 1rem 0.85rem;
+  }
+}

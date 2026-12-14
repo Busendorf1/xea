@@ -44,6 +44,8 @@ let cachedEmailKey = "";
 let cachedNetworkData: AgentNetworkPayload | null = null;
 let cachedAt = 0;
 let inflightFetch: Promise<AgentNetworkPayload | null> | null = null;
+let mutationVersion = 0;
+let activeMutationInFlight = false;
 const CACHE_TTL_MS = 20000;
 
 export function clearAgentNetworkCache(): void {
@@ -51,6 +53,8 @@ export function clearAgentNetworkCache(): void {
   cachedNetworkData = null;
   cachedAt = 0;
   inflightFetch = null;
+  activeMutationInFlight = false;
+  mutationVersion += 1;
 }
 
 export function useAgentNetwork(userEmail?: string | null) {
@@ -59,6 +63,7 @@ export function useAgentNetwork(userEmail?: string | null) {
     cachedNetworkData = null;
     cachedAt = 0;
     inflightFetch = null;
+    mutationVersion += 1;
   }
   if (normalizedEmail) {
     cachedEmailKey = normalizedEmail;
@@ -107,13 +112,15 @@ export function useAgentNetwork(userEmail?: string | null) {
       }
 
       if (inflightFetch && !force) {
+        const sharedVersion = mutationVersion;
         const shared = await inflightFetch;
-        if (shared) setData(shared);
+        if (shared && sharedVersion === mutationVersion) setData(shared);
         setLoading(false);
         return;
       }
 
-      inflightFetch = (async () => {
+      const requestVersion = mutationVersion;
+      const fetchTask = (async () => {
         try {
           const params = new URLSearchParams();
           if (force) params.set("fresh", "1");
@@ -131,6 +138,9 @@ export function useAgentNetwork(userEmail?: string | null) {
             if (json && json.success) {
               if (typeof window !== "undefined") {
                 localStorage.removeItem("paayh_ref_code");
+              }
+              if (requestVersion !== mutationVersion) {
+                return null;
               }
               const list = Array.isArray(json.invites) ? json.invites : [];
               const prevInvites = cachedNetworkData?.invites || [];
@@ -166,10 +176,13 @@ export function useAgentNetwork(userEmail?: string | null) {
         return null;
       })();
 
+      inflightFetch = fetchTask;
       try {
-        await inflightFetch;
+        await fetchTask;
       } finally {
-        inflightFetch = null;
+        if (inflightFetch === fetchTask) {
+          inflightFetch = null;
+        }
         setLoading(false);
       }
     },
@@ -179,6 +192,7 @@ export function useAgentNetwork(userEmail?: string | null) {
   const loadMoreInvites = useCallback(async () => {
     const cursor = cachedNetworkData?.nextCursor || data.nextCursor;
     if (!cursor || loadingMore) return;
+    const requestVersion = mutationVersion;
     setLoadingMore(true);
     try {
       const params = new URLSearchParams();
@@ -187,7 +201,7 @@ export function useAgentNetwork(userEmail?: string | null) {
       const res = await fetch(`/api/agent?${params.toString()}`, { cache: "no-store" });
       if (res.ok) {
         const json = await res.json();
-        if (json && json.success) {
+        if (json && json.success && requestVersion === mutationVersion) {
           const nextPage = Array.isArray(json.invites) ? json.invites : [];
           const base = cachedNetworkData || data;
           const seen = new Set(base.invites.map((i) => i.refereeKey));
@@ -213,6 +227,11 @@ export function useAgentNetwork(userEmail?: string | null) {
   }, [broadcastUpdate, data, loadingMore]);
 
   useEffect(() => {
+    if (normalizedEmail && !cachedNetworkData) {
+      setData(EMPTY_NETWORK);
+      setLoading(true);
+    }
+
     refreshNetwork(false);
 
     const handleSync = (e: Event) => {
@@ -229,9 +248,11 @@ export function useAgentNetwork(userEmail?: string | null) {
     return () => {
       window.removeEventListener("paayh:agent_network_loaded", handleSync);
     };
-  }, [refreshNetwork]);
+  }, [normalizedEmail, refreshNetwork]);
 
   const registerAgent = async () => {
+    if (activeMutationInFlight) return;
+    activeMutationInFlight = true;
     setActionLoading(true);
     setActiveActionKey("register");
     setFeedback(null);
@@ -244,8 +265,15 @@ export function useAgentNetwork(userEmail?: string | null) {
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.success) {
-        broadcastUpdate(json);
-        setFeedback("Agent status active.");
+        if (json.isAgent === true) {
+          mutationVersion += 1;
+          inflightFetch = null;
+          broadcastUpdate(json);
+          setFeedback("Agent status active.");
+        } else {
+          setFeedback("Could not confirm agent activation. Please try again.");
+          void refreshNetwork(true);
+        }
       } else {
         setFeedback(
           res.status >= 500
@@ -256,12 +284,15 @@ export function useAgentNetwork(userEmail?: string | null) {
     } catch {
       setFeedback("Something went wrong, please try again.");
     } finally {
+      activeMutationInFlight = false;
       setActionLoading(false);
       setActiveActionKey(null);
     }
   };
 
   const triggerOptOutAction = async (optOutAction: OptOutActionType, refereeEmail?: string) => {
+    if (activeMutationInFlight) return;
+    activeMutationInFlight = true;
     const cleanRef = (refereeEmail || "").toLowerCase().trim();
     const actionKey = cleanRef ? `${optOutAction}:${cleanRef}` : optOutAction;
     setActionLoading(true);
@@ -280,8 +311,15 @@ export function useAgentNetwork(userEmail?: string | null) {
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.success) {
-        broadcastUpdate(json);
-        setFeedback(json.message || "Updated.");
+        if (optOutAction === "force" && json.isAgent === true) {
+          setFeedback("Could not confirm opt-out. Please try again.");
+          void refreshNetwork(true);
+        } else {
+          mutationVersion += 1;
+          inflightFetch = null;
+          broadcastUpdate(json);
+          setFeedback(json.message || "Updated.");
+        }
       } else {
         setFeedback(
           res.status >= 500
@@ -292,6 +330,7 @@ export function useAgentNetwork(userEmail?: string | null) {
     } catch {
       setFeedback("Something went wrong, please try again.");
     } finally {
+      activeMutationInFlight = false;
       setActionLoading(false);
       setActiveActionKey(null);
     }

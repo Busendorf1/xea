@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useState, useEffect, useRef, Suspense } from "react";
-import { Settings, ChevronDown } from "lucide-react";
+import { Settings, ChevronDown, X } from "lucide-react";
 import { useTheme } from "../ThemeProvider";
+import { useFoldableViewport } from "@/lib/hooks/useFoldableViewport";
 import Newsdisplay from "@/components/Newsdisplay/page";
 import InviteLink from "@/components/InviteLink/page";
 import FeedSkeleton from "@/components/ui/FeedSkeleton";
@@ -129,6 +130,10 @@ export default function DashboardClient({
   const [isMobile, setIsMobile] = useState(false);
   const [isTablet, setIsTablet] = useState(false);
   const [showHeader] = useState(true);
+  const foldable = useFoldableViewport();
+  const isDualHorizontal = foldable.posture === "dual-horizontal";
+  const isDualVertical = foldable.posture === "dual-vertical";
+  const isDualScreen = isDualHorizontal || isDualVertical;
 
   useEffect(() => {
     const handleResize = () => {
@@ -142,9 +147,16 @@ export default function DashboardClient({
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
-  // Lock body scroll when mobile side menu is open
+  // In dual-screen Book/Flex mode the right/bottom Profile & Wallet pane is always visible
   useEffect(() => {
-    if (isMobile && (showProfileMobile || showHighlightsMobile)) {
+    if (isDualScreen && showProfileMobile) {
+      setShowProfileMobile(false);
+    }
+  }, [isDualScreen, showProfileMobile]);
+
+  // Lock body scroll when single-screen mobile side menu is open
+  useEffect(() => {
+    if (isMobile && !isDualScreen && (showProfileMobile || showHighlightsMobile)) {
       const originalOverflow = document.body.style.overflow;
       const originalHeight = document.body.style.height;
       const originalHtmlOverflow = document.documentElement.style.overflow;
@@ -162,7 +174,7 @@ export default function DashboardClient({
         document.documentElement.style.height = originalHtmlHeight;
       };
     }
-  }, [isMobile, showProfileMobile, showHighlightsMobile]);
+  }, [isMobile, isDualScreen, showProfileMobile, showHighlightsMobile]);
 
   useEffect(() => {
     if (highlightsRef.current) {
@@ -200,6 +212,9 @@ export default function DashboardClient({
         onCycleTheme={() => setTheme(theme === "white" ? "dark" : "white")}
         isMobile={isMobile}
         isTablet={isTablet}
+        isDualScreen={isDualScreen}
+        isDualHorizontal={isDualHorizontal}
+        isDualVertical={isDualVertical}
         showHeader={showHeader}
         showProfileTablet={showProfileTablet}
         onToggleProfileTablet={() => setShowProfileTablet(!showProfileTablet)}
@@ -240,10 +255,32 @@ export default function DashboardClient({
 
         {/* Left Sidebar: Highlights Section */}
         <aside
-          className={`${styles.leftSidebar} ${isTablet && showProfileTablet ? styles.hiddenTablet : ""} ${
-            isMobile ? (showHighlightsMobile ? styles.showMobileFull : styles.hideMobileFull) : ""
+          className={`${styles.leftSidebar} ${!isDualScreen && isTablet && showProfileTablet ? styles.hiddenTablet : ""} ${
+            isDualScreen
+              ? showHighlightsMobile
+                ? styles.showDualDrawer
+                : styles.hideDualDrawer
+              : isMobile
+                ? showHighlightsMobile
+                  ? styles.showMobileFull
+                  : styles.hideMobileFull
+                : ""
           }`}
         >
+          {isDualScreen && showHighlightsMobile && (
+            <div className={styles.dualDrawerHeader}>
+              <span className={styles.dualDrawerTitle}>Daily Highlights</span>
+              <button
+                type="button"
+                className={styles.dualDrawerCloseBtn}
+                onClick={() => setShowHighlightsMobile(false)}
+                aria-label="Close Daily Highlights"
+                title="Close Daily Highlights"
+              >
+                <X size={18} strokeWidth={2} />
+              </button>
+            </div>
+          )}
           <div className={styles.sidebarContent}>
             <div
               className={styles.desktopLeftHeader}
@@ -293,7 +330,7 @@ export default function DashboardClient({
         <main
           ref={feedAreaRef}
           className={`${styles.feedArea} ${
-            isMobile && (showProfileMobile || showHighlightsMobile) ? styles.feedAreaLocked : ""
+            isMobile && !isDualScreen && (showProfileMobile || showHighlightsMobile) ? styles.feedAreaLocked : ""
           }`}
         >
           {centerView === "bookmarks" ? (
@@ -327,8 +364,8 @@ export default function DashboardClient({
 
         {/* Right Sidebar: Profile and Wallet details */}
         <aside
-          className={`${styles.rightSidebar} ${isTablet && !showProfileTablet ? styles.hiddenTablet : ""} ${
-            isMobile ? (showProfileMobile ? styles.showMobileFull : styles.hideMobileFull) : ""
+          className={`${styles.rightSidebar} ${!isDualScreen && isTablet && !showProfileTablet ? styles.hiddenTablet : ""} ${
+            !isDualScreen && isMobile ? (showProfileMobile ? styles.showMobileFull : styles.hideMobileFull) : ""
           }`}
         >
           <div className={styles.sidebarContent}>
@@ -358,7 +395,7 @@ export default function DashboardClient({
               personality={parseToArray(user.personality)}
             />
 
-            {isMobile && (
+            {(isMobile || isDualScreen) && (
               <div className={styles.mobileAccountLinksContainer}>
                 <h4 className={styles.mobileAccountLinksHeader}>Account Menu</h4>
                 <AccountNavLinks
@@ -371,8 +408,9 @@ export default function DashboardClient({
           </div>
         </aside>
 
-        {/* Backdrop overlay for Mobile side menus */}
-        {isMobile && (showProfileMobile || showHighlightsMobile) && (
+        {/* Backdrop overlay for Mobile & Duo dual-screen drawers */}
+        {((!isDualScreen && isMobile && (showProfileMobile || showHighlightsMobile)) ||
+          (isDualScreen && showHighlightsMobile)) && (
           <div
             role="presentation"
             aria-hidden="true"

@@ -48,3 +48,18 @@
     transform: translate(-50%, 0);
   }
 }
+
+/* Duo Book-Mode: center New Posts pill above the Feed in Left Screen 0 0 */
+@media (horizontal-viewport-segments: 2) {
+  .pillContainer {
+    top: calc(74px + var(--safe-top, env(safe-area-inset-top, 0px)));
+    left: calc(env(viewport-segment-width 0 0, 50vw) / 2);
+  }
+}
+
+/* Duo Flex-Mode: respect safe-area top inside Top Screen 0 0 */
+@media (vertical-viewport-segments: 2) {
+  .pillContainer {
+    top: calc(74px + var(--safe-top, env(safe-area-inset-top, 0px)));
+  }
+}

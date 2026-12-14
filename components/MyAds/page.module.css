@@ -591,3 +591,37 @@
 :global([data-theme='dark']) .boosterGenderBtnActive { border-color: var(--primary); background: var(--primary); color: var(--background); }
 [data-theme='white'] .boosterCostCard,
 :global([data-theme='white']) .boosterCostCard { background: var(--sidebar-bg); border-color: var(--card-border); }
+
+/* Duo Book-Mode: contain MyAds shell cleanly inside Left Screen 0 0 so KPI cards & campaigns never split across the hinge */
+@media (horizontal-viewport-segments: 2) {
+  .feedContainer {
+    max-width: calc(env(viewport-segment-width 0 0, 50vw) - 24px);
+    margin-left: max(12px, var(--safe-left, env(safe-area-inset-left, 0px)));
+    margin-right: auto;
+    padding-bottom: calc(24px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+
+  .kpiContainer {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+
+  .commandControls {
+    min-width: 0;
+    justify-content: flex-start;
+  }
+
+  .searchBox {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+/* Duo Flex-Mode: safe padding and readable 2-col KPI layout */
+@media (vertical-viewport-segments: 2) {
+  .feedContainer {
+    padding-left: max(12px, var(--safe-left, env(safe-area-inset-left, 0px)));
+    padding-right: max(12px, var(--safe-right, env(safe-area-inset-right, 0px)));
+    padding-bottom: calc(24px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+}

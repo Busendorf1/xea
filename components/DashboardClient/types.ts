@@ -31,6 +31,7 @@ export interface UserProfile {
   withdrawal: number;
   monetization_clicks?: number;
   referral_code?: string | null;
+  is_agent?: boolean;
   atw_tier?: string | null;
   last_active_at?: string | null;
   attention_worth_score?: number | null;

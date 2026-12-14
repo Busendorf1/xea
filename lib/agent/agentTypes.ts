@@ -51,6 +51,7 @@ export interface MutualUserItem {
 
 export interface AgentNetworkQueryOptions {
   bypassCache?: boolean;
+  usePrimary?: boolean;
   cursor?: string | null;
   limit?: number;
 }

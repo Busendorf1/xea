@@ -281,6 +281,14 @@ export async function handleToggleAgent(adminEmail: string, userId: string, payl
     const { registerUserAsAgent } = await import("@/lib/agentSystem");
     await registerUserAsAgent(userEmail);
   } else {
+    try {
+      await supabaseAdmin
+        .from("users")
+        .update({ is_agent: false, agent_registered_at: null })
+        .eq("email", String(userEmail).toLowerCase().trim());
+    } catch {}
+    const { memoryAgentFlags, invalidateAgentCaches } = await import("@/lib/agent/agentCache");
+    memoryAgentFlags.set(userEmail, { isAgent: false, registeredAt: null });
     const { isRedisReady } = await import("@/lib/redis");
     if (isRedisReady()) {
       await redisConnection.set(
@@ -289,14 +297,9 @@ export async function handleToggleAgent(adminEmail: string, userId: string, payl
         "EX",
         86400 * 365
       ).catch(() => {});
-      await redisConnection.del(`agent:network:${userEmail}`).catch(() => {});
+      await redisConnection.del(`agent:net_cache:${userEmail}`).catch(() => {});
     }
-    try {
-      await supabaseAdmin
-        .from("users")
-        .update({ is_agent: false, agent_registered_at: null })
-        .eq("email", String(userEmail).toLowerCase().trim());
-    } catch {}
+    await invalidateAgentCaches([userEmail]).catch(() => {});
   }
 
   const { invalidateCachedProfile } = await import("../utils/cache");

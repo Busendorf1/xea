@@ -278,3 +278,34 @@
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+/* Duo Book-Mode: center Monetization modal cleanly inside Left Screen 0 0 */
+@media (horizontal-viewport-segments: 2) {
+  .modalOverlay {
+    padding-left: max(14px, var(--safe-left, env(safe-area-inset-left, 0px)));
+    padding-right: calc(100vw - env(viewport-segment-right 0 0, 50vw) + 14px);
+    box-sizing: border-box;
+  }
+
+  .modalCard {
+    max-width: min(480px, calc(env(viewport-segment-width 0 0, 50vw) - 28px));
+    max-height: calc(100dvh - 28px);
+    overflow-y: auto;
+  }
+}
+
+/* Duo Flex-Mode: center Monetization modal inside Top Screen 0 0 above fold */
+@media (vertical-viewport-segments: 2) {
+  .modalOverlay {
+    padding-top: max(12px, var(--safe-top, env(safe-area-inset-top, 0px)));
+    padding-bottom: calc(100dvh - env(viewport-segment-bottom 0 0, 50dvh) + 12px);
+    box-sizing: border-box;
+  }
+
+  .modalCard {
+    max-height: calc(
+      env(viewport-segment-height 0 0, 50dvh) - 24px - var(--safe-top, env(safe-area-inset-top, 0px))
+    );
+    overflow-y: auto;
+  }
+}

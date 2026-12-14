@@ -16,10 +16,12 @@ export function AgentProfileStats({
   mutualCount,
   formatCurrency,
   onSelectTab,
+  userEmail,
 }: {
   mutualCount?: number;
   formatCurrency?: (val: number | string) => string;
   onSelectTab?: (tab: string) => void;
+  userEmail?: string | null;
 }) {
   const {
     data,
@@ -32,7 +34,7 @@ export function AgentProfileStats({
     triggerOptOutAction,
     refreshNetwork,
     loadMoreInvites,
-  } = useAgentNetwork();
+  } = useAgentNetwork(userEmail);
   const [modalOpen, setModalOpen] = useState(false);
   const [initialModalTab, setInitialModalTab] = useState<NetworkModalTab>("invites");
 

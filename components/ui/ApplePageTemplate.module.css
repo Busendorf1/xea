@@ -108,3 +108,28 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Duo Book-Mode: contain standalone pages cleanly inside Left Screen 0 0 (never split across hinge) */
+@media (horizontal-viewport-segments: 2) {
+  .shell,
+  .shellWide {
+    max-width: calc(env(viewport-segment-width 0 0, 50vw) - 16px);
+    margin-left: max(8px, var(--safe-left, env(safe-area-inset-left, 0px)));
+    margin-right: auto;
+    padding: 12px 14px calc(32px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+
+  .grid2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Duo Flex-Mode: safe padding on dual vertical segments */
+@media (vertical-viewport-segments: 2) {
+  .shell,
+  .shellWide {
+    padding: 12px max(16px, var(--safe-right, env(safe-area-inset-right, 0px)))
+      calc(32px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))
+      max(16px, var(--safe-left, env(safe-area-inset-left, 0px)));
+  }
+}

@@ -39,7 +39,10 @@ export {
   setAgentBan,
 };
 
-export async function checkIsUserAgent(email: string): Promise<{
+export async function checkIsUserAgent(
+  email: string,
+  options?: { bypassCache?: boolean }
+): Promise<{
   isAgent: boolean;
   registeredAt: string | null;
   isBanned: boolean;
@@ -47,6 +50,7 @@ export async function checkIsUserAgent(email: string): Promise<{
   banReason: string | null;
 }> {
   const cleanEmail = email.toLowerCase().trim();
+  const bypassCache = Boolean(options?.bypassCache);
 
   // 1. Check Redis for active agent ban
   if (isRedisReady()) {
@@ -70,35 +74,37 @@ export async function checkIsUserAgent(email: string): Promise<{
     } catch {}
   }
 
-  // 2. Check Redis for agent status
-  if (isRedisReady()) {
-    try {
-      const raw = await redisConnection.get(`agent:status:${cleanEmail}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed.isAgent === "boolean") {
-          return {
-            isAgent: parsed.isBanned ? false : parsed.isAgent,
-            registeredAt: parsed.registeredAt || null,
-            isBanned: Boolean(parsed.isBanned),
-            bannedUntil: parsed.bannedUntil || null,
-            banReason: parsed.banReason || null,
-          };
+  // 2. Check Redis & L1 cache for agent status unless caller requested authoritative DB read
+  if (!bypassCache) {
+    if (isRedisReady()) {
+      try {
+        const raw = await redisConnection.get(`agent:status:${cleanEmail}`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.isAgent === "boolean") {
+            return {
+              isAgent: parsed.isBanned ? false : parsed.isAgent,
+              registeredAt: parsed.registeredAt || null,
+              isBanned: Boolean(parsed.isBanned),
+              bannedUntil: parsed.bannedUntil || null,
+              banReason: parsed.banReason || null,
+            };
+          }
         }
-      }
-    } catch {}
-  }
+      } catch {}
+    }
 
-  const mem = memoryAgentFlags.get(cleanEmail);
-  if (mem) {
-    const isBanned = Boolean(mem.isBanned && mem.bannedUntil && new Date(mem.bannedUntil).getTime() > Date.now());
-    return {
-      isAgent: isBanned ? false : mem.isAgent,
-      registeredAt: mem.registeredAt,
-      isBanned,
-      bannedUntil: mem.bannedUntil || null,
-      banReason: mem.banReason || null,
-    };
+    const mem = memoryAgentFlags.get(cleanEmail);
+    if (mem) {
+      const isBanned = Boolean(mem.isBanned && mem.bannedUntil && new Date(mem.bannedUntil).getTime() > Date.now());
+      return {
+        isAgent: isBanned ? false : mem.isAgent,
+        registeredAt: mem.registeredAt,
+        isBanned,
+        bannedUntil: mem.bannedUntil || null,
+        banReason: mem.banReason || null,
+      };
+    }
   }
 
   try {
@@ -132,10 +138,15 @@ export async function checkIsUserAgent(email: string): Promise<{
         bannedUntil: isBanned ? row.agent_banned_until : null,
         banReason: isBanned ? row.agent_ban_reason : null,
       };
+      memoryAgentFlags.set(cleanEmail, res);
       if (isRedisReady()) {
         await redisConnection.set(`agent:status:${cleanEmail}`, JSON.stringify(res), "EX", 3600).catch(() => {});
       }
       return res;
+    }
+
+    if (bypassCache) {
+      memoryAgentFlags.delete(cleanEmail);
     }
   } catch {}
 
@@ -147,13 +158,15 @@ export async function registerUserAsAgent(email: string): Promise<{
   referralCode: string;
   registeredAt: string;
   alreadyAgent?: boolean;
+  statusCode?: number;
   error?: string;
 }> {
   const cleanEmail = email.toLowerCase().trim();
-  const banStatus = await checkIsUserAgent(cleanEmail);
+  const banStatus = await checkIsUserAgent(cleanEmail, { bypassCache: true });
   if (banStatus.isBanned) {
     return {
       success: false,
+      statusCode: 403,
       referralCode: "",
       registeredAt: "",
       error: `Agency privileges are currently suspended${banStatus.bannedUntil ? ` until ${new Date(banStatus.bannedUntil).toLocaleDateString()}` : ""}${banStatus.banReason ? ` (Reason: ${banStatus.banReason})` : ""}.`,
@@ -235,15 +248,28 @@ export async function registerUserAsAgent(email: string): Promise<{
       console.error("❌ Failed to persist agent registration in database:", updateErr.message);
       return {
         success: false,
+        statusCode: 500,
         referralCode: "",
         registeredAt: "",
         error: "Something went wrong, please try again.",
+      };
+    }
+
+    if (!updatedRow) {
+      console.error("❌ Agent registration matched 0 user rows for email:", cleanEmail);
+      return {
+        success: false,
+        statusCode: 404,
+        referralCode: "",
+        registeredAt: "",
+        error: "User profile not found. Please complete your profile first.",
       };
     }
   } catch (dbEx: any) {
     console.error("❌ Database exception during agent registration:", dbEx?.message || dbEx);
     return {
       success: false,
+      statusCode: 500,
       referralCode: "",
       registeredAt: "",
       error: "Something went wrong, please try again.",

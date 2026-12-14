@@ -29,6 +29,9 @@ interface DashboardHeaderProps {
   onCycleTheme: () => void;
   isMobile: boolean;
   isTablet: boolean;
+  isDualScreen?: boolean;
+  isDualHorizontal?: boolean;
+  isDualVertical?: boolean;
   showHeader: boolean;
   showProfileTablet: boolean;
   onToggleProfileTablet: () => void;
@@ -86,6 +89,9 @@ export default function DashboardHeader({
   onCycleTheme,
   isMobile,
   isTablet,
+  isDualScreen = false,
+  isDualHorizontal = false,
+  isDualVertical = false,
   showHeader,
   showProfileTablet,
   onToggleProfileTablet,
@@ -330,7 +336,10 @@ export default function DashboardHeader({
         <div
           className={styles.logoGroup}
           onClick={() => {
-            if (isMobile) {
+            if (isDualScreen) {
+              onCloseAllToggles();
+              onSelectCenterView?.("feed");
+            } else if (isMobile) {
               onCloseAllToggles();
             } else if (isTablet) {
               onToggleProfileTablet();
@@ -342,7 +351,15 @@ export default function DashboardHeader({
               }
             }
           }}
-          title={isMobile ? "Go to Feed" : isTablet ? "Toggle Profile View" : "Go to Home Feed"}
+          title={
+            isDualScreen
+              ? "Go to Feed"
+              : isMobile
+                ? "Go to Feed"
+                : isTablet
+                  ? "Toggle Profile View"
+                  : "Go to Home Feed"
+          }
         >
           <div className={styles.nameBlock}>
             <span className={styles.appName}>Paayh</span>
@@ -380,19 +397,33 @@ export default function DashboardHeader({
                 </span>
               )}
             </button>
-            <button
-              onClick={onToggleProfileMobile}
-              className={`${styles.controlBtn} ${showProfileMobile ? styles.controlBtnActive : ""}`}
-              title="My Profile"
-            >
-              <User size={22} strokeWidth={2} />
-            </button>
+            {!isDualVertical && (
+              <button
+                onClick={onToggleProfileMobile}
+                className={`${styles.controlBtn} ${showProfileMobile ? styles.controlBtnActive : ""}`}
+                title="My Profile"
+              >
+                <User size={22} strokeWidth={2} />
+              </button>
+            )}
             {renderNotificationBell()}
             {renderThemeSwitcher()}
           </div>
         ) : (
           <div className={styles.headerRight}>
-            {isTablet && (
+            {isDualHorizontal && (
+              <button
+                type="button"
+                onClick={onToggleHighlightsMobile}
+                className={`${styles.duoHighlightsBtn} ${showHighlightsMobile ? styles.duoHighlightsBtnActive : ""}`}
+                title="Toggle Daily Business Highlights"
+                aria-expanded={showHighlightsMobile}
+              >
+                <Compass size={15} strokeWidth={2} />
+                <span>Highlights</span>
+              </button>
+            )}
+            {isTablet && !isDualScreen && (
               <button
                 onClick={onToggleProfileTablet}
                 className={`${styles.tabletToggleBtn} ${showProfileTablet ? styles.tabletToggleBtnActive : ""}`}

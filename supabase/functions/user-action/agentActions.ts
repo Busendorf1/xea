@@ -1,4 +1,5 @@
 import { errorResponse, jsonResponse } from "../_shared/cors.ts";
+import { decryptSensitiveFieldEdge, isEncryptedFieldValueEdge } from "../_shared/crypto.ts";
 import { checkEdgeRateLimit, delEdgeRedisKeys } from "../_shared/rateLimit.ts";
 import { buildAgentNetworkResponse } from "./agentNetwork.ts";
 
@@ -18,6 +19,7 @@ async function invalidateAgentCachesEdge(cleanEmail: string, referralCode?: stri
     `agent:net_cache:${cleanEmail}`,
     `agent:inv_gate:${cleanEmail}`,
     `user:profile:${cleanEmail}`,
+    `profile:${cleanEmail}`,
   ];
   if (referralCode) {
     keys.push(`agent:code:${String(referralCode).trim().toUpperCase()}`);
@@ -54,11 +56,27 @@ export async function handleAgentRegister(
   }
 
   const enable = body?.enable !== false;
-  const { data: existingUser } = await supabase
+  let existingUser: Record<string, unknown> | null = null;
+  const primaryUserRes = await supabase
     .from("users")
     .select("id, is_agent, referral_code, username, agent_banned_until, agent_ban_reason")
     .eq("email", cleanEmail)
     .maybeSingle();
+
+  if (!primaryUserRes.error) {
+    existingUser = primaryUserRes.data;
+  } else {
+    const fallbackUserRes = await supabase
+      .from("users")
+      .select("id, is_agent, referral_code, username")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+    if (fallbackUserRes.error) {
+      console.error("agentActions lookup error:", fallbackUserRes.error.message || fallbackUserRes.error);
+      return errorResponse("Something went wrong, please try again.", 500);
+    }
+    existingUser = fallbackUserRes.data;
+  }
 
   if (!existingUser) {
     return errorResponse("User profile not found.", 404);
@@ -138,7 +156,11 @@ export async function handleAgentRegister(
 
   await invalidateAgentCachesEdge(cleanEmail, referralCode || existingCode);
   const network = await buildAgentNetworkResponse(supabase, cleanEmail);
-  return jsonResponse({ ...network, success: true, isAgent: enable });
+  if (network.error || (enable && network.isAgent !== true)) {
+    console.error("agentActions post-write verification failed:", cleanEmail, network.error);
+    return errorResponse("Could not confirm agent activation. Please try again.", 500);
+  }
+  return jsonResponse({ ...network, success: true });
 }
 
 export async function handleAgentOptOut(
@@ -161,7 +183,12 @@ export async function handleAgentOptOut(
     });
   }
 
-  const targetReferee = String(body?.refereeEmail || body?.refereeKey || "").toLowerCase().trim();
+  const rawTargetReferee = String(body?.refereeEmail || body?.refereeKey || "").trim();
+  const resolvedTargetReferee =
+    rawTargetReferee && isEncryptedFieldValueEdge(rawTargetReferee)
+      ? (await decryptSensitiveFieldEdge(rawTargetReferee).catch(() => null)) || ""
+      : rawTargetReferee;
+  const targetReferee = resolvedTargetReferee.toLowerCase().trim();
   const nowIso = new Date().toISOString();
 
   if (optAction === "request") {
@@ -269,7 +296,7 @@ export async function handleAgentOptOut(
       return errorResponse("No pending agent removal request found.", 403);
     }
   } else if (optAction === "force") {
-    await Promise.all([
+    const [, , userOptOutRes] = await Promise.all([
       supabase
         .from("referrals")
         .update({ status: "opted_out", opt_out_status: "forced", is_opted_out: true, opt_out_requested_at: nowIso })
@@ -282,6 +309,10 @@ export async function handleAgentOptOut(
       supabase.from("users").update({ is_agent: false, referred_by: null }).eq("email", cleanEmail),
       supabase.from("users").update({ referred_by: null }).eq("referred_by", cleanEmail),
     ]);
+    if (userOptOutRes?.error) {
+      console.error("agentActions force opt-out update error:", userOptOutRes.error.message || userOptOutRes.error);
+      return errorResponse("Something went wrong, please try again.", 500);
+    }
   }
 
   await invalidateAgentCachesEdge(cleanEmail);
@@ -289,5 +320,9 @@ export async function handleAgentOptOut(
     await invalidateAgentCachesEdge(targetReferee);
   }
   const network = await buildAgentNetworkResponse(supabase, cleanEmail);
+  if (network.error || (optAction === "force" && network.isAgent === true)) {
+    console.error("agentActions opt-out verification failed:", cleanEmail, network.error);
+    return errorResponse("Could not confirm opt-out. Please try again.", 500);
+  }
   return jsonResponse({ ...network, success: true });
 }

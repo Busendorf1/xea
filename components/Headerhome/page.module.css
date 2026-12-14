@@ -280,3 +280,45 @@
   width: 80px;
   height: 36px;
 }
+
+/* Safe-area top awareness for iPhone / foldable cutouts */
+.navbarContainer {
+  padding-top: var(--safe-top, env(safe-area-inset-top, 0px));
+  background: var(--background);
+}
+
+/* Duo Book-Mode: keep logo strictly in Left Screen 0 0 and nav controls in Right Screen 1 0 */
+@media (horizontal-viewport-segments: 2) {
+  .navbar {
+    display: grid;
+    grid-template-columns: env(viewport-segment-width 0 0, 50%) env(viewport-segment-width 1 0, 50%);
+    column-gap: calc(env(viewport-segment-left 1 0, 50%) - env(viewport-segment-right 0 0, 50%));
+    align-items: center;
+    padding: 0.65rem 0;
+  }
+
+  .logo {
+    grid-column: 1;
+    justify-self: start;
+    padding-left: max(14px, var(--safe-left, env(safe-area-inset-left, 0px)));
+  }
+
+  .desktopNav,
+  .mobileRightBar {
+    grid-column: 2;
+    justify-self: end;
+    justify-content: flex-end;
+    gap: 0.75rem;
+    padding-right: max(14px, var(--safe-right, env(safe-area-inset-right, 0px)));
+    padding-left: 10px;
+    min-width: 0;
+  }
+}
+
+/* Duo Flex-Mode: safe-area aware top bar */
+@media (vertical-viewport-segments: 2) {
+  .navbar {
+    padding: 0.65rem max(14px, var(--safe-right, env(safe-area-inset-right, 0px))) 0.65rem
+      max(14px, var(--safe-left, env(safe-area-inset-left, 0px)));
+  }
+}

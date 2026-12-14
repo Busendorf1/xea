@@ -71,12 +71,16 @@ export default function AgentNetworkModal({
     return () => window.removeEventListener("keydown", handleEsc);
   }, [onClose]);
 
+  const isRegistering = Boolean(actionLoading && activeActionKey === "register");
+
   const handleBecomeAgentClick = () => {
+    const currentView =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("view")
+        : null;
     const isAlreadyOnAgentView =
       typeof window !== "undefined" &&
-      (window.location.search.includes("view=agent") ||
-        window.location.pathname === "/agent" ||
-        sessionStorage.getItem("paayh_active_tab") === "agent");
+      (currentView === "agent" || window.location.pathname === "/agent");
     if (isAlreadyOnAgentView && onRegisterAgent) {
       void onRegisterAgent();
       return;
@@ -153,6 +157,9 @@ export default function AgentNetworkModal({
               className={styles.modalFooterAgentBtn}
               onClick={handleBecomeAgentClick}
             >
+              {isRegistering && (
+                <span className={`btnSpinner ${styles.btnSpinnerInline}`} aria-hidden="true" />
+              )}
               <span>Become an Agent</span>
             </button>
           </div>

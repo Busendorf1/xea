@@ -519,3 +519,31 @@
     padding: 12px;
   }
 }
+
+/* Duo Book-Mode: center Wallet PIN modal cleanly inside Right Screen 1 0 (over Wallet pane) */
+@media (horizontal-viewport-segments: 2) {
+  .pinModalOverlay,
+  .pinModalOverlayTop {
+    padding-left: calc(env(viewport-segment-left 1 0, 50vw) + 14px);
+    padding-right: max(14px, var(--safe-right, env(safe-area-inset-right, 0px)));
+  }
+
+  .pinModalSheet {
+    max-width: min(380px, calc(env(viewport-segment-width 1 0, 50vw) - 28px));
+  }
+}
+
+/* Duo Flex-Mode: center Wallet PIN modal inside Top Screen 0 0 above the horizontal hinge */
+@media (vertical-viewport-segments: 2) {
+  .pinModalOverlay,
+  .pinModalOverlayTop {
+    padding-top: max(12px, var(--safe-top, env(safe-area-inset-top, 0px)));
+    padding-bottom: calc(100dvh - env(viewport-segment-bottom 0 0, 50dvh) + 12px);
+  }
+
+  .pinModalSheet {
+    max-height: calc(
+      env(viewport-segment-height 0 0, 50dvh) - 24px - var(--safe-top, env(safe-area-inset-top, 0px))
+    );
+  }
+}

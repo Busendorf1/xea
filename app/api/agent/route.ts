@@ -126,6 +126,7 @@ export async function GET(req: NextRequest) {
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, rawLimit) : 50;
     const networkData = await getAgentNetworkData(emailLower, {
       bypassCache: fresh,
+      usePrimary: fresh,
       cursor,
       limit,
     });
@@ -170,16 +171,29 @@ export async function POST(req: NextRequest) {
     const { action, referralCode, optOutAction, refereeEmail } = body || {};
 
     if (action === "register" || action === "agent_register") {
-      // Short-circuit cleanly if already an active agent without burning 2/week quota
-      const currentStatus = await checkIsUserAgent(emailLower);
-      if (currentStatus.isAgent && !currentStatus.isBanned) {
-        const networkData = await getAgentNetworkData(emailLower);
-        return NextResponse.json({
-          success: true,
-          alreadyAgent: true,
-          message: "You are already registered as a Paayh Agent!",
-          ...sanitizeAgentNetworkForClient(networkData),
+      // Short-circuit cleanly ONLY when authoritative DB status confirms already an active agent
+      const currentStatus = await checkIsUserAgent(emailLower, { bypassCache: true });
+      if (currentStatus.isBanned) {
+        return NextResponse.json(
+          {
+            error: `Agency privileges are currently suspended${currentStatus.bannedUntil ? ` until ${new Date(currentStatus.bannedUntil).toLocaleDateString()}` : ""}${currentStatus.banReason ? ` (Reason: ${currentStatus.banReason})` : ""}.`,
+          },
+          { status: 403 }
+        );
+      }
+      if (currentStatus.isAgent) {
+        const networkData = await getAgentNetworkData(emailLower, {
+          bypassCache: true,
+          usePrimary: true,
         });
+        if (networkData.isAgent) {
+          return NextResponse.json({
+            success: true,
+            alreadyAgent: true,
+            message: "You are already registered as a Paayh Agent!",
+            ...sanitizeAgentNetworkForClient(networkData),
+          });
+        }
       }
 
       const rateCheck = await checkAgencyStatusChangeRateLimit(emailLower);
@@ -188,19 +202,32 @@ export async function POST(req: NextRequest) {
       }
 
       const regResult = await registerUserAsAgent(emailLower);
-      if (regResult.success && !regResult.alreadyAgent) {
-        await recordAgencyStatusChange(emailLower);
-      }
       if (!regResult.success) {
         return NextResponse.json(
           { error: regResult.error || "Failed to register as Agent" },
-          { status: 400 }
+          { status: regResult.statusCode || 400 }
         );
       }
-      const networkData = await getAgentNetworkData(emailLower, true);
+      const networkData = await getAgentNetworkData(emailLower, {
+        bypassCache: true,
+        usePrimary: true,
+      });
+      if (!networkData.isAgent) {
+        console.error("❌ Agent registration did not verify as active in primary DB:", emailLower);
+        return NextResponse.json(
+          { error: "Could not confirm agent activation. Please try again." },
+          { status: 500 }
+        );
+      }
+      if (!regResult.alreadyAgent) {
+        await recordAgencyStatusChange(emailLower);
+      }
       return NextResponse.json({
         success: true,
-        message: "You are now registered as a Paayh Agent!",
+        ...(regResult.alreadyAgent ? { alreadyAgent: true } : {}),
+        message: regResult.alreadyAgent
+          ? "You are already registered as a Paayh Agent!"
+          : "You are now registered as a Paayh Agent!",
         ...sanitizeAgentNetworkForClient(networkData),
       });
     }
@@ -224,7 +251,10 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const networkData = await getAgentNetworkData(emailLower, true);
+      const networkData = await getAgentNetworkData(emailLower, {
+        bypassCache: true,
+        usePrimary: true,
+      });
       const response = NextResponse.json({
         success: true,
         message: "Referral code linked successfully!",
@@ -265,18 +295,29 @@ export async function POST(req: NextRequest) {
         targetRefereeEmail: resolvedRefereeEmail,
       });
 
-      if (optOutResult.success && optOutAction === "force") {
-        await recordAgencyStatusChange(emailLower);
-      }
-
       if (!optOutResult.success) {
         return NextResponse.json(
           { error: optOutResult.error || "Opt-out action failed" },
-          { status: 400 }
+          { status: optOutResult.statusCode || 400 }
         );
       }
 
-      const networkData = await getAgentNetworkData(emailLower, true);
+      const networkData = await getAgentNetworkData(emailLower, {
+        bypassCache: true,
+        usePrimary: true,
+      });
+      if (optOutAction === "force" && networkData.isAgent !== false) {
+        console.error("❌ Agent force opt-out did not verify as inactive in primary DB:", emailLower);
+        return NextResponse.json(
+          { error: "Could not confirm opt-out. Please try again." },
+          { status: 500 }
+        );
+      }
+
+      if (optOutAction === "force") {
+        await recordAgencyStatusChange(emailLower);
+      }
+
       return NextResponse.json({
         success: true,
         message: optOutResult.message,

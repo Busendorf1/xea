@@ -330,6 +330,7 @@ export function useLoggedInNavigation({
 
       if (targetTab && VALID_TABS.includes(targetTab as TabKey)) {
         setActiveTab(targetTab as TabKey);
+        sessionStorage.setItem("paayh_active_tab", targetTab);
         document.cookie = `paayh_active_tab=${targetTab}; path=/; max-age=604800; SameSite=Lax`;
         const targetUrl = targetTab === "feed" ? "/logged-in" : `/logged-in?view=${targetTab}`;
         window.history.replaceState({ paayhAuthGuard: true, tab: targetTab }, "", targetUrl);

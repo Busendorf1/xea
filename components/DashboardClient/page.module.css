@@ -16,7 +16,7 @@
   width: 100%;
   height: 100vh;
   height: 100dvh;
-  padding-top: 68px;
+  padding-top: calc(68px + var(--safe-top, env(safe-area-inset-top, 0px)));
   margin-top: 0;
   box-sizing: border-box;
   overflow: hidden;
@@ -442,7 +442,7 @@
     padding-left: 0;
     padding-right: 0;
     padding-bottom: 0;
-    padding-top: 68px;
+    padding-top: calc(68px + var(--safe-top, env(safe-area-inset-top, 0px)));
   }
 
   .dashboardContainerHeaderHidden {
@@ -453,7 +453,7 @@
     flex: 0 0 100% !important;
     width: 100% !important;
     max-width: 100% !important;
-    padding: 0.5rem 0.25rem;
+    padding: 0.5rem 0.25rem calc(0.75rem + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
     overflow-anchor: none;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-y: contain;
@@ -462,12 +462,12 @@
   .leftSidebar,
   .rightSidebar {
     position: fixed;
-    top: 68px;
+    top: calc(68px + var(--safe-top, env(safe-area-inset-top, 0px)));
     left: 0;
     width: 100% !important;
     max-width: 100% !important;
-    height: calc(100vh - 68px);
-    height: calc(100dvh - 68px);
+    height: calc(100vh - 68px - var(--safe-top, env(safe-area-inset-top, 0px)));
+    height: calc(100dvh - 68px - var(--safe-top, env(safe-area-inset-top, 0px)));
     z-index: 1000;
     transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
     background-color: var(--card-bg);
@@ -581,14 +581,58 @@
   }
 }
 
-/* Foldable Book-Mode (Dual Horizontal Segments) */
+/* Dual-Screen Highlights Drawer Header (Book & Flex Modes) */
+.dualDrawerHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--card-border);
+  background-color: var(--sidebar-bg);
+  position: sticky;
+  top: 0;
+  z-index: 15;
+}
+
+.dualDrawerTitle {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--foreground);
+  letter-spacing: -0.01em;
+}
+
+.dualDrawerCloseBtn {
+  background: transparent;
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.dualDrawerCloseBtn:hover {
+  background-color: var(--card-border);
+}
+
+.showDualDrawer,
+.hideDualDrawer {
+  /* Activated exclusively in dual-segment media queries below */
+}
+
+/* Foldable Book-Mode (Dual Horizontal Segments — e.g. Duo 1114x720) */
 @media (horizontal-viewport-segments: 2) {
   .dashboardContainer {
     max-width: 100%;
-    padding-left: var(--safe-left, env(safe-area-inset-left, 0px));
-    padding-right: var(--safe-right, env(safe-area-inset-right, 0px));
+    padding-left: 0;
+    padding-right: 0;
     padding-top: calc(68px + var(--safe-top, env(safe-area-inset-top, 0px)));
     justify-content: flex-start;
+    overflow-x: clip;
   }
 
   .leftSidebar {
@@ -600,13 +644,45 @@
     pointer-events: none;
   }
 
+  .leftSidebar.showDualDrawer {
+    display: block !important;
+    position: fixed !important;
+    top: calc(68px + var(--safe-top, env(safe-area-inset-top, 0px))) !important;
+    left: 0 !important;
+    flex: none !important;
+    width: env(viewport-segment-width 0 0, 50%) !important;
+    max-width: env(viewport-segment-width 0 0, 50%) !important;
+    height: calc(100dvh - 68px - var(--safe-top, env(safe-area-inset-top, 0px))) !important;
+    z-index: 1050 !important;
+    background-color: var(--sidebar-bg) !important;
+    border-right: 1px solid var(--card-border) !important;
+    overflow-y: auto !important;
+    transform: translateX(0) !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    padding-left: var(--safe-left, env(safe-area-inset-left, 0px));
+    padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
+    box-sizing: border-box;
+  }
+
+  .backdrop {
+    top: calc(68px + var(--safe-top, env(safe-area-inset-top, 0px)));
+    left: 0;
+    width: env(viewport-segment-width 0 0, 50%);
+    height: calc(100dvh - 68px - var(--safe-top, env(safe-area-inset-top, 0px)));
+    z-index: 1040;
+  }
+
   .feedArea {
-    flex: 0 0 env(viewport-segment-width 0 0) !important;
-    width: env(viewport-segment-width 0 0) !important;
-    max-width: env(viewport-segment-width 0 0) !important;
+    flex: 0 0 env(viewport-segment-width 0 0, 50%) !important;
+    width: env(viewport-segment-width 0 0, 50%) !important;
+    max-width: env(viewport-segment-width 0 0, 50%) !important;
     position: static;
     transform: none;
     pointer-events: auto;
+    padding: 0.35rem 0.5rem calc(1rem + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))
+      max(0.5rem, var(--safe-left, env(safe-area-inset-left, 0px)));
+    box-sizing: border-box;
   }
 
   .rightSidebar {
@@ -615,21 +691,30 @@
     opacity: 1 !important;
     pointer-events: auto !important;
     height: 100% !important;
-    margin-left: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0));
-    flex: 0 0 env(viewport-segment-width 1 0) !important;
-    width: env(viewport-segment-width 1 0) !important;
-    max-width: env(viewport-segment-width 1 0) !important;
+    margin-left: calc(env(viewport-segment-left 1 0, 50%) - env(viewport-segment-right 0 0, 50%));
+    flex: 0 0 env(viewport-segment-width 1 0, 50%) !important;
+    width: env(viewport-segment-width 1 0, 50%) !important;
+    max-width: env(viewport-segment-width 1 0, 50%) !important;
+    padding-right: var(--safe-right, env(safe-area-inset-right, 0px));
+    padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
+    box-sizing: border-box;
+  }
+
+  .rightSidebar .sidebarContent {
+    padding: 0.45rem 0.85rem calc(2rem + var(--safe-bottom, env(safe-area-inset-bottom, 0px))) !important;
+    gap: 1rem !important;
   }
 }
 
-/* Foldable Flex-Mode (Dual Vertical Segments) */
+/* Foldable Flex-Mode (Dual Vertical Segments — e.g. Duo 720x1114) */
 @media (vertical-viewport-segments: 2) {
   .dashboardContainer {
     flex-direction: column;
     max-width: 100%;
-    padding-left: var(--safe-left, env(safe-area-inset-left, 0px));
-    padding-right: var(--safe-right, env(safe-area-inset-right, 0px));
+    padding-left: 0;
+    padding-right: 0;
     padding-top: calc(68px + var(--safe-top, env(safe-area-inset-top, 0px)));
+    overflow-x: clip;
   }
 
   .leftSidebar {
@@ -638,14 +723,61 @@
     width: 0 !important;
     max-width: 0 !important;
     overflow: hidden;
+    pointer-events: none;
+  }
+
+  .leftSidebar.showDualDrawer {
+    display: block !important;
+    position: fixed !important;
+    top: calc(68px + var(--safe-top, env(safe-area-inset-top, 0px))) !important;
+    left: 0 !important;
+    flex: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: calc(
+      env(viewport-segment-height 0 0, 50dvh) - 68px - var(--safe-top, env(safe-area-inset-top, 0px))
+    ) !important;
+    max-height: calc(
+      env(viewport-segment-height 0 0, 50dvh) - 68px - var(--safe-top, env(safe-area-inset-top, 0px))
+    ) !important;
+    z-index: 1050 !important;
+    background-color: var(--sidebar-bg) !important;
+    border-right: none !important;
+    border-bottom: 1px solid var(--card-border) !important;
+    overflow-y: auto !important;
+    transform: translateX(0) !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    padding-left: var(--safe-left, env(safe-area-inset-left, 0px));
+    padding-right: var(--safe-right, env(safe-area-inset-right, 0px));
+    box-sizing: border-box;
+  }
+
+  .backdrop {
+    top: calc(68px + var(--safe-top, env(safe-area-inset-top, 0px)));
+    left: 0;
+    width: 100%;
+    height: calc(
+      env(viewport-segment-height 0 0, 50dvh) - 68px - var(--safe-top, env(safe-area-inset-top, 0px))
+    );
+    z-index: 1040;
   }
 
   .feedArea {
-    flex: 0 0 calc(env(viewport-segment-height 0 0) - 68px) !important;
-    height: calc(env(viewport-segment-height 0 0) - 68px) !important;
-    max-height: calc(env(viewport-segment-height 0 0) - 68px) !important;
+    flex: 0 0 calc(
+      env(viewport-segment-height 0 0, 50dvh) - 68px - var(--safe-top, env(safe-area-inset-top, 0px))
+    ) !important;
+    height: calc(
+      env(viewport-segment-height 0 0, 50dvh) - 68px - var(--safe-top, env(safe-area-inset-top, 0px))
+    ) !important;
+    max-height: calc(
+      env(viewport-segment-height 0 0, 50dvh) - 68px - var(--safe-top, env(safe-area-inset-top, 0px))
+    ) !important;
     width: 100% !important;
     max-width: 100% !important;
+    padding: 0.35rem max(0.5rem, var(--safe-right, env(safe-area-inset-right, 0px))) 0.75rem
+      max(0.5rem, var(--safe-left, env(safe-area-inset-left, 0px)));
+    box-sizing: border-box;
   }
 
   .rightSidebar {
@@ -656,10 +788,19 @@
     flex: 1 1 auto !important;
     width: 100% !important;
     max-width: 100% !important;
-    margin-top: calc(env(viewport-segment-top 0 1) - env(viewport-segment-bottom 0 0));
-    height: env(viewport-segment-height 0 1) !important;
+    margin-top: calc(env(viewport-segment-top 0 1, 50dvh) - env(viewport-segment-bottom 0 0, 50dvh));
+    height: env(viewport-segment-height 0 1, 50dvh) !important;
     border-left: none;
     border-top: 1px solid var(--card-border);
+    padding-left: var(--safe-left, env(safe-area-inset-left, 0px));
+    padding-right: var(--safe-right, env(safe-area-inset-right, 0px));
+    padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
+    box-sizing: border-box;
+  }
+
+  .rightSidebar .sidebarContent {
+    padding: 0.5rem 0.75rem calc(2.25rem + var(--safe-bottom, env(safe-area-inset-bottom, 0px))) !important;
+    gap: 1rem !important;
   }
 }
 

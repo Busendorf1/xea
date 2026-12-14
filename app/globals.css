@@ -455,30 +455,50 @@ video::-webkit-media-controls {
 /* Foldable Dual-Screen & Flip Cover-Screen Responsive Rules */
 @media (horizontal-viewport-segments: 2) {
   :root {
-    --fold-left-width: env(viewport-segment-width 0 0);
-    --fold-right-left: env(viewport-segment-left 1 0);
-    --fold-hinge-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0));
+    --fold-left-width: env(viewport-segment-width 0 0, 50vw);
+    --fold-right-left: env(viewport-segment-left 1 0, 50vw);
+    --fold-right-width: env(viewport-segment-width 1 0, 50vw);
+    --fold-hinge-gap: calc(env(viewport-segment-left 1 0, 50vw) - env(viewport-segment-right 0 0, 50vw));
   }
 
   .applePageShell {
-    max-width: calc(env(viewport-segment-width 0 0) - 16px);
-    margin-left: 0;
+    max-width: calc(env(viewport-segment-width 0 0, 50vw) - 20px);
+    margin-left: max(10px, var(--safe-left, 0px));
+    margin-right: auto;
   }
 
   .appleModalSurface {
-    max-width: calc(env(viewport-segment-width 0 0) - 24px);
-    margin-left: 0;
+    max-width: calc(env(viewport-segment-width 0 0, 50vw) - 24px);
+    margin-left: max(12px, var(--safe-left, 0px));
+    margin-right: auto;
+  }
+
+  .globalToastHud {
+    left: calc(env(viewport-segment-width 0 0, 50vw) / 2);
+    max-width: calc(env(viewport-segment-width 0 0, 50vw) - 24px);
+    white-space: normal;
+    text-align: center;
   }
 }
 
 @media (vertical-viewport-segments: 2) {
   :root {
-    --fold-hinge-gap: calc(env(viewport-segment-top 0 1) - env(viewport-segment-bottom 0 0));
+    --fold-top-height: env(viewport-segment-height 0 0, 50dvh);
+    --fold-bottom-top: env(viewport-segment-top 0 1, 50dvh);
+    --fold-bottom-height: env(viewport-segment-height 0 1, 50dvh);
+    --fold-hinge-gap: calc(env(viewport-segment-top 0 1, 50dvh) - env(viewport-segment-bottom 0 0, 50dvh));
   }
 
   .appleModalSurface {
-    max-height: calc(env(viewport-segment-height 0 0) - 24px);
+    max-height: calc(env(viewport-segment-height 0 0, 50dvh) - 24px - var(--safe-top, 0px));
     overflow-y: auto;
+  }
+
+  .globalToastHud {
+    bottom: calc(100dvh - env(viewport-segment-bottom 0 0, 50dvh) + 14px);
+    max-width: calc(100vw - 24px);
+    white-space: normal;
+    text-align: center;
   }
 }
 

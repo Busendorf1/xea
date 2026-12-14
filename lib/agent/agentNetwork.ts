@@ -84,7 +84,7 @@ export async function getAgentNetworkData(
     }
   }
 
-  const readDb = getSafeReadDb();
+  const readDb = opts.usePrimary ? supabaseAdmin : getSafeReadDb();
   const downlineMap = new Map<string, StoredReferralEdge>();
   let uplineEdge: StoredReferralEdge | null = null;
 
@@ -151,12 +151,27 @@ export async function getAgentNetworkData(
   );
   const isBanned = Boolean(redisBanData || dbBanned);
   const agentStatus = {
-    isAgent: isBanned ? false : Boolean(userRow?.is_agent ?? memoryAgentFlags.get(cleanEmail)?.isAgent),
-    registeredAt: userRow?.agent_registered_at || memoryAgentFlags.get(cleanEmail)?.registeredAt || null,
+    isAgent: isBanned
+      ? false
+      : userRow
+      ? Boolean(userRow.is_agent)
+      : Boolean(memoryAgentFlags.get(cleanEmail)?.isAgent),
+    registeredAt: userRow
+      ? userRow.agent_registered_at || null
+      : memoryAgentFlags.get(cleanEmail)?.registeredAt || null,
     isBanned,
     bannedUntil: redisBanData?.bannedUntil || (dbBanned ? userRow?.agent_banned_until : null),
     banReason: redisBanData?.reason || (dbBanned ? userRow?.agent_ban_reason : null),
   };
+
+  if (userRow) {
+    memoryAgentFlags.set(cleanEmail, agentStatus);
+    if (bypassCache && isRedisReady()) {
+      redisConnection
+        .set(`agent:status:${cleanEmail}`, JSON.stringify(agentStatus), "EX", 3600)
+        .catch(() => {});
+    }
+  }
 
   const referralCode = userRow?.referral_code
     ? String(userRow.referral_code).toUpperCase().trim()

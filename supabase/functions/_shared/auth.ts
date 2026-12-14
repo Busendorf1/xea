@@ -68,6 +68,24 @@ async function hashTokenEdge(token: string): Promise<string> {
 const MAX_EDGE_REV_NEG = 5000;
 const EDGE_REV_NEG_TTL_MS = 10 * 1000;
 const revNegCache = new Map<string, number>();
+let edgeRedisQuotaCooldownUntil = 0;
+
+function isUpstashQuotaErrorEdge(bodyText: string): boolean {
+  const lower = String(bodyText || "").toLowerCase();
+  return (
+    lower.includes("max requests limit exceeded") ||
+    lower.includes("max daily request limit exceeded") ||
+    lower.includes("quota exceeded")
+  );
+}
+
+function tripEdgeRedisQuotaCooldown(): void {
+  edgeRedisQuotaCooldownUntil = Date.now() + 5 * 60 * 1000;
+}
+
+function isEdgeRedisInQuotaCooldown(): boolean {
+  return Date.now() < edgeRedisQuotaCooldownUntil;
+}
 
 function isGenuineAppleRelayEdge(sub: unknown, email: unknown): boolean {
   const cleanSub = typeof sub === "string" ? sub.trim() : "";
@@ -95,7 +113,7 @@ async function isTokenRevokedEdge(
 
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
   const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !token) return false;
+  if (!url || !token || isEdgeRedisInQuotaCooldown()) return false;
 
   const base = url.replace(/\/+$/, "");
   const cmds: Array<string[]> = [];
@@ -124,11 +142,32 @@ async function isTokenRevokedEdge(
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
-    // Fail closed when Upstash revocation store is configured but returns an error
-    if (!res.ok) return true;
+    if (!res.ok) {
+      if (res.status === 400 || res.status === 429) {
+        const errBody = await res.text().catch(() => "");
+        if (isUpstashQuotaErrorEdge(errBody)) {
+          // Match web lib/redis.ts 5-minute circuit breaker when Upstash hits its request cap
+          tripEdgeRedisQuotaCooldown();
+          return false;
+        }
+      }
+      // Fail closed on all non-quota Upstash errors (5xx, auth failure, unexpected 4xx)
+      return true;
+    }
 
     const data = await res.json().catch(() => null);
     if (!Array.isArray(data)) return true;
+    if (
+      data.some(
+        (entry) =>
+          entry &&
+          typeof entry.error === "string" &&
+          isUpstashQuotaErrorEdge(entry.error),
+      )
+    ) {
+      tripEdgeRedisQuotaCooldown();
+      return false;
+    }
 
     const revokedTokenFlag =
       revokedTokenIdx >= 0 && data[revokedTokenIdx]?.result != null
@@ -325,7 +364,7 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
 
   const redisUrl = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
   const redisToken = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (redisUrl && redisToken && tokenDigest) {
+  if (redisUrl && redisToken && tokenDigest && !isEdgeRedisInQuotaCooldown()) {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 1500);
@@ -334,7 +373,12 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
         { headers: { Authorization: `Bearer ${redisToken}` }, signal: controller.signal },
       );
       clearTimeout(timeoutId);
-      if (rRes.ok) {
+      if (!rRes.ok && (rRes.status === 400 || rRes.status === 429)) {
+        const errBody = await rRes.text().catch(() => "");
+        if (isUpstashQuotaErrorEdge(errBody)) {
+          tripEdgeRedisQuotaCooldown();
+        }
+      } else if (rRes.ok) {
         const rJson = await rRes.json().catch(() => null);
         const raw = typeof rJson?.result === "string" ? rJson.result.trim() : "";
         let rEmail = "";
@@ -484,7 +528,7 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
             email,
             expiresAt: Date.now() + EDGE_TOKEN_CACHE_TTL_MS,
           });
-          if (redisUrl && redisToken && tokenDigest) {
+          if (redisUrl && redisToken && tokenDigest && !isEdgeRedisInQuotaCooldown()) {
             fetch(
               `${redisUrl.replace(/\/+$/, "")}/set/${encodeURIComponent(`auth:bearer:${tokenDigest}`)}/${encodeURIComponent(JSON.stringify({ email }))}/EX/900`,
               { method: "POST", headers: { Authorization: `Bearer ${redisToken}` } },

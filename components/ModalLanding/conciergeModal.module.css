@@ -414,3 +414,53 @@
     max-height: calc(100dvh - clamp(1.25rem, 3.5vh, 2.5rem));
   }
 }
+
+/* Duo Book-Mode: center Concierge Dialogue strictly inside Left Screen 0 0 */
+@media (horizontal-viewport-segments: 2) {
+  .modalBackdrop {
+    padding-left: max(14px, var(--safe-left, env(safe-area-inset-left, 0px)));
+    padding-right: calc(100vw - env(viewport-segment-right 0 0, 50vw) + 14px);
+    box-sizing: border-box;
+  }
+
+  .modalDialog {
+    width: 100%;
+    max-width: calc(env(viewport-segment-width 0 0, 50vw) - 28px);
+    height: min(88dvh, 680px);
+    max-height: calc(
+      100dvh - 24px - var(--safe-top, env(safe-area-inset-top, 0px)) - var(--safe-bottom, env(safe-area-inset-bottom, 0px))
+    );
+    min-height: 0;
+    margin: 0;
+  }
+}
+
+/* Duo Flex-Mode: center Concierge Dialogue strictly inside Top Screen 0 0 above the fold */
+@media (vertical-viewport-segments: 2) {
+  .modalBackdrop {
+    padding-top: max(10px, var(--safe-top, env(safe-area-inset-top, 0px)));
+    padding-bottom: calc(100dvh - env(viewport-segment-bottom 0 0, 50dvh) + 10px);
+    box-sizing: border-box;
+  }
+
+  .modalDialog {
+    width: 100%;
+    max-width: min(560px, calc(100vw - 24px));
+    height: 100%;
+    max-height: calc(
+      env(viewport-segment-height 0 0, 50dvh) - 20px - var(--safe-top, env(safe-area-inset-top, 0px))
+    );
+    min-height: 0;
+    margin: 0;
+    border-radius: 16px;
+  }
+}
+
+/* Short Landscape / Duo Compact Height */
+@media (max-height: 580px) {
+  .modalDialog {
+    min-height: 0;
+    height: calc(100dvh - 1.25rem);
+    max-height: calc(100dvh - 1.25rem);
+  }
+}

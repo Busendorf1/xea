@@ -326,6 +326,7 @@ export default function DashboardProfileCard({
             mutualCount={user.mutual_count}
             formatCurrency={formatCurrency}
             onSelectTab={onSelectTab}
+            userEmail={user.email}
           />
 
           <span className={styles.profileStatDot}>·</span>

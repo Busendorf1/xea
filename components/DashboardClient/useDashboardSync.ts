@@ -499,6 +499,27 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
       fetchNotifications(true);
     };
 
+    const handleAgentNetworkLoaded = (e: Event) => {
+      const detail = (e as CustomEvent<{ isAgent?: unknown; referralCode?: unknown }>)?.detail;
+      if (!detail || typeof detail.isAgent !== "boolean") return;
+      const nextIsAgent = detail.isAgent;
+      const nextReferralCode =
+        typeof detail.referralCode === "string" && detail.referralCode.trim()
+          ? detail.referralCode.trim()
+          : null;
+      setUser((prev) => {
+        const resolvedReferralCode = nextReferralCode || prev.referral_code;
+        if (prev.is_agent === nextIsAgent && prev.referral_code === resolvedReferralCode) {
+          return prev;
+        }
+        return {
+          ...prev,
+          is_agent: nextIsAgent,
+          ...(nextReferralCode ? { referral_code: nextReferralCode } : {}),
+        };
+      });
+    };
+
     window.addEventListener("focus", onFocus);
     window.addEventListener("xea:click-increment", handleClickIncrement);
     window.addEventListener("xea:live-balance-sync", handleLiveBalanceSync);
@@ -510,6 +531,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
     window.addEventListener("paayh:payment_verified", handleWalletUpdated);
     window.addEventListener("paayh:transfer_completed", handleWalletUpdated);
     window.addEventListener("paayh:balance_updated", handleWalletUpdated);
+    window.addEventListener("paayh:agent_network_loaded", handleAgentNetworkLoaded);
 
     return () => {
       window.removeEventListener("focus", onFocus);
@@ -523,6 +545,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
       window.removeEventListener("paayh:payment_verified", handleWalletUpdated);
       window.removeEventListener("paayh:transfer_completed", handleWalletUpdated);
       window.removeEventListener("paayh:balance_updated", handleWalletUpdated);
+      window.removeEventListener("paayh:agent_network_loaded", handleAgentNetworkLoaded);
     };
   }, [email, fetchNotifications, refreshProfileQuietly, triggerEarnFeedback]);
 

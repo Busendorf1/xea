@@ -546,26 +546,32 @@
 @media (horizontal-viewport-segments: 2) {
   .card,
   .pollCard {
-    max-width: calc(env(viewport-segment-width 0 0) - 24px);
-    margin-left: 0;
+    max-width: calc(env(viewport-segment-width 0 0, 50vw) - 16px);
+    margin-left: auto;
+    margin-right: auto;
   }
   .card :global([role="dialog"]) {
-    max-width: calc(env(viewport-segment-width 0 0) - 24px);
-    margin-left: 0;
+    max-width: calc(env(viewport-segment-width 0 0, 50vw) - 24px);
+    margin-left: auto;
+    margin-right: auto;
   }
   .toastHud {
-    left: calc(env(viewport-segment-width 0 0) / 2);
-    max-width: calc(env(viewport-segment-width 0 0) - 24px);
+    left: calc(env(viewport-segment-width 0 0, 50vw) / 2);
+    max-width: calc(env(viewport-segment-width 0 0, 50vw) - 24px);
   }
 }
 @media (vertical-viewport-segments: 2) {
   .card :global([role="dialog"]) {
-    max-height: calc(env(viewport-segment-height 0 0) - 24px);
+    max-height: calc(env(viewport-segment-height 0 0, 50dvh) - 24px);
     overflow-y: auto;
   }
   .pollCard {
-    max-height: calc(env(viewport-segment-height 0 0) - 24px);
+    max-height: calc(env(viewport-segment-height 0 0, 50dvh) - 24px);
     overflow-y: auto;
+  }
+  .toastHud {
+    bottom: calc(100dvh - env(viewport-segment-bottom 0 0, 50dvh) + 14px);
+    max-width: calc(100vw - 24px);
   }
 }
 @media (max-width: 380px) {

@@ -175,10 +175,10 @@ export async function setAgentBan({
           86400 * 365
         )
         .catch(() => {});
-      await redisConnection.del(`agent:network:${cleanEmail}`).catch(() => {});
+      await redisConnection.del(`agent:net_cache:${cleanEmail}`).catch(() => {});
     }
     try {
-      await supabaseAdmin
+      const { error: unbanErr } = await supabaseAdmin
         .from("users")
         .update({
           agent_banned_until: null,
@@ -186,6 +186,16 @@ export async function setAgentBan({
           agent_banned_at: null,
         })
         .eq("email", cleanEmail);
+
+      if (unbanErr && /agent_banned_at|column .* does not exist|PGRST204/i.test(String(unbanErr.message || unbanErr.code || ""))) {
+        await supabaseAdmin
+          .from("users")
+          .update({
+            agent_banned_until: null,
+            agent_ban_reason: null,
+          })
+          .eq("email", cleanEmail);
+      }
 
       await supabaseAdmin.from("notifications").insert({
         user_email: cleanEmail,
@@ -231,11 +241,11 @@ export async function setAgentBan({
         86400 * 365
       )
       .catch(() => {});
-    await redisConnection.del(`agent:network:${cleanEmail}`).catch(() => {});
+    await redisConnection.del(`agent:net_cache:${cleanEmail}`).catch(() => {});
   }
 
   try {
-    await supabaseAdmin
+    const { error: banErr } = await supabaseAdmin
       .from("users")
       .update({
         is_agent: false,
@@ -245,6 +255,18 @@ export async function setAgentBan({
         agent_banned_at: banPayload.bannedAt,
       })
       .eq("email", cleanEmail);
+
+    if (banErr && /agent_banned_at|column .* does not exist|PGRST204/i.test(String(banErr.message || banErr.code || ""))) {
+      await supabaseAdmin
+        .from("users")
+        .update({
+          is_agent: false,
+          agent_registered_at: null,
+          agent_banned_until: banPayload.bannedUntil,
+          agent_ban_reason: banPayload.reason,
+        })
+        .eq("email", cleanEmail);
+    }
 
     await supabaseAdmin.from("notifications").insert({
       user_email: cleanEmail,

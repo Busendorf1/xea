@@ -322,3 +322,20 @@
     border-color: var(--card-border);
   }
 }
+
+/* Duo Book-Mode: anchor Scroll-to-Top inside bottom-right of Left Screen 0 0 (Feed pane) */
+@media (horizontal-viewport-segments: 2) {
+  .scrollTopBtn {
+    right: auto;
+    left: calc(env(viewport-segment-width 0 0, 50vw) - 54px);
+    bottom: calc(20px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+}
+
+/* Duo Flex-Mode: anchor Scroll-to-Top above the horizontal fold inside Top Screen 0 0 */
+@media (vertical-viewport-segments: 2) {
+  .scrollTopBtn {
+    right: max(16px, var(--safe-right, env(safe-area-inset-right, 0px)));
+    bottom: calc(100dvh - env(viewport-segment-bottom 0 0, 50dvh) + 14px);
+  }
+}

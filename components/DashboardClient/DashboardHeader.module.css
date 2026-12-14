@@ -6,7 +6,8 @@
   top: 0;
   left: 0;
   width: 100%;
-  height: 68px;
+  height: calc(68px + var(--safe-top, env(safe-area-inset-top, 0px)));
+  padding-top: var(--safe-top, env(safe-area-inset-top, 0px));
   background-color: var(--background);
   border-bottom: 1px solid var(--card-border);
   z-index: 1100;
@@ -183,6 +184,34 @@
   border-color: var(--primary);
 }
 
+/* Duo Book-Mode Highlights Toggle Pill */
+.duoHighlightsBtn {
+  background-color: var(--sidebar-bg);
+  border: 1px solid var(--card-border);
+  color: var(--foreground);
+  padding: 5px 11px;
+  border-radius: var(--radius-pill, 9999px);
+  font-size: 0.78rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+}
+
+.duoHighlightsBtn:hover {
+  background-color: var(--card-border);
+}
+
+.duoHighlightsBtnActive {
+  background-color: var(--primary);
+  color: var(--background);
+  border-color: var(--primary);
+}
+
 /* Mobile Toggles Elements */
 .mobileControls {
   display: flex;
@@ -344,5 +373,70 @@
   }
   .desktopNav a {
     font-size: 1.05rem;
+  }
+}
+
+/* Duo Book-Mode (Dual Horizontal Segments): Logo strictly in Left Screen 0 0, Controls strictly in Right Screen 1 0 */
+@media (horizontal-viewport-segments: 2) {
+  .headerContent {
+    display: grid;
+    grid-template-columns: env(viewport-segment-width 0 0, 50%) env(viewport-segment-width 1 0, 50%);
+    column-gap: calc(env(viewport-segment-left 1 0, 50%) - env(viewport-segment-right 0 0, 50%));
+    align-items: center;
+    max-width: 100%;
+    padding: 0;
+    margin: 0;
+    box-sizing: border-box;
+  }
+
+  .logoGroup {
+    grid-column: 1;
+    justify-self: start;
+    padding-left: max(14px, var(--safe-left, env(safe-area-inset-left, 0px)));
+    padding-right: 10px;
+    min-width: 0;
+  }
+
+  .headerRight,
+  .mobileControls {
+    grid-column: 2;
+    justify-self: end;
+    justify-content: flex-end;
+    gap: 0.55rem;
+    padding-left: 10px;
+    padding-right: max(12px, var(--safe-right, env(safe-area-inset-right, 0px)));
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .desktopNav {
+    gap: 0.7rem;
+    min-width: 0;
+  }
+
+  .desktopNav a {
+    font-size: 0.8rem;
+    white-space: nowrap;
+  }
+
+  .appSub {
+    display: none;
+  }
+}
+
+/* Duo Flex-Mode (Dual Vertical Segments): Safe-area aware single-row top bar */
+@media (vertical-viewport-segments: 2) {
+  .headerContent {
+    max-width: 100%;
+    padding-left: max(14px, var(--safe-left, env(safe-area-inset-left, 0px)));
+    padding-right: max(14px, var(--safe-right, env(safe-area-inset-right, 0px)));
+  }
+}
+
+/* Flip Phone Cover-Screen Compact Mode (matches DashboardClient 56px header height) */
+@media (max-width: 380px), (max-height: 480px) {
+  .header {
+    height: calc(56px + var(--safe-top, env(safe-area-inset-top, 0px)));
   }
 }

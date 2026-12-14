@@ -15,6 +15,7 @@ import {
 import PublicationsTabView from "./_components/PublicationsTabView";
 import { useLoggedInNavigation, type TabKey } from "./_components/useLoggedInNavigation";
 import { encodeAdBlurbToken } from "@/lib/utils/adShare";
+import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import styles from "./LoggedInClientContainer.module.css";
 
 export type { TabKey };
@@ -235,7 +236,12 @@ export default function LoggedInClientContainer({
 
         {activeTab === "agent" && (
           <div className="py-4">
-            <BecomeAgentPage />
+            <BecomeAgentPage
+              userEmail={email || session?.user?.email}
+              formatCurrency={(amount) =>
+                globalFormatCurrency(amount, user?.country, { convertFromNgn: true })
+              }
+            />
           </div>
         )}
 

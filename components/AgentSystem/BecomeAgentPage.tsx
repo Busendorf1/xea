@@ -16,7 +16,13 @@ const AgentNetworkModal = dynamic(() => import("./AgentNetworkModal"), {
   ssr: false,
 });
 
-export function BecomeAgentPage({ formatCurrency }: { formatCurrency?: (val: number | string) => string }) {
+export function BecomeAgentPage({
+  formatCurrency,
+  userEmail,
+}: {
+  formatCurrency?: (val: number | string) => string;
+  userEmail?: string | null;
+}) {
   const {
     data,
     loadingMore,
@@ -28,7 +34,7 @@ export function BecomeAgentPage({ formatCurrency }: { formatCurrency?: (val: num
     triggerOptOutAction,
     refreshNetwork,
     loadMoreInvites,
-  } = useAgentNetwork();
+  } = useAgentNetwork(userEmail);
   const [showNetworkModal, setShowNetworkModal] = useState(false);
   const [confirmAgentOptOut, setConfirmAgentOptOut] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);

@@ -39,7 +39,7 @@ export async function handleAgentOptOut({
     | "referee_reject"
     | "force";
   targetRefereeEmail?: string;
-}): Promise<{ success: boolean; message: string; error?: string }> {
+}): Promise<{ success: boolean; message: string; error?: string; statusCode?: number }> {
   const cleanActor = actorEmail.toLowerCase().trim();
   const nowIso = new Date().toISOString();
 
@@ -302,23 +302,49 @@ export async function handleAgentOptOut({
 
     if (uplineEmail) {
       affectedEmails.push(uplineEmail);
-      const forcedUpEdge: StoredReferralEdge = {
-        referrerEmail: uplineEmail,
-        refereeEmail: cleanActor,
-        commissionRate: 0.01,
-        totalCommissionEarned: Number(upRow?.total_commission_earned ?? 0),
-        optOutStatus: "forced",
-        optOutRequestedAt: nowIso,
-        createdAt: upRow?.created_at || nowIso,
-      };
-      memoryReferralEdges.set(cleanActor, forcedUpEdge);
-      if (isRedisReady()) {
-        await Promise.all([
-          redisConnection.set(`agent:edge:${cleanActor}`, JSON.stringify(forcedUpEdge), "EX", 86400 * 365).catch(() => {}),
-          redisConnection.srem(`agent:downline:${uplineEmail}`, cleanActor).catch(() => {}),
-        ]);
-      }
     }
+
+    const [upRefSettled, userOptOutSettled] = await Promise.allSettled([
+      supabaseAdmin
+        .from("referrals")
+        .update({ status: "opted_out", opt_out_status: "forced", is_opted_out: true })
+        .eq("referee_email", cleanActor),
+      supabaseAdmin
+        .from("users")
+        .update({ is_agent: false, referred_by: null })
+        .eq("email", cleanActor),
+    ]);
+
+    if (userOptOutSettled.status === "rejected") {
+      const dbEx = userOptOutSettled.reason;
+      console.error(
+        "❌ Database exception during force opt-out:",
+        dbEx instanceof Error ? dbEx.message : dbEx
+      );
+      return {
+        success: false,
+        statusCode: 500,
+        message: "",
+        error: "Something went wrong, please try again.",
+      };
+    }
+
+    const userOptOutRes = userOptOutSettled.value;
+    if (userOptOutRes?.error) {
+      console.error(
+        "❌ Failed to persist force opt-out in database:",
+        userOptOutRes.error.message || userOptOutRes.error
+      );
+      return {
+        success: false,
+        statusCode: 500,
+        message: "",
+        error: "Something went wrong, please try again.",
+      };
+    }
+
+    const upRefRes =
+      upRefSettled.status === "fulfilled" ? upRefSettled.value : { error: upRefSettled.reason };
 
     // Bounded chunked SQL updates (safe at 500M+ scale without giant locks)
     const clearedDownlineEmails: string[] = [];
@@ -326,16 +352,6 @@ export async function handleAgentOptOut({
       const BATCH_SIZE = 1000;
       const MAX_CHUNKS = 500;
 
-      const [upRefRes] = await Promise.all([
-        supabaseAdmin
-          .from("referrals")
-          .update({ status: "opted_out", opt_out_status: "forced", is_opted_out: true })
-          .eq("referee_email", cleanActor),
-        supabaseAdmin
-          .from("users")
-          .update({ is_agent: false, referred_by: null })
-          .eq("email", cleanActor),
-      ]);
       if (upRefRes?.error) {
         await supabaseAdmin
           .from("referrals")
@@ -420,7 +436,7 @@ export async function handleAgentOptOut({
       }
     } catch {}
 
-    // Clear in-memory & Redis downline state safely without mutating during Map iteration or calling O(N) SMEMBERS
+    // Clear in-memory & Redis downline/upline state ONLY after primary users.update succeeded
     for (const refEmail of clearedDownlineEmails) {
       memoryReferralEdges.delete(refEmail);
     }
@@ -429,6 +445,19 @@ export async function handleAgentOptOut({
       if (v.referrerEmail === cleanActor) {
         memoryReferralEdges.delete(k);
       }
+    }
+    let forcedUpEdge: StoredReferralEdge | null = null;
+    if (uplineEmail) {
+      forcedUpEdge = {
+        referrerEmail: uplineEmail,
+        refereeEmail: cleanActor,
+        commissionRate: 0.01,
+        totalCommissionEarned: Number(upRow?.total_commission_earned ?? 0),
+        optOutStatus: "forced",
+        optOutRequestedAt: nowIso,
+        createdAt: upRow?.created_at || nowIso,
+      };
+      memoryReferralEdges.set(cleanActor, forcedUpEdge);
     }
     memoryAgentFlags.set(cleanActor, { isAgent: false, registeredAt: null });
 
@@ -443,12 +472,21 @@ export async function handleAgentOptOut({
             await redisConnection.del(...edgeKeys.slice(i, i + 500)).catch(() => {});
           }
         }
-        await Promise.all([
+        const redisOps: Promise<unknown>[] = [
           redisConnection.del(`agent:downline:${cleanActor}`).catch(() => {}),
           redisConnection
             .set(`agent:status:${cleanActor}`, JSON.stringify({ isAgent: false, registeredAt: null }), "EX", 86400 * 365)
             .catch(() => {}),
-        ]);
+        ];
+        if (uplineEmail && forcedUpEdge) {
+          redisOps.push(
+            redisConnection
+              .set(`agent:edge:${cleanActor}`, JSON.stringify(forcedUpEdge), "EX", 86400 * 365)
+              .catch(() => {}),
+            redisConnection.srem(`agent:downline:${uplineEmail}`, cleanActor).catch(() => {})
+          );
+        }
+        await Promise.all(redisOps);
       } catch {}
     }
 
