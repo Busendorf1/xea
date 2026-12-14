@@ -2,11 +2,12 @@
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Clock, ArrowLeft, Users } from "lucide-react";
+import { X, Clock, ArrowLeft, Users, ChevronLeft, ChevronRight } from "lucide-react";
 import { sendMoneySchema } from "@/lib/validationSchemas";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { UserProfile } from "./types";
 import { TransferSuccessData } from "@/components/ui/TransferSuccessModal";
+import Avatar from "@/components/ui/Avatar";
 import type { TransferBeneficiary } from "@/lib/payments/beneficiariesHelper";
 import styles from "./DashboardModals.module.css";
 
@@ -22,36 +23,6 @@ interface SendMoneyModalProps {
   onUpdateBalance: (newBalance: number) => void;
   onRefreshProfile: () => void;
   onFetchNotifications: () => void;
-}
-
-const AVATAR_TONES = [
-  "#059669",
-  "#2563eb",
-  "#7c3aed",
-  "#d97706",
-  "#0891b2",
-  "#dc2626",
-  "#4f46e5",
-];
-
-function getBeneficiaryInitials(label: string): string {
-  const clean = String(label || "")
-    .replace(/^@+/, "")
-    .trim();
-  if (!clean) return "PU";
-  const parts = clean.split(/[\s._-]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  }
-  return clean.slice(0, 2).toUpperCase();
-}
-
-function getBeneficiaryTone(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  }
-  return AVATAR_TONES[hash % AVATAR_TONES.length];
 }
 
 function formatHistoryDate(iso: string): string {
@@ -91,7 +62,10 @@ export default function SendMoneyModal({
   const [beneficiaries, setBeneficiaries] = useState<TransferBeneficiary[]>([]);
   const [loadingBeneficiaries, setLoadingBeneficiaries] = useState(false);
   const [beneficiarySearch, setBeneficiarySearch] = useState("");
-  const [failedAvatarIds, setFailedAvatarIds] = useState<Record<string, boolean>>({});
+  const [beneficiaryScrollState, setBeneficiaryScrollState] = useState({
+    canLeft: false,
+    canRight: false,
+  });
   const [activeHistoryBeneficiary, setActiveHistoryBeneficiary] =
     useState<TransferBeneficiary | null>(null);
   const [recipientLookup, setRecipientLookup] = useState<{
@@ -108,6 +82,7 @@ export default function SendMoneyModal({
   const needsFreshBeneficiariesRef = useRef<boolean>(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+  const beneficiariesRowRef = useRef<HTMLDivElement | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
   const submittingSendRef = useRef<boolean>(false);
   const transferIdempotencyRef = useRef<{ sig: string; key: string } | null>(null);
@@ -363,6 +338,55 @@ export default function SendMoneyModal({
     });
   }, [beneficiaries, beneficiarySearch]);
 
+  const updateBeneficiaryScrollState = useCallback(() => {
+    const el = beneficiariesRowRef.current;
+    if (!el) {
+      setBeneficiaryScrollState((prev) =>
+        prev.canLeft || prev.canRight ? { canLeft: false, canRight: false } : prev
+      );
+      return;
+    }
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const canLeft = el.scrollLeft > 4;
+    const canRight = maxScroll - el.scrollLeft > 4;
+    setBeneficiaryScrollState((prev) =>
+      prev.canLeft === canLeft && prev.canRight === canRight ? prev : { canLeft, canRight }
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || activeHistoryBeneficiary) return;
+    const raf = window.requestAnimationFrame(updateBeneficiaryScrollState);
+    window.addEventListener("resize", updateBeneficiaryScrollState);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", updateBeneficiaryScrollState);
+    };
+  }, [isOpen, activeHistoryBeneficiary, filteredBeneficiaries, updateBeneficiaryScrollState]);
+
+  const scrollBeneficiariesBy = useCallback((direction: "left" | "right") => {
+    const el = beneficiariesRowRef.current;
+    if (!el) return;
+    const step = Math.max(220, Math.floor(el.clientWidth * 0.72));
+    el.scrollBy({
+      left: direction === "left" ? -step : step,
+      behavior: "smooth",
+    });
+  }, []);
+
+  const handleBeneficiariesWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    const el = beneficiariesRowRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth + 4) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+      const atStart = el.scrollLeft <= 1 && e.deltaY < 0;
+      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1 && e.deltaY > 0;
+      if (!atStart && !atEnd) {
+        el.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }
+  }, []);
+
   const matchedBeneficiary = useMemo(() => {
     const clean = sendRecipientEmail.trim().toLowerCase();
     if (!clean) return null;
@@ -606,29 +630,14 @@ export default function SendMoneyModal({
 
                   <div className={styles.historyProfileCard}>
                     <div className={styles.historyProfileLeft}>
-                      <div
+                      <Avatar
+                        src={activeHistoryBeneficiary.avatarUrl}
+                        name={activeHistoryBeneficiary.displayName}
+                        gender={activeHistoryBeneficiary.gender}
+                        size={40}
+                        alt={activeHistoryBeneficiary.displayName}
                         className={styles.beneficiaryAvatar}
-                        style={{
-                          backgroundColor: getBeneficiaryTone(activeHistoryBeneficiary.id),
-                        }}
-                      >
-                        {activeHistoryBeneficiary.avatarUrl &&
-                        !failedAvatarIds[activeHistoryBeneficiary.id] ? (
-                          <img
-                            src={activeHistoryBeneficiary.avatarUrl}
-                            alt={activeHistoryBeneficiary.displayName}
-                            className={styles.beneficiaryAvatarImg}
-                            onError={() =>
-                              setFailedAvatarIds((prev) => ({
-                                ...prev,
-                                [activeHistoryBeneficiary.id]: true,
-                              }))
-                            }
-                          />
-                        ) : (
-                          getBeneficiaryInitials(activeHistoryBeneficiary.displayName)
-                        )}
-                      </div>
+                      />
                       <div className={styles.historyProfileInfo}>
                         <span className={styles.historyProfileName}>
                           {activeHistoryBeneficiary.displayName}
@@ -723,6 +732,28 @@ export default function SendMoneyModal({
                           </span>
                         )}
                       </div>
+                      {(beneficiaryScrollState.canLeft || beneficiaryScrollState.canRight) && (
+                        <div className={styles.beneficiariesNavControls}>
+                          <button
+                            type="button"
+                            className={styles.beneficiariesScrollBtn}
+                            onClick={() => scrollBeneficiariesBy("left")}
+                            disabled={!beneficiaryScrollState.canLeft}
+                            aria-label="Scroll beneficiaries left"
+                          >
+                            <ChevronLeft size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.beneficiariesScrollBtn}
+                            onClick={() => scrollBeneficiariesBy("right")}
+                            disabled={!beneficiaryScrollState.canRight}
+                            aria-label="Scroll beneficiaries right"
+                          >
+                            <ChevronRight size={14} />
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {beneficiaries.length > 5 && (
@@ -744,56 +775,60 @@ export default function SendMoneyModal({
                         No saved beneficiaries match &ldquo;{beneficiarySearch.trim()}&rdquo;.
                       </span>
                     ) : (
-                      <div className={styles.beneficiariesRow}>
-                        {filteredBeneficiaries.map((b) => {
-                          const isSelected = matchedBeneficiary?.id === b.id;
-                          return (
-                            <div
-                              key={b.id}
-                              className={`${styles.beneficiaryChip} ${
-                                isSelected ? styles.beneficiaryChipActive : ""
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                className={styles.beneficiaryChipSelectBtn}
-                                onClick={() => handleSelectBeneficiary(b)}
-                                aria-label={`Select beneficiary ${b.displayName}`}
+                      <div
+                        className={`${styles.beneficiariesCarouselWrap} ${
+                          beneficiaryScrollState.canLeft ? styles.beneficiariesCanScrollLeft : ""
+                        } ${
+                          beneficiaryScrollState.canRight ? styles.beneficiariesCanScrollRight : ""
+                        }`}
+                      >
+                        <div
+                          ref={beneficiariesRowRef}
+                          className={styles.beneficiariesRow}
+                          onScroll={updateBeneficiaryScrollState}
+                          onWheel={handleBeneficiariesWheel}
+                        >
+                          {filteredBeneficiaries.map((b) => {
+                            const isSelected = matchedBeneficiary?.id === b.id;
+                            return (
+                              <div
+                                key={b.id}
+                                className={`${styles.beneficiaryChip} ${
+                                  isSelected ? styles.beneficiaryChipActive : ""
+                                }`}
                               >
-                                <div
-                                  className={styles.beneficiaryAvatar}
-                                  style={{ backgroundColor: getBeneficiaryTone(b.id) }}
+                                <button
+                                  type="button"
+                                  className={styles.beneficiaryChipSelectBtn}
+                                  onClick={() => handleSelectBeneficiary(b)}
+                                  aria-label={`Select beneficiary ${b.displayName}`}
                                 >
-                                  {b.avatarUrl && !failedAvatarIds[b.id] ? (
-                                    <img
-                                      src={b.avatarUrl}
-                                      alt={b.displayName}
-                                      className={styles.beneficiaryAvatarImg}
-                                      onError={() =>
-                                        setFailedAvatarIds((prev) => ({ ...prev, [b.id]: true }))
-                                      }
-                                    />
-                                  ) : (
-                                    getBeneficiaryInitials(b.displayName)
-                                  )}
-                                </div>
-                                <span className={styles.beneficiaryName}>{b.displayName}</span>
-                                <span className={styles.beneficiaryMeta}>
-                                  {b.handle || `${b.transferCount} sent`}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                className={styles.beneficiaryChipHistoryBtn}
-                                onClick={() => setActiveHistoryBeneficiary(b)}
-                                aria-label={`View transfer history with ${b.displayName}`}
-                              >
-                                <Clock size={10} />
-                                <span>History ({b.transferCount})</span>
-                              </button>
-                            </div>
-                          );
-                        })}
+                                  <Avatar
+                                    src={b.avatarUrl}
+                                    name={b.displayName}
+                                    gender={b.gender}
+                                    size={36}
+                                    alt={b.displayName}
+                                    className={styles.beneficiaryAvatar}
+                                  />
+                                  <span className={styles.beneficiaryName}>{b.displayName}</span>
+                                  <span className={styles.beneficiaryMeta}>
+                                    {b.handle || `${b.transferCount} sent`}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className={styles.beneficiaryChipHistoryBtn}
+                                  onClick={() => setActiveHistoryBeneficiary(b)}
+                                  aria-label={`View transfer history with ${b.displayName}`}
+                                >
+                                  <Clock size={10} />
+                                  <span>History ({b.transferCount})</span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
 

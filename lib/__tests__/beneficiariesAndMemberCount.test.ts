@@ -557,4 +557,65 @@ describe("Beneficiaries Aggregation, APIs, and Real-Time Member Counter", () => 
     expect(resWithoutProfiles.beneficiaries[0].recipientInput).toBe("john.doe@gmail.com");
     expect(resWithoutProfiles.beneficiaries[0].displayName).toBe("Verified Paayh User");
   });
+
+  it("7. Beneficiary avatars normalize HTTPS/relative URLs, pass gender, and web SendMoneyModal uses Avatar + bidirectional swipe carousel", async () => {
+    const {
+      normalizeBeneficiaryAvatarUrl,
+      extractUniqueRecipientHandles,
+    } = await import("../payments/beneficiariesHelper");
+
+    expect(
+      normalizeBeneficiaryAvatarUrl(
+        "https://lh3.googleusercontent.com/a/ACg8ocKXSRv88byWlkNq=s96-c"
+      )
+    ).toBe("https://lh3.googleusercontent.com/a/ACg8ocKXSRv88byWlkNq=s96-c");
+    expect(
+      normalizeBeneficiaryAvatarUrl(
+        "http://udgaognmnfsiwvvqvxdq.supabase.co/storage/v1/object/public/dp/public/u1.jpg"
+      )
+    ).toBe("https://udgaognmnfsiwvvqvxdq.supabase.co/storage/v1/object/public/dp/public/u1.jpg");
+    expect(normalizeBeneficiaryAvatarUrl("/cdn/storage/dp/public/u1.jpg")).toBe(
+      "/cdn/storage/dp/public/u1.jpg"
+    );
+    expect(normalizeBeneficiaryAvatarUrl("/api/media/dp/public/u1.jpg")).toBe(
+      "/api/media/dp/public/u1.jpg"
+    );
+    expect(normalizeBeneficiaryAvatarUrl("https://cdn.auth0.com/avatars/ab.png")).toBeNull();
+    expect(normalizeBeneficiaryAvatarUrl("https://s.gravatar.com/avatar/abc")).toBeNull();
+    expect(normalizeBeneficiaryAvatarUrl("javascript:alert(1)")).toBeNull();
+
+    const unresolved = extractUniqueRecipientHandles(
+      [
+        {
+          id: "h1",
+          reference: "r1",
+          amount: 500,
+          status: "success",
+          type: "transfer_sent",
+          description: "Sent money to @legacyuser",
+          metadata: { recipient_username: "@legacyuser" },
+          created_at: "2026-12-10T10:00:00Z",
+        },
+      ],
+      "me@paayh.com"
+    );
+    expect(unresolved).toEqual(["legacyuser"]);
+
+    const sendMoneySrc = readRepoFile("components/DashboardClient/SendMoneyModal.tsx");
+    expect(sendMoneySrc).toContain('import Avatar from "@/components/ui/Avatar"');
+    expect(sendMoneySrc).toContain("<Avatar");
+    expect(sendMoneySrc).not.toContain("getBeneficiaryInitials");
+    expect(sendMoneySrc).toContain("Scroll beneficiaries left");
+    expect(sendMoneySrc).toContain("Scroll beneficiaries right");
+    expect(sendMoneySrc).toContain("handleBeneficiariesWheel");
+
+    const modalCss = readRepoFile("components/DashboardClient/DashboardModals.module.css");
+    expect(modalCss).toContain("scroll-snap-type: x proximity");
+    expect(modalCss).toContain("touch-action: pan-x");
+    expect(modalCss).toContain(".beneficiariesCarouselWrap");
+
+    const edgeWalletSrc = readRepoFile("supabase/functions/payments-action/walletHandlers.ts");
+    expect(edgeWalletSrc).toContain("normalizeAvatarUrlEdge");
+    expect(edgeWalletSrc).toContain("gender: prof?.gender ?? null");
+  });
 });

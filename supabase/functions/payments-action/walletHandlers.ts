@@ -782,11 +782,50 @@ export async function handleGetBeneficiaries(
   };
 
   const historicalHandleToEmail = new Map<string, string>();
+  const unresolvedHandles = new Set<string>();
   const isSyntheticEmailHandle = (handleVal: string | null, emailVal: string | null): boolean => {
     if (!handleVal || !emailVal) return false;
     const localPart = emailVal.split("@")[0]?.toLowerCase().trim() || "";
     const strippedHandle = handleVal.replace(/^@+/, "").toLowerCase().trim();
     return Boolean(localPart && strippedHandle === localPart);
+  };
+  const normalizeAvatarUrlEdge = (raw: unknown): string | null => {
+    if (typeof raw !== "string") return null;
+    let trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 2048) return null;
+    const lower = trimmed.toLowerCase();
+    if (
+      lower === "null" ||
+      lower === "undefined" ||
+      lower === "none" ||
+      lower === "false" ||
+      lower === "placeholder" ||
+      lower.includes("cdn.auth0.com/avatars") ||
+      lower.includes("auth0.com/avatars") ||
+      (lower.includes("auth0.com") && lower.includes("avatar")) ||
+      lower.includes("gravatar.com/avatar") ||
+      lower.includes("ui-avatars.com") ||
+      lower.includes("dicebear.com") ||
+      lower.includes("avatar.vercel.sh") ||
+      lower.includes("default-user") ||
+      lower.includes("default_avatar") ||
+      lower.includes("default-avatar")
+    ) {
+      return null;
+    }
+    if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+      return /^\/(cdn\/storage|api\/media)\/[a-zA-Z0-9._/%-]+$/.test(trimmed) ? trimmed : null;
+    }
+    if (trimmed.startsWith("//")) {
+      trimmed = `https:${trimmed}`;
+    } else if (
+      /^http:\/\//i.test(trimmed) &&
+      !trimmed.includes("localhost") &&
+      !trimmed.includes("127.0.0.1")
+    ) {
+      trimmed = trimmed.replace(/^http:\/\//i, "https://");
+    }
+    return /^https?:\/\//i.test(trimmed) ? trimmed : null;
   };
 
   for (const row of transferRows) {
@@ -803,53 +842,77 @@ export async function handleGetBeneficiaries(
           historicalHandleToEmail.set(hKey, email);
         }
       }
+    } else if (!email && handle) {
+      unresolvedHandles.add(handle.replace(/^@+/, "").toLowerCase());
     }
   }
 
   const profilesByEmail = new Map<
     string,
-    { username: string | null; firstName: string | null; profileImage: string | null }
+    { username: string | null; firstName: string | null; profileImage: string | null; gender: string | null }
   >();
-  if (recipientEmails.size > 0) {
-    const emailList = Array.from(recipientEmails).slice(0, 100);
+  const ingestEdgeUsers = async (rowsData: unknown) => {
+    if (!Array.isArray(rowsData)) return;
+    for (const u of rowsData) {
+      if (u?.email) {
+        const norm = String(u.email).toLowerCase().trim();
+        let firstName: string | null = null;
+        if (typeof u.firstName === "string" && u.firstName.trim()) {
+          let dec = u.firstName.trim();
+          if (/^enc:v[12]:/i.test(dec)) {
+            try {
+              dec = (await decryptSensitiveFieldEdge(dec)) || "";
+            } catch {
+              dec = "";
+            }
+          }
+          if (dec && !/^enc:v[12]:/i.test(dec) && !isEmailLikeEdge(dec) && dec.toLowerCase() !== "user") {
+            firstName = dec;
+          }
+        }
+        profilesByEmail.set(norm, {
+          username: typeof u.username === "string" ? u.username.trim().replace(/^@+/, "") : null,
+          firstName,
+          profileImage: normalizeAvatarUrlEdge(u.profileImage),
+          gender: typeof u.gender === "string" && u.gender.trim() ? u.gender.trim() : null,
+        });
+      }
+    }
+  };
+  const queryEdgeUsers = async (column: "email" | "username", values: string[]) => {
+    if (values.length === 0) return;
     let userRes = await supabase
       .from("users")
-      .select('email, username, "firstName", "profileImage"')
-      .in("email", emailList);
+      .select('email, username, "firstName", "profileImage", gender')
+      .in(column, values);
     if (userRes.error) {
       userRes = await supabase
         .from("users")
-        .select('email, username, "firstName"')
-        .in("email", emailList);
-    }
-    if (!userRes.error && Array.isArray(userRes.data)) {
-      for (const u of userRes.data) {
-        if (u?.email) {
-          const norm = String(u.email).toLowerCase().trim();
-          let firstName: string | null = null;
-          if (typeof u.firstName === "string" && u.firstName.trim()) {
-            let dec = u.firstName.trim();
-            if (/^enc:v[12]:/i.test(dec)) {
-              try {
-                dec = (await decryptSensitiveFieldEdge(dec)) || "";
-              } catch {
-                dec = "";
-              }
-            }
-            if (dec && !/^enc:v[12]:/i.test(dec) && !isEmailLikeEdge(dec) && dec.toLowerCase() !== "user") {
-              firstName = dec;
-            }
-          }
-          profilesByEmail.set(norm, {
-            username: typeof u.username === "string" ? u.username.trim().replace(/^@+/, "") : null,
-            firstName,
-            profileImage: typeof u.profileImage === "string" && /^https?:\/\//i.test(u.profileImage.trim())
-              ? u.profileImage.trim()
-              : null,
-          });
-        }
+        .select('email, username, "firstName", "profileImage"')
+        .in(column, values);
+      if (userRes.error) {
+        userRes = await supabase
+          .from("users")
+          .select('email, username, "firstName"')
+          .in(column, values);
       }
     }
+    if (!userRes.error) {
+      await ingestEdgeUsers(userRes.data);
+    }
+  };
+
+  if (recipientEmails.size > 0) {
+    await queryEdgeUsers("email", Array.from(recipientEmails).slice(0, 100));
+  }
+  const missingHandleList = Array.from(unresolvedHandles).filter(
+    (h) => !historicalHandleToEmail.has(`@${h}`),
+  );
+  if (missingHandleList.length > 0) {
+    const handleVariants = Array.from(
+      new Set(missingHandleList.flatMap((h) => [h, `@${h}`])),
+    ).slice(0, 100);
+    await queryEdgeUsers("username", handleVariants);
   }
 
   type GroupAcc = {
@@ -979,6 +1042,7 @@ export async function handleGetBeneficiaries(
         handle,
         recipientInput,
         avatarUrl: prof?.profileImage ?? null,
+        gender: prof?.gender ?? null,
         transferCount: acc.transferCount,
         totalAmountSent: acc.totalAmountSent,
         lastAmountSent: acc.history[0]?.amount ?? acc.lastAmountSent,

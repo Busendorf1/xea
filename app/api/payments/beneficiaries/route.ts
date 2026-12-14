@@ -5,6 +5,7 @@ import redisConnection from "@/lib/redis";
 import {
   aggregateTransferBeneficiaries,
   extractUniqueRecipientEmails,
+  extractUniqueRecipientHandles,
   type BeneficiaryUserProfile,
   type RawTransferPaymentRow,
 } from "@/lib/payments/beneficiariesHelper";
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
 
     const versionKey = `statement:ver:${emailLower}`;
     const ver = (await redisConnection.get(versionKey).catch(() => null)) || "0";
-    const cacheKey = `beneficiaries:v1:${emailLower}:v${ver}`;
+    const cacheKey = `beneficiaries:v2:${emailLower}:v${ver}`;
 
     if (!forceRefresh) {
       try {
@@ -70,15 +71,44 @@ export async function GET(req: NextRequest) {
 
     const transferRows = (rows || []) as RawTransferPaymentRow[];
     const uniqueEmails = extractUniqueRecipientEmails(transferRows, emailLower);
+    const unresolvedHandles = extractUniqueRecipientHandles(transferRows, emailLower);
 
     const profilesByEmail = new Map<string, BeneficiaryUserProfile>();
-    if (uniqueEmails.length > 0) {
-      try {
-        let userQueryRes: { data: any[] | null; error: any } = await db
+    const ingestProfileRows = (list: any[] | null | undefined) => {
+      if (!Array.isArray(list)) return;
+      for (const u of list) {
+        if (u?.email) {
+          const norm = String(u.email).toLowerCase().trim();
+          profilesByEmail.set(norm, {
+            id: u.id,
+            email: norm,
+            username: u.username ?? null,
+            firstName: u.firstName ?? null,
+            lastName: u.lastName ?? null,
+            profileImage: u.profileImage ?? null,
+            gender: u.gender ?? null,
+          });
+        }
+      }
+    };
+
+    const queryUsersColumnSafe = async (column: "email" | "username", values: string[]) => {
+      if (values.length === 0) return;
+      let userQueryRes: { data: any[] | null; error: any } = await db
+        .from("users")
+        .select('id, email, username, "firstName", "lastName", "profileImage", gender')
+        .in(column, values);
+
+      if (
+        userQueryRes.error &&
+        (userQueryRes.error.code === "42703" ||
+          String(userQueryRes.error.message || "").includes("profileImage") ||
+          String(userQueryRes.error.message || "").includes("gender"))
+      ) {
+        userQueryRes = await db
           .from("users")
           .select('id, email, username, "firstName", "lastName", "profileImage"')
-          .in("email", uniqueEmails);
-
+          .in(column, values);
         if (
           userQueryRes.error &&
           (userQueryRes.error.code === "42703" ||
@@ -87,27 +117,27 @@ export async function GET(req: NextRequest) {
           userQueryRes = await db
             .from("users")
             .select('id, email, username, "firstName", "lastName"')
-            .in("email", uniqueEmails);
+            .in(column, values);
         }
-
-        if (!userQueryRes.error && Array.isArray(userQueryRes.data)) {
-          for (const u of userQueryRes.data as any[]) {
-            if (u?.email) {
-              const norm = String(u.email).toLowerCase().trim();
-              profilesByEmail.set(norm, {
-                id: u.id,
-                email: norm,
-                username: u.username ?? null,
-                firstName: u.firstName ?? null,
-                lastName: u.lastName ?? null,
-                profileImage: u.profileImage ?? null,
-              });
-            }
-          }
-        }
-      } catch (profileErr) {
-        console.warn("⚠️ Non-fatal beneficiary profile enrichment warning:", profileErr);
       }
+
+      if (!userQueryRes.error) {
+        ingestProfileRows(userQueryRes.data);
+      }
+    };
+
+    try {
+      if (uniqueEmails.length > 0) {
+        await queryUsersColumnSafe("email", uniqueEmails);
+      }
+      if (unresolvedHandles.length > 0) {
+        const handleVariants = Array.from(
+          new Set(unresolvedHandles.flatMap((h) => [h, `@${h}`]))
+        ).slice(0, 100);
+        await queryUsersColumnSafe("username", handleVariants);
+      }
+    } catch (profileErr) {
+      console.warn("⚠️ Non-fatal beneficiary profile enrichment warning:", profileErr);
     }
 
     const payload = aggregateTransferBeneficiaries({

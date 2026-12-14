@@ -538,14 +538,85 @@ select.formInput option {
   border-color: var(--primary);
 }
 
+.beneficiariesNavControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.beneficiariesScrollBtn {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  color: var(--foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  transition: border-color 0.15s ease, opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.beneficiariesScrollBtn:hover:not(:disabled) {
+  border-color: var(--foreground);
+}
+
+.beneficiariesScrollBtn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.beneficiariesCarouselWrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.beneficiariesCarouselWrap::before,
+.beneficiariesCarouselWrap::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 4px;
+  width: 22px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  z-index: 2;
+}
+
+.beneficiariesCarouselWrap::before {
+  left: 0;
+  background: linear-gradient(to right, var(--sidebar-bg) 15%, transparent);
+}
+
+.beneficiariesCarouselWrap::after {
+  right: 0;
+  background: linear-gradient(to left, var(--sidebar-bg) 15%, transparent);
+}
+
+.beneficiariesCanScrollLeft::before {
+  opacity: 1;
+}
+
+.beneficiariesCanScrollRight::after {
+  opacity: 1;
+}
+
 .beneficiariesRow {
   display: flex;
   align-items: stretch;
   gap: 0.5rem;
   overflow-x: auto;
+  overflow-y: hidden;
   padding-bottom: 0.2rem;
   scrollbar-width: thin;
   -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x proximity;
+  scroll-behavior: smooth;
+  touch-action: pan-x;
 }
 
 .beneficiariesRow::-webkit-scrollbar {
@@ -559,6 +630,7 @@ select.formInput option {
 
 .beneficiaryChip {
   flex: 0 0 auto;
+  scroll-snap-align: start;
   min-width: 104px;
   max-width: 132px;
   display: flex;
@@ -601,25 +673,8 @@ select.formInput option {
 }
 
 .beneficiaryAvatar {
-  width: 34px;
-  height: 34px;
-  border-radius: 9999px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 0.76rem;
-  font-weight: 700;
-  color: #ffffff;
-  overflow: hidden;
   flex-shrink: 0;
-  letter-spacing: 0.02em;
-}
-
-.beneficiaryAvatarImg {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
+  border: 1px solid var(--card-border);
 }
 
 .beneficiaryName {

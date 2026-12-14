@@ -1,5 +1,6 @@
 import { formatResolvedRecipientDisplay } from "@/lib/payments/recipientResolver";
 import type { CachedRecipientInfo } from "@/lib/utils/cache";
+import { isDefaultProviderAvatar } from "@/lib/utils/avatar";
 
 export interface RawTransferPaymentRow {
   id?: string | number | null;
@@ -14,6 +15,7 @@ export interface RawTransferPaymentRow {
 
 export interface BeneficiaryUserProfile extends CachedRecipientInfo {
   profileImage?: string | null;
+  gender?: string | null;
 }
 
 export interface BeneficiaryTransferItem {
@@ -31,11 +33,35 @@ export interface TransferBeneficiary {
   handle: string | null;
   recipientInput: string;
   avatarUrl: string | null;
+  gender?: string | null;
   transferCount: number;
   totalAmountSent: number;
   lastAmountSent: number;
   lastSentAt: string;
   history: BeneficiaryTransferItem[];
+}
+
+export function normalizeBeneficiaryAvatarUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  let trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  if (isDefaultProviderAvatar(trimmed)) return null;
+
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return /^\/(cdn\/storage|api\/media)\/[a-zA-Z0-9._/%-]+$/.test(trimmed) ? trimmed : null;
+  }
+
+  if (trimmed.startsWith("//")) {
+    trimmed = `https:${trimmed}`;
+  } else if (
+    /^http:\/\//i.test(trimmed) &&
+    !trimmed.includes("localhost") &&
+    !trimmed.includes("127.0.0.1")
+  ) {
+    trimmed = trimmed.replace(/^http:\/\//i, "https://");
+  }
+
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -120,6 +146,33 @@ export function extractUniqueRecipientEmails(
     if (email && email !== cleanSender) {
       seen.add(email);
       if (seen.size >= MAX_BENEFICIARIES * 2) break;
+    }
+  }
+  return Array.from(seen);
+}
+
+export function extractUniqueRecipientHandles(
+  rows: RawTransferPaymentRow[],
+  senderEmail?: string | null
+): string[] {
+  const cleanSender = (senderEmail || "").toLowerCase().trim();
+  const knownHandlesWithEmail = new Set<string>();
+  for (const row of rows) {
+    if (!isOutboundTransferRow(row)) continue;
+    const { email, handle } = extractTransferRecipientHints(row);
+    if (email && email !== cleanSender && handle) {
+      knownHandlesWithEmail.add(handle.replace(/^@+/, "").toLowerCase());
+    }
+  }
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!isOutboundTransferRow(row)) continue;
+    const { email, handle } = extractTransferRecipientHints(row);
+    if (email || !handle) continue;
+    const bare = handle.replace(/^@+/, "").toLowerCase();
+    if (bare && !knownHandlesWithEmail.has(bare)) {
+      seen.add(bare);
+      if (seen.size >= MAX_BENEFICIARIES) break;
     }
   }
   return Array.from(seen);
@@ -285,6 +338,7 @@ export function aggregateTransferBeneficiaries(params: {
     let handle: string | null = acc.recordedHandle;
     let recipientInput = acc.recordedHandle || acc.email || "";
     let avatarUrl: string | null = null;
+    let gender: string | null = null;
 
     if (profile) {
       const formatted = formatResolvedRecipientDisplay(profile, Boolean(acc.email && !profile.username));
@@ -293,8 +347,8 @@ export function aggregateTransferBeneficiaries(params: {
       // recordedHandle is a synthetic email-prefix handle from execute_p2p_transfer_atomic.
       handle = formatted.handle;
       recipientInput = formatted.handle || acc.email || "";
-      const rawAvatar = typeof profile.profileImage === "string" ? profile.profileImage.trim() : "";
-      avatarUrl = rawAvatar && /^https?:\/\//i.test(rawAvatar) ? rawAvatar : null;
+      avatarUrl = normalizeBeneficiaryAvatarUrl(profile.profileImage);
+      gender = typeof profile.gender === "string" && profile.gender.trim() ? profile.gender.trim() : null;
     } else if (acc.email) {
       // Without a live profile row, if recordedHandle matches the email local-part it may be
       // a synthetic handle from execute_p2p_transfer_atomic; always route via acc.email so
@@ -317,6 +371,7 @@ export function aggregateTransferBeneficiaries(params: {
       handle,
       recipientInput,
       avatarUrl,
+      gender,
       transferCount: acc.transferCount,
       totalAmountSent: acc.totalAmountSent,
       lastAmountSent: latest ? latest.amount : acc.lastAmountSent,
