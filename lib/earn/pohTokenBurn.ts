@@ -43,7 +43,7 @@ return "OK"
 `;
 
 export const ATOMIC_BURN_MUTUAL_LUA = `
-local paceOk = redis.call("SET", KEYS[1], "1", "EX", 10, "NX")
+local paceOk = redis.call("SET", KEYS[1], "1", "EX", 2, "NX")
 if not paceOk then
   return "PACE_LOCKED"
 end
@@ -196,9 +196,11 @@ export async function burnEarnTokensAndPace(
   if (!ctx) return null;
   const { type, adId, emailKey, tokenHash, telemetryReplayKey, rapidClickLockKey, verifiedViewDurationMs } = ctx;
   const tokenBurnKey = `used:feed_token:${tokenHash}`;
+  const mutualTokenBurnKey = `used:mutual_token:${tokenHash}`;
   const legacyBurnKey = `used:earn_token:${tokenHash}`;
   const progressBurnKey = `used:feed_progress:${tokenHash}`;
   const globalPaceKey = `lock:attention_pace:${emailKey}`;
+  const mutualPaceKey = `lock:mutual_pace:${emailKey}`;
   const retryKey = `user:poh_retries:${emailKey}:${adId}`;
 
   if (!isRedisReady()) {
@@ -219,7 +221,7 @@ export async function burnEarnTokensAndPace(
     if (type === "mutual") {
       if (typeof (redisConnection as any).eval === "function") {
         const mutualRes = await (redisConnection as any)
-          .eval(ATOMIC_BURN_MUTUAL_LUA, 3, globalPaceKey, tokenBurnKey, progressBurnKey)
+          .eval(ATOMIC_BURN_MUTUAL_LUA, 3, mutualPaceKey, mutualTokenBurnKey, progressBurnKey)
           .catch(() => null);
         if (mutualRes === "PACE_LOCKED") {
           return NextResponse.json(
@@ -234,14 +236,14 @@ export async function burnEarnTokensAndPace(
           );
         }
       } else {
-        const paceAcquired = await redisConnection.set(globalPaceKey, "1", "EX", 10, "NX").catch(() => null);
+        const paceAcquired = await redisConnection.set(mutualPaceKey, "1", "EX", 2, "NX").catch(() => null);
         if (!paceAcquired) {
           return NextResponse.json(
             { error: "Please view one ad at a time before claiming the next action." },
             { status: 429 }
           );
         }
-        const tokenFresh = await redisConnection.set(tokenBurnKey, "1", "EX", 2100, "NX").catch(() => null);
+        const tokenFresh = await redisConnection.set(mutualTokenBurnKey, "1", "EX", 2100, "NX").catch(() => null);
         if (!tokenFresh) {
           return NextResponse.json(
             { error: "This verification token has already been used.", code: "ALREADY_EARNED" },

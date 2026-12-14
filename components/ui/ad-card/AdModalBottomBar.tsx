@@ -1,8 +1,9 @@
 "use client";
 
 import React from "react";
-import { Bookmark, Share2 } from "lucide-react";
+import { Bookmark, Loader2, Share2, UserPlus } from "lucide-react";
 import styles from "./AdCardModals.module.css";
+import interactionStyles from "./AdCardInteraction.module.css";
 import type { AdReportType } from "../AdOptionsMenu";
 import AdInteractionHandler from "../AdInteractionHandler";
 import { formatCurrency } from "@/lib/utils/currency";
@@ -91,6 +92,51 @@ export function AdModalBottomBar({
 }: AdModalBottomBarProps) {
   const defaultCtaLabel =
     showProductPrice && ad.ad_type === "product_sales" ? "Buy" : "Comment";
+  const mutualCount = Number(viewerProfile?.mutual_count ?? 0);
+  const canShowStandaloneMutualBtn = Boolean(
+    !isOwner &&
+      !isBookmarkView &&
+      !isAlreadyMutual &&
+      !isMutualTarget &&
+      (isPlatformPost ? ad.display_mutual_button === true : ad.display_mutual_button !== false)
+  );
+  const standaloneMutualButton = canShowStandaloneMutualBtn ? (
+    <button
+      className={
+        mutualCount >= 50
+          ? interactionStyles.mutualBtnDisabled
+          : `${interactionStyles.mutualBtn} ${successAction === "mutual" ? interactionStyles.successBtn : ""}`
+      }
+      type="button"
+      disabled={isProcessing || !!activeAction}
+      onClick={() => {
+        if (viewerProfile && mutualCount >= 50) {
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("xea:toast", { detail: { message: "Mutual limit reached (50 max)" } })
+            );
+          }
+          return;
+        }
+        void handleAction("mutual", () => onAdMutual(ad));
+      }}
+      title="Add advertiser to mutuals"
+    >
+      {activeAction === "mutual" ? (
+        <>
+          <Loader2 size={11} className={interactionStyles.spinner} />
+          <span>Mutual...</span>
+        </>
+      ) : successAction === "mutual" ? (
+        <span>Added</span>
+      ) : (
+        <>
+          <UserPlus size={11} strokeWidth={2} />
+          <span>Mutual+</span>
+        </>
+      )}
+    </button>
+  ) : null;
 
   return (
     <div className={styles.lightboxBottomBar}>
@@ -187,6 +233,7 @@ export function AdModalBottomBar({
             ) : (
               <span className={styles.fromBrandText}>Visit {brandName}</span>
             )}
+            {standaloneMutualButton}
           </div>
         ) : !seenAds.includes(ad.id) || activeAction !== null || successAction !== null ? (
           <AdInteractionHandler
@@ -230,6 +277,7 @@ export function AdModalBottomBar({
             ) : (
               <span className={styles.fromBrandText}>Visit {brandName}</span>
             )}
+            {standaloneMutualButton}
           </div>
         )}
       </div>

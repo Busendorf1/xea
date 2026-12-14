@@ -90,7 +90,7 @@ export async function handleMutualAction(
     cleanEmail,
     requestedEmail,
     body,
-    minDwellMs: 14_000,
+    minDwellMs: 1_000,
   });
   if (tokErr) return tokErr;
 
@@ -121,7 +121,7 @@ export async function handleMutualAction(
   const tokenHash = token ? await hashEdgeToken(token).catch(() => "") : "";
   if (tokenHash) {
     const gateRes = await upstashPipeline([
-      ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 1800, "NX"],
+      ["SET", `used:mutual_token:${tokenHash}`, "1", "EX", 1800, "NX"],
     ]);
     if (gateRes && gateRes[0]?.result !== "OK") {
       return jsonResponse({ success: true, duplicate: true, progressAlreadyRecorded: true });

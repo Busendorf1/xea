@@ -302,9 +302,9 @@ export async function verifyEarnHmacAndDwell(
       };
     }
   } else {
-    // Mutual requires minimum dwell + unified feed token burn & pacing lock (C-16)
+    // Mutual requires brief dwell + dedicated mutual token burn & pace lock (never blocked by prior Seen/Earn)
     verifiedViewDurationMs = isNaN(batchDuration) ? 0 : batchDuration;
-    if (verifiedViewDurationMs < 14000) {
+    if (verifiedViewDurationMs < 1000) {
       return {
         verifiedViewDurationMs,
         earlyReturn: {
@@ -323,9 +323,9 @@ export async function verifyEarnHmacAndDwell(
     }
     if (isRedisReady()) {
       const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
-      const unifiedTokenKey = `used:feed_token:${tokenHash}`;
+      const mutualTokenKey = `used:mutual_token:${tokenHash}`;
       if (deferTokenBurn) {
-        const alreadyUsed = await redisConnection.exists(unifiedTokenKey).catch(() => 0);
+        const alreadyUsed = await redisConnection.exists(mutualTokenKey).catch(() => 0);
         if (alreadyUsed) {
           return {
             verifiedViewDurationMs,

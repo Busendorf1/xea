@@ -195,9 +195,49 @@ describe("Separate Paid (100) vs Mutual (50) Tracking, Dashboard Total (150), Mu
     expect(html).not.toContain("Vote to earn");
     expect(html).not.toContain("Mutual+");
     expect(html).not.toContain("Attention timer:");
+
+    // Also applies to existing mutuals (isAlreadyMutual=true) even when ad.mutual_targets is empty (isMutualTarget=false)
+    const existingMutualHtml = renderToStaticMarkup(
+      React.createElement(AdInteractionHandler, {
+        ad: { ...mutualPollAd, is_mutual_target: false, is_mutual: true },
+        userEmail: "friend@paayh.com",
+        isPlatformPost: false,
+        isMutualTarget: false,
+        isAlreadyMutual: true,
+        viewerProfile: {
+          balance: 500,
+          mutual_count: 10,
+          mutuals: ["advertiser@brand.io"],
+          monetized: true,
+          monetization_clicks: 600,
+          has_cancelled_monetization: false,
+        },
+        isProcessing: false,
+        isSuspended: false,
+        successAction: null,
+        activeAction: null,
+        handleAction: vi.fn(async () => {}),
+        onMarkSeen: vi.fn(async () => true),
+        onAdEarn: vi.fn(async () => true),
+        onAdMutual: vi.fn(async () => true),
+        brandName: "BrandCo",
+        targetLink: "https://brand.io",
+        forceInView: true,
+        hasPoll: true,
+        hasVotedPoll: false,
+        externalStage: "countdown",
+        externalSecondsLeft: 14,
+      })
+    );
+    expect(existingMutualHtml).toContain("Seen");
+    expect(existingMutualHtml).not.toContain("Verify in");
+    expect(existingMutualHtml).not.toContain("Earn+");
+    expect(existingMutualHtml).not.toContain("Vote to earn");
+    expect(existingMutualHtml).not.toContain("Mutual+");
+    expect(existingMutualHtml).not.toContain("Attention timer:");
   });
 
-  it("4. Web AdCardHeaderRow shows 'Mutual Ad' top-right badge for isMutualTarget and normal category badge otherwise", async () => {
+  it("4. Web AdCardHeaderRow shows 'Mutual Ad' top-right badge for both isMutualTarget and isAlreadyMutual, and normal category badge for non-mutuals", async () => {
     const { AdCardHeaderRow } = await import(
       "../../components/ui/ad-card/AdCardHeaderAndBody"
     );
@@ -208,7 +248,7 @@ describe("Separate Paid (100) vs Mutual (50) Tracking, Dashboard Total (150), Mu
       ad_content: "Hello",
     };
 
-    const mutualHtml = renderToStaticMarkup(
+    const mutualTargetHtml = renderToStaticMarkup(
       React.createElement(AdCardHeaderRow, {
         ad: baseAd,
         advertiserProfile: null,
@@ -224,9 +264,9 @@ describe("Separate Paid (100) vs Mutual (50) Tracking, Dashboard Total (150), Mu
         onShowToast: () => {},
       })
     );
-    expect(mutualHtml).toContain("Mutual Ad");
+    expect(mutualTargetHtml).toContain("Mutual Ad");
 
-    const paidEarnableHtml = renderToStaticMarkup(
+    const existingMutualHtml = renderToStaticMarkup(
       React.createElement(AdCardHeaderRow, {
         ad: baseAd,
         advertiserProfile: null,
@@ -242,11 +282,29 @@ describe("Separate Paid (100) vs Mutual (50) Tracking, Dashboard Total (150), Mu
         onShowToast: () => {},
       })
     );
-    expect(paidEarnableHtml).not.toContain("Mutual Ad");
-    expect(paidEarnableHtml).toContain(">Ad<");
+    expect(existingMutualHtml).toContain("Mutual Ad");
+
+    const nonMutualHtml = renderToStaticMarkup(
+      React.createElement(AdCardHeaderRow, {
+        ad: baseAd,
+        advertiserProfile: null,
+        brandName: "BrandCo",
+        brandHandle: "@brandco",
+        isBrandedAdminPost: false,
+        isPlatformPost: false,
+        isMutualTarget: false,
+        isAlreadyMutual: false,
+        showThreeDotMenu: false,
+        onToggleMenu: () => {},
+        onDismiss: () => {},
+        onShowToast: () => {},
+      })
+    );
+    expect(nonMutualHtml).not.toContain("Mutual Ad");
+    expect(nonMutualHtml).toContain(">Ad<");
   });
 
-  it("5. processEarnClaim rejects mutual_targets on server with HTTP 400 MUTUAL_AD_NOT_EARNABLE before touching wallet or budget", async () => {
+  it("5. processEarnClaim rejects both mutual_targets and existing viewer mutuals on server with HTTP 400 MUTUAL_AD_NOT_EARNABLE before touching wallet or budget", async () => {
     vi.resetModules();
     const rpcSpy = vi.fn();
     vi.doMock("@/lib/utils/dbAdmin", () => ({
@@ -281,6 +339,35 @@ describe("Separate Paid (100) vs Mutual (50) Tracking, Dashboard Total (150), Mu
     const body = await result.errorResponse!.json();
     expect(body.success).toBe(false);
     expect(body.code).toBe("MUTUAL_AD_NOT_EARNABLE");
+    expect(rpcSpy).not.toHaveBeenCalled();
+
+    // Existing mutual whose ad has empty mutual_targets is ALSO rejected before touching wallet/budget
+    const existingMutualResult = await processEarnClaim({
+      request: new Request("http://localhost/api/earn", { method: "POST" }) as any,
+      adId: "11111111-1111-4111-8111-111111111112",
+      emailKey: "friend@paayh.com",
+      rawCpi: 25,
+      bonusSeconds: 0,
+      attentionSharePercent: 0.51,
+      now: Date.now(),
+      logToTerminal: () => {},
+      cachedProf: {
+        monetized: true,
+        mutuals: ["adv@paayh.com"],
+      },
+      adDetail: {
+        id: "11111111-1111-4111-8111-111111111112",
+        user_email: "adv@paayh.com",
+        mutual_targets: [],
+        impressions: 100,
+        impression_count: 10,
+      },
+    });
+    expect(existingMutualResult.errorResponse).toBeDefined();
+    expect(existingMutualResult.errorResponse?.status).toBe(400);
+    const existingMutualBody = await existingMutualResult.errorResponse!.json();
+    expect(existingMutualBody.success).toBe(false);
+    expect(existingMutualBody.code).toBe("MUTUAL_AD_NOT_EARNABLE");
     expect(rpcSpy).not.toHaveBeenCalled();
   });
 
@@ -391,7 +478,7 @@ describe("Separate Paid (100) vs Mutual (50) Tracking, Dashboard Total (150), Mu
     // Offscreen Mutual Ad guard: scroll-away & unmount auto-seen require hasBeenInViewRef
     const handlerSrc = readRepoFile("components/ui/AdInteractionHandler.tsx");
     expect(handlerSrc).toContain("hasBeenInViewRef.current");
-    expect(handlerSrc).toContain('isMutualTarget ? "unlocked" : rawStage');
+    expect(handlerSrc).toContain('isMutualAd ? "unlocked" : rawStage');
 
     // Dashboard shows separate Paid & Mutual bars + combined Total Reach
     const myAdCardSrc = readRepoFile("components/MyAds/MyAdCard.tsx");
@@ -399,5 +486,89 @@ describe("Separate Paid (100) vs Mutual (50) Tracking, Dashboard Total (150), Mu
     expect(myAdCardSrc).toContain("Mutuals Seen");
     expect(myAdCardSrc).toContain("Total Reach:");
     expect(myAdCardSrc).toContain("Completes at");
+  });
+
+  it("8. Web AdCardActionBar keeps Mutual+ visible for non-mutuals after Seen/Earned and on platform posts with display_mutual_button=true, and hides it for mutuals", async () => {
+    const { AdCardActionBar } = await import("../../components/ui/AdCardActionBar");
+    const baseAd: any = {
+      id: "ad-bar-1",
+      ad_type: "business",
+      ad_content: "Check this out",
+      cost_per_impression: 25,
+      impressions: 100,
+      display_mutual_button: true,
+    };
+    const commonProps: any = {
+      ad: baseAd,
+      userEmail: "viewer@paayh.com",
+      brandName: "BrandCo",
+      targetLink: "https://brand.io",
+      actionButtons: [],
+      isOwner: false,
+      isVerified: true,
+      isBookmarkView: false,
+      viewerProfile: { balance: 0, mutual_count: 2, mutuals: [], monetized: false },
+      isProcessing: false,
+      isSuspended: false,
+      earnedAds: [],
+      activeAction: null,
+      successAction: null,
+      interactionSecondsLeft: 16,
+      setInteractionSecondsLeft: vi.fn(),
+      interactionStage: "unlocked",
+      setInteractionStage: vi.fn(),
+      isTextReaderOpen: false,
+      setIsTextReaderOpen: vi.fn(),
+      handleAction: vi.fn(async () => {}),
+      handleCtaClick: vi.fn(),
+      onMarkSeen: vi.fn(async () => true),
+      onAdEarn: vi.fn(async () => true),
+      onAdMutual: vi.fn(async () => true),
+      onShare: vi.fn(),
+      showToast: vi.fn(),
+      getIcon: () => null,
+      getHref: () => "#",
+    };
+
+    // Case A: Non-mutual viewer AFTER auto-Seen (seenAds includes ad.id) still sees Mutual+ next to Seen
+    const seenNonMutualHtml = renderToStaticMarkup(
+      React.createElement(AdCardActionBar, {
+        ...commonProps,
+        isPlatformPost: false,
+        isMutualTarget: false,
+        isAlreadyMutual: false,
+        seenAds: [baseAd.id],
+      })
+    );
+    expect(seenNonMutualHtml).toContain("Seen");
+    expect(seenNonMutualHtml).toContain("Mutual+");
+    expect(seenNonMutualHtml).not.toContain("Earn+");
+
+    // Case B: Non-mutual viewer on admin/platform post with explicit display_mutual_button=true sees Mutual+ (no Earn+)
+    const platformNonMutualHtml = renderToStaticMarkup(
+      React.createElement(AdCardActionBar, {
+        ...commonProps,
+        isPlatformPost: true,
+        isMutualTarget: false,
+        isAlreadyMutual: false,
+        seenAds: [],
+      })
+    );
+    expect(platformNonMutualHtml).toContain("Mutual+");
+    expect(platformNonMutualHtml).not.toContain("Earn+");
+
+    // Case C: Already mutual viewer never sees Mutual+ or Earn+
+    const seenAlreadyMutualHtml = renderToStaticMarkup(
+      React.createElement(AdCardActionBar, {
+        ...commonProps,
+        isPlatformPost: false,
+        isMutualTarget: false,
+        isAlreadyMutual: true,
+        seenAds: [baseAd.id],
+      })
+    );
+    expect(seenAlreadyMutualHtml).toContain("Seen");
+    expect(seenAlreadyMutualHtml).not.toContain("Mutual+");
+    expect(seenAlreadyMutualHtml).not.toContain("Earn+");
   });
 });

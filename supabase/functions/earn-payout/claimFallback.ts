@@ -43,7 +43,7 @@ export async function executeDirectDbEarnFallback(params: {
   const { data: user, error: userErr } = await supabase
     .from("users")
     .select(
-      "id, email, balance, monetization_clicks, monetized, has_cancelled_monetization, suspended_until, ad_account_status, attention_worth_score, atw_tier, is_affiliate, is_career",
+      "id, email, balance, monetization_clicks, monetized, has_cancelled_monetization, suspended_until, ad_account_status, attention_worth_score, atw_tier, is_affiliate, is_career, mutuals",
     )
     .eq("email", cleanEmail)
     .maybeSingle();
@@ -81,6 +81,7 @@ export async function executeDirectDbEarnFallback(params: {
     );
   }
 
+  const adOwnerLower = String(adRow.user_email || "").toLowerCase().trim();
   const rawMutualTargets = Array.isArray(adRow.mutual_targets)
     ? adRow.mutual_targets
     : typeof adRow.mutual_targets === "string"
@@ -90,10 +91,23 @@ export async function executeDirectDbEarnFallback(params: {
           .split(",")
           .map((s: string) => s.trim().replace(/^["']+|["']+$/g, ""))
       : [];
+  const rawViewerMutuals = Array.isArray(user.mutuals)
+    ? user.mutuals
+    : typeof user.mutuals === "string"
+      ? user.mutuals
+          .trim()
+          .replace(/^\{|\}$/g, "")
+          .split(",")
+          .map((s: string) => s.trim().replace(/^["']+|["']+$/g, ""))
+      : [];
   if (
     rawMutualTargets.some(
       (entry: unknown) => String(entry ?? "").toLowerCase().trim() === cleanEmail,
-    )
+    ) ||
+    (adOwnerLower &&
+      rawViewerMutuals.some(
+        (entry: unknown) => String(entry ?? "").toLowerCase().trim() === adOwnerLower,
+      ))
   ) {
     return jsonResponse(
       {

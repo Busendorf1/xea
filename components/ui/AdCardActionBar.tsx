@@ -1,8 +1,9 @@
 "use client";
 
 import React from "react";
-import { Share2, Bookmark } from "lucide-react";
+import { Share2, Bookmark, Loader2, UserPlus } from "lucide-react";
 import styles from "./AdCard.module.css";
+import interactionStyles from "./ad-card/AdCardInteraction.module.css";
 import { formatCurrency } from "@/lib/utils/currency";
 import AdInteractionHandler from "@/components/ui/AdInteractionHandler";
 import type { Ad } from "@/components/ui/AdCard";
@@ -94,6 +95,51 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
 
   const isAdEarned = earnedAds.includes(ad.id) || Boolean((ad as any).is_earned);
   const isAdSeen = seenAds.includes(ad.id) || isAdEarned || Boolean((ad as any).is_seen);
+  const mutualCount = Number(viewerProfile?.mutual_count ?? 0);
+  const canShowStandaloneMutualBtn = Boolean(
+    !isOwner &&
+      !isBookmarkView &&
+      !isAlreadyMutual &&
+      !isMutualTarget &&
+      (isPlatformPost ? ad.display_mutual_button === true : ad.display_mutual_button !== false)
+  );
+  const standaloneMutualButton = canShowStandaloneMutualBtn ? (
+    <button
+      className={
+        mutualCount >= 50
+          ? interactionStyles.mutualBtnDisabled
+          : `${interactionStyles.mutualBtn} ${successAction === "mutual" ? interactionStyles.successBtn : ""}`
+      }
+      type="button"
+      disabled={isProcessing || !!activeAction}
+      onClick={() => {
+        if (viewerProfile && mutualCount >= 50) {
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("xea:toast", { detail: { message: "Mutual limit reached (50 max)" } })
+            );
+          }
+          return;
+        }
+        void handleAction("mutual", () => onAdMutual(ad));
+      }}
+      title="Add advertiser to mutuals"
+    >
+      {activeAction === "mutual" ? (
+        <>
+          <Loader2 size={11} className={interactionStyles.spinner} />
+          <span>Mutual...</span>
+        </>
+      ) : successAction === "mutual" ? (
+        <span>Added</span>
+      ) : (
+        <>
+          <UserPlus size={11} strokeWidth={2} />
+          <span>Mutual+</span>
+        </>
+      )}
+    </button>
+  ) : null;
 
   if (ad.ad_type === "product_sales") {
     return (
@@ -186,7 +232,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
           )}
         </div>
 
-        {!isPlatformPost && !isOwner && !isBookmarkView && (
+        {!isPlatformPost && !isOwner && !isBookmarkView ? (
           <div className={styles.productRightGroup}>
             {!isAdSeen || activeAction !== null || successAction !== null ? (
               <AdInteractionHandler
@@ -218,10 +264,15 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
                 <span className={isAdEarned ? styles.earnedStatusBadge : styles.fromBrandText}>
                   {isAdEarned ? "Earned" : "Seen"}
                 </span>
+                {standaloneMutualButton}
               </div>
             )}
           </div>
-        )}
+        ) : standaloneMutualButton ? (
+          <div className={styles.productRightGroup}>
+            <div className={styles.fromBrandContainer}>{standaloneMutualButton}</div>
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -311,7 +362,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
         )}
       </div>
 
-      {!isPlatformPost && !isOwner && !isBookmarkView && (
+      {!isPlatformPost && !isOwner && !isBookmarkView ? (
         <div className={styles.interactionButtonGroup}>
           {!isAdSeen || activeAction !== null || successAction !== null ? (
             <AdInteractionHandler
@@ -343,10 +394,15 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
               <span className={isAdEarned ? styles.earnedStatusBadge : styles.fromBrandText}>
                 {isAdEarned ? "Earned" : "Seen"}
               </span>
+              {standaloneMutualButton}
             </div>
           )}
         </div>
-      )}
+      ) : standaloneMutualButton ? (
+        <div className={styles.interactionButtonGroup}>
+          <div className={styles.fromBrandContainer}>{standaloneMutualButton}</div>
+        </div>
+      ) : null}
     </div>
   );
 });

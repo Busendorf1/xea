@@ -121,6 +121,7 @@ export function AdInteractionStagesView({
   const swipeHandleRef = useRef<HTMLDivElement | null>(null);
   const holdBarRef = useRef<HTMLDivElement | null>(null);
 
+  const isMutualAd = Boolean(isMutualTarget || isAlreadyMutual);
   const radius = 9;
   const stroke = 2;
   const circumference = 2 * Math.PI * radius;
@@ -261,7 +262,7 @@ export function AdInteractionStagesView({
 
       {stage === "unlocked" && (
         <div className={styles.unlockedRow}>
-          {isCooldownActive && !isMutualTarget ? (
+          {isCooldownActive && !isMutualAd ? (
             <EarningCooldownNotice
               cooldownUntil={activeCooldownUntil}
               cooldownType={activeCooldownType}
@@ -301,7 +302,7 @@ export function AdInteractionStagesView({
                   <Lock size={11} strokeWidth={2} />
                   <span>Vote to earn</span>
                 </button>
-              ) : isMonetizedUser && !isMutualTarget ? (
+              ) : isMonetizedUser && !isMutualAd ? (
                 <button
                   className={`${styles.earnBtn} ${successAction === "earn" ? styles.successBtn : ""}`}
                   type="button"
@@ -354,7 +355,7 @@ export function AdInteractionStagesView({
               )}
 
               {isMonetizedUser &&
-                !isMutualTarget &&
+                !isMutualAd &&
                 (bonusSecondsLeft > 0 ? (
                   <div
                     className={styles.bonusTimerPill}

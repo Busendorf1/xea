@@ -10,6 +10,7 @@ import { touchUserActivity } from "@/lib/utils/activityTracker";
 import { getCachedProfile, getCachedHighlights } from "@/lib/utils/cache";
 import { signAdImpressionToken, evaluateAdTargeting, computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
 import { sanitizePublicFeedItems } from "./feed/publisherProfiles";
+import { normalizeMutualTargets } from "./ads/mutualTargets";
 import { hydrateFeedPollAndStyleMetadata } from "./feed/pollVoteCache";
 import { decryptProfilePII, maskPhoneNumber } from "@/lib/security/piiCrypto";
 import {
@@ -436,11 +437,8 @@ export async function getUserProfileForDashboard(
   };
 
   const rawUserMutuals = (user as any)?.mutuals;
-  const viewerMutuals: string[] | null = Array.isArray(rawUserMutuals)
-    ? (rawUserMutuals as string[])
-    : typeof rawUserMutuals === "string" && rawUserMutuals.trim()
-      ? rawUserMutuals.split(",").map((m) => m.trim()).filter(Boolean)
-      : null;
+  const parsedUserMutuals = normalizeMutualTargets(rawUserMutuals);
+  const viewerMutuals: string[] | null = parsedUserMutuals.length > 0 ? parsedUserMutuals : null;
   if (Array.isArray(initialAds) && initialAds.length > 0) {
     initialAds = await hydrateFeedPollAndStyleMetadata(supabaseAdmin, initialAds, email);
     const sanitizedInitAds = sanitizePublicFeedItems(initialAds, initialProfiles || {}, {

@@ -160,7 +160,10 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
-      if (isEmailInMutualTargets(velocityResult.adDetail?.mutual_targets, emailKey)) {
+      if (
+        isEmailInMutualTargets(velocityResult.adDetail?.mutual_targets, emailKey) ||
+        (adOwner && isEmailInMutualTargets(velocityResult.cachedProf?.mutuals, adOwner))
+      ) {
         return NextResponse.json(
           {
             success: false,

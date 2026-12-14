@@ -169,7 +169,7 @@ export async function handleEarnClaim(
     supabase
       .from("users")
       .select(
-        "id, email, balance, monetization_clicks, monetized, has_cancelled_monetization, suspended_until, ad_account_status, attention_worth_score, atw_tier, is_affiliate, is_career",
+        "id, email, balance, monetization_clicks, monetized, has_cancelled_monetization, suspended_until, ad_account_status, attention_worth_score, atw_tier, is_affiliate, is_career, mutuals",
       )
       .eq("email", cleanEmail)
       .maybeSingle(),
@@ -205,6 +205,7 @@ export async function handleEarnClaim(
     });
   }
 
+  const adOwnerLower = String(adRow.user_email || "").toLowerCase().trim();
   const rawMutualTargets = Array.isArray(adRow.mutual_targets)
     ? adRow.mutual_targets
     : typeof adRow.mutual_targets === "string"
@@ -214,9 +215,25 @@ export async function handleEarnClaim(
           .split(",")
           .map((s: string) => s.trim().replace(/^["']+|["']+$/g, ""))
       : [];
-  const isMutualTargetViewer = rawMutualTargets.some(
-    (entry: unknown) => String(entry ?? "").toLowerCase().trim() === cleanEmail,
-  );
+  const rawViewerMutuals = Array.isArray(preUserRow?.mutuals)
+    ? preUserRow.mutuals
+    : typeof preUserRow?.mutuals === "string"
+      ? preUserRow.mutuals
+          .trim()
+          .replace(/^\{|\}$/g, "")
+          .split(",")
+          .map((s: string) => s.trim().replace(/^["']+|["']+$/g, ""))
+      : [];
+  const isMutualTargetViewer =
+    rawMutualTargets.some(
+      (entry: unknown) => String(entry ?? "").toLowerCase().trim() === cleanEmail,
+    ) ||
+    Boolean(
+      adOwnerLower &&
+        rawViewerMutuals.some(
+          (entry: unknown) => String(entry ?? "").toLowerCase().trim() === adOwnerLower,
+        ),
+    );
   if (isMutualTargetViewer) {
     return jsonResponse(
       {

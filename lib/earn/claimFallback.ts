@@ -69,7 +69,7 @@ export async function runEarnClaimFallback(
     supabaseAdmin
       .from("users")
       .select(
-        "id, balance, monetization_clicks, monetized, has_cancelled_monetization, suspended_until, atw_tier, attention_worth_score, is_affiliate, is_career"
+        "id, balance, monetization_clicks, monetized, has_cancelled_monetization, suspended_until, atw_tier, attention_worth_score, is_affiliate, is_career, mutuals"
       )
       .eq("email", emailKey)
       .maybeSingle(),
@@ -206,7 +206,10 @@ export async function runEarnClaimFallback(
     );
   }
 
-  if (isEmailInMutualTargets(adRow.mutual_targets, emailKey)) {
+  if (
+    isEmailInMutualTargets(adRow.mutual_targets, emailKey) ||
+    (adOwnerEmail && isEmailInMutualTargets((dbUser as any).mutuals, adOwnerEmail))
+  ) {
     return emptyFailure(
       NextResponse.json(
         {

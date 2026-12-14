@@ -94,24 +94,30 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
 
   const earnedSetKey = `earned:ads:${emailKey}`;
 
-  // 0. Fast-fail mutual target or unmonetized earn claims BEFORE acquiring earn lock or reserving/incrementing ad impressions
-  if (isEmailInMutualTargets(input.adDetail?.mutual_targets, emailKey)) {
-    return {
-      errorResponse: NextResponse.json(
-        {
-          success: false,
-          code: "MUTUAL_AD_NOT_EARNABLE",
-          error: "Mutual ads do not pay earning rewards.",
-        },
-        { status: 400 }
-      ),
-      adIdToUnlock: null,
-      earnedRateNumber: 0,
-      updatedBalance: null,
-      liveClicks: 0,
-      atomicViews: 1,
-      atomicCap: 1,
-    };
+  // 0. Fast-fail mutual target, existing mutual, or unmonetized earn claims BEFORE acquiring earn lock or reserving/incrementing ad impressions
+  const adOwnerEmailPre = String(input.adDetail?.user_email || "").toLowerCase().trim();
+  const buildMutualNotEarnableOutput = (): EarnClaimOutput => ({
+    errorResponse: NextResponse.json(
+      {
+        success: false,
+        code: "MUTUAL_AD_NOT_EARNABLE",
+        error: "Mutual ads do not pay earning rewards.",
+      },
+      { status: 400 }
+    ),
+    adIdToUnlock: null,
+    earnedRateNumber: 0,
+    updatedBalance: null,
+    liveClicks: 0,
+    atomicViews: 1,
+    atomicCap: 1,
+  });
+
+  if (
+    isEmailInMutualTargets(input.adDetail?.mutual_targets, emailKey) ||
+    (adOwnerEmailPre && isEmailInMutualTargets(input.cachedProf?.mutuals, adOwnerEmailPre))
+  ) {
+    return buildMutualNotEarnableOutput();
   }
   const preGate = await checkPreEarnMonetizationGate({
     emailKey,
@@ -119,6 +125,22 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     liveClicksHint: input.liveClicksHint,
   });
   const cachedProfPre = preGate.cachedProfPre;
+  if (adOwnerEmailPre && isEmailInMutualTargets(cachedProfPre?.mutuals, adOwnerEmailPre)) {
+    return buildMutualNotEarnableOutput();
+  }
+  if (adOwnerEmailPre && cachedProfPre?.mutuals === undefined) {
+    try {
+      const mQ = supabaseAdmin.from("users")?.select?.("mutuals");
+      if (typeof (mQ as any)?.eq === "function") {
+        const eqQ = (mQ as any).eq("email", emailKey);
+        const { data: mutualRow } =
+          typeof eqQ?.maybeSingle === "function" ? await eqQ.maybeSingle() : { data: null };
+        if (mutualRow && isEmailInMutualTargets((mutualRow as any).mutuals, adOwnerEmailPre)) {
+          return buildMutualNotEarnableOutput();
+        }
+      }
+    } catch {}
+  }
   if (preGate.errorOutput) {
     return preGate.errorOutput;
   }

@@ -28,7 +28,7 @@ import { resolveSharedAdForFeed } from "../../../lib/feed/sharedAdResolver";
 import { hydrateFeedPollAndStyleMetadata } from "../../../lib/feed/pollVoteCache";
 import { getL1UserAdImpressions } from "@/lib/impressionBuffer";
 import { isBookmarkDbCircuitOpen } from "@/lib/bookmarks/bookmarkCostGuard";
-import { isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
+import { isEmailInMutualTargets, normalizeMutualTargets } from "@/lib/ads/mutualTargets";
 import {
   createImpressionDbVerifier,
   raceWithTimeout,
@@ -188,16 +188,8 @@ export async function GET(req: NextRequest) {
       });
 
     const normalizeViewerMutualsList = (rawMutuals: unknown): string[] | null => {
-      if (Array.isArray(rawMutuals)) {
-        return rawMutuals.map((m) => String(m || "").toLowerCase().trim()).filter(Boolean);
-      }
-      if (typeof rawMutuals === "string" && rawMutuals.trim()) {
-        return rawMutuals
-          .split(",")
-          .map((m) => m.toLowerCase().trim())
-          .filter(Boolean);
-      }
-      return null;
+      const normalized = normalizeMutualTargets(rawMutuals);
+      return normalized.length > 0 ? normalized : null;
     };
 
     // Dedicated single-ad branch: return ONLY the shared ad (never other feed ads)

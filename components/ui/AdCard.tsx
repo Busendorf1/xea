@@ -280,12 +280,16 @@ function AdCard({
     }).isMonetized;
   }, [viewerProfile, userEmail]);
 
+  const isMutualAd = Boolean(isMutualTarget || isAlreadyMutual);
+
   const hasEarnButton = Boolean(
-    !isPlatformPost && !isOwner && !isBookmarkView && isMonetizedViewer && !isMutualTarget
+    !isPlatformPost && !isOwner && !isBookmarkView && isMonetizedViewer && !isMutualAd
   );
   // All ads without an Earn+ button (mutual ads, platform posts, non-monetized viewers)
   // automatically record Seen when viewed — whether the viewer clicks Seen or not.
   const shouldAutoRecordSeen = Boolean(!isBookmarkView && !isOwner && !hasEarnButton);
+  const effectiveInteractionStage: "countdown" | "challenge" | "unlocked" =
+    isMutualAd || !isMonetizedViewer ? "unlocked" : interactionStage;
 
   useAdCardViewportObservers({
     cardRef,
@@ -503,7 +507,7 @@ function AdCard({
     isPlatformPost, isOwner, isBookmarkView, isMutualTarget, isAlreadyMutual,
     viewerProfile, isProcessing, isSuspended, seenAds, hasPoll, hasVotedPoll,
     activeAction, successAction, interactionSecondsLeft, setInteractionSecondsLeft,
-    interactionStage, setInteractionStage, handleAction, onMarkSeen, onAdEarn,
+    interactionStage: effectiveInteractionStage, setInteractionStage, handleAction, onMarkSeen, onAdEarn,
     onAdMutual, onShare, handleCtaClick, handleDismiss, showToast, getHref, getIcon,
   };
 
