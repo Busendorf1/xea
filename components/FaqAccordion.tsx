@@ -71,18 +71,18 @@ export const faqs: FaqItem[] = [
     question:
       "What happens to inactive, banned, deactivated, or deleted accounts?",
     answer:
-      "Thirty consecutive days with zero engagement resets monetization status and click progress to zero while leaving your wallet balance untouched. Sixty consecutive days with zero login or activity permanently deactivates the account and forfeits any remaining balance to Paayh under the Paayh Platform Payment Rail & Maintenance Fee.\n\nIf your account is permanently banned for violations, or if you voluntarily delete or deactivate your account in settings, deletion is irreversible with zero silent reactivation: profile data, media, and social graphs are purged, and any unredeemed wallet balance not withdrawn beforehand is forfeited to Paayh under the Paayh Platform Payment Rail & Maintenance Fee to cover payment rail costs and platform infrastructure (withdraw eligible funds from ₦100 or $1 USD first). Settled financial ledgers are pseudonymised for 5 years strictly for Nigerian AML audit compliance.",
+      "Thirty consecutive days with zero engagement resets monetization status and click progress to zero while leaving your wallet balance untouched. Sixty consecutive days with zero login or activity permanently deactivates the account and forfeits any remaining balance to Paayh under the Paayh Platform Payment Rail & Maintenance Fee.\n\nIf your account is permanently banned for violations, or if you voluntarily delete or deactivate your account in settings, deletion is irreversible with zero silent reactivation: profile data, media, and social graphs are purged, and any unredeemed wallet balance not withdrawn beforehand is forfeited to Paayh under the Paayh Platform Payment Rail & Maintenance Fee to cover payment rail costs and platform infrastructure (withdraw eligible funds from ₦10 or $1 USD first). Settled financial ledgers are pseudonymised for 5 years strictly for Nigerian AML audit compliance.",
   },
   {
     question:
       "When can I withdraw earnings, and what security checks and fees apply?",
     answer:
-      "Withdraw anytime once your balance reaches ₦100 (or $1 USD equivalent) using your mandatory 4 digit Wallet PIN (5 wrong tries trigger a 45 minute lock) and registered profile phone number.\n\nA ₦100 or $1 Platform Payment Rail & Maintenance Fee applies where noted in policy terms, alongside statutory Korapay (Kora) NUBAN transfer fees: ₦15.00 (up to ₦5,000), ₦25.00 (₦5,001 to ₦50,000), and ₦35.00 (above ₦50,000).",
+      "Withdraw anytime once your balance reaches ₦10 (or $1 USD equivalent) using your mandatory 4 digit Wallet PIN (5 wrong tries trigger a 45 minute lock) and registered profile phone number.\n\nA ₦100 or $1 Platform Payment Rail & Maintenance Fee applies where noted in policy terms, alongside statutory Korapay (Kora) NUBAN transfer fees: ₦15.00 (up to ₦5,000), ₦25.00 (₦5,001 to ₦50,000), and ₦35.00 (above ₦50,000).",
   },
   {
     question: "Why should I withdraw promptly and how do ATW tiers work?",
     answer:
-      "Paayh is an attention exchange, not a bank, so withdraw promptly once you hit ₦100 (or $1 USD). Attention Worth Tiers scale from ATW1 (₦30,000 cap) up to ATW14 (₦420,000 max cap, rising ₦30,000 per level) via verified interactions (500 per level) and 1 to 5 star Promoter ratings. Any balance above your cap is forfeited until you withdraw.",
+      "Paayh is an attention exchange, not a bank, so withdraw promptly once you hit ₦10 (or $1 USD). Attention Worth Tiers scale from ATW1 (₦30,000 cap) up to ATW14 (₦420,000 max cap, rising ₦30,000 per level) via verified interactions (500 per level) and 1 to 5 star Promoter ratings. Any balance above your cap is forfeited until you withdraw.",
   },
   {
     question: "Can I get a refund on advertising campaigns?",

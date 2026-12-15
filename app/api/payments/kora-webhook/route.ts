@@ -31,7 +31,8 @@ export async function POST(req: NextRequest) {
       process.env.KORA_SECRET,
     ]
       .filter((k): k is string => Boolean(k && typeof k === "string" && k.trim().length > 0))
-      .map((k) => k.trim());
+      .map((k) => k.trim())
+      .filter((k) => !k.startsWith("pk_"));
     const hasLiveProdKey = Boolean(
       isProd && configuredPrimarySecrets.some((k) => k.startsWith("sk_live_"))
     );

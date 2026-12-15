@@ -219,13 +219,13 @@ serve(async (req: Request) => {
       }
 
       const isUsdUser = getUserCurrencyEdge(user.country) === "USD";
-      const minWithdrawalNgn = isUsdUser ? 1500 : 100;
+      const minWithdrawalNgn = isUsdUser ? 1500 : 10;
       if (amount < minWithdrawalNgn) {
         return withCors(
           errorResponse(
             isUsdUser
               ? "Minimum withdrawal amount is $1.00 (₦1,500)."
-              : "Minimum withdrawal amount is ₦100.",
+              : "Minimum withdrawal amount is ₦10.",
             400,
           ),
           req,

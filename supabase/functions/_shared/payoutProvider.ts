@@ -63,11 +63,29 @@ export interface PayoutResult {
 }
 
 export function getKoraSecretKey(): string {
-  return (
+  const key = (
     Deno.env.get("KORAPAY_SECRET_KEY") ||
     Deno.env.get("KORA_SECRET_KEY") ||
     ""
   ).trim();
+  if (key.startsWith("pk_")) {
+    console.error("❌ KORA_SECRET_KEY is configured with a public key (pk_*); expected sk_*.");
+    return "";
+  }
+  return key;
+}
+
+export function getKoraPublicKey(): string {
+  const key = (
+    Deno.env.get("KORA_PUBLIC_KEY") ||
+    Deno.env.get("KORAPAY_PUBLIC_KEY") ||
+    Deno.env.get("NEXT_PUBLIC_KORA_PUBLIC_KEY") ||
+    ""
+  ).trim();
+  if (!key || key.startsWith("sk_")) {
+    return "";
+  }
+  return key;
 }
 
 export function getActiveGateway(): GatewayName {

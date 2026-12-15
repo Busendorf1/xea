@@ -182,4 +182,70 @@ describe("Kora, Admin Free Publish PIN Bypass, Highlight Schedule & 500M Scale F
     expect(reportRouteSrc).toContain("evictUserFromL1FeedCache");
     expect(cronCleanupSrc).toContain("deleteTableRowsInBoundedBatches");
   });
+
+  it("Rejects public keys (pk_*) placed in KORA_SECRET_KEY across Web and Edge helpers", async () => {
+    const { getKoraSecretKey, hasLiveKoraKey } = await import("../payment/koraTypesAndUtils");
+    process.env.KORA_SECRET_KEY = "pk_live_accidental_public_key";
+    expect(hasLiveKoraKey()).toBe(false);
+    expect(() => getKoraSecretKey()).toThrow(/public key \(pk_\*\)/i);
+
+    process.env.KORA_SECRET_KEY = "sk_live_valid_secret_key";
+    expect(hasLiveKoraKey()).toBe(true);
+    expect(getKoraSecretKey()).toBe("sk_live_valid_secret_key");
+
+    const edgeProviderSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "supabase/functions/_shared/payoutProvider.ts"),
+      "utf8"
+    );
+    expect(edgeProviderSrc).toContain('key.startsWith("pk_")');
+  });
+
+  it("KoraService.listBanks uses public key (pk_*) and getNairaBalance throws on API failure instead of returning 0", async () => {
+    vi.stubEnv("NODE_ENV", "test");
+    vi.stubEnv("KORA_SECRET_KEY", "sk_live_secret_only");
+    vi.stubEnv("NEXT_PUBLIC_KORA_PUBLIC_KEY", "pk_live_public_only");
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: true,
+          data: [{ name: "Opay", code: "305" }],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ status: false, message: "Invalid authentication token" }),
+      });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const banks = await KoraService.listBanks();
+    expect(banks).toEqual([{ name: "Opay", code: "305", slug: undefined, country: undefined }]);
+    expect((fetchMock.mock.calls[0]?.[1] as { headers?: Record<string, string> })?.headers?.Authorization).toBe(
+      "Bearer pk_live_public_only"
+    );
+
+    await expect(KoraService.getNairaBalance(true)).rejects.toThrow(/Invalid authentication token/i);
+  });
+
+  it("KoraService.verifyPayout preserves 404 not-found on empty response bodies so retries can safely dispatch", async () => {
+    vi.stubEnv("NODE_ENV", "test");
+    vi.stubEnv("KORA_SECRET_KEY", "sk_live_secret_only");
+
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => {
+        throw new SyntaxError("Unexpected end of JSON input");
+      },
+    }) as unknown as typeof fetch;
+
+    await expect(KoraService.verifyPayout("trsf_never_dispatched_1")).rejects.toMatchObject({
+      status: 404,
+      message: expect.stringMatching(/not found/i),
+    });
+  });
 });

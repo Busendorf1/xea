@@ -484,19 +484,19 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
   });
 
   // =========================================================================
-  // 4. LOWER WITHDRAWAL MINIMUMS (₦100 NGN / $1 USD) & SECURITY-FIRST API
+  // 4. LOWER WITHDRAWAL MINIMUMS (₦10 NGN / $1 USD) & SECURITY-FIRST API
   // =========================================================================
-  describe("4. Lower Withdrawal Minimums (₦100 NGN / $1 = ₦1,500 USD) & Security Guards", () => {
-    it("computes localized ₦100 / $1 withdrawal minimums accurately", () => {
-      expect(MIN_WITHDRAWAL_NGN).toBe(100);
+  describe("4. Lower Withdrawal Minimums (₦10 NGN / $1 = ₦1,500 USD) & Security Guards", () => {
+    it("computes localized ₦10 / $1 withdrawal minimums accurately", () => {
+      expect(MIN_WITHDRAWAL_NGN).toBe(10);
       expect(MIN_WITHDRAWAL_USD).toBe(1);
       expect(MIN_WITHDRAWAL_USD_EQUIVALENT_NGN).toBe(1500);
 
       expect(getMinWithdrawalAmount("Nigeria")).toEqual({
         currency: "NGN",
-        amountLocal: 100,
-        amountNgn: 100,
-        formatted: "₦100.00",
+        amountLocal: 10,
+        amountNgn: 10,
+        formatted: "₦10.00",
       });
       expect(getMinWithdrawalAmount("United States")).toEqual({
         currency: "USD",
@@ -512,7 +512,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       });
     });
 
-    it("enforces ₦100 (NG) and ₦1,500 ($1 USD) minimums and strict idempotency on POST /api/withdrawals/initiate", async () => {
+    it("enforces ₦10 (NG) and ₦1,500 ($1 USD) minimums and strict idempotency on POST /api/withdrawals/initiate", async () => {
       let mockUserCountry = "Nigeria";
       const makeBuilder = (table: string) => {
         const b: any = {
@@ -600,7 +600,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       );
       expect(badIdemRes.status).toBe(400);
 
-      // Nigeria: ₦99 rejected (< ₦100 minimum)
+      // Nigeria: ₦9 rejected (< ₦10 minimum)
       const ngTooLow = await POST(
         makeJsonReq(
           "http://localhost/api/withdrawals/initiate",
@@ -609,7 +609,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
             bankCode: "058",
             bankName: "GTBank",
             accountNumber: "0123456789",
-            amount: 99,
+            amount: 9,
             phone: "+2348012345678",
             pin: "1234",
           },
@@ -618,7 +618,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       );
       expect(ngTooLow.status).toBe(400);
       const ngBody = await ngTooLow.json();
-      expect(String(ngBody.error)).toContain("100");
+      expect(String(ngBody.error)).toContain("10");
 
       // United States: ₦1,499 (< $1 = ₦1,500) rejected
       mockUserCountry = "United States";

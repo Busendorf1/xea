@@ -1,4 +1,4 @@
-import { calculateTransferFee, getKoraSecretKey, type BankItem, type GatewayName, type PayoutResult } from "./payoutProvider.ts";
+import { calculateTransferFee, getKoraPublicKey, getKoraSecretKey, type BankItem, type GatewayName, type PayoutResult } from "./payoutProvider.ts";
 
 export async function listBanksWithProvider(): Promise<{
   success: boolean;
@@ -6,7 +6,7 @@ export async function listBanksWithProvider(): Promise<{
   banks: BankItem[];
   error?: string;
 }> {
-  const koraKey = getKoraSecretKey();
+  const koraKey = getKoraPublicKey() || getKoraSecretKey();
   if (!koraKey) {
     return { success: false, provider: "kora", banks: [], error: "Payment gateway is not configured." };
   }

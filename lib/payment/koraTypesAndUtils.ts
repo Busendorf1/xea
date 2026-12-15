@@ -86,14 +86,32 @@ export const KORA_FALLBACK_NG_BANKS: KoraBank[] = [
   { name: "Zenith Bank", code: "057" },
 ];
 
-export function hasLiveKoraKey(): boolean {
-  const key = (
+function readConfiguredKoraSecret(): string {
+  return (
     process.env.KORA_SECRET_KEY ||
     process.env.KORAPAY_SECRET_KEY ||
     process.env.KORA_SECRET ||
     ""
   ).trim();
-  return Boolean(key && !key.startsWith("sk_test_mock"));
+}
+
+export function hasLiveKoraKey(): boolean {
+  const key = readConfiguredKoraSecret();
+  return Boolean(key && !key.startsWith("sk_test_mock") && !key.startsWith("pk_"));
+}
+
+export function getKoraPublicKey(): string {
+  const key = (
+    process.env.KORA_PUBLIC_KEY ||
+    process.env.KORAPAY_PUBLIC_KEY ||
+    process.env.KORA_LIVE_PUBLIC_KEY ||
+    process.env.NEXT_PUBLIC_KORA_PUBLIC_KEY ||
+    ""
+  ).trim();
+  if (!key || key.startsWith("sk_")) {
+    return "";
+  }
+  return key;
 }
 
 export function getKoraBaseUrl(): string {
@@ -101,12 +119,12 @@ export function getKoraBaseUrl(): string {
 }
 
 export function getKoraSecretKey(): string {
-  const key = (
-    process.env.KORA_SECRET_KEY ||
-    process.env.KORAPAY_SECRET_KEY ||
-    process.env.KORA_SECRET ||
-    ""
-  ).trim();
+  const key = readConfiguredKoraSecret();
+  if (key.startsWith("pk_")) {
+    throw new Error(
+      "KORA_SECRET_KEY is configured with a Kora public key (pk_*). Set KORA_SECRET_KEY to your sk_* secret key."
+    );
+  }
   if (!key) {
     if (process.env.NODE_ENV === "production") {
       throw new Error("Kora gateway key is not configured.");

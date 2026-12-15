@@ -170,7 +170,7 @@ export async function POST(req: NextRequest) {
 
     const isAdmin = isAdminEmail(email) || isExemptFromBarriers(emailLower, user as any);
 
-    // Rule 1: Localized minimum balance requirement (₦100 NGN / $1 = ₦1,500 USD; bypassed for Admins)
+    // Rule 1: Localized minimum balance requirement (₦10 NGN / $1 = ₦1,500 USD; bypassed for Admins)
     if (!isAdmin && currentBalance < minWithdrawalNgn) {
       return NextResponse.json(
         {

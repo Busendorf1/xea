@@ -198,7 +198,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l4: {
     id: 'listener_l4',
     aiMessage:
-      'Once your wallet reaches 100 Naira or $1 USD (or local equivalent) and before hitting your ATW holding cap, tap Request Withdrawal. Enter your bank details, 4 digit Wallet PIN, and registered phone number.',
+      'Once your wallet reaches 10 Naira or $1 USD (or local equivalent) and before hitting your ATW holding cap, tap Request Withdrawal. Enter your bank details, 4 digit Wallet PIN, and registered phone number.',
     referralLink: {
       label: 'Read Banking Settlement FAQs',
       url: '/faq',

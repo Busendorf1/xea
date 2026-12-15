@@ -5,6 +5,7 @@ import {
   KORA_FALLBACK_NG_BANKS,
   appendPaymentRefToRedirectUrl,
   getKoraBaseUrl,
+  getKoraPublicKey,
   getKoraSecretKey,
   hasLiveKoraKey,
   isKoraMockMode,
@@ -62,10 +63,11 @@ export class KoraService {
     } catch {}
 
     try {
+      const bankListToken = getKoraPublicKey() || this.getSecretKey();
       const response = await fetch(`${this.getBaseUrl()}/misc/banks?countryCode=NG`, {
         method: "GET",
         headers: {
-          Authorization: `Bearer ${this.getSecretKey()}`,
+          Authorization: `Bearer ${bankListToken}`,
           "Content-Type": "application/json",
         },
       });
@@ -133,11 +135,13 @@ export class KoraService {
       }),
     });
 
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
-      throw new Error(
+      const err: Error & { status?: number } = new Error(
         result.message || "Could not resolve bank account details on Kora. Please check the details."
       );
+      err.status = response.status;
+      throw err;
     }
 
     const resolved = {
@@ -171,9 +175,13 @@ export class KoraService {
       },
     });
 
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
-      throw new Error(result.message || "Failed to fetch balances from Kora");
+      const err: Error & { status?: number } = new Error(
+        result.message || "Failed to fetch balances from Kora"
+      );
+      err.status = response.status;
+      throw err;
     }
 
     const data = result.data;
@@ -206,25 +214,24 @@ export class KoraService {
    * Helper to get NGN available balance specifically (Cached in Redis for 30s)
    */
   static async getNairaBalance(bypassCache = false): Promise<number> {
-    try {
-      if (!bypassCache) {
+    if (!bypassCache) {
+      try {
         const cached = await redisConnection.get(this.FLOAT_CACHE_KEY);
         if (cached !== null && !isNaN(parseFloat(cached))) {
           return parseFloat(cached);
         }
-      }
-
-      const balances = await this.getBalances();
-      const ngn = balances.find((b) => b.currency?.toUpperCase() === "NGN");
-      const balance = ngn ? ngn.available_balance : 0;
-
-      // Cache for 30 seconds to prevent hammering external Kora API
-      await redisConnection.set(this.FLOAT_CACHE_KEY, balance.toString(), "EX", 30);
-      return balance;
-    } catch (err) {
-      console.warn("⚠️ Error checking Kora Naira balance:", err);
-      return 0;
+      } catch {}
     }
+
+    const balances = await this.getBalances();
+    const ngn = balances.find((b) => b.currency?.toUpperCase() === "NGN");
+    const balance = ngn ? ngn.available_balance : 0;
+
+    // Cache for 30 seconds to prevent hammering external Kora API
+    try {
+      await redisConnection.set(this.FLOAT_CACHE_KEY, balance.toString(), "EX", 30);
+    } catch {}
+    return balance;
   }
 
   /**
@@ -268,9 +275,13 @@ export class KoraService {
       body: JSON.stringify(payload),
     });
 
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
-      throw new Error(result.message || "Failed to initiate payout on Kora");
+      const err: Error & { status?: number } = new Error(
+        result.message || "Failed to initiate payout on Kora"
+      );
+      err.status = response.status;
+      throw err;
     }
 
     return {
@@ -332,9 +343,13 @@ export class KoraService {
       body: JSON.stringify(payload),
     });
 
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
-      throw new Error(result.message || "Failed to initiate bulk payout on Kora");
+      const err: Error & { status?: number } = new Error(
+        result.message || "Failed to initiate bulk payout on Kora"
+      );
+      err.status = response.status;
+      throw err;
     }
 
     return {
@@ -370,9 +385,16 @@ export class KoraService {
       },
     });
 
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
-      throw new Error(result.message || "Failed to verify transaction on Kora");
+      const msg =
+        result?.message ||
+        (response.status === 404
+          ? "Transaction not found on Kora (404)"
+          : `Failed to verify transaction on Kora (${response.status})`);
+      const err: Error & { status?: number } = new Error(msg);
+      err.status = response.status;
+      throw err;
     }
 
     return result.data;

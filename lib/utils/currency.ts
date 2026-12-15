@@ -144,7 +144,7 @@ export function toMinorUnit(amount: number): number {
 export const MIN_AD_ATTENTIONS = 100;
 export const MAX_AD_DURATION_DAYS = 90;
 
-export const MIN_WITHDRAWAL_NGN = 100;
+export const MIN_WITHDRAWAL_NGN = 10;
 export const MIN_WITHDRAWAL_USD = 1;
 export const MIN_WITHDRAWAL_USD_EQUIVALENT_NGN = NGN_PER_USD * MIN_WITHDRAWAL_USD;
 
