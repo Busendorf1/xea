@@ -9,6 +9,7 @@ import { processSuccessfulPayment } from "@/lib/payment/processPayment";
 import { captureApiException } from "@/lib/logger";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
 import { findPaymentByAnyReference } from "../../../../lib/payment/paymentLookup";
+import { recordSecuritySignal } from "@/lib/security/securitySignals";
 
 function safeCompareHex(a: string, b: string): boolean {
   const bufA = Buffer.from(a, "utf8");
@@ -51,6 +52,7 @@ export async function POST(req: NextRequest) {
 
     if (!signature) {
       console.warn("⚠️ Kora Webhook: Missing x-korapay-signature header");
+      void recordSecuritySignal("webhook_signature_invalid", { req, detail: "kora: missing signature header" });
       return NextResponse.json({ error: "Missing signature header" }, { status: 401 });
     }
 
@@ -79,6 +81,12 @@ export async function POST(req: NextRequest) {
 
     if (!isValidSignature && !allowMockBypass) {
       console.error("❌ Kora Webhook: Signature mismatch! Checked against " + candidateSecrets.length + " candidate key(s).");
+      const attemptedRef =
+        typeof payload?.data?.reference === "string" ? payload.data.reference.slice(0, 80) : "";
+      void recordSecuritySignal("webhook_signature_invalid", {
+        req,
+        detail: `kora: signature mismatch${attemptedRef ? ` ref=${attemptedRef}` : ""}`,
+      });
       return NextResponse.json({ error: "Signature mismatch" }, { status: 401 });
     }
 

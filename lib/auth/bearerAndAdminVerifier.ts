@@ -371,16 +371,42 @@ function isValidAdminMutationOrigin(req: NextRequest): boolean {
   }
 }
 
+type SecuritySignalsModule = typeof import("../security/securitySignals");
+
+/** Fire-and-forget security telemetry; lazily loaded and never throws into the auth path. */
+function emitSecuritySignal(fn: (mod: SecuritySignalsModule) => unknown): void {
+  import("../security/securitySignals")
+    .then((mod) => {
+      try {
+        const out = fn(mod);
+        if (out && typeof (out as Promise<unknown>).catch === "function") {
+          (out as Promise<unknown>).catch(() => {});
+        }
+      } catch {}
+    })
+    .catch(() => {});
+}
+
 export async function verifyAdminUserCore(
   req: NextRequest,
   getEmailFn: (r: NextRequest, opts?: { allowMobileHeader?: boolean }) => Promise<string | null>
 ): Promise<{ email: string } | null> {
   if (!isValidAdminMutationOrigin(req)) {
+    const originSeen = req.headers.get("origin") || req.headers.get("referer") || "none";
+    emitSecuritySignal((mod) =>
+      mod.recordSecuritySignal("admin_origin_rejected", {
+        req,
+        detail: `${(req.method || "").toUpperCase()} origin=${originSeen}`,
+      })
+    );
     return null;
   }
 
   const email = await getEmailFn(req, { allowMobileHeader: false });
-  if (!email) return null;
+  if (!email) {
+    emitSecuritySignal((mod) => mod.recordSecuritySignal("admin_unauthenticated", { req }));
+    return null;
+  }
 
   // Explicitly require email_verified !== false for admin cookie sessions
   const authHeader = req.headers.get("Authorization") || "";
@@ -388,14 +414,24 @@ export async function verifyAdminUserCore(
     try {
       const session = await auth0.getSession();
       if (session?.user && (session.user as Record<string, unknown>)?.email_verified === false) {
+        emitSecuritySignal((mod) =>
+          mod.recordSecuritySignal("admin_access_denied", {
+            req,
+            email,
+            detail: "unverified admin email session",
+          })
+        );
         return null;
       }
     } catch {}
   }
 
   if (!isAdminEmail(email)) {
+    emitSecuritySignal((mod) => mod.recordSecuritySignal("admin_access_denied", { req, email }));
     return null;
   }
 
-  return { email: email.toLowerCase() };
+  const adminEmail = email.toLowerCase();
+  emitSecuritySignal((mod) => mod.trackAdminFingerprint(adminEmail, req));
+  return { email: adminEmail };
 }

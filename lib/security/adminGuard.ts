@@ -122,6 +122,26 @@ export async function checkAdminVelocityLimit(
   adminEmail: string,
   amountNaira = 0
 ): Promise<AdminVelocityResult> {
+  const result = await checkAdminVelocityLimitInner(adminEmail, amountNaira);
+  // Only flag real cap hits (not "security control unavailable" infrastructure failures)
+  if (!result.allowed && /limit exceeded/i.test(String(result.reason || ""))) {
+    const reason = String(result.reason || "");
+    import("./securitySignals")
+      .then((mod) =>
+        mod.recordSecuritySignal("admin_velocity_limit", {
+          email: adminEmail,
+          detail: `${reason.slice(0, 160)} (requested ₦${Number(amountNaira) || 0})`,
+        })
+      )
+      .catch(() => {});
+  }
+  return result;
+}
+
+async function checkAdminVelocityLimitInner(
+  adminEmail: string,
+  amountNaira = 0
+): Promise<AdminVelocityResult> {
   const cleanEmail = adminEmail.toLowerCase().trim();
   const safeAmount = Number.isFinite(amountNaira) && amountNaira > 0 ? amountNaira : 0;
 

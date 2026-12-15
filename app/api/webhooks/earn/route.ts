@@ -3,6 +3,7 @@ import crypto from "crypto";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { publishLiveBalanceUpdate, invalidateCachedProfile } from "@/lib/utils/cache";
+import { recordSecuritySignal } from "@/lib/security/securitySignals";
 
 export const dynamic = "force-dynamic";
 
@@ -40,6 +41,7 @@ export async function POST(req: NextRequest) {
 
     // 1. Signature & Secret Verification (prefers CNSA 2.0 HMAC-SHA-384, falls back to legacy HMAC-SHA-256)
     if (providedWebhookSecret !== null && !isTimingSafeMatch(providedWebhookSecret, webhookSecret)) {
+      void recordSecuritySignal("webhook_signature_invalid", { req, detail: "earn: invalid x-webhook-secret" });
       return NextResponse.json({ error: "Invalid webhook secret" }, { status: 403 });
     }
 
@@ -49,6 +51,7 @@ export async function POST(req: NextRequest) {
 
     if (!hasValidSharedSecret) {
       if ((!signature384 && !signature256) || !timestampHeader || !nonceHeader) {
+        void recordSecuritySignal("webhook_signature_invalid", { req, detail: "earn: missing verification headers" });
         return NextResponse.json({ error: "Missing cryptographic webhook verification headers" }, { status: 401 });
       }
 
@@ -57,6 +60,7 @@ export async function POST(req: NextRequest) {
 
       // Prevent Replay Attacks (Max 5 minutes timestamp skew)
       if (Number.isNaN(timestamp) || Math.abs(now - timestamp) > 300000) {
+        void recordSecuritySignal("webhook_signature_invalid", { req, detail: "earn: timestamp expired/out of bounds" });
         return NextResponse.json({ error: "Webhook timestamp expired or out of bounds" }, { status: 401 });
       }
 
@@ -76,6 +80,7 @@ export async function POST(req: NextRequest) {
           : false;
 
       if (!verified384 && !verified256) {
+        void recordSecuritySignal("webhook_signature_invalid", { req, detail: "earn: HMAC signature mismatch" });
         return NextResponse.json({ error: "Invalid HMAC signature" }, { status: 403 });
       }
     }

@@ -187,6 +187,26 @@ export async function checkRateLimit(
   request: NextRequest,
   config: RateLimitConfig = { limit: 60, windowSeconds: 60, identifierPrefix: "rl" }
 ): Promise<{ allowed: boolean; remaining: number; reset: number; response?: NextResponse }> {
+  const result = await checkRateLimitInner(request, config);
+  if (!result.allowed) {
+    // Fire-and-forget security telemetry (lazy import avoids a module cycle with securitySignals)
+    import("./security/securitySignals")
+      .then((mod) =>
+        mod.recordSecuritySignal("rate_limit_exceeded", {
+          req: request,
+          email: config.identifier && config.identifier.includes("@") ? config.identifier : undefined,
+          detail: `limiter=${config.identifierPrefix}`,
+        })
+      )
+      .catch(() => {});
+  }
+  return result;
+}
+
+async function checkRateLimitInner(
+  request: NextRequest,
+  config: RateLimitConfig
+): Promise<{ allowed: boolean; remaining: number; reset: number; response?: NextResponse }> {
   const subject = config.identifier ? config.identifier.toLowerCase().trim() : getClientIp(request);
   const key = `ratelimit:${config.identifierPrefix}:${subject}`;
   const blockKey = `ratelimit:block:${config.identifierPrefix}:${subject}`;

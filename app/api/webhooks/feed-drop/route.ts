@@ -8,6 +8,7 @@ import {
   signWebhookPayload,
   signWebhookPayloadCnsa2,
 } from "@/lib/webhookDispatcher";
+import { recordSecuritySignal } from "@/lib/security/securitySignals";
 
 export const dynamic = "force-dynamic";
 
@@ -85,6 +86,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (!isAuthorized) {
+      void recordSecuritySignal("webhook_signature_invalid", { req, detail: "feed-drop: unauthorized or signature mismatch" });
       return NextResponse.json({ error: "Invalid webhook signature or unauthorized" }, { status: 401 });
     }
 

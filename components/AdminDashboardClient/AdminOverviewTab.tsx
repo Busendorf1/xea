@@ -6,6 +6,7 @@ import styles from "./adminStyles";
 import type { PlatformFinancialSummary } from "@/lib/admin/adminMarketMetrics";
 import type { ChartLaunchRequest } from "@/lib/admin/adminTimeseriesDefs";
 import { GraphTriggerButton } from "./AdminMetricChartModal";
+import AdminSecuritySignalsSection from "./AdminSecuritySignalsSection";
 
 export interface AdminStats {
   totalUsers: number;
@@ -118,6 +119,9 @@ export default function AdminOverviewTab({
         <div className={styles.emptyStateText}>Syncing metrics with database...</div>
       ) : (
         <>
+          {/* Live activity (online users) + security signals */}
+          <AdminSecuritySignalsSection />
+
           {/* Section 1: Financial Pulse */}
           <section className={styles.edSection}>
             <div className={styles.edSectionHead}>

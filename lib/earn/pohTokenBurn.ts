@@ -149,6 +149,15 @@ export async function buildPohFailureResult(params: {
 
   if (retryAttempt > MAX_POH_RETRIES) {
     await recordFraudIntercepted(params.adId, 1).catch(() => {});
+    import("../security/securitySignals")
+      .then((m) =>
+        m.recordSecuritySignal("poh_fraud_spoofing", {
+          email: params.emailKey,
+          path: "/api/earn",
+          detail: `poh retries exceeded ad=${params.adId} reasons=${params.reasons.slice(0, 3).join(",")}`,
+        })
+      )
+      .catch(() => {});
     return {
       errorResponse: NextResponse.json(
         {

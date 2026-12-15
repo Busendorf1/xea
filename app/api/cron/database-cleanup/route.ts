@@ -66,6 +66,9 @@ async function handleCron(req: NextRequest) {
 
     if (!cronSecret || !isTimingSafeCronMatch(authHeader, `Bearer ${cronSecret}`)) {
       console.warn("⚠️ Unauthorized cron database-cleanup attempt.");
+      import("@/lib/security/securitySignals")
+        .then((m) => m.recordSecuritySignal("cron_unauthorized_probe", { req, detail: "cron: database-cleanup" }))
+        .catch(() => {});
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 

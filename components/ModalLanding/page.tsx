@@ -40,7 +40,8 @@ export default function ModalLandingPage() {
   const [visitedNodeIds, setVisitedNodeIds] = useState<string[]>([initialNodeId]);
   const [stepCount, setStepCount] = useState<number>(1);
   const [savedSession, setSavedSession] = useState<StoredConciergeSession | null>(null);
-  const [bgVariant, setBgVariant] = useState<BackgroundVariant>("both");
+  const [bgVariant, setBgVariant] = useState<BackgroundVariant | null>(null);
+  const [isMounted, setIsMounted] = useState<boolean>(false);
   const [adNotice, setAdNotice] = useState<string | null>(null);
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
@@ -116,6 +117,7 @@ export default function ModalLandingPage() {
 
   // Dynamic background aesthetic on page load / refresh / reload
   useEffect(() => {
+    setIsMounted(true);
     try {
       // Graceful rotation pool: alternates between Dot Matrix + Crown Badge, Dot Matrix only, and Crown Badge only
       const VARIANTS: BackgroundVariant[] = ["both", "dots", "both", "badges"];
@@ -126,7 +128,7 @@ export default function ModalLandingPage() {
       sessionStorage.setItem("paayh_bg_variant_idx", nextIndex.toString());
       setBgVariant(VARIANTS[nextIndex]);
     } catch {
-      // fallback to default
+      setBgVariant("both");
     }
   }, []);
 
@@ -448,10 +450,10 @@ export default function ModalLandingPage() {
           type="button"
           onClick={() => setTheme(theme === "white" ? "dark" : "white")}
           className={styles.themeSwitcherBtn}
-          title={theme === "white" ? "Switch to Dark Mode" : "Switch to Light Mode"}
+          title={isMounted ? (theme === "white" ? "Switch to Dark Mode" : "Switch to Light Mode") : "Toggle Theme"}
           aria-label="Toggle Theme"
         >
-          {theme === "white" ? <Sun size={16} /> : <Moon size={16} />}
+          {isMounted ? (theme === "white" ? <Sun size={16} /> : <Moon size={16} />) : null}
         </button>
 
         <div

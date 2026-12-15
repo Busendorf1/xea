@@ -96,6 +96,15 @@ export async function POST(request: NextRequest) {
       if (!isValidToken) {
         console.warn("🚨 Potential fraud: Invalid verification token on ad seen:", adId, "user:", emailKey);
         await recordFraudIntercepted(String(adId)).catch(() => {});
+        import("@/lib/security/securitySignals")
+          .then((m) =>
+            m.recordSecuritySignal("poh_fraud_spoofing", {
+              req: request,
+              email: emailKey,
+              detail: `seen invalid token ad=${adId}`,
+            })
+          )
+          .catch(() => {});
         return NextResponse.json(
           { error: "Cryptographic token verification failed. Seen rejected.", code: "FRAUD_INTERCEPTED", intercepted: true },
           { status: 403 }

@@ -67,6 +67,13 @@ export async function runAutomatedDiscrepancyCheck(): Promise<{
     if (totalVarianceNaira > 0) {
       // 🚨 AUTOMATED CIRCUIT BREAKER ACTIVATION
       console.error(`🚨 AUTOMATED FINANCIAL VARIANCE DETECTED: ₦${totalVarianceNaira.toFixed(2)}. Activating Circuit Breaker!`);
+      import("./securitySignals")
+        .then((mod) =>
+          mod.recordSecuritySignal("ledger_variance_alert", {
+            detail: `variance=₦${totalVarianceNaira.toFixed(2)} (circuit breaker tripped)`,
+          })
+        )
+        .catch(() => {});
 
       if (isRedisReady()) {
         await redisConnection.set("system:transfers_paused", "true");

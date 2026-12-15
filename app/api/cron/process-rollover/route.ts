@@ -25,6 +25,9 @@ async function handleCron(req: NextRequest) {
     const cronSecret = process.env.CRON_SECRET || "";
 
     if (!cronSecret || !isTimingSafeCronMatch(authHeader, `Bearer ${cronSecret}`)) {
+      import("@/lib/security/securitySignals")
+        .then((m) => m.recordSecuritySignal("cron_unauthorized_probe", { req, detail: "cron: process-rollover" }))
+        .catch(() => {});
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 

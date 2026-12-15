@@ -381,6 +381,34 @@ export async function recordFailedPinAttempt(bucketKey: string): Promise<{
   secondsLeft: number;
   minsLeft: number;
 }> {
+  const result = await recordFailedPinAttemptInner(bucketKey);
+  try {
+    const email = extractEmailFromBucket(bucketKey);
+    const bucketKind = String(bucketKey).split(":")[0] || "pin";
+    import("./securitySignals")
+      .then(async (mod) => {
+        await mod.recordSecuritySignal("wallet_pin_failed", {
+          email: email.includes("@") ? email : undefined,
+          detail: `bucket=${bucketKind}`,
+        });
+        if (result.locked) {
+          await mod.recordSecuritySignal("wallet_pin_lockout", {
+            email: email.includes("@") ? email : undefined,
+            detail: `bucket=${bucketKind} locked ${result.minsLeft}m`,
+          });
+        }
+      })
+      .catch(() => {});
+  } catch {}
+  return result;
+}
+
+async function recordFailedPinAttemptInner(bucketKey: string): Promise<{
+  locked: boolean;
+  attemptsRemaining: number;
+  secondsLeft: number;
+  minsLeft: number;
+}> {
   const now = Date.now();
 
   if (isRedisReady()) {

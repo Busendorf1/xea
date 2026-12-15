@@ -103,6 +103,15 @@ export async function verifyEarnHmacAndDwell(
   if (!isValidToken) {
     console.warn("🚨 Potential ad fraud: HMAC Token mismatch in /api/earn for user:", emailKey, "Ad:", adId);
     await recordFraudIntercepted(adId, 1).catch(() => {});
+    import("../security/securitySignals")
+      .then((m) =>
+        m.recordSecuritySignal("poh_fraud_spoofing", {
+          email: emailKey,
+          path: "/api/earn",
+          detail: `invalid ad token ad=${adId}`,
+        })
+      )
+      .catch(() => {});
     return {
       verifiedViewDurationMs: 0,
       earlyReturn: {
@@ -175,6 +184,15 @@ export async function verifyEarnHmacAndDwell(
     if (!isValidViewToken) {
       console.warn("🚨 Invalid viewToken HMAC in /api/earn for user:", emailKey, "Ad:", adId);
       await recordFraudIntercepted(adId, 1).catch(() => {});
+      import("../security/securitySignals")
+        .then((m) =>
+          m.recordSecuritySignal("poh_fraud_spoofing", {
+            email: emailKey,
+            path: "/api/earn",
+            detail: `invalid viewToken ad=${adId}`,
+          })
+        )
+        .catch(() => {});
       return {
         verifiedViewDurationMs: 0,
         earlyReturn: {

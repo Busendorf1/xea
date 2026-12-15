@@ -24,7 +24,6 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  transition: background-color 0.4s ease, color 0.4s ease;
 }
 
 .root::before {
@@ -117,11 +116,10 @@
   padding: clamp(1.8rem, 3.2vw, 3rem) clamp(1.5rem, 2.8vw, 2.6rem);
   text-align: center;
   box-shadow: 0 10px 36px -8px rgba(0, 0, 0, 0.06);
-  animation: futuristicCardIntro 0.85s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) both;
   transition: transform 0.35s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
               background-color 0.25s ease,
               box-shadow 0.35s ease;
-  will-change: transform, opacity;
+  will-change: transform;
 }
 
 .landingCard:hover {
@@ -143,7 +141,6 @@
   border: 1px solid var(--modal-hairline);
   padding: 3.5px 10px;
   border-radius: var(--radius-pill, 9999px);
-  animation: futuristicFadeIn 0.8s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) 0.15s both;
 }
 
 .landingTitle {
@@ -154,7 +151,6 @@
   font-weight: var(--font-weight-bold, 700);
   color: var(--modal-ink);
   margin: 0 0 clamp(0.55rem, 1.2vw, 1.05rem) 0;
-  animation: futuristicFadeIn 0.8s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) 0.1s both;
 }
 
 .landingDesc {
@@ -168,7 +164,6 @@
   display: flex;
   flex-direction: column;
   gap: 0.28rem;
-  animation: futuristicFadeIn 0.8s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) 0.2s both;
 }
 
 .landingDesc p {
@@ -191,7 +186,6 @@
   letter-spacing: -0.01em;
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
-  animation: futuristicFadeIn 0.8s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) 0.25s both;
   transition: transform 0.24s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
               opacity 0.2s ease,
               box-shadow 0.24s ease;

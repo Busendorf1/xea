@@ -523,11 +523,51 @@ export async function isEmailDeactivated(email: string): Promise<boolean> {
   return status.state !== "active";
 }
 
+type SecuritySignalsModule = typeof import("./security/securitySignals");
+
+/** Lazily loads security telemetry so auth never hard-depends on it; never throws. */
+function withSecuritySignals(fn: (mod: SecuritySignalsModule) => unknown): void {
+  import("./security/securitySignals")
+    .then((mod) => {
+      try {
+        const out = fn(mod);
+        if (out && typeof (out as Promise<unknown>).catch === "function") {
+          (out as Promise<unknown>).catch(() => {});
+        }
+      } catch {}
+    })
+    .catch(() => {});
+}
+
 export async function getAuthenticatedEmailWithBlockInfo(
   req: NextRequest,
   options?: { allowMobileHeader?: boolean }
 ): Promise<{ email: string | null; blocked?: AccountAccessStatus }> {
-  return resolveAuthenticatedEmailCore(req, cleanDomain, evaluateBearerOrSessionAccess, options);
+  const result = await resolveAuthenticatedEmailCore(
+    req,
+    cleanDomain,
+    evaluateBearerOrSessionAccess,
+    options
+  );
+
+  try {
+    if (result.email) {
+      const onlineEmail = result.email;
+      withSecuritySignals((mod) => mod.markUserOnline(onlineEmail));
+    } else if (result.blocked) {
+      const blockedState = result.blocked.state;
+      withSecuritySignals((mod) =>
+        mod.recordSecuritySignal("blocked_account_access", { req, detail: `state=${blockedState}` })
+      );
+    } else {
+      const authHeader = req.headers.get("Authorization") || "";
+      if (authHeader.startsWith("Bearer ") && authHeader.slice(7).trim().length > 0) {
+        withSecuritySignals((mod) => mod.recordSecuritySignal("invalid_bearer_token", { req }));
+      }
+    }
+  } catch {}
+
+  return result;
 }
 
 export async function getAuthenticatedEmail(

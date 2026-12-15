@@ -110,6 +110,9 @@ async function handleCron(req: NextRequest) {
     const cronSecret = process.env.CRON_SECRET || "";
     if (!cronSecret || !isTimingSafeEqual(authHeader, `Bearer ${cronSecret}`)) {
       console.warn("⚠️ Unauthorized cron trigger attempt.");
+      import("@/lib/security/securitySignals")
+        .then((m) => m.recordSecuritySignal("cron_unauthorized_probe", { req, detail: "cron: process-payouts" }))
+        .catch(() => {});
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 

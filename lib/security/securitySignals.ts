@@ -1,0 +1,1049 @@
+import crypto from "crypto";
+import type { NextRequest } from "next/server";
+import * as redisMod from "../redis";
+import { getTrustedClientIp } from "../edgeRateLimit";
+
+const redisConnection = redisMod.default ?? redisMod.redisConnection;
+
+/**
+ * Security signal telemetry + live presence for the admin overview.
+ *
+ * - Every suspicious event (forged tokens, admin probing, webhook forgery, PIN brute force, ...)
+ *   increments Redis rolling counters (5-minute buckets for the last hour, hourly buckets for 24h),
+ *   tracks the top offending IPs, and keeps a short list of the most recent events.
+ * - Presence is a Redis sorted set (member = email, score = last authenticated request ms).
+ *
+ * All writers are fire-and-forget and NEVER throw: telemetry must not break request handling.
+ */
+
+export type SecuritySignalType =
+  | "admin_access_denied"
+  | "admin_unauthenticated"
+  | "admin_origin_rejected"
+  | "admin_new_device"
+  | "admin_new_network"
+  | "admin_velocity_limit"
+  | "invalid_bearer_token"
+  | "blocked_account_access"
+  | "rate_limit_exceeded"
+  | "webhook_signature_invalid"
+  | "cron_unauthorized_probe"
+  | "poh_fraud_spoofing"
+  | "transfer_velocity_abuse"
+  | "ledger_variance_alert"
+  | "wallet_pin_failed"
+  | "wallet_pin_lockout";
+
+export type SecuritySeverity = "low" | "medium" | "high" | "critical";
+
+export interface SecuritySignalDefinition {
+  type: SecuritySignalType;
+  label: string;
+  severity: SecuritySeverity;
+  /** What the signal means in plain language. */
+  description: string;
+  /** Count in the last hour at/above which the signal turns amber. */
+  warnPerHour: number;
+  /** Count in the last hour at/above which the signal turns red. */
+  criticalPerHour: number;
+  /** Recommended response when the signal fires. */
+  action: string;
+}
+
+export const SECURITY_SIGNAL_DEFINITIONS: Record<SecuritySignalType, SecuritySignalDefinition> = {
+  admin_new_device: {
+    type: "admin_new_device",
+    label: "Admin login from new device",
+    severity: "critical",
+    description:
+      "An admin account made an authenticated /api/admin call from a User-Agent fingerprint not previously seen for that admin.",
+    warnPerHour: 1,
+    criticalPerHour: 2,
+    action:
+      "Confirm with that admin immediately. If unauthorized: revoke all Auth0 sessions (Auth0 Dashboard → Users → Sessions), reset their password and enforce MFA, temporarily remove their address from the server ADMIN_EMAIL env var, and inspect Supabase `admin_audit_logs` + Reconciliation for actions around the event timestamp/IP.",
+  },
+  admin_new_network: {
+    type: "admin_new_network",
+    label: "Admin session from new network",
+    severity: "high",
+    description:
+      "An admin account called /api/admin from an unseen IP subnet (/24 IPv4 or /64 IPv6). Mobile networks rotate IPs, so confirm before revoking.",
+    warnPerHour: 1,
+    criticalPerHour: 4,
+    action:
+      "Check the IP and timestamp in Recent security events. If the admin was not switching Wi-Fi/mobile networks or travelling, treat as account takeover: revoke Auth0 sessions, rotate password + MFA, and audit recent entries in Supabase `admin_audit_logs`.",
+  },
+  admin_access_denied: {
+    type: "admin_access_denied",
+    label: "Non-admin or unverified admin probe",
+    severity: "high",
+    description:
+      "A logged-in non-admin user (or an admin session with email_verified=false) called an /api/admin endpoint and was rejected with 403.",
+    warnPerHour: 1,
+    criticalPerHour: 5,
+    action:
+      "Check the email and path in Recent security events. Open User Accounts → Security & Bans to suspend or permanently ban repeat offenders, and block persistent offending IPs at your edge/WAF.",
+  },
+  admin_origin_rejected: {
+    type: "admin_origin_rejected",
+    label: "Cross-site admin request (CSRF)",
+    severity: "high",
+    description:
+      "An admin mutation (POST/PUT/PATCH/DELETE) arrived without a Bearer token and had a missing or foreign Origin/Referer header, so verifyAdminUser rejected it.",
+    warnPerHour: 1,
+    criticalPerHour: 3,
+    action:
+      "Have admins sign out via /auth/logout and sign back in, disable untrusted browser extensions, and avoid opening external links while logged into /admin. Block any external attacking origin/IP at your edge/WAF.",
+  },
+  admin_velocity_limit: {
+    type: "admin_velocity_limit",
+    label: "Admin financial velocity cap hit",
+    severity: "critical",
+    description:
+      "An admin hit the per-hour action cap or ₦200,000/24h cumulative balance-adjustment limit enforced by adminGuard.",
+    warnPerHour: 1,
+    criticalPerHour: 2,
+    action:
+      "Contact that admin immediately. If unexpected, click Pause P2P Transfers in Reconciliation → Emergency Control Bar (pauses P2P transfers and withdrawals), revoke their Auth0 sessions, remove them from ADMIN_EMAIL, and inspect Master Statement + Supabase `admin_audit_logs`.",
+  },
+  ledger_variance_alert: {
+    type: "ledger_variance_alert",
+    label: "Ledger variance / auto circuit breaker",
+    severity: "critical",
+    description:
+      "Automated discrepancy auditing detected non-zero ledger variance and automatically tripped the P2P transfer & withdrawal pause in system_controls.",
+    warnPerHour: 1,
+    criticalPerHour: 1,
+    action:
+      "Transfers and withdrawals are already auto-paused. Open Reconciliation to review System Audit and Reconciliation Log History (`FLAGGED` entries), cross-check Master Statement for unexpected credits/reversals, and resolve the variance before submitting a Dual-Auth unpause.",
+  },
+  admin_unauthenticated: {
+    type: "admin_unauthenticated",
+    label: "Anonymous admin API hits",
+    severity: "medium",
+    description:
+      "Requests to /api/admin/* arrived with no valid Auth0 session cookie or Bearer token. Low counts can be expired admin tabs; bursts indicate scanning.",
+    warnPerHour: 30,
+    criticalPerHour: 150,
+    action:
+      "Inspect the top source IPs and paths below. Block automated scanners at your edge/WAF, or restrict /admin and /api/admin/* behind an IP allow-list or Zero-Trust access policy.",
+  },
+  cron_unauthorized_probe: {
+    type: "cron_unauthorized_probe",
+    label: "Unauthorized cron / job trigger",
+    severity: "critical",
+    description:
+      "A request hit an /api/cron/* endpoint (payouts, ledger reconciliation, cleanup, impression flush, or rollover) with a missing or invalid CRON_SECRET.",
+    warnPerHour: 1,
+    criticalPerHour: 3,
+    action:
+      "Verify your cron scheduler's Authorization: Bearer CRON_SECRET header wasn't misconfigured. If the request came from an unknown IP, block that IP at your edge/WAF and rotate CRON_SECRET immediately.",
+  },
+  webhook_signature_invalid: {
+    type: "webhook_signature_invalid",
+    label: "Forged or invalid webhook call",
+    severity: "critical",
+    description:
+      "A call to Kora payment webhook (/api/payments/kora-webhook) or internal webhooks (/api/webhooks/earn, /api/webhooks/feed-drop) failed HMAC/secret or replay-timestamp verification.",
+    warnPerHour: 1,
+    criticalPerHour: 3,
+    action:
+      "Check Master Statement and Payouts Queue to verify no wallet was credited/settled for any `ref=` shown in detail. If failures come from your real provider after a deploy, verify KORA_SECRET_KEY / WEBHOOK_SECRET_KEY; if from unknown IPs, block them and rotate the leaked secret.",
+  },
+  poh_fraud_spoofing: {
+    type: "poh_fraud_spoofing",
+    label: "PoH / ad fraud & token spoofing",
+    severity: "high",
+    description:
+      "Ad earn/seen endpoints intercepted a forged HMAC verification token, tampered viewToken, or repeated PoH bot-check failure (incrementing Fraud Shield Intercepts).",
+    warnPerHour: 10,
+    criticalPerHour: 50,
+    action:
+      "Inspect the offending email and IP in Recent security events and compare with Overview → Fraud Shield Intercepts. Suspend or permanently ban repeat bot accounts in User Accounts → Security & Bans.",
+  },
+  transfer_velocity_abuse: {
+    type: "transfer_velocity_abuse",
+    label: "P2P transfer velocity / recipient cap",
+    severity: "high",
+    description:
+      "A sender hit the P2P transfer velocity limit (>10/min) or daily unique-recipient cap (6 recipients/24h) in rateLimiter.",
+    warnPerHour: 3,
+    criticalPerHour: 15,
+    action:
+      "Account may be draining funds via rapid P2P transfers. Inspect the email's transactions in Master Statement, temporarily block the account in User Accounts → Security & Bans, and use Reconciliation → Reverse Transfer if unauthorized.",
+  },
+  invalid_bearer_token: {
+    type: "invalid_bearer_token",
+    label: "Invalid / forged bearer tokens",
+    severity: "medium",
+    description:
+      "API calls sent an Authorization: Bearer token that failed Auth0 JWKS (RS256) or /userinfo verification (forged, tampered, unverified email, or expired mobile token).",
+    warnPerHour: 50,
+    criticalPerHour: 300,
+    action:
+      "If one IP dominates, block it at your edge/WAF. If spikes follow a mobile app build, check AUTH0_AUDIENCE / AUTH0_MOBILE_CLIENT_ID and token refresh. If credential/key compromise is suspected, revoke Auth0 refresh tokens and rotate Auth0 client secret + AUTH0_SECRET.",
+  },
+  blocked_account_access: {
+    type: "blocked_account_access",
+    label: "Banned/suspended accounts retrying",
+    severity: "low",
+    description:
+      "Authenticated requests from accounts marked perm_banned, temp_blocked, or deactivated in Supabase.",
+    warnPerHour: 20,
+    criticalPerHour: 100,
+    action:
+      "Review the emails/IPs in Recent security events. Check User Accounts for new sign-ups from the same IP (ban evasion) and block persistent abusive IPs at the edge.",
+  },
+  rate_limit_exceeded: {
+    type: "rate_limit_exceeded",
+    label: "API rate limits tripped (429)",
+    severity: "medium",
+    description:
+      "Requests rejected with HTTP 429 by edgeRateLimit (login, feed, highlights, campaigns, etc.). Bursts indicate brute-force, scraping, or flooding.",
+    warnPerHour: 50,
+    criticalPerHour: 500,
+    action:
+      "Check which `limiter=` is firing in detail and review top IPs. Block abusive IPs at your edge/WAF; if it is the login limiter (`login`), verify legitimate users aren't locked out.",
+  },
+  wallet_pin_failed: {
+    type: "wallet_pin_failed",
+    label: "Failed wallet PIN attempts",
+    severity: "medium",
+    description:
+      "Wrong 4-digit wallet PIN entries across transfers, withdrawals, or PIN updates.",
+    warnPerHour: 30,
+    criticalPerHour: 120,
+    action:
+      "Check whether failures cluster on one email (contact user, monitor Payouts Queue) or one IP (block at edge/WAF). If withdrawals spike concurrently, pause transfers via Reconciliation → Emergency Control Bar.",
+  },
+  wallet_pin_lockout: {
+    type: "wallet_pin_lockout",
+    label: "Wallet PIN lockouts (5+ failures)",
+    severity: "high",
+    description:
+      "Accounts locked after 5 consecutive wrong wallet PIN entries — a strong indicator of someone attempting to drain a hijacked session.",
+    warnPerHour: 3,
+    criticalPerHour: 10,
+    action:
+      "Contact the locked user, temporarily block their account in User Accounts → Security & Bans (blocks API access on next cache-invalidated request), revoke their Auth0 sessions, and hold pending payouts in Payouts Queue until identity is confirmed.",
+  },
+};
+
+export const SECURITY_SIGNAL_TYPES = Object.keys(SECURITY_SIGNAL_DEFINITIONS) as SecuritySignalType[];
+
+const KEY_PREFIX = "secsig:v1";
+const FIVE_MIN_MS = 5 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const FIVE_MIN_BUCKET_TTL_SECONDS = 65 * 60;
+const HOUR_BUCKET_TTL_SECONDS = 25 * 60 * 60;
+const IP_ZSET_TTL_SECONDS = 2 * 60 * 60;
+const IP_ZSET_MAX_MEMBERS = 500;
+const RECENT_EVENTS_KEY = `${KEY_PREFIX}:recent`;
+const RECENT_EVENTS_MAX = 100;
+const RECENT_EVENT_DEDUP_MS = 15_000;
+
+export const PRESENCE_KEY = "presence:online:v1";
+export const ONLINE_WINDOW_MS = 5 * 60 * 1000;
+export const ACTIVE_WINDOW_MS = 15 * 60 * 1000;
+const PRESENCE_WRITE_THROTTLE_MS = 60_000;
+const PRESENCE_L1_MAX = 50_000;
+
+const ADMIN_FINGERPRINT_TTL_SECONDS = 90 * 24 * 60 * 60;
+const ADMIN_FINGERPRINT_MAX_MEMBERS = 200;
+const ADMIN_FINGERPRINT_L1_TTL_MS = 10 * 60 * 1000;
+
+function fiveMinKey(type: string, idx: number) {
+  return `${KEY_PREFIX}:5m:${type}:${idx}`;
+}
+function hourKey(type: string, idx: number) {
+  return `${KEY_PREFIX}:1h:${type}:${idx}`;
+}
+function ipZsetKey(type: string, hourIdx: number) {
+  return `${KEY_PREFIX}:ips:${type}:${hourIdx}`;
+}
+
+function hasPipeline(): boolean {
+  return typeof (redisConnection as any)?.pipeline === "function";
+}
+
+function truncate(val: unknown, max: number): string | undefined {
+  if (val === null || val === undefined) return undefined;
+  const s = String(val).trim();
+  if (!s) return undefined;
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+export interface SecuritySignalContext {
+  req?: NextRequest;
+  ip?: string | null;
+  email?: string | null;
+  path?: string | null;
+  detail?: string | null;
+}
+
+interface ResolvedContext {
+  ip?: string;
+  email?: string;
+  path?: string;
+  detail?: string;
+}
+
+function resolveContext(ctx: SecuritySignalContext): ResolvedContext {
+  let ip = ctx.ip || undefined;
+  let path = ctx.path || undefined;
+  if (ctx.req) {
+    try {
+      if (!ip) ip = getTrustedClientIp(ctx.req);
+    } catch {}
+    try {
+      if (!path) path = ctx.req.nextUrl?.pathname;
+    } catch {}
+  }
+  return {
+    ip: truncate(ip, 64),
+    email: truncate(ctx.email ? String(ctx.email).toLowerCase() : undefined, 254),
+    path: truncate(path, 200),
+    detail: truncate(ctx.detail, 300),
+  };
+}
+
+const recentDedup = new Map<string, number>();
+function shouldPushRecent(dedupKey: string, now: number): boolean {
+  const last = recentDedup.get(dedupKey);
+  if (last && now - last < RECENT_EVENT_DEDUP_MS) return false;
+  if (recentDedup.size > 5_000) recentDedup.clear();
+  recentDedup.set(dedupKey, now);
+  return true;
+}
+
+interface MemSecurityStore {
+  fiveMin: Map<string, number>;
+  hour: Map<string, number>;
+  ips: Map<string, Map<string, number>>;
+  recent: Array<{
+    type: SecuritySignalType;
+    at: string;
+    ts: number;
+    ip?: string;
+    email?: string;
+    path?: string;
+    detail?: string;
+  }>;
+  presence: Map<string, { lastSeen: number; syncedToRedis: boolean }>;
+  adminDevices: Map<string, Set<string>>;
+  adminNetworks: Map<string, Set<string>>;
+}
+
+const MEM_STORE_SYMBOL = "__xeaSecuritySignalsMemStore";
+
+function getMemStore(): MemSecurityStore {
+  const g = globalThis as unknown as Record<string, MemSecurityStore | undefined>;
+  if (!g[MEM_STORE_SYMBOL]) {
+    g[MEM_STORE_SYMBOL] = {
+      fiveMin: new Map(),
+      hour: new Map(),
+      ips: new Map(),
+      recent: [],
+      presence: new Map(),
+      adminDevices: new Map(),
+      adminNetworks: new Map(),
+    };
+  }
+  return g[MEM_STORE_SYMBOL]!;
+}
+
+/** Clears process-local fallback telemetry (intended for unit test isolation). */
+export function resetInMemorySecurityTelemetryForTests(): void {
+  const mem = getMemStore();
+  mem.fiveMin.clear();
+  mem.hour.clear();
+  mem.ips.clear();
+  mem.recent = [];
+  mem.presence.clear();
+  mem.adminDevices.clear();
+  mem.adminNetworks.clear();
+  recentDedup.clear();
+  presenceL1.clear();
+  adminFingerprintL1.clear();
+}
+
+function recordSignalInMemory(
+  type: SecuritySignalType,
+  resolved: ResolvedContext,
+  now: number,
+  pushRecent: boolean
+): void {
+  const mem = getMemStore();
+  const fiveIdx = Math.floor(now / FIVE_MIN_MS);
+  const hourIdx = Math.floor(now / HOUR_MS);
+
+  const fk = fiveMinKey(type, fiveIdx);
+  mem.fiveMin.set(fk, (mem.fiveMin.get(fk) || 0) + 1);
+  if (mem.fiveMin.size > 2_000) {
+    const minFiveIdx = fiveIdx - 14;
+    for (const k of mem.fiveMin.keys()) {
+      const idx = Number(k.slice(k.lastIndexOf(":") + 1));
+      if (Number.isFinite(idx) && idx < minFiveIdx) mem.fiveMin.delete(k);
+    }
+  }
+
+  const hk = hourKey(type, hourIdx);
+  mem.hour.set(hk, (mem.hour.get(hk) || 0) + 1);
+  if (mem.hour.size > 1_000) {
+    const minHourIdx = hourIdx - 26;
+    for (const k of mem.hour.keys()) {
+      const idx = Number(k.slice(k.lastIndexOf(":") + 1));
+      if (Number.isFinite(idx) && idx < minHourIdx) mem.hour.delete(k);
+    }
+  }
+
+  if (resolved.ip) {
+    const zkey = ipZsetKey(type, hourIdx);
+    let ipMap = mem.ips.get(zkey);
+    if (!ipMap) {
+      ipMap = new Map();
+      mem.ips.set(zkey, ipMap);
+    }
+    if (ipMap.size < IP_ZSET_MAX_MEMBERS || ipMap.has(resolved.ip)) {
+      ipMap.set(resolved.ip, (ipMap.get(resolved.ip) || 0) + 1);
+    }
+    if (mem.ips.size > 200) {
+      const minHourIdx = hourIdx - 2;
+      for (const k of mem.ips.keys()) {
+        const idx = Number(k.slice(k.lastIndexOf(":") + 1));
+        if (Number.isFinite(idx) && idx < minHourIdx) mem.ips.delete(k);
+      }
+    }
+  }
+
+  if (pushRecent) {
+    mem.recent.unshift({
+      type,
+      at: new Date(now).toISOString(),
+      ts: now,
+      ...resolved,
+    });
+    if (mem.recent.length > RECENT_EVENTS_MAX) {
+      mem.recent.length = RECENT_EVENTS_MAX;
+    }
+  }
+}
+
+/**
+ * Records a security signal. Never throws, never blocks the caller on failure.
+ * Returns a promise that resolves once the write finished (or fell back to memory).
+ */
+export function recordSecuritySignal(
+  type: SecuritySignalType,
+  ctx: SecuritySignalContext = {}
+): Promise<void> {
+  try {
+    if (!SECURITY_SIGNAL_DEFINITIONS[type]) return Promise.resolve();
+    const resolved = resolveContext(ctx);
+    const now = Date.now();
+
+    // Structured log line so signals also show up in hosting logs / Sentry breadcrumbs.
+    try {
+      console.warn(
+        `[security-signal] ${type} ip=${resolved.ip || "-"} email=${resolved.email || "-"} path=${resolved.path || "-"}${resolved.detail ? ` detail=${resolved.detail}` : ""}`
+      );
+    } catch {}
+
+    const dedupKey = `${type}|${resolved.ip || ""}|${resolved.email || ""}|${resolved.detail || ""}`;
+    const pushRecent = shouldPushRecent(dedupKey, now);
+
+    if (!redisReadySafe() || !hasPipeline()) {
+      kickoffRedisConnect();
+      recordSignalInMemory(type, resolved, now, pushRecent);
+      return Promise.resolve();
+    }
+
+    const fiveIdx = Math.floor(now / FIVE_MIN_MS);
+    const hourIdx = Math.floor(now / HOUR_MS);
+
+    const pipeline = (redisConnection as any).pipeline();
+    pipeline.incr(fiveMinKey(type, fiveIdx));
+    pipeline.expire(fiveMinKey(type, fiveIdx), FIVE_MIN_BUCKET_TTL_SECONDS);
+    pipeline.incr(hourKey(type, hourIdx));
+    pipeline.expire(hourKey(type, hourIdx), HOUR_BUCKET_TTL_SECONDS);
+    if (resolved.ip) {
+      const zkey = ipZsetKey(type, hourIdx);
+      pipeline.zincrby(zkey, 1, resolved.ip);
+      pipeline.zremrangebyrank(zkey, 0, -(IP_ZSET_MAX_MEMBERS + 1));
+      pipeline.expire(zkey, IP_ZSET_TTL_SECONDS);
+    }
+    if (pushRecent) {
+      pipeline.lpush(
+        RECENT_EVENTS_KEY,
+        JSON.stringify({ type, at: new Date(now).toISOString(), ...resolved })
+      );
+      pipeline.ltrim(RECENT_EVENTS_KEY, 0, RECENT_EVENTS_MAX - 1);
+    }
+    return Promise.resolve(pipeline.exec())
+      .then((res) => {
+        if (!Array.isArray(res) || res.length === 0) {
+          recordSignalInMemory(type, resolved, now, pushRecent);
+        }
+      })
+      .catch(() => {
+        recordSignalInMemory(type, resolved, now, pushRecent);
+      });
+  } catch {
+    return Promise.resolve();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Admin device / network fingerprinting (account-takeover detection)
+// ---------------------------------------------------------------------------
+
+export function networkPrefixForIp(ip: string): string {
+  const clean = String(ip || "").trim();
+  if (!clean) return "unknown";
+  if (clean === "::1" || clean === "127.0.0.1" || clean === "::ffff:127.0.0.1") {
+    return "loopback";
+  }
+  const v4 = clean.match(/^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i);
+  if (v4) return `${v4[1]}.${v4[2]}.${v4[3]}.0/24`;
+  if (clean.includes(":")) {
+    const groups = clean.toLowerCase().split(":").filter((g) => g.length > 0);
+    return `${groups.slice(0, 4).join(":")}::/64`;
+  }
+  return clean;
+}
+
+function hashFingerprint(val: string): string {
+  return crypto.createHash("sha256").update(val).digest("hex").slice(0, 24);
+}
+
+const adminFingerprintL1 = new Map<string, number>();
+
+/**
+ * Called after a successful admin verification. Flags first-seen devices (user-agent) and
+ * IP networks for that admin. The very first fingerprint per admin only seeds the baseline.
+ */
+export async function trackAdminFingerprint(email: string, req: NextRequest): Promise<void> {
+  try {
+    if (!email) return;
+    const cleanEmail = email.toLowerCase().trim();
+    let ip = "";
+    try {
+      ip = getTrustedClientIp(req) || "";
+    } catch {}
+    const ua = String(req.headers.get("user-agent") || "unknown").slice(0, 400);
+    const network = networkPrefixForIp(ip);
+    const deviceHash = hashFingerprint(ua);
+    const now = Date.now();
+
+    const l1Key = `${cleanEmail}|${network}|${deviceHash}`;
+    const seenAt = adminFingerprintL1.get(l1Key);
+    if (seenAt && now - seenAt < ADMIN_FINGERPRINT_L1_TTL_MS) return;
+
+    const useRedis = redisReadySafe();
+    if (!useRedis) {
+      kickoffRedisConnect();
+    } else {
+      if (adminFingerprintL1.size > 5_000) adminFingerprintL1.clear();
+      adminFingerprintL1.set(l1Key, now);
+    }
+
+    const checkMem = (map: Map<string, Set<string>>, member: string): "new" | "seed" | "known" => {
+      let set = map.get(cleanEmail);
+      if (!set) {
+        set = new Set<string>();
+        map.set(cleanEmail, set);
+      }
+      if (set.size >= ADMIN_FINGERPRINT_MAX_MEMBERS || set.has(member)) return "known";
+      const before = set.size;
+      set.add(member);
+      return before === 0 ? "seed" : "new";
+    };
+
+    let deviceState: "new" | "seed" | "known";
+    let networkState: "new" | "seed" | "known";
+
+    if (useRedis) {
+      const deviceKey = `${KEY_PREFIX}:admin_devices:${cleanEmail}`;
+      const networkKey = `${KEY_PREFIX}:admin_networks:${cleanEmail}`;
+
+      const check = async (setKey: string, member: string): Promise<"new" | "seed" | "known"> => {
+        const before = Number(await redisConnection.scard(setKey).catch(() => 0)) || 0;
+        if (before >= ADMIN_FINGERPRINT_MAX_MEMBERS) return "known";
+        const added = Number(await redisConnection.sadd(setKey, member).catch(() => 0)) || 0;
+        await redisConnection.expire(setKey, ADMIN_FINGERPRINT_TTL_SECONDS).catch(() => {});
+        if (added !== 1) return "known";
+        return before === 0 ? "seed" : "new";
+      };
+
+      [deviceState, networkState] = await Promise.all([
+        check(deviceKey, deviceHash),
+        check(networkKey, network),
+      ]);
+    } else {
+      const mem = getMemStore();
+      deviceState = checkMem(mem.adminDevices, deviceHash);
+      networkState = checkMem(mem.adminNetworks, network);
+    }
+
+    if (deviceState === "new") {
+      await recordSecuritySignal("admin_new_device", {
+        req,
+        email: cleanEmail,
+        detail: `UA: ${ua.slice(0, 160)}`,
+      });
+    }
+    if (networkState === "new") {
+      await recordSecuritySignal("admin_new_network", {
+        req,
+        email: cleanEmail,
+        detail: `Network: ${network}`,
+      });
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Presence (currently online users)
+// ---------------------------------------------------------------------------
+
+const presenceL1 = new Map<string, number>();
+
+function pruneMemPresence(now: number): Map<string, { lastSeen: number; syncedToRedis: boolean }> {
+  const mem = getMemStore().presence;
+  if (mem.size > PRESENCE_L1_MAX) {
+    for (const [k, v] of mem) {
+      if (now - v.lastSeen > ACTIVE_WINDOW_MS) mem.delete(k);
+    }
+  }
+  return mem;
+}
+
+/** Marks an authenticated user as online. Throttled to 1 Redis write / user / minute / process. */
+export function markUserOnline(email: string | null | undefined): void {
+  try {
+    if (!email) return;
+    const cleanEmail = String(email).toLowerCase().trim();
+    if (!cleanEmail.includes("@")) return;
+    const now = Date.now();
+    const mem = pruneMemPresence(now);
+    const prevMem = mem.get(cleanEmail);
+
+    const last = presenceL1.get(cleanEmail);
+    if (last && now - last < PRESENCE_WRITE_THROTTLE_MS) {
+      if (!prevMem || now - prevMem.lastSeen >= PRESENCE_WRITE_THROTTLE_MS) {
+        mem.set(cleanEmail, { lastSeen: now, syncedToRedis: Boolean(prevMem?.syncedToRedis) });
+      }
+      return;
+    }
+
+    if (!redisReadySafe() || typeof (redisConnection as any)?.zadd !== "function") {
+      mem.set(cleanEmail, { lastSeen: now, syncedToRedis: false });
+      kickoffRedisConnect();
+      return;
+    }
+
+    if (presenceL1.size >= PRESENCE_L1_MAX) {
+      for (const [k, v] of presenceL1) {
+        if (now - v >= PRESENCE_WRITE_THROTTLE_MS) presenceL1.delete(k);
+      }
+      if (presenceL1.size >= PRESENCE_L1_MAX) presenceL1.clear();
+    }
+    presenceL1.set(cleanEmail, now);
+    mem.set(cleanEmail, { lastSeen: now, syncedToRedis: true });
+    Promise.resolve(redisConnection.zadd(PRESENCE_KEY, now, cleanEmail))
+      .then(() => {
+        if (typeof (redisConnection as any)?.expire === "function") {
+          return redisConnection.expire(PRESENCE_KEY, 3600);
+        }
+      })
+      .catch(() => {
+        presenceL1.delete(cleanEmail);
+        mem.set(cleanEmail, { lastSeen: now, syncedToRedis: false });
+      });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export interface OnlineUserCounts {
+  available: boolean;
+  storageMode: "redis" | "memory";
+  /** Distinct authenticated users with an API request in the last 5 minutes. */
+  onlineNow: number | null;
+  /** Distinct authenticated users with an API request in the last 15 minutes. */
+  activeLast15m: number | null;
+  /** Durable DB count of users with last_active_at within the last 24h (when Supabase is configured). */
+  activeLast24hDb: number | null;
+  windowMinutes: number;
+}
+
+const DB_ACTIVE_24H_CACHE_TTL_MS = 60_000;
+let dbActive24hCache: { count: number | null; expiresAt: number } | null = null;
+
+async function getDbActive24hCount(now: number): Promise<number | null> {
+  if (dbActive24hCache && dbActive24hCache.expiresAt > now) {
+    return dbActive24hCache.count;
+  }
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return null;
+  }
+  try {
+    const mod = await import("../utils/dbAdmin");
+    const db = mod.supabaseReadOnly || mod.default;
+    if (!db || typeof db.from !== "function") return null;
+    const sinceIso = new Date(now - 24 * HOUR_MS).toISOString();
+    const { count, error } = await db
+      .from("users")
+      .select("id", { count: "exact", head: true })
+      .gte("last_active_at", sinceIso);
+    const val = !error && typeof count === "number" ? Math.max(0, count) : null;
+    dbActive24hCache = { count: val, expiresAt: now + DB_ACTIVE_24H_CACHE_TTL_MS };
+    return val;
+  } catch {
+    return null;
+  }
+}
+
+function redisReadySafe(): boolean {
+  try {
+    return typeof redisMod.isRedisReady === "function" ? redisMod.isRedisReady() : false;
+  } catch {
+    return false;
+  }
+}
+
+function kickoffRedisConnect(): void {
+  try {
+    if (typeof redisMod.ensureRedisConnected === "function") {
+      void redisMod.ensureRedisConnected(0).catch(() => {});
+    }
+  } catch {}
+}
+
+async function ensureRedisConnectedSafe(timeoutMs = 3000): Promise<boolean> {
+  if (redisReadySafe()) return true;
+  try {
+    if (typeof redisMod.ensureRedisConnected === "function") {
+      return await redisMod.ensureRedisConnected(timeoutMs);
+    }
+  } catch {}
+  return redisReadySafe();
+}
+
+function getMemOnlineCounts(now: number, activeLast24hDb: number | null): OnlineUserCounts {
+  const mem = getMemStore().presence;
+  let onlineNow = 0;
+  let activeLast15m = 0;
+  for (const [email, entry] of mem) {
+    const age = now - entry.lastSeen;
+    if (age > ACTIVE_WINDOW_MS) {
+      mem.delete(email);
+      continue;
+    }
+    activeLast15m++;
+    if (age <= ONLINE_WINDOW_MS) onlineNow++;
+  }
+  return {
+    available: true,
+    storageMode: "memory",
+    onlineNow,
+    activeLast15m,
+    activeLast24hDb,
+    windowMinutes: ONLINE_WINDOW_MS / 60000,
+  };
+}
+
+export async function getOnlineUserCounts(): Promise<OnlineUserCounts> {
+  const now = Date.now();
+  const [, activeLast24hDb] = await Promise.all([
+    ensureRedisConnectedSafe(3000),
+    getDbActive24hCount(now),
+  ]);
+  if (!redisReadySafe()) return getMemOnlineCounts(now, activeLast24hDb);
+
+  try {
+    // Flush any presence heartbeats recorded while Redis was connecting/offline.
+    const mem = getMemStore().presence;
+    const pending: Array<[string, number]> = [];
+    for (const [email, entry] of mem) {
+      if (now - entry.lastSeen > ACTIVE_WINDOW_MS) {
+        mem.delete(email);
+        continue;
+      }
+      if (!entry.syncedToRedis) {
+        pending.push([email, entry.lastSeen]);
+      }
+    }
+    if (pending.length > 0 && typeof (redisConnection as any)?.zadd === "function") {
+      await Promise.all(
+        pending.slice(0, 200).map(async ([email, ts]) => {
+          try {
+            await redisConnection.zadd(PRESENCE_KEY, ts, email);
+            const cur = mem.get(email);
+            if (cur) cur.syncedToRedis = true;
+          } catch {}
+        })
+      );
+      if (typeof (redisConnection as any)?.expire === "function") {
+        await redisConnection.expire(PRESENCE_KEY, 3600).catch(() => {});
+      }
+    }
+
+    await redisConnection.zremrangebyscore(PRESENCE_KEY, "-inf", now - ACTIVE_WINDOW_MS).catch(() => 0);
+    const [onlineNow, active15] = await Promise.all([
+      redisConnection.zcount(PRESENCE_KEY, now - ONLINE_WINDOW_MS, "+inf"),
+      redisConnection.zcount(PRESENCE_KEY, now - ACTIVE_WINDOW_MS, "+inf"),
+    ]);
+    return {
+      available: true,
+      storageMode: "redis",
+      onlineNow: Math.max(0, Number(onlineNow) || 0),
+      activeLast15m: Math.max(0, Number(active15) || 0),
+      activeLast24hDb,
+      windowMinutes: ONLINE_WINDOW_MS / 60000,
+    };
+  } catch {
+    return getMemOnlineCounts(now, activeLast24hDb);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Admin read side
+// ---------------------------------------------------------------------------
+
+export type SignalStatus = "ok" | "warning" | "critical";
+
+export interface SecuritySignalSummary extends SecuritySignalDefinition {
+  lastHour: number;
+  last24h: number;
+  status: SignalStatus;
+  topIps: Array<{ ip: string; count: number }>;
+}
+
+export interface SecurityRecentEvent {
+  type: SecuritySignalType;
+  label: string;
+  severity: SecuritySeverity;
+  at: string;
+  ip?: string;
+  email?: string;
+  path?: string;
+  detail?: string;
+}
+
+export interface SecuritySignalsSnapshot {
+  available: boolean;
+  storageMode: "redis" | "memory";
+  generatedAt: string;
+  overallStatus: SignalStatus;
+  signals: SecuritySignalSummary[];
+  recentEvents: SecurityRecentEvent[];
+}
+
+export function evaluateSignalStatus(
+  def: Pick<SecuritySignalDefinition, "warnPerHour" | "criticalPerHour">,
+  lastHour: number
+): SignalStatus {
+  if (lastHour >= def.criticalPerHour) return "critical";
+  if (lastHour >= def.warnPerHour) return "warning";
+  return "ok";
+}
+
+const SEVERITY_RANK: Record<SecuritySeverity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+const STATUS_RANK: Record<SignalStatus, number> = { critical: 0, warning: 1, ok: 2 };
+
+function parseZsetWithScores(raw: unknown): Array<{ ip: string; count: number }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ ip: string; count: number }> = [];
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    out.push({ ip: String(raw[i]), count: Math.max(0, Number(raw[i + 1]) || 0) });
+  }
+  return out;
+}
+
+export async function getSecuritySignalsSnapshot(): Promise<SecuritySignalsSnapshot> {
+  const now = Date.now();
+  const fiveIdx = Math.floor(now / FIVE_MIN_MS);
+  const hourIdx = Math.floor(now / HOUR_MS);
+  const mem = getMemStore();
+
+  const buildCountsFromMemory = () => {
+    const counts = new Map<string, { h: number; d: number; ips: Array<{ ip: string; count: number }> }>();
+    for (const type of SECURITY_SIGNAL_TYPES) {
+      let h = 0;
+      let d = 0;
+      for (let i = 0; i < 12; i++) h += mem.fiveMin.get(fiveMinKey(type, fiveIdx - i)) || 0;
+      for (let i = 0; i < 24; i++) d += mem.hour.get(hourKey(type, hourIdx - i)) || 0;
+      const mergedIps = new Map<string, number>();
+      for (const zkey of [ipZsetKey(type, hourIdx), ipZsetKey(type, hourIdx - 1)]) {
+        const ipMap = mem.ips.get(zkey);
+        if (ipMap) {
+          for (const [ip, c] of ipMap) mergedIps.set(ip, (mergedIps.get(ip) || 0) + c);
+        }
+      }
+      const ips = Array.from(mergedIps.entries())
+        .map(([ip, count]) => ({ ip, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 5);
+      counts.set(type, { h, d: Math.max(d, h), ips });
+    }
+    return counts;
+  };
+
+  const formatMemRecent = (): SecurityRecentEvent[] =>
+    mem.recent
+      .slice(0, 50)
+      .map((ev) => {
+        const def = SECURITY_SIGNAL_DEFINITIONS[ev.type];
+        if (!def) return null;
+        return {
+          type: def.type,
+          label: def.label,
+          severity: def.severity,
+          at: ev.at,
+          ip: ev.ip,
+          email: ev.email,
+          path: ev.path,
+          detail: ev.detail,
+        } as SecurityRecentEvent;
+      })
+      .filter((e): e is SecurityRecentEvent => Boolean(e));
+
+  const baseSignals = (counts?: Map<string, { h: number; d: number; ips: Array<{ ip: string; count: number }> }>) =>
+    SECURITY_SIGNAL_TYPES.map((type) => {
+      const def = SECURITY_SIGNAL_DEFINITIONS[type];
+      const c = counts?.get(type) || { h: 0, d: 0, ips: [] };
+      return {
+        ...def,
+        lastHour: c.h,
+        last24h: c.d,
+        status: evaluateSignalStatus(def, c.h),
+        topIps: c.ips,
+      } as SecuritySignalSummary;
+    }).sort(
+      (a, b) =>
+        STATUS_RANK[a.status] - STATUS_RANK[b.status] ||
+        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] ||
+        b.lastHour - a.lastHour
+    );
+
+  const buildMemSnapshot = (): SecuritySignalsSnapshot => {
+    const signals = baseSignals(buildCountsFromMemory());
+    const overallStatus: SignalStatus = signals.some((s) => s.status === "critical")
+      ? "critical"
+      : signals.some((s) => s.status === "warning")
+        ? "warning"
+        : "ok";
+    return {
+      available: true,
+      storageMode: "memory",
+      generatedAt: new Date(now).toISOString(),
+      overallStatus,
+      signals,
+      recentEvents: formatMemRecent(),
+    };
+  };
+
+  await ensureRedisConnectedSafe(3000);
+  if (!redisReadySafe()) return buildMemSnapshot();
+
+  try {
+    const keys: string[] = [];
+    for (const type of SECURITY_SIGNAL_TYPES) {
+      for (let i = 0; i < 12; i++) keys.push(fiveMinKey(type, fiveIdx - i));
+      for (let i = 0; i < 24; i++) keys.push(hourKey(type, hourIdx - i));
+    }
+    const values: Array<string | null> = (await redisConnection.mget(...keys)) || [];
+    const memCounts = buildCountsFromMemory();
+
+    const counts = new Map<string, { h: number; d: number; ips: Array<{ ip: string; count: number }> }>();
+    let cursor = 0;
+    for (const type of SECURITY_SIGNAL_TYPES) {
+      let h = 0;
+      let d = 0;
+      for (let i = 0; i < 12; i++) h += Math.max(0, Number(values[cursor++]) || 0);
+      for (let i = 0; i < 24; i++) d += Math.max(0, Number(values[cursor++]) || 0);
+      const mc = memCounts.get(type);
+      h += mc?.h || 0;
+      d += mc?.d || 0;
+      counts.set(type, { h, d: Math.max(d, h), ips: mc?.ips ? [...mc.ips] : [] });
+    }
+
+    // Top IPs (current + previous hour) only for signals that actually fired.
+    await Promise.all(
+      SECURITY_SIGNAL_TYPES.filter((t) => (counts.get(t)?.h || 0) > 0).map(async (type) => {
+        try {
+          const [cur, prev] = await Promise.all([
+            redisConnection.zrevrange(ipZsetKey(type, hourIdx), 0, 9, "WITHSCORES"),
+            redisConnection.zrevrange(ipZsetKey(type, hourIdx - 1), 0, 9, "WITHSCORES"),
+          ]);
+          const merged = new Map<string, number>();
+          const entry = counts.get(type)!;
+          for (const { ip, count } of entry.ips) {
+            merged.set(ip, (merged.get(ip) || 0) + count);
+          }
+          for (const { ip, count } of [...parseZsetWithScores(cur), ...parseZsetWithScores(prev)]) {
+            merged.set(ip, (merged.get(ip) || 0) + count);
+          }
+          entry.ips = Array.from(merged.entries())
+            .map(([ip, count]) => ({ ip, count }))
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 5);
+        } catch {}
+      })
+    );
+
+    let recentEvents: SecurityRecentEvent[] = [];
+    try {
+      const rawList: string[] = (await redisConnection.lrange(RECENT_EVENTS_KEY, 0, 49)) || [];
+      recentEvents = rawList
+        .map((raw) => {
+          try {
+            const parsed = JSON.parse(raw);
+            const def = SECURITY_SIGNAL_DEFINITIONS[parsed?.type as SecuritySignalType];
+            if (!def) return null;
+            return {
+              type: def.type,
+              label: def.label,
+              severity: def.severity,
+              at: String(parsed.at || ""),
+              ip: parsed.ip,
+              email: parsed.email,
+              path: parsed.path,
+              detail: parsed.detail,
+            } as SecurityRecentEvent;
+          } catch {
+            return null;
+          }
+        })
+        .filter((e): e is SecurityRecentEvent => Boolean(e));
+    } catch {}
+
+    const memRecent = formatMemRecent();
+    if (memRecent.length > 0) {
+      recentEvents = [...memRecent, ...recentEvents]
+        .sort((a, b) => b.at.localeCompare(a.at))
+        .slice(0, 50);
+    }
+
+    const signals = baseSignals(counts);
+    const overallStatus: SignalStatus = signals.some((s) => s.status === "critical")
+      ? "critical"
+      : signals.some((s) => s.status === "warning")
+        ? "warning"
+        : "ok";
+
+    return {
+      available: true,
+      storageMode: "redis",
+      generatedAt: new Date(now).toISOString(),
+      overallStatus,
+      signals,
+      recentEvents,
+    };
+  } catch {
+    return buildMemSnapshot();
+  }
+}

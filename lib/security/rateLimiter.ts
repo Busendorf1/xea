@@ -117,6 +117,14 @@ export async function checkSenderRateLimit(senderEmail: string, recipientEmail: 
     }
 
     if (currentVelocity > 10) {
+      import("./securitySignals")
+        .then((mod) =>
+          mod.recordSecuritySignal("transfer_velocity_abuse", {
+            email: cleanSender,
+            detail: `transfer velocity ${currentVelocity}/min (>10)`,
+          })
+        )
+        .catch(() => {});
       return {
         allowed: false,
         reason: "Transfer velocity limit exceeded. Please wait a minute before attempting another transfer.",
@@ -131,6 +139,14 @@ export async function checkSenderRateLimit(senderEmail: string, recipientEmail: 
     ]);
 
     if (!isExistingRecipient && uniqueCount >= 6) {
+      import("./securitySignals")
+        .then((mod) =>
+          mod.recordSecuritySignal("transfer_velocity_abuse", {
+            email: cleanSender,
+            detail: `daily unique recipient cap hit (${uniqueCount}/6)`,
+          })
+        )
+        .catch(() => {});
       return {
         allowed: false,
         reason: "Daily limit reached. You can only send money to up to 6 unique users per day.",
