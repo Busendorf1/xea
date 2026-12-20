@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Check, AlertCircle, ShieldCheck, ChevronLeft, ChevronRight, CreditCard } from "lucide-react";
+import { X, Check, AlertCircle, ChevronLeft, ChevronRight, CreditCard } from "lucide-react";
 import type { WithdrawalBeneficiary } from "@/lib/withdrawals/beneficiariesHelper";
 import { withdrawalSchema } from "@/lib/validationSchemas";
 import {
@@ -24,40 +24,6 @@ import { TransferSuccessData } from "@/components/ui/TransferSuccessModal";
 import Button from "@/components/ui/Button";
 import styles from "./DashboardModals.module.css";
 
-const TURNSTILE_SCRIPT_ID = "cf-turnstile-script";
-const CONFIGURED_TURNSTILE_SITE_KEY = (
-  process.env.NEXT_PUBLIC_CLOUDFLARE_TURNSTILE_SITE_KEY ||
-  process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ||
-  ""
-).trim();
-
-function loadTurnstileScript(): Promise<void> {
-  if (typeof window === "undefined") return Promise.resolve();
-  if (window.turnstile) return Promise.resolve();
-
-  return new Promise((resolve, reject) => {
-    let script = document.getElementById(TURNSTILE_SCRIPT_ID) as HTMLScriptElement | null;
-    const onLoad = () => resolve();
-    const onError = () => reject(new Error("Could not load security verification script"));
-
-    if (script) {
-      script.addEventListener("load", onLoad, { once: true });
-      script.addEventListener("error", onError, { once: true });
-      if (window.turnstile) resolve();
-      return;
-    }
-
-    script = document.createElement("script");
-    script.id = TURNSTILE_SCRIPT_ID;
-    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-    script.async = true;
-    script.defer = true;
-    script.addEventListener("load", onLoad, { once: true });
-    script.addEventListener("error", onError, { once: true });
-    document.head.appendChild(script);
-  });
-}
-
 function estimateKoraFee(_amount: number): number {
   return 53.75;
 }
@@ -76,14 +42,17 @@ interface WithdrawalModalProps {
 }
 
 function formatWithdrawalErrorMsg(msg: string, status?: number): string {
-  if (!msg) {
-    return "Withdrawal failed. Disbursements are processed via Nigerian clearing rails; please try using a verified Nigerian bank account (NUBAN).";
+  const cleanMsg = String(msg || "").trim();
+  if (!cleanMsg) {
+    return "Withdrawal failed. Please try again shortly.";
   }
-  const lower = msg.toLowerCase();
+  const lower = cleanMsg.toLowerCase();
   if (
+    (status !== undefined && status >= 500) ||
     status === 403 ||
     status === 429 ||
-    status === 503 ||
+    lower.includes("something went wrong") ||
+    lower.includes("try again") ||
     lower.includes("nigeria") ||
     lower.includes("pin") ||
     lower.includes("locked") ||
@@ -104,9 +73,9 @@ function formatWithdrawalErrorMsg(msg: string, status?: number): string {
     lower.includes("restricted") ||
     lower.includes("origin")
   ) {
-    return msg;
+    return cleanMsg;
   }
-  return `${msg}. Disbursements are processed via Nigerian clearing rails; please check your details or try using a Nigerian bank account (NUBAN).`;
+  return `${cleanMsg.replace(/\.+$/, "")}. Disbursements are processed via Nigerian clearing rails; please check your details or try using a Nigerian bank account (NUBAN).`;
 }
 
 export default function WithdrawalModal({
@@ -138,15 +107,8 @@ export default function WithdrawalModal({
   const [submittingWithdrawal, setSubmittingWithdrawal] = useState(false);
   const [withdrawalError, setWithdrawalError] = useState("");
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [turnstileRequired, setTurnstileRequired] = useState(false);
-  const [turnstileToken, setTurnstileToken] = useState("");
-  const [turnstileSiteKey, setTurnstileSiteKey] = useState(CONFIGURED_TURNSTILE_SITE_KEY);
-  const [turnstileError, setTurnstileError] = useState("");
-  const [turnstileAttempt, setTurnstileAttempt] = useState(0);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
-  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
-  const turnstileWidgetIdRef = useRef<string | null>(null);
   const submittingWithdrawalRef = useRef<boolean>(false);
   const withdrawalIdempotencyRef = useRef<{ sig: string; key: string } | null>(null);
   const isUSD = getUserCurrency(user?.country) === "USD";
@@ -156,109 +118,16 @@ export default function WithdrawalModal({
     ? `${minWithdrawal.formatted} (₦${minWithdrawalNgn.toLocaleString("en-NG")})`
     : minWithdrawal.formatted;
 
-  const resetTurnstileWidget = useCallback(() => {
-    setTurnstileToken("");
-    if (typeof window !== "undefined" && turnstileWidgetIdRef.current && window.turnstile) {
-      try {
-        window.turnstile.reset(turnstileWidgetIdRef.current);
-      } catch {}
-    }
-  }, []);
-
   useEffect(() => {
     if (isOpen) {
       setWithdrawAmount(user.balance.toString());
       setWithdrawPhone("");
       setWithdrawalError("");
-      setTurnstileRequired(false);
-      setTurnstileToken("");
-      setTurnstileError("");
-      setTurnstileSiteKey(CONFIGURED_TURNSTILE_SITE_KEY);
       if (formRef.current) {
         formRef.current.scrollTop = 0;
       }
-    } else {
-      setTurnstileRequired(false);
-      setTurnstileToken("");
-      setTurnstileError("");
     }
   }, [isOpen, user.balance]);
-
-  useEffect(() => {
-    const activeSiteKey = turnstileSiteKey || CONFIGURED_TURNSTILE_SITE_KEY;
-    const shouldLoad = isOpen && Boolean(activeSiteKey) && (turnstileRequired || Boolean(CONFIGURED_TURNSTILE_SITE_KEY));
-    if (!shouldLoad) return;
-
-    let cancelled = false;
-    setTurnstileError("");
-
-    loadTurnstileScript()
-      .then(() => {
-        if (cancelled || !turnstileContainerRef.current || !window.turnstile) return;
-        if (turnstileWidgetIdRef.current) {
-          try {
-            window.turnstile.remove(turnstileWidgetIdRef.current);
-          } catch {}
-          turnstileWidgetIdRef.current = null;
-        }
-        try {
-          const activeThemeAttr =
-            typeof document !== "undefined"
-              ? document.documentElement.getAttribute("data-theme")
-              : null;
-          const resolvedTurnstileTheme: "dark" | "light" | "auto" =
-            activeThemeAttr === "dark"
-              ? "dark"
-              : activeThemeAttr === "white" || activeThemeAttr === "light"
-              ? "light"
-              : "auto";
-          turnstileWidgetIdRef.current = window.turnstile.render(turnstileContainerRef.current, {
-            sitekey: activeSiteKey,
-            action: "withdrawal",
-            theme: resolvedTurnstileTheme,
-            size: turnstileRequired ? "normal" : "invisible",
-            callback: (token: string) => {
-              if (!cancelled) {
-                setTurnstileToken(token);
-                setTurnstileError("");
-              }
-            },
-            "error-callback": () => {
-              if (!cancelled) {
-                setTurnstileToken("");
-                setTurnstileError(
-                  turnstileRequired
-                    ? "Security check could not complete. Please try again."
-                    : ""
-                );
-              }
-            },
-            "expired-callback": () => {
-              if (!cancelled) setTurnstileToken("");
-            },
-          });
-        } catch {
-          if (!cancelled && turnstileRequired) {
-            setTurnstileError("Unable to initialize security verification. Please retry.");
-          }
-        }
-      })
-      .catch(() => {
-        if (!cancelled && turnstileRequired) {
-          setTurnstileError("Could not load security verification. Check your connection and try again.");
-        }
-      });
-
-    return () => {
-      cancelled = true;
-      if (typeof window !== "undefined" && turnstileWidgetIdRef.current && window.turnstile) {
-        try {
-          window.turnstile.remove(turnstileWidgetIdRef.current);
-        } catch {}
-        turnstileWidgetIdRef.current = null;
-      }
-    };
-  }, [isOpen, turnstileRequired, turnstileSiteKey, turnstileAttempt]);
 
   useEffect(() => {
     if (!isOpen || typeof window === "undefined") {
@@ -493,12 +362,6 @@ export default function WithdrawalModal({
       return;
     }
 
-    const effectiveSiteKey = turnstileSiteKey || CONFIGURED_TURNSTILE_SITE_KEY;
-    if (turnstileRequired && effectiveSiteKey && !turnstileToken) {
-      setWithdrawalError("Please complete the human verification check before submitting.");
-      return;
-    }
-
     submittingWithdrawalRef.current = true;
     setSubmittingWithdrawal(true);
     try {
@@ -527,15 +390,12 @@ export default function WithdrawalModal({
           phone: normalizedWithdrawPhone,
           walletUnlockToken,
           idempotencyKey,
-          ...(turnstileToken ? { turnstileToken } : {}),
         }),
       });
 
       const data = await res.json().catch(() => null);
       if (res.ok && data) {
         withdrawalIdempotencyRef.current = null;
-        setTurnstileToken("");
-        setTurnstileRequired(false);
         onClose();
         const finalBal =
           typeof data.newBalance === "number" ? data.newBalance : Math.max(0, (user.balance || 0) - amountNum);
@@ -591,25 +451,6 @@ export default function WithdrawalModal({
           onUnlockExpired?.();
           return;
         }
-        if (res.status === 403 && data?.requiresTurnstile) {
-          const responseSiteKey =
-            typeof data.siteKey === "string" && data.siteKey.trim()
-              ? data.siteKey.trim()
-              : CONFIGURED_TURNSTILE_SITE_KEY;
-          setTurnstileSiteKey(responseSiteKey);
-          setTurnstileRequired(true);
-          setTurnstileToken("");
-          setTurnstileAttempt((prev) => prev + 1);
-          setWithdrawalError(
-            responseSiteKey
-              ? (typeof data.error === "string" && data.error.trim()
-                  ? data.error.trim()
-                  : "Please complete the human verification check below to continue.")
-              : "Human verification is temporarily unavailable. Please try again shortly."
-          );
-          return;
-        }
-        resetTurnstileWidget();
         setWithdrawalError(
           formatWithdrawalErrorMsg(
             toClientFriendlyApiError(res.status, data, "Failed to process withdrawal"),
@@ -901,24 +742,6 @@ export default function WithdrawalModal({
                 );
               })()}
 
-              {(turnstileRequired || Boolean(CONFIGURED_TURNSTILE_SITE_KEY)) && (
-                <div
-                  className={turnstileRequired ? styles.turnstileBox : styles.turnstileHidden}
-                  aria-hidden={!turnstileRequired}
-                >
-                  {turnstileRequired && (
-                    <div className={styles.turnstileHeader}>
-                      <ShieldCheck size={14} />
-                      <span>Human Verification Required</span>
-                    </div>
-                  )}
-                  <div ref={turnstileContainerRef} />
-                  {turnstileRequired && turnstileError && (
-                    <div className={styles.turnstileError}>{turnstileError}</div>
-                  )}
-                </div>
-              )}
-
               {withdrawalError && <div className={styles.errorText} role="alert">{withdrawalError}</div>}
 
               <Button
@@ -929,7 +752,6 @@ export default function WithdrawalModal({
                 disabled={
                   submittingWithdrawal ||
                   !resolvedAccountName ||
-                  (turnstileRequired && Boolean(turnstileSiteKey || CONFIGURED_TURNSTILE_SITE_KEY) && !turnstileToken) ||
                   (user.balance ?? 0) < minWithdrawalNgn ||
                   (parseFloat(withdrawAmount) || 0) < minWithdrawalNgn ||
                   (parseFloat(withdrawAmount) || 0) > (user.balance ?? 0)
@@ -938,8 +760,6 @@ export default function WithdrawalModal({
               >
                 {submittingWithdrawal
                   ? "Processing Withdrawal..."
-                  : turnstileRequired && Boolean(turnstileSiteKey || CONFIGURED_TURNSTILE_SITE_KEY) && !turnstileToken
-                  ? "Complete Verification to Withdraw"
                   : (user.balance ?? 0) < minWithdrawalNgn
                   ? `Min. ${minWithdrawal.formatted} Balance Required`
                   : (parseFloat(withdrawAmount) || 0) > 0 && (parseFloat(withdrawAmount) || 0) < minWithdrawalNgn

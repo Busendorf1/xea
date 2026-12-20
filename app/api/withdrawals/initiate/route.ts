@@ -224,7 +224,6 @@ export async function POST(req: NextRequest) {
       phone,
       pin,
       walletUnlockToken,
-      turnstileToken,
       withdrawalAuthToken,
     } = parsed.data;
     withdrawAmount = parsedAmount;
@@ -246,67 +245,6 @@ export async function POST(req: NextRequest) {
       return idemRes.errorResponse;
     }
     const { suppliedIdempotencyKey, effectiveIdemToken } = idemRes;
-
-    // 0d. Adaptive Cloudflare Turnstile verification (when secret configured)
-    const turnstileConfigured = Boolean(
-      process.env.TURNSTILE_SECRET_KEY || process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY
-    );
-    if (turnstileConfigured) {
-      let instantMaxNgn = 50_000;
-      try {
-        const gateMod = await import("@/lib/security/withdrawalSecurityGate");
-        if (typeof gateMod.getWithdrawalCapConfig === "function") {
-          const capCfg = await gateMod.getWithdrawalCapConfig();
-          if (Number.isFinite(capCfg?.instantMaxNgn) && capCfg.instantMaxNgn > 0) {
-            instantMaxNgn = capCfg.instantMaxNgn;
-          }
-        }
-      } catch {}
-
-      const authHeader = req.headers.get("Authorization") || "";
-      const isBearerClient = authHeader.startsWith("Bearer ") && authHeader.slice(7).trim().length > 0;
-      const hasSecFetchHeaders = Boolean(
-        req.headers.get("sec-fetch-site") || req.headers.get("sec-fetch-mode")
-      );
-      const needsTurnstile =
-        Boolean(turnstileToken) ||
-        withdrawAmount >= instantMaxNgn ||
-        (!isBearerClient && !hasSecFetchHeaders);
-
-      if (needsTurnstile) {
-        let turnstileOk = false;
-        let turnstileReason = "missing_token";
-        if (turnstileToken) {
-          try {
-            const { verifyTurnstileToken } = await import("@/lib/security/turnstile");
-            const outcome = await verifyTurnstileToken(turnstileToken, clientIp);
-            turnstileOk = Boolean(outcome.success);
-            if (!turnstileOk) {
-              turnstileReason = (outcome.errorCodes || ["invalid_token"]).join(",");
-            }
-          } catch {
-            turnstileOk = false;
-            turnstileReason = "verify_exception";
-          }
-        }
-        if (!turnstileOk) {
-          await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
-          await emitWithdrawalSignal(
-            "withdrawal_bot_challenge_failed",
-            req,
-            emailClean,
-            `reason=${turnstileReason} amt=${withdrawAmount}`
-          );
-          return NextResponse.json(
-            {
-              requiresTurnstile: true,
-              error: "Please complete the human verification check.",
-            },
-            { status: 403 }
-          );
-        }
-      }
-    }
 
     // 1. Flush any buffered/sharded affiliate yield first and fetch user's profile (including country)
     emailLower = email.toLowerCase().trim();
