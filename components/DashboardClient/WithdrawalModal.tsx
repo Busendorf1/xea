@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Check, AlertCircle, ShieldCheck } from "lucide-react";
+import { X, Check, AlertCircle, ShieldCheck, ChevronLeft, ChevronRight, CreditCard } from "lucide-react";
+import type { WithdrawalBeneficiary } from "@/lib/withdrawals/beneficiariesHelper";
 import { withdrawalSchema } from "@/lib/validationSchemas";
 import {
   getMinWithdrawalAmount,
@@ -129,6 +130,11 @@ export default function WithdrawalModal({
   const [resolvingAccount, setResolvingAccount] = useState(false);
   const [resolveAttempt, setResolveAttempt] = useState(0);
   const [resolveFailed, setResolveFailed] = useState(false);
+  const [beneficiaries, setBeneficiaries] = useState<WithdrawalBeneficiary[]>([]);
+  const [loadingBeneficiaries, setLoadingBeneficiaries] = useState(false);
+  const [beneficiarySearch, setBeneficiarySearch] = useState("");
+  const beneficiariesRowRef = useRef<HTMLDivElement | null>(null);
+  const beneficiariesAbortRef = useRef<AbortController | null>(null);
   const [submittingWithdrawal, setSubmittingWithdrawal] = useState(false);
   const [withdrawalError, setWithdrawalError] = useState("");
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -328,8 +334,59 @@ export default function WithdrawalModal({
         }
       };
       fetchBanks();
+
+      beneficiariesAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      beneficiariesAbortRef.current = ctrl;
+      setLoadingBeneficiaries(true);
+      setBeneficiarySearch("");
+      fetch("/api/withdrawals/beneficiaries", { signal: ctrl.signal, cache: "no-store" })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = await res.json().catch(() => null);
+          if (!ctrl.signal.aborted && Array.isArray(data?.beneficiaries)) {
+            setBeneficiaries(data.beneficiaries);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!ctrl.signal.aborted) setLoadingBeneficiaries(false);
+        });
+
+      return () => {
+        ctrl.abort();
+      };
+    } else {
+      beneficiariesAbortRef.current?.abort();
     }
   }, [isOpen]);
+
+  const filteredBeneficiaries = beneficiarySearch.trim()
+    ? beneficiaries.filter((b) => {
+        const q = beneficiarySearch.trim().toLowerCase();
+        return (
+          b.accountName.toLowerCase().includes(q) ||
+          b.bankName.toLowerCase().includes(q) ||
+          b.accountLast4.includes(q)
+        );
+      })
+    : beneficiaries;
+
+  const handleSelectBeneficiary = useCallback(
+    (b: WithdrawalBeneficiary) => {
+      setSelectedBank(b.bankCode);
+      setAccountNumber(b.accountNumber);
+      setResolvedAccountName(b.accountName !== "Saved Bank Account" ? b.accountName : "");
+      setResolveFailed(false);
+      setWithdrawalError("");
+      // Ensure bank exists in dropdown even if live list hasn't returned it
+      setBanks((prev) => {
+        if (prev.some((item) => String(item.code) === String(b.bankCode))) return prev;
+        return [...prev, { code: b.bankCode, name: b.bankName }];
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     const cleanBank = String(selectedBank || "").trim();
@@ -605,6 +662,73 @@ export default function WithdrawalModal({
               onFocusCapture={handleFieldFocusCapture}
               className={styles.modalBodyColumn}
             >
+              {(loadingBeneficiaries && beneficiaries.length === 0) ? (
+                <div className={styles.beneficiaryLoadingText}>Loading saved bank accounts...</div>
+              ) : beneficiaries.length > 0 ? (
+                <div className={styles.beneficiariesSection}>
+                  <div className={styles.beneficiariesHeader}>
+                    <div className={styles.beneficiariesTitleRow}>
+                      <span className={styles.beneficiariesTitle}>Saved Beneficiaries</span>
+                      <span className={styles.beneficiariesCountPill}>{beneficiaries.length}</span>
+                    </div>
+                    <div className={styles.beneficiariesNavControls}>
+                      <button
+                        type="button"
+                        aria-label="Scroll beneficiaries left"
+                        className={styles.beneficiariesScrollBtn}
+                        onClick={() => beneficiariesRowRef.current?.scrollBy({ left: -220, behavior: "smooth" })}
+                      >
+                        <ChevronLeft size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Scroll beneficiaries right"
+                        className={styles.beneficiariesScrollBtn}
+                        onClick={() => beneficiariesRowRef.current?.scrollBy({ left: 220, behavior: "smooth" })}
+                      >
+                        <ChevronRight size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  {beneficiaries.length > 5 && (
+                    <input
+                      type="text"
+                      className={styles.beneficiariesSearchInput}
+                      placeholder="Search saved bank accounts..."
+                      value={beneficiarySearch}
+                      onChange={(e) => setBeneficiarySearch(e.target.value)}
+                    />
+                  )}
+                  <div ref={beneficiariesRowRef} className={styles.beneficiariesRow}>
+                    {filteredBeneficiaries.map((b) => {
+                      const isActive =
+                        selectedBank === b.bankCode && accountNumber === b.accountNumber;
+                      return (
+                        <div
+                          key={b.id}
+                          className={`${styles.beneficiaryChip} ${isActive ? styles.beneficiaryChipActive : ""}`}
+                        >
+                          <button
+                            type="button"
+                            className={styles.beneficiaryChipSelectBtn}
+                            onClick={() => handleSelectBeneficiary(b)}
+                            title={`${b.accountName} · ${b.bankName} ••••${b.accountLast4}`}
+                          >
+                            <CreditCard size={14} strokeWidth={2} />
+                            <span className={styles.beneficiaryName}>
+                              {b.accountName.split(/\s+/)[0] || b.bankName}
+                            </span>
+                            <span className={styles.beneficiaryMeta}>
+                              {`${b.bankName.split(/\s+/)[0]} · ••${b.accountLast4}`}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
               <div className={styles.formGroup}>
                 <label className={styles.formLabel}>Select Bank</label>
                 <select

@@ -168,6 +168,7 @@ serve(async (req: Request) => {
     // IP-based rate limiting across all withdrawal actions (prevents scraping/brute storms)
     const ipRateLimits: Record<string, { limit: number; windowSec: number }> = {
       banks: { limit: 60, windowSec: 60 },
+      beneficiaries: { limit: 60, windowSec: 60 },
       resolve: { limit: 30, windowSec: 60 },
       initiate: { limit: 15, windowSec: 60 },
     };
@@ -241,6 +242,7 @@ serve(async (req: Request) => {
     // Per-user rate limiting across all withdrawal actions
     const rateLimits: Record<string, { limit: number; windowSec: number }> = {
       banks: { limit: 30, windowSec: 60 },
+      beneficiaries: { limit: 30, windowSec: 60 },
       resolve: { limit: 15, windowSec: 60 },
       initiate: { limit: 5, windowSec: 60 },
     };
@@ -265,6 +267,144 @@ serve(async (req: Request) => {
         return withCors(errorResponse(res.error || "Unable to fetch bank list.", 503), req);
       }
       return withCors(jsonResponse({ provider: res.provider, banks: res.banks }), req);
+    }
+
+    if (action === "beneficiaries") {
+      const { data: rows, error: rowsErr } = await supabase
+        .from("payments")
+        .select("id, reference, amount, status, type, description, metadata, created_at")
+        .eq("user_email", cleanEmail)
+        .eq("type", "withdrawal")
+        .order("created_at", { ascending: false })
+        .limit(150);
+
+      if (rowsErr) {
+        return withCors(errorResponse("Could not load saved bank accounts.", 500), req);
+      }
+
+      const groups = new Map<string, Record<string, unknown>>();
+      let totalWithdrawals = 0;
+
+      for (const row of rows || []) {
+        const statusNorm = String(row?.status || "").toLowerCase().trim();
+        if (statusNorm === "failed" || statusNorm === "cancelled" || statusNorm === "reversed") {
+          continue;
+        }
+        const meta = (row?.metadata && typeof row.metadata === "object"
+          ? row.metadata
+          : {}) as Record<string, unknown>;
+        if (meta.admin_deleted === true) continue;
+
+        const bankCode = String(meta.bankCode || meta.bank_code || "").trim();
+        const bankName = String(meta.bankName || meta.bank_name || "Bank Account").trim();
+        const rawAcct = String(
+          meta.accountNumber || meta.account_number_enc || meta.account_number || "",
+        ).trim();
+        if (!bankCode || !rawAcct) continue;
+
+        let plainAcct = rawAcct;
+        if (/enc:v[12]:/i.test(rawAcct)) {
+          const decrypted = await decryptSensitiveFieldEdge(rawAcct);
+          if (!decrypted || /enc:v[12]:/i.test(decrypted)) continue;
+          plainAcct = decrypted.trim();
+        }
+        const digits = plainAcct.replace(/\D/g, "");
+        const accountNumber =
+          digits.length === 11 && /^0[789][01]\d{8}$/.test(digits)
+            ? digits.slice(1)
+            : digits.length === 13 && /^234[789][01]\d{8}$/.test(digits)
+            ? digits.slice(3)
+            : digits;
+        if (accountNumber.length !== 10) continue;
+
+        const accountLast4 = String(meta.account_last4 || accountNumber.slice(-4)).slice(-4);
+        let accountName = String(meta.accountName || meta.account_name || "").trim();
+        if (accountName && /enc:v[12]:/i.test(accountName)) {
+          const decryptedName = await decryptSensitiveFieldEdge(accountName);
+          accountName = decryptedName && !/enc:v[12]:/i.test(decryptedName) ? decryptedName.trim() : "";
+        }
+        if (!accountName) accountName = "Saved Bank Account";
+
+        const amt = Number(row?.amount || 0);
+        const safeAmount = Number.isFinite(amt) && amt > 0 ? Math.round(amt * 100) / 100 : 0;
+        const createdAt = row?.created_at ? String(row.created_at) : new Date(0).toISOString();
+        const reference = String(row?.reference || "").trim();
+        const itemId = String(row?.id || reference || `${bankCode}:${accountLast4}:${createdAt}`);
+        const groupKey = `${bankCode}:${accountNumber}`;
+        totalWithdrawals += 1;
+
+        const historyItem = {
+          id: itemId,
+          reference,
+          amount: safeAmount,
+          status: statusNorm || "success",
+          createdAt,
+        };
+
+        const existing = groups.get(groupKey) as {
+          id: string;
+          bankCode: string;
+          bankName: string;
+          accountNumber: string;
+          accountLast4: string;
+          accountName: string;
+          withdrawalCount: number;
+          totalAmountWithdrawn: number;
+          lastAmountWithdrawn: number;
+          lastWithdrawnAt: string;
+          history: Array<Record<string, unknown>>;
+        } | undefined;
+
+        if (!existing) {
+          groups.set(groupKey, {
+            id: groupKey,
+            bankCode,
+            bankName,
+            accountNumber,
+            accountLast4,
+            accountName,
+            withdrawalCount: 1,
+            totalAmountWithdrawn: safeAmount,
+            lastAmountWithdrawn: safeAmount,
+            lastWithdrawnAt: createdAt,
+            history: [historyItem],
+          });
+        } else {
+          existing.withdrawalCount += 1;
+          existing.totalAmountWithdrawn =
+            Math.round((existing.totalAmountWithdrawn + safeAmount) * 100) / 100;
+          if (existing.accountName === "Saved Bank Account" && accountName !== "Saved Bank Account") {
+            existing.accountName = accountName;
+          }
+          if (existing.bankName === "Bank Account" && bankName !== "Bank Account") {
+            existing.bankName = bankName;
+          }
+          if ((Date.parse(createdAt) || 0) > (Date.parse(existing.lastWithdrawnAt) || 0)) {
+            existing.lastWithdrawnAt = createdAt;
+            existing.lastAmountWithdrawn = safeAmount;
+          }
+          if (existing.history.length < 10) {
+            existing.history.push(historyItem);
+          }
+        }
+      }
+
+      const beneficiaries = Array.from(groups.values())
+        .sort(
+          (a, b) =>
+            (Date.parse(String(b.lastWithdrawnAt || "")) || 0) -
+            (Date.parse(String(a.lastWithdrawnAt || "")) || 0),
+        )
+        .slice(0, 20);
+
+      return withCors(
+        jsonResponse({
+          beneficiaries,
+          totalBeneficiaries: beneficiaries.length,
+          totalWithdrawals,
+        }),
+        req,
+      );
     }
 
     if (action === "resolve") {

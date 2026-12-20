@@ -6,6 +6,7 @@ export const WALLET_UNLOCK_TOKEN_PREFIX = "wut:v1:";
 export const WALLET_UNLOCK_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 min max while entering recipient/bank; wiped 10s post-tx on client
 
 const localPinVerifyLocks = new Map<string, number>();
+const localUnlockRevokedBefore = new Map<string, number>();
 
 export function parseWalletUnlockTokenExpMs(token: string | null | undefined): number | null {
   const raw = String(token || "").trim();
@@ -19,10 +20,19 @@ export function parseWalletUnlockTokenExpMs(token: string | null | undefined): n
 
 export async function revokeWalletUnlockTokens(email: string): Promise<void> {
   const cleanEmail = String(email || "").toLowerCase().trim();
-  if (!cleanEmail || !isRedisReady()) return;
+  if (!cleanEmail) return;
+  const revokedAtMs = Date.now();
+  if (localUnlockRevokedBefore.size > 5000) {
+    const cutoff = revokedAtMs - WALLET_UNLOCK_TOKEN_TTL_MS - 60_000;
+    for (const [k, ts] of localUnlockRevokedBefore) {
+      if (ts < cutoff) localUnlockRevokedBefore.delete(k);
+    }
+  }
+  localUnlockRevokedBefore.set(cleanEmail, revokedAtMs);
+  if (!isRedisReady()) return;
   try {
     await redisConnection
-      .set(`wallet_unlock_revoked_before:${cleanEmail}`, String(Date.now()), "EX", 600)
+      .set(`wallet_unlock_revoked_before:${cleanEmail}`, String(revokedAtMs), "EX", 600)
       .catch(() => {});
   } catch {}
 }
@@ -35,8 +45,17 @@ export async function isWalletUnlockTokenRevoked(
   const expMs = parseWalletUnlockTokenExpMs(token);
   if (!cleanEmail || !expMs) return true;
   const issuedAtApproxMs = expMs - WALLET_UNLOCK_TOKEN_TTL_MS;
+
+  const localRevokedMs = localUnlockRevokedBefore.get(cleanEmail);
+  if (localRevokedMs && issuedAtApproxMs <= localRevokedMs) {
+    return true;
+  }
+
   if (!isRedisReady()) {
-    return process.env.NODE_ENV === "production" && !process.env.VITEST;
+    // Cryptographic HMAC-SHA-384 signature, 5-min expiry, and sha384(storedPinHash) binding
+    // are already verified before calling this check. During a temporary Redis outage (e.g. quota
+    // circuit breaker), rely on local in-process revocation rather than rejecting every valid unlock.
+    return false;
   }
   try {
     const rawRevoked = await redisConnection
@@ -45,6 +64,7 @@ export async function isWalletUnlockTokenRevoked(
     if (rawRevoked) {
       const revokedMs = Number(rawRevoked);
       if (Number.isFinite(revokedMs) && issuedAtApproxMs <= revokedMs) {
+        localUnlockRevokedBefore.set(cleanEmail, revokedMs);
         return true;
       }
     }
