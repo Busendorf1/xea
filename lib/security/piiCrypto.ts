@@ -193,13 +193,20 @@ export function decryptSensitiveField(value: string | null | undefined): string 
       const encrypted = Buffer.from(cipherHex, "hex");
       if (salt.length !== 16 || iv.length !== 12 || authTag.length !== 16) return null;
 
-      const rawSecret = getRawMasterSecret();
-      const key = hkdfSha384(rawSecret, salt, CNSA2_HKDF_INFO_PII_V2, 32);
-      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
-      decipher.setAAD(PII_V2_AAD);
-      decipher.setAuthTag(authTag);
-      const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
-      return decrypted.toString("utf8");
+      const candidates = getCandidateMasterSecrets();
+      for (const rawSecret of candidates) {
+        try {
+          const key = hkdfSha384(rawSecret, salt, CNSA2_HKDF_INFO_PII_V2, 32);
+          const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+          decipher.setAAD(PII_V2_AAD);
+          decipher.setAuthTag(authTag);
+          const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+          return decrypted.toString("utf8");
+        } catch {
+          // Try next configured candidate secret
+        }
+      }
+      return null;
     } catch {
       return null;
     }
@@ -211,15 +218,23 @@ export function decryptSensitiveField(value: string | null | undefined): string 
       if (parts.length !== 3) return null;
 
       const [ivHex, authTagHex, cipherHex] = parts;
-      const key = getLegacyMasterEncryptionKeyV1();
       const iv = Buffer.from(ivHex, "hex");
       const authTag = Buffer.from(authTagHex, "hex");
       const encrypted = Buffer.from(cipherHex, "hex");
 
-      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
-      decipher.setAuthTag(authTag);
-      const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
-      return decrypted.toString("utf8");
+      const candidates = getCandidateMasterSecrets();
+      for (const rawSecret of candidates) {
+        try {
+          const key = getLegacyMasterEncryptionKeyV1(rawSecret);
+          const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+          decipher.setAuthTag(authTag);
+          const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+          return decrypted.toString("utf8");
+        } catch {
+          // Try next configured candidate secret
+        }
+      }
+      return null;
     } catch {
       return null;
     }

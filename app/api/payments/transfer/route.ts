@@ -161,18 +161,26 @@ export async function POST(req: NextRequest) {
     }
 
     const recRow = (recipientDbHoldRes as any)?.data;
+    const recDbErr = (recipientDbHoldRes as any)?.error;
     const recDbHoldMs = recRow?.security_hold_until ? Date.parse(String(recRow.security_hold_until)) : NaN;
     const recSuspendedMs = recRow?.suspended_until ? Date.parse(String(recRow.suspended_until)) : NaN;
     const recAcctStatus = String(recRow?.ad_account_status || "").toLowerCase().trim();
+    const recDbHasActiveHold = Number.isFinite(recDbHoldMs) && recDbHoldMs > Date.now();
+    const recDbExplicitlyCleared =
+      !recDbErr && recRow && "security_hold_until" in recRow && !recDbHasActiveHold;
+    if (recipientRedisHold && recDbExplicitlyCleared && typeof (redisConnection as any).del === "function") {
+      await redisConnection.del(`security:hold:${cleanRecipient}`).catch(() => {});
+    }
+    const effectiveRecipientRedisHold = Boolean(recipientRedisHold && !recDbExplicitlyCleared);
     const recipientDbRestricted =
-      (Number.isFinite(recDbHoldMs) && recDbHoldMs > Date.now()) ||
+      recDbHasActiveHold ||
       (Number.isFinite(recSuspendedMs) && recSuspendedMs > Date.now()) ||
       recAcctStatus === "banned" ||
       recAcctStatus === "perm_banned" ||
       recAcctStatus === "temp_blocked" ||
       recAcctStatus === "deactivated";
 
-    if (recipientFrozen.frozen || recipientRedisHold || recipientDbRestricted) {
+    if (recipientFrozen.frozen || effectiveRecipientRedisHold || recipientDbRestricted) {
       return NextResponse.json(
         { error: "This account is temporarily unavailable. Please try again later." },
         { status: 403 }

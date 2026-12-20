@@ -45,9 +45,14 @@ export interface ResolvedReceiptData {
   formatNaira: (val: number) => string;
 }
 
-function maskAccountNumber(acct?: string | null): string {
-  if (!acct) return "";
+function maskAccountNumber(acct?: string | null, fallbackLast4?: string | null): string {
+  const safeLast4 = String(fallbackLast4 || "").replace(/\D/g, "").slice(-4);
+  if (!acct) return safeLast4 ? `••••${safeLast4}` : "";
   const trimmed = String(acct).trim();
+  if (/^enc:v[12]:/i.test(trimmed)) {
+    return safeLast4 ? `••••${safeLast4}` : "••••••••";
+  }
+  if (trimmed.includes("•")) return trimmed;
   if (trimmed.length <= 6) return trimmed;
   const prefix = trimmed.slice(0, 3);
   const suffix = trimmed.slice(-3);
@@ -225,7 +230,10 @@ export function resolveReceiptData(
 
   const destinationBank = String(meta.bankName || meta.bank_name || "");
   const rawDestinationAccount = meta.accountNumber || meta.account_number;
-  const destinationAccount = maskAccountNumber(rawDestinationAccount);
+  const destinationAccount = maskAccountNumber(
+    rawDestinationAccount,
+    meta.account_last4 || (transaction as any)?.account_last4
+  );
   const destinationName = String(
     meta.accountName || meta.account_name || meta.recipientName || ""
   );

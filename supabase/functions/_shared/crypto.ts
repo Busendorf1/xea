@@ -172,22 +172,29 @@ export async function decryptSensitiveFieldEdge(
       combined.set(cipherBytes, 0);
       combined.set(authTag, cipherBytes.length);
 
-      const rawSecret = getRawMasterSecretEdge();
-      const keyBytes = await hkdfSha384Edge(rawSecret, salt, CNSA2_HKDF_INFO_PII_V2, 32);
-      const cryptoKey = await crypto.subtle.importKey(
-        "raw",
-        keyBytes,
-        { name: "AES-GCM" },
-        false,
-        ["decrypt"]
-      );
+      const candidates = getCandidateMasterSecretsEdge();
+      for (const rawSecret of candidates) {
+        try {
+          const keyBytes = await hkdfSha384Edge(rawSecret, salt, CNSA2_HKDF_INFO_PII_V2, 32);
+          const cryptoKey = await crypto.subtle.importKey(
+            "raw",
+            keyBytes,
+            { name: "AES-GCM" },
+            false,
+            ["decrypt"]
+          );
 
-      const decryptedBuf = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv, additionalData: PII_V2_AAD, tagLength: 128 },
-        cryptoKey,
-        combined
-      );
-      return decoder.decode(decryptedBuf);
+          const decryptedBuf = await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv, additionalData: PII_V2_AAD, tagLength: 128 },
+            cryptoKey,
+            combined
+          );
+          return decoder.decode(decryptedBuf);
+        } catch {
+          // Try next configured candidate secret
+        }
+      }
+      return null;
     } catch {
       return null;
     }
@@ -206,21 +213,29 @@ export async function decryptSensitiveFieldEdge(
       combined.set(cipherBytes, 0);
       combined.set(authTag, cipherBytes.length);
 
-      const keyBytes = await getLegacyMasterKeyBytesV1();
-      const cryptoKey = await crypto.subtle.importKey(
-        "raw",
-        keyBytes,
-        { name: "AES-GCM" },
-        false,
-        ["decrypt"]
-      );
+      const candidates = getCandidateMasterSecretsEdge();
+      for (const rawSecret of candidates) {
+        try {
+          const keyBytes = await getLegacyMasterKeyBytesV1(rawSecret);
+          const cryptoKey = await crypto.subtle.importKey(
+            "raw",
+            keyBytes,
+            { name: "AES-GCM" },
+            false,
+            ["decrypt"]
+          );
 
-      const decryptedBuf = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv, tagLength: 128 },
-        cryptoKey,
-        combined
-      );
-      return decoder.decode(decryptedBuf);
+          const decryptedBuf = await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv, tagLength: 128 },
+            cryptoKey,
+            combined
+          );
+          return decoder.decode(decryptedBuf);
+        } catch {
+          // Try next configured candidate secret
+        }
+      }
+      return null;
     } catch {
       return null;
     }

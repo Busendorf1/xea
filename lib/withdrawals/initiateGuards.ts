@@ -121,16 +121,41 @@ export async function checkWithdrawalSecurityGuards(
             await redisConnection.del(`security:hold:${emailClean}`).catch(() => {});
           }
         } else {
-          const remaining = Number.isFinite(holdMs)
-            ? formatSecurityHoldRemaining(holdMs)
-            : "";
-          return NextResponse.json(
-            {
-              error: `Account on a 24-hour security hold after a PIN or phone change. Withdrawals resume${remaining ? ` in ${remaining}` : " soon"}.`,
-              ...(Number.isFinite(holdMs) ? { securityHoldUntil: new Date(holdMs).toISOString() } : {}),
-            },
-            { status: 403 }
-          );
+          // Cross-check authoritative Postgres users.security_hold_until so manually clearing
+          // the hold in Supabase immediately sync-purges any stale Redis key.
+          let dbCleared = false;
+          try {
+            const { data: holdRow, error: holdErr } = await supabaseAdmin
+              .from("users")
+              .select("security_hold_until")
+              .eq("email", emailClean)
+              .maybeSingle();
+            if (!holdErr && holdRow && "security_hold_until" in holdRow) {
+              const dbMs = holdRow.security_hold_until
+                ? Date.parse(String(holdRow.security_hold_until))
+                : NaN;
+              if (!holdRow.security_hold_until || (Number.isFinite(dbMs) && dbMs <= Date.now())) {
+                dbCleared = true;
+                if (typeof (redisConnection as any).del === "function") {
+                  await redisConnection.del(`security:hold:${emailClean}`).catch(() => {});
+                }
+              }
+            }
+          } catch {
+            // Fail closed on DB lookup error
+          }
+          if (!dbCleared) {
+            const remaining = Number.isFinite(holdMs)
+              ? formatSecurityHoldRemaining(holdMs)
+              : "";
+            return NextResponse.json(
+              {
+                error: `Account on a 24-hour security hold after a PIN or phone change. Withdrawals resume${remaining ? ` in ${remaining}` : " soon"}.`,
+                ...(Number.isFinite(holdMs) ? { securityHoldUntil: new Date(holdMs).toISOString() } : {}),
+              },
+              { status: 403 }
+            );
+          }
         }
       }
     }
