@@ -10,21 +10,21 @@ import {
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 
 describe("Apple Design System & Localized Welcome Flow (Web)", () => {
-  it("localizes welcome copy to Naira (₦1,500) for Nigeria and Dollar ($1) outside Nigeria", () => {
+  it("localizes welcome copy to Naira (₦2,500) for Nigeria and Dollar ($1) outside Nigeria", () => {
     const ng = getLocalizedWelcomeMessage("Nigeria");
     expect(ng.currency).toBe("NGN");
-    expect(ng.entryPriceLabel).toBe("₦1,500");
+    expect(ng.entryPriceLabel).toBe("₦2,500");
     expect(ng.notificationTitle).toBe(WELCOME_NOTIFICATION_TITLE);
-    expect(ng.notificationBody).toContain("₦1,500");
+    expect(ng.notificationBody).toContain("₦2,500");
     expect(ng.notificationBody).not.toContain("$1");
-    expect(ng.feedBusinessLine).toContain("₦1,500");
+    expect(ng.feedBusinessLine).toContain("₦2,500");
     expect(ng.ctaLabel).toBe("Start Campaign");
 
     const us = getLocalizedWelcomeMessage("United States");
     expect(us.currency).toBe("USD");
     expect(us.entryPriceLabel).toBe("$1");
     expect(us.notificationBody).toContain("$1");
-    expect(us.notificationBody).not.toContain("₦1,500");
+    expect(us.notificationBody).not.toContain("₦2,500");
     expect(us.feedBusinessLine).toContain("$1");
     expect(us.ctaLabel).toBe("Start Campaign");
 
@@ -34,7 +34,7 @@ describe("Apple Design System & Localized Welcome Flow (Web)", () => {
 
     const fallback = getLocalizedWelcomeMessage(null);
     expect(fallback.currency).toBe("NGN");
-    expect(fallback.entryPriceLabel).toBe("₦1,500");
+    expect(fallback.entryPriceLabel).toBe("₦2,500");
   });
 
   it("contains zero emojis in welcome copy and scopes first-feed-seen storage key per user", () => {

@@ -547,7 +547,7 @@ export async function handleUpdateProfile(
 
       if (!existingWelcome) {
         const resolvedCountry = String(updatePayload.country || existingUser.country || "").trim();
-        const priceLabel = getUserCurrencyEdge(resolvedCountry || null) === "USD" ? "$1" : "₦1,500";
+        const priceLabel = getUserCurrencyEdge(resolvedCountry || null) === "USD" ? "$1" : "₦2,500";
         await supabase.from("notifications").insert({
           user_email: cleanEmail,
           title: "Welcome to Paayh",

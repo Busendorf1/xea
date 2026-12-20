@@ -691,7 +691,7 @@ export async function verifyTransactionPin({
   if (!mutex.acquired) {
     return {
       valid: false,
-      error: "A Wallet PIN verification is already in progress. Please wait a moment and try again.",
+      error: "PIN check in progress. Try again.",
       statusCode: 429,
     };
   }

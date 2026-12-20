@@ -14,12 +14,12 @@ export interface WelcomeMessageContent {
 
 /**
  * Returns localized, concise, zero-emoji welcome copy.
- * - Nigeria -> Naira (₦1,500)
+ * - Nigeria -> Naira (₦2,500)
  * - Outside Nigeria -> Dollar ($1)
  */
 export function getLocalizedWelcomeMessage(country?: string | null): WelcomeMessageContent {
   const currency = getUserCurrency(country);
-  const entryPriceLabel = currency === "USD" ? "$1" : "₦1,500";
+  const entryPriceLabel = currency === "USD" ? "$1" : "₦2,500";
 
   const feedBody =
     "Hold tight. When offers matched to your interests and location go live, you'll be among the first to see them.";

@@ -14,7 +14,7 @@ import {
 
 const PIN_ATTEMPT_BURST_LIMIT = PIN_MAX_FAILED_ATTEMPTS;
 const PIN_ATTEMPT_BURST_WINDOW_SECONDS = 60;
-const PIN_VERIFY_MUTEX_TTL_SECONDS = 10;
+const PIN_VERIFY_MUTEX_TTL_SECONDS = 5;
 const activeLocalPinLocks = new Map<string, { token: string; expiresAt: number }>();
 
 async function acquirePinVerifyLock(
@@ -253,7 +253,7 @@ export async function handleWalletPinAction(
     const pinLock = await acquirePinVerifyLock(cleanEmail);
     if (!pinLock.acquired) {
       return errorResponse(
-        "Another Wallet PIN verification is already in progress. Please wait a moment and try again.",
+        "PIN check in progress. Try again.",
         429,
         { retryAfter: 2 },
       );
