@@ -73,6 +73,22 @@ describe("XEA Security, Kora Float Hardening, Approval Panel & 500M Scale Regres
       default: {
         rpc: vi.fn(async (fn: string, params: Record<string, unknown>) => {
           rpcCalls.push({ fn, params });
+          if (fn === "evaluate_withdrawal_security_gate") {
+            return {
+              data: {
+                decision: "allow",
+                risk_score: 0,
+                reasons: [],
+                code: "ALLOW",
+                ledger_verified: true,
+                hourly_cap_ngn: 500000,
+                daily_cap_ngn: 2000000,
+                instant_max_ngn: 100000,
+                auto_restore_hours: 24,
+              },
+              error: null,
+            };
+          }
           if (fn === "deduct_wallet_atomic") {
             return {
               data: {
@@ -87,10 +103,12 @@ describe("XEA Security, Kora Float Hardening, Approval Panel & 500M Scale Regres
           }
           return { data: { success: true }, error: null };
         }),
-        from: vi.fn(() => ({
+        from: vi.fn((table: string) => ({
           insert: vi.fn(async (payload: any) => {
-            paymentInserts.push(payload);
-            return { error: { code: "23505", message: "duplicate key value violates unique constraint" } };
+            if (table === "payments") {
+              paymentInserts.push(payload);
+            }
+            return { error: table === "payments" ? { code: "23505", message: "duplicate key value violates unique constraint" } : null };
           }),
         })),
       },

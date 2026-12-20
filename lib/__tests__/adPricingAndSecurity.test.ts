@@ -106,29 +106,29 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
     expect(NGN_PER_USD).toBe(1500);
     expect(MIN_AD_ATTENTIONS).toBe(100);
     expect(NGN_AD_RATES).toEqual({
-      politics: 675,
-      business: 37,
-      government: 599,
-      individual: 15,
-      creators_and_artist: 25,
-      product_sales: 49,
+      politics: 748,
+      business: 76,
+      government: 635,
+      individual: 25,
+      creators_and_artist: 49,
+      product_sales: 89,
     });
     expect(USD_AD_RATES).toEqual({
-      politics: 1.8,
-      business: 0.1,
-      government: 1.6,
-      individual: 0.04,
-      creators_and_artist: 0.07,
-      product_sales: 0.13,
+      politics: 1.99,
+      business: 0.2,
+      government: 1.69,
+      individual: 0.07,
+      creators_and_artist: 0.13,
+      product_sales: 0.24,
     });
-    expect(getLocalizedAdFloorRate("politics", "Nigeria")).toBe(675);
-    expect(getLocalizedAdFloorRate("government", "United States")).toBe(1.6);
-    expect(getLocalizedAdFloorRate("creators_and_artist", "Nigeria")).toBe(25);
-    expect(getLocalizedAdFloorRate("creators_and_artist", "Canada")).toBe(0.07);
-    expect(getLocalizedAdFloorRate("business", "Nigeria")).toBe(37);
-    expect(getLocalizedAdFloorRate("business", "United States")).toBe(0.1);
-    expect(getLocalizedAdFloorRate("product_sales", "Nigeria")).toBe(49);
-    expect(getLocalizedAdFloorRate("product_sales", "United States")).toBe(0.13);
+    expect(getLocalizedAdFloorRate("politics", "Nigeria")).toBe(748);
+    expect(getLocalizedAdFloorRate("government", "United States")).toBe(1.69);
+    expect(getLocalizedAdFloorRate("creators_and_artist", "Nigeria")).toBe(49);
+    expect(getLocalizedAdFloorRate("creators_and_artist", "Canada")).toBe(0.13);
+    expect(getLocalizedAdFloorRate("business", "Nigeria")).toBe(76);
+    expect(getLocalizedAdFloorRate("business", "United States")).toBe(0.2);
+    expect(getLocalizedAdFloorRate("product_sales", "Nigeria")).toBe(89);
+    expect(getLocalizedAdFloorRate("product_sales", "United States")).toBe(0.24);
     expect(getLocalizedHighlightFloorRate("Nigeria")).toBe(1000);
 
     expect(extractNormalizedHostname("https://www.Baggyt.com/product/123?a=1")).toBe("baggyt.com");
@@ -196,7 +196,7 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
         ["creators_and_artist", 24],
         ["business", 36],
         ["product_sales", 48],
-        ["religion", 675],
+        ["religion", 748],
       ] as const) {
         const res = await POST(
           makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
@@ -279,14 +279,14 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       });
       const { POST } = await import("../../app/api/campaigns/submit/route");
 
-      // 1. Standard NGN floor (49) accepted on product_sales
+      // 1. Standard NGN floor (89) accepted on product_sales
       const validRes = await POST(
         makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
           adData: {
             adType: "product_sales",
             impressions: 500,
-            costPerImpression: 49,
-            totalCost: 24500,
+            costPerImpression: 89,
+            totalCost: 44500,
             productCtaType: "Buy Now",
             productCtaLink: "https://shop.example.com/sneakers",
             adContent: "Buy sneakers",
@@ -294,8 +294,8 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
         })
       );
       expect(validRes.status).toBe(200);
-      expect(insertedRow?.cost_per_impression).toBe(49);
-      expect(insertedRow?.total_cost).toBe(24500);
+      expect(insertedRow?.cost_per_impression).toBe(89);
+      expect(insertedRow?.total_cost).toBe(44500);
 
       // 2. Claiming old subsidized rate (33.6 / 38.5) on product_sales is rejected 400
       for (const badRate of [33.6, 38.5]) {
@@ -346,8 +346,8 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
           adData: {
             adType: "politics",
             impressions: 500,
-            costPerImpression: 1.8,
-            totalCost: 900,
+            costPerImpression: 1.99,
+            totalCost: 995,
             adContent: "US politics",
           },
         })
@@ -359,8 +359,8 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
           adData: {
             adType: "politics",
             impressions: 500,
-            costPerImpression: 1.79,
-            totalCost: 895,
+            costPerImpression: 1.98,
+            totalCost: 990,
             adContent: "Below USD floor",
           },
         })
@@ -372,8 +372,8 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
           adData: {
             adType: "product_sales",
             impressions: 500,
-            costPerImpression: 0.13,
-            totalCost: 65,
+            costPerImpression: 0.24,
+            totalCost: 120,
             productCtaType: "Buy Now",
             productCtaLink: "https://shop.example.com/us",
             adContent: "US standard product",
@@ -582,7 +582,7 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       expect(res.status).toBe(400);
     });
 
-    it("market-rates overrides stale DB RPC 1500/2000 values with authoritative floors (675/599/49/37/25/15) and omits religion", async () => {
+    it("market-rates overrides stale DB RPC 1500/2000 values with authoritative floors (748/635/89/76/49/25) and omits religion", async () => {
       const mockDb = createSupabaseMock({
         rpcRates: [
           { industry_name: "politics", floor_price: 1500, highest_bid: 1500, total_active_bids: 0 },
@@ -600,14 +600,14 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       const res = await GET(makeJsonReq("http://localhost/api/bidding/market-rates", "GET"));
       expect(res.status).toBe(200);
       const body = await res.json();
-      expect(body.marketRates.politics.floorPrice).toBe(675);
-      expect(body.marketRates.politics.highestBid).toBe(675);
-      expect(body.marketRates.government.floorPrice).toBe(599);
+      expect(body.marketRates.politics.floorPrice).toBe(748);
+      expect(body.marketRates.politics.highestBid).toBe(748);
+      expect(body.marketRates.government.floorPrice).toBe(635);
       expect(body.marketRates.religion).toBeUndefined();
-      expect(body.marketRates.creators_and_artist.floorPrice).toBe(25);
-      expect(body.marketRates.business.floorPrice).toBe(37);
-      expect(body.marketRates.individual.floorPrice).toBe(15);
-      expect(body.marketRates.product_sales.floorPrice).toBe(49);
+      expect(body.marketRates.creators_and_artist.floorPrice).toBe(49);
+      expect(body.marketRates.business.floorPrice).toBe(76);
+      expect(body.marketRates.individual.floorPrice).toBe(25);
+      expect(body.marketRates.product_sales.floorPrice).toBe(89);
     });
 
     it("persists is_bidded & bid_price on /api/campaigns/submit and syncs bidded_ads on wallet-pay publish_ad", async () => {
@@ -657,8 +657,8 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
           adData: {
             adType: "business",
             impressions: 500,
-            costPerImpression: 37,
-            totalCost: 18500,
+            costPerImpression: 76,
+            totalCost: 38000,
             isBidded: false,
             adContent: "Standard floor business campaign",
           },
@@ -807,10 +807,10 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
         campaign_days: 5,
         user_frequency_cap: 1,
         targeting_all: true,
-        cost_per_impression: 45,
+        cost_per_impression: 76,
         bid_price: null,
         is_bidded: false,
-        total_cost: 22500,
+        total_cost: 38000,
         admin_statement: `APPROVED:${new Date().toISOString()}`,
       });
       vi.doMock("@/lib/utils/dbAdmin", () => ({ default: floorPublishDb, supabaseReadOnly: floorPublishDb }));
@@ -820,7 +820,7 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       const pubFloorRes = await mod.POST(
         makeJsonReq("http://localhost/api/payments/wallet-pay", "POST", {
           type: "publish_ad",
-          amount: 22500,
+          amount: 38000,
           pin: "1234",
           metadata: { adId: "pub-floor-1" },
         })

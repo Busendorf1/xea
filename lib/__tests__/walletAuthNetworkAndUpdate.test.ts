@@ -17,20 +17,46 @@ describe("Withdrawals, Fee Tiers & Keyset History", () => {
 
     const { PayoutProvider } = await import("../payment/payoutProvider");
     expect(PayoutProvider.getActiveGateway()).toBe("kora");
-    expect(PayoutProvider.calculateTransferFee(5000)).toBe(15);
-    expect(PayoutProvider.calculateTransferFee(25000)).toBe(25);
-    expect(PayoutProvider.calculateTransferFee(100000)).toBe(35);
+    expect(PayoutProvider.calculateTransferFee(5000)).toBe(53.75);
+    expect(PayoutProvider.calculateTransferFee(25000)).toBe(53.75);
+    expect(PayoutProvider.calculateTransferFee(100000)).toBe(53.75);
 
-    expect(PayoutProvider.calculateTransferFee(5000, "kora")).toBe(15);
-    expect(PayoutProvider.calculateTransferFee(25000, "kora")).toBe(25);
-    expect(PayoutProvider.calculateTransferFee(100000, "kora")).toBe(35);
+    expect(PayoutProvider.calculateTransferFee(5000, "kora")).toBe(53.75);
+    expect(PayoutProvider.calculateTransferFee(25000, "kora")).toBe(53.75);
+    expect(PayoutProvider.calculateTransferFee(100000, "kora")).toBe(53.75);
   });
 
   it("POST /api/withdrawals/initiate enforces PIN + phone, uses deduct_wallet_atomic, and refunds via refund_wallet_atomic on failure", async () => {
-    const rpcSpy = vi
-      .fn()
-      .mockResolvedValueOnce({ data: { success: true, new_balance: 5000 }, error: null })
-      .mockResolvedValueOnce({ data: { success: true, new_balance: 20000 }, error: null });
+    const rpcCalls: Array<{ fn: string; params: any }> = [];
+    const rpcSpy = vi.fn(async (fn: string, params: any) => {
+      rpcCalls.push({ fn, params });
+      if (fn === "evaluate_withdrawal_security_gate") {
+        return {
+          data: {
+            decision: "allow",
+            risk_score: 0,
+            reasons: [],
+            code: "ALLOW",
+            ledger_verified: true,
+            hourly_cap_ngn: 500000,
+            daily_cap_ngn: 2000000,
+            instant_max_ngn: 100000,
+            auto_restore_hours: 24,
+          },
+          error: null,
+        };
+      }
+      if (fn === "consume_withdrawal_clearance_nonce") {
+        return { data: true, error: null };
+      }
+      if (fn === "deduct_wallet_atomic") {
+        return { data: { success: true, new_balance: 5000 }, error: null };
+      }
+      if (fn === "refund_wallet_atomic") {
+        return { data: { success: true, new_balance: 20000 }, error: null };
+      }
+      return { data: { success: true }, error: null };
+    });
 
     const authEmailMock = vi
       .fn()
@@ -121,10 +147,20 @@ describe("Withdrawals, Fee Tiers & Keyset History", () => {
       }),
     };
 
+    const auditChain: any = {
+      insert: vi.fn().mockResolvedValue({ data: null, error: null }),
+    };
+
     vi.doMock("@/lib/utils/dbAdmin", () => ({
       default: {
         rpc: rpcSpy,
-        from: vi.fn((table: string) => (table === "users" ? usersWdChain : genericChain)),
+        from: vi.fn((table: string) =>
+          table === "users"
+            ? usersWdChain
+            : table === "withdrawal_security_audits"
+              ? auditChain
+              : genericChain
+        ),
       },
     }));
 
@@ -144,8 +180,11 @@ describe("Withdrawals, Fee Tiers & Keyset History", () => {
 
     const res = await POST(req);
     expect(res.status).toBe(400);
-    expect(rpcSpy).toHaveBeenNthCalledWith(
-      1,
+    const gateIdx = rpcCalls.findIndex((c) => c.fn === "evaluate_withdrawal_security_gate");
+    const deductIdx = rpcCalls.findIndex((c) => c.fn === "deduct_wallet_atomic");
+    expect(gateIdx).toBeGreaterThanOrEqual(0);
+    expect(deductIdx).toBeGreaterThan(gateIdx);
+    expect(rpcSpy).toHaveBeenCalledWith(
       "deduct_wallet_atomic",
       expect.objectContaining({ p_user_email: "bob@paayh.com", p_amount: 15000 })
     );

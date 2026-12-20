@@ -225,9 +225,9 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     const email = "earner@paayh.com";
     const servedAt = Date.now() - 45000;
 
-    // A. Claiming right after 16s mandatory (bonusSeconds=0) yields 51% immediately (85/15 split)
+    // A. Claiming right after 20s mandatory (bonusSeconds=0) yields 49.2% immediately (82/18 split)
     const adA = "cccccccc-cccc-cccc-cccc-cccccccccccc";
-    const startA = Date.now() - 16500;
+    const startA = Date.now() - 20500;
     const resA = await validateEarnSecurityAndPoh({
       adId: adA,
       type: "earn",
@@ -243,16 +243,16 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     });
     expect(resA.errorResponse).toBeUndefined();
     expect(resA.bonusSeconds).toBe(0);
-    expect(resA.attentionSharePercent).toBeCloseTo(0.51, 5);
+    expect(resA.attentionSharePercent).toBeCloseTo(0.492, 5);
 
     // Clear pace & burn keys to test sequential lastEarnAt clamping on Ad B
     store.clear();
-    store.set(`user:last_earn_at:${email}`, String(Date.now() - 16500));
+    store.set(`user:last_earn_at:${email}`, String(Date.now() - 20500));
 
-    // B. Ad B was pre-started 40s ago, but user finished Ad A only 16.5s ago.
-    // Spoofing bonusSeconds=16 must be clamped down to serverMaxBonusSeconds=0 -> 51%!
+    // B. Ad B was pre-started 45s ago, but user finished Ad A only 20.5s ago.
+    // Spoofing bonusSeconds=20 must be clamped down to serverMaxBonusSeconds=0 -> 49.2%!
     const adB = "dddddddd-dddd-dddd-dddd-dddddddddddd";
-    const prefetchedStartB = Date.now() - 40000;
+    const prefetchedStartB = Date.now() - 45000;
     const resB = await validateEarnSecurityAndPoh({
       adId: adB,
       type: "earn",
@@ -264,17 +264,17 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
       viewStartedAt: prefetchedStartB,
       viewToken: signAdViewStartToken(adB, email, prefetchedStartB, servedAt),
       telemetry: [{ x: 3, y: 4, t: 200, p: 0.5 }],
-      bonusSecondsInput: 16,
+      bonusSecondsInput: 20,
     });
     expect(resB.errorResponse).toBeUndefined();
     expect(resB.bonusSeconds).toBe(0);
-    expect(resB.attentionSharePercent).toBeCloseTo(0.51, 5);
+    expect(resB.attentionSharePercent).toBeCloseTo(0.492, 5);
 
-    // C. Genuinely watching 32.5s after BOTH viewStartedAt and lastEarnAt awards full 85% (16s bonus)
+    // C. Genuinely watching 40.5s after BOTH viewStartedAt and lastEarnAt awards full 82% (20s bonus)
     store.clear();
-    store.set(`user:last_earn_at:${email}`, String(Date.now() - 35000));
+    store.set(`user:last_earn_at:${email}`, String(Date.now() - 42000));
     const adC = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
-    const startC = Date.now() - 32500;
+    const startC = Date.now() - 40500;
     const resC = await validateEarnSecurityAndPoh({
       adId: adC,
       type: "earn",
@@ -286,18 +286,18 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
       viewStartedAt: startC,
       viewToken: signAdViewStartToken(adC, email, startC, servedAt),
       telemetry: [{ x: 5, y: 6, t: 300, p: 0.5 }],
-      bonusSecondsInput: 16,
+      bonusSecondsInput: 20,
     });
     expect(resC.errorResponse).toBeUndefined();
-    expect(resC.bonusSeconds).toBe(16);
-    expect(resC.attentionSharePercent).toBeCloseTo(0.85, 5);
+    expect(resC.bonusSeconds).toBe(20);
+    expect(resC.attentionSharePercent).toBeCloseTo(0.82, 5);
 
-    // Assert telemetry replay key uses 35-minute TTL (2100s), never 24h (86400s)
+    // Assert telemetry replay key uses 2h5m TTL (7500s) matching 2h session window, never 24h (86400s)
     expect(setSpy).toHaveBeenCalledWith(
       expect.stringMatching(/^used:telemetry:earner@paayh\.com:/),
       "1",
       "EX",
-      2100,
+      7500,
       "NX"
     );
   });
@@ -309,9 +309,9 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     const webHandler = fs
       .readFileSync(path.join(process.cwd(), "components", "ui", "AdInteractionHandler.tsx"), "utf8")
       .replace(/\r\n/g, "\n");
-    expect(webHandler).toContain("const VIEW_START_DEBOUNCE_MS = 2500");
-    expect(webHandler).toContain("setTimeout(() => {\n      void ensureViewStarted(VIEW_START_DEBOUNCE_MS);");
-    expect(webHandler).toContain("[ad.id, isPlatformPost, isOwner, inView, tabVisible, ensureViewStarted]");
+    expect(webHandler).toContain("isFocusRevealed");
+    expect(webHandler).toContain("void ensureViewStarted(0);");
+    expect(webHandler).toContain("[ad.id, adServedAt, isPlatformPost, isOwner, isMutualAd, isMonetizedUser, isFocusRevealed, inView, tabVisible, ensureViewStarted]");
 
     const mobileDwellHookPath = "C:\\Users\\USER\\Desktop\\xea-mobile\\lib\\hooks\\useAdDwellAndKinematics.ts";
     const mobileInteractionBarPath = "C:\\Users\\USER\\Desktop\\xea-mobile\\components\\feed\\FeedAdInteractionBar.tsx";

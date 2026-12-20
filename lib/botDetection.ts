@@ -87,8 +87,8 @@ export function evaluateEarningVelocity(
   if (timestamps.length >= 20) {
     const { meanIntervalSeconds, stdDevSeconds } = calculateIntervalEntropy(timestamps);
 
-    // If 20 consecutive ads were completed with robotic consistency (mean near 16s and stdDev < 0.6s)
-    const isUltraFastPaced = meanIntervalSeconds <= 20.0;
+    // If 20 consecutive ads were completed with robotic consistency (mean near 20s and stdDev < 0.65s)
+    const isUltraFastPaced = meanIntervalSeconds <= 24.0;
     const isSyntheticVariance = stdDevSeconds < 0.65;
 
     if (isUltraFastPaced && isSyntheticVariance) {

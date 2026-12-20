@@ -366,6 +366,115 @@
 /* Table & Cells */
 .tableScroll {
   scroll-behavior: smooth;
+  overflow-x: auto;
+  border-radius: 14px;
+  border: 1px solid var(--card-border);
+  background: var(--surface-elevated);
+}
+
+.stmtTable {
+  width: 100%;
+  min-width: 1080px;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.stmtTable thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-elevated);
+  border-bottom: 1px solid var(--card-border);
+  white-space: nowrap;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+  padding: 12px 14px;
+}
+
+.stmtRow td {
+  padding: 12px 14px;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--card-border);
+}
+
+.stmtRow:last-child td {
+  border-bottom: none;
+}
+
+.stmtRow:hover td {
+  background: var(--stmt-secondary-hover);
+}
+
+.numCol {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.actionCol {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.nowrapCell {
+  white-space: nowrap;
+}
+
+.chargesStack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.chargesTotal {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--stmt-negative);
+  font-variant-numeric: tabular-nums;
+}
+
+.netValue {
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.mutedDash {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.statusStack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.destPrimary {
+  color: var(--foreground);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.destSecondary {
+  color: var(--text-muted);
+  font-size: var(--font-size-2xs);
+  margin-top: 2px;
+  line-height: 1.3;
+}
+
+.amountInflow {
+  color: var(--stmt-positive);
+}
+
+.amountOutflow {
+  color: var(--stmt-negative);
 }
 
 .emptyCell {

@@ -172,7 +172,7 @@ export function computeAdFinancials(
     ctr,
     costPerImpression: round2(cpi),
     effectiveCpc,
-    estimatedPlatformFeeMin: round2(consumedSpend * 0.15),
+    estimatedPlatformFeeMin: round2(consumedSpend * 0.18),
     pollTotalVotes: Math.max(toPosInt(ad?.poll_total_votes), toPosInt(ad?.clicks_poll)),
     fraudIntercepted: toPosInt(ad?.fraud_intercepted_count),
     mutualAddsCount: toPosInt(ad?.mutual_adds_count),

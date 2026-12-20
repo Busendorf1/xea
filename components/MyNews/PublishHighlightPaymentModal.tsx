@@ -15,6 +15,7 @@ import WalletPinField, {
   isWalletPinErrorResponse,
   formatWalletPinErrorMessage,
 } from "@/components/ui/WalletPinField";
+import Button from "@/components/ui/Button";
 import styles from "./PublishHighlightPaymentModal.module.css";
 
 interface PublishHighlightPaymentModalProps {
@@ -324,74 +325,75 @@ export default function PublishHighlightPaymentModal({
             <div className={styles.modalActionBtns}>
               {isFree ? (
                 <>
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="md"
                     className={styles.modalCancelBtn}
                     onClick={onClose}
                     disabled={isSubmitting}
                   >
                     Not now
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="md"
                     className={styles.modalPrimaryBtn}
                     onClick={handlePublish}
+                    loading={isSubmitting}
                     disabled={isSubmitting}
                   >
-                    {isSubmitting ? (
-                      <>
-                        <span className="btnSpinner" aria-hidden="true" />
-                        <span>Publishing...</span>
-                      </>
-                    ) : (
-                      "Publish to Feed"
-                    )}
-                  </button>
+                    Publish to Feed
+                  </Button>
                 </>
               ) : step === "options" ? (
                 <>
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="md"
                     className={styles.modalCancelBtn}
                     onClick={onClose}
                     disabled={isSubmitting}
                   >
                     Not now
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="md"
                     className={styles.modalPrimaryBtn}
                     onClick={handlePayClick}
+                    loading={isSubmitting}
                     disabled={isSubmitting || hasInsufficientWallet}
                   >
                     Pay
-                  </button>
+                  </Button>
                 </>
               ) : (
                 <>
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="md"
                     className={styles.modalCancelBtn}
                     onClick={() => !isSubmitting && setStep("options")}
                     disabled={isSubmitting}
                   >
                     Not now
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="md"
                     className={styles.modalPrimaryBtn}
                     onClick={handlePublish}
+                    loading={isSubmitting}
                     disabled={isSubmitting || !isWalletPinReady}
                   >
-                    {isSubmitting ? (
-                      <>
-                        <span className="btnSpinner" aria-hidden="true" />
-                        <span>Proceeding...</span>
-                      </>
-                    ) : (
-                      "Proceed"
-                    )}
-                  </button>
+                    Proceed
+                  </Button>
                 </>
               )}
             </div>

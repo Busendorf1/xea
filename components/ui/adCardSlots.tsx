@@ -29,7 +29,7 @@ export const getAdActionIcon = (type: string): React.ReactNode => {
 export interface AdCardCompoundSlots {
   Root: React.FC<React.HTMLAttributes<HTMLDivElement>>;
   Header: React.FC<{ advertiserName?: string; timestamp?: string | null; sponsorLabel?: string }>;
-  Media: React.FC<{ adMedia?: string | null; hlsUrl?: string | null; isMuted?: boolean; onToggleMute?: () => void }>;
+  Media: React.FC<{ adMedia?: string | null; hlsUrl?: string | null; isMuted?: boolean; isMuteLocked?: boolean; onToggleMute?: () => void }>;
   Body: React.FC<{ content?: string; isExpanded?: boolean; onToggleExpand?: () => void }>;
   Actions: React.FC<{ children?: React.ReactNode }>;
 }
@@ -60,13 +60,14 @@ export function attachAdCardSlots<T extends object>(component: T): T & AdCardCom
     );
   };
 
-  target.Media = function AdCardMedia({ adMedia, hlsUrl, isMuted = true, onToggleMute }: any) {
+  target.Media = function AdCardMedia({ adMedia, hlsUrl, isMuted = false, isMuteLocked = false, onToggleMute }: any) {
     return (
       <MediaCarousel
         adMedia={adMedia || null}
         hlsUrl={hlsUrl}
         isCardVisible={true}
         isMuted={isMuted}
+        isMuteLocked={isMuteLocked}
         onToggleMute={onToggleMute || (() => {})}
       />
     );

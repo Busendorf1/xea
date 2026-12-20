@@ -10,6 +10,7 @@ import type { FlowChoice } from "./flowData";
 import type { DialogueMessage, PendingAuth } from "./conciergeTypes";
 import TermsAgreementBox from "./TermsAgreementBox";
 import MemberCountBadge from "@/components/ui/MemberCountBadge/MemberCountBadge";
+import Button from "@/components/ui/Button";
 
 const styles = { ...modalStyles, ...dockStyles };
 
@@ -193,10 +194,12 @@ export default function ConciergeModal({
                   Start over
                 </button>
 
-                <motion.button
+                <Button
                   type="button"
-                  whileTap={{ scale: 0.96 }}
+                  variant="primary"
+                  size="sm"
                   disabled={!selectedChoiceId || isAiThinking}
+                  loading={isAiThinking}
                   onClick={() => {
                     const choice = currentChoices.find((c) => c.id === selectedChoiceId);
                     if (choice) onSendChoice(choice);
@@ -204,7 +207,7 @@ export default function ConciergeModal({
                   className={styles.sendReplyBtn}
                 >
                   Send
-                </motion.button>
+                </Button>
               </div>
             </>
           )}

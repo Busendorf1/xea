@@ -93,21 +93,18 @@ export function getActiveGateway(): GatewayName {
 }
 
 /**
- * Kora transfer fee schedule:
- * - KORA_TRANSFER_FEE env if valid, else <= 5,000 -> 15; <= 50,000 -> 25; > 50,000 -> 35
+ * Kora transfer fee schedule (zero cost to Paayh — user bears full gateway charge):
+ * - KORA_TRANSFER_FEE env if valid, else ₦53.75 (verified live: ₦50 + 7.5% VAT).
  */
 export function calculateTransferFee(
-  amountNaira: number,
+  _amountNaira: number,
   _provider: GatewayName = "kora",
 ): number {
-  const amt = Math.max(0, Number(amountNaira) || 0);
   const envFee = Number(Deno.env.get("KORA_TRANSFER_FEE") || "");
   if (Number.isFinite(envFee) && envFee >= 0 && Deno.env.get("KORA_TRANSFER_FEE")) {
     return Math.round(envFee * 100) / 100;
   }
-  if (amt <= 5000) return 15;
-  if (amt <= 50000) return 25;
-  return 35;
+  return 53.75;
 }
 
 export function calculateGatewayCharge(amountNaira: number): {

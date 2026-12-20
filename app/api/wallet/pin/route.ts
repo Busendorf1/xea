@@ -5,7 +5,7 @@ import redisConnection, { isRedisReady } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import {
   hashWalletPinAsync,
-  verifyWalletPinAsync,
+  verifyWalletPinDetailedAsync,
 } from "@/lib/security/piiCrypto";
 import {
   getPinAttemptBucket,
@@ -314,7 +314,14 @@ export async function POST(req: NextRequest) {
           );
         }
 
-        isValid = await verifyWalletPinAsync(pin, emailLower, storedPinHash);
+        const verifyRes = await verifyWalletPinDetailedAsync(pin, emailLower, storedPinHash);
+        if (verifyRes.configError) {
+          return NextResponse.json(
+            { error: "Wallet security service is temporarily unavailable. Please try again shortly." },
+            { status: 503 }
+          );
+        }
+        isValid = verifyRes.valid;
         if (!isValid) {
           const failInfo = await recordFailedPinAttempt(pinAttemptBucket);
           if (failInfo.locked) {
@@ -338,8 +345,9 @@ export async function POST(req: NextRequest) {
           );
         }
 
-        // Transparently upgrade legacy unsalted SHA-256 `hash:v1:` PINs to CNSA 2.0 PBKDF2-SHA-384 `pin:v2:`
-        if (storedPinHash.startsWith("hash:v1:")) {
+        // Transparently upgrade legacy (`hash:v1:`, `pin:v1:`) or fallback-secret PINs
+        // to CNSA 2.0 PBKDF2-SHA-512 `pin:v2:` using the current primary secret (no 24h hold).
+        if (verifyRes.needsUpgrade) {
           try {
             const upgradedHash = await hashWalletPinAsync(pin, emailLower);
             const { error: upgErr } = await saveUserPinHash(
@@ -349,6 +357,7 @@ export async function POST(req: NextRequest) {
             );
             if (!upgErr) {
               activeHashForToken = upgradedHash;
+              await invalidateCachedProfile(emailLower).catch(() => {});
             }
           } catch {}
         }
@@ -412,8 +421,14 @@ export async function POST(req: NextRequest) {
           );
         }
 
-        const isCurrentValid = await verifyWalletPinAsync(currentPin, emailLower, storedPinHash);
-        if (!isCurrentValid) {
+        const currentVerify = await verifyWalletPinDetailedAsync(currentPin, emailLower, storedPinHash);
+        if (currentVerify.configError) {
+          return NextResponse.json(
+            { error: "Wallet security service is temporarily unavailable. Please try again shortly." },
+            { status: 503 }
+          );
+        }
+        if (!currentVerify.valid) {
           const failInfo = await recordFailedPinAttempt(pinAttemptBucket);
           if (failInfo.locked) {
             return NextResponse.json(

@@ -37,7 +37,7 @@ export function useAdminReportedAndDlqActions({
   setDlqCount,
   setDlqActionStatus,
 }: UseAdminReportedAndDlqActionsParams) {
-  const { alertDialog, confirmDialog } = useAdminDialog();
+  const { alertDialog, confirmDialog, promptDialog } = useAdminDialog();
   const reportsSeqRef = useRef(0);
   const reportsAbortRef = useRef<AbortController | null>(null);
   const inspectSeqRef = useRef(0);
@@ -122,9 +122,10 @@ export function useAdminReportedAndDlqActions({
     );
     if (!confirmed) return;
 
-    const statement = prompt(
+    const statement = await promptDialog(
       "Reason for deactivating this ad (visible to advertiser):",
-      "Deactivated by Admin due to user content reports"
+      "Deactivated by Admin due to user content reports",
+      "Deactivate Reported Ad"
     );
     if (statement === null) return;
 
@@ -168,9 +169,10 @@ export function useAdminReportedAndDlqActions({
     );
     if (!confirmed) return;
 
-    const statement = prompt(
+    const statement = await promptDialog(
       "Reason for banning advertiser and deactivating campaigns (visible to advertiser):",
-      "Account suspended by Admin due to multiple content safety reports"
+      "Account suspended by Admin due to multiple content safety reports",
+      "Block Advertiser Reason"
     );
     if (statement === null) return;
 

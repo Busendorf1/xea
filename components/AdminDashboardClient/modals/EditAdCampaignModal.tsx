@@ -2,9 +2,16 @@
 
 import React from "react";
 import { XCircle } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "../adminStyles";
 import localStyles from "../AdminDashboardModals.module.css";
 import { AdminPollResultsBox } from "../AdminPollResultsBox";
+import {
+  formatPhoneInputLive,
+  normalizePhoneToE164,
+  PHONE_FORMAT_HINT,
+  PHONE_PLACEHOLDER,
+} from "@/lib/utils/phoneFormat";
 
 interface EditAdCampaignModalProps {
   editAdData: any;
@@ -140,11 +147,24 @@ export function EditAdCampaignModal({
                   <div className={styles.formGroup}>
                     <label className={styles.formLabel}>Action Phone Link</label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      maxLength={16}
+                      placeholder={PHONE_PLACEHOLDER}
                       value={editAdData.action_phone || ""}
                       onChange={(e) =>
-                        setEditAdData({ ...editAdData, action_phone: e.target.value })
+                        setEditAdData({
+                          ...editAdData,
+                          action_phone: formatPhoneInputLive(e.target.value),
+                        })
                       }
+                      onBlur={() => {
+                        const normalized = normalizePhoneToE164(editAdData.action_phone);
+                        if (normalized && normalized !== editAdData.action_phone) {
+                          setEditAdData({ ...editAdData, action_phone: normalized });
+                        }
+                      }}
                       className={styles.inputField}
                     />
                   </div>
@@ -152,15 +172,31 @@ export function EditAdCampaignModal({
                   <div className={styles.formGroup}>
                     <label className={styles.formLabel}>Action Whatsapp Link</label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      maxLength={16}
+                      placeholder={PHONE_PLACEHOLDER}
                       value={editAdData.action_whatsapp || ""}
                       onChange={(e) =>
-                        setEditAdData({ ...editAdData, action_whatsapp: e.target.value })
+                        setEditAdData({
+                          ...editAdData,
+                          action_whatsapp: formatPhoneInputLive(e.target.value),
+                        })
                       }
+                      onBlur={() => {
+                        const normalized = normalizePhoneToE164(editAdData.action_whatsapp);
+                        if (normalized && normalized !== editAdData.action_whatsapp) {
+                          setEditAdData({ ...editAdData, action_whatsapp: normalized });
+                        }
+                      }}
                       className={styles.inputField}
                     />
                   </div>
                 </div>
+                <p style={{ fontSize: "0.74rem", color: "var(--text-muted)", margin: "0 0 8px" }}>
+                  {PHONE_FORMAT_HINT}
+                </p>
 
                 <div className={styles.gridTwoCol}>
                   <div className={styles.formGroup}>
@@ -194,16 +230,12 @@ export function EditAdCampaignModal({
           </div>
 
           <div className={styles.modalFooter}>
-            <button
-              type="button"
-              onClick={() => setEditAdData(null)}
-              className={styles.btnAction}
-            >
+            <Button type="button" variant="secondary" size="sm" onClick={() => setEditAdData(null)}>
               Cancel
-            </button>
-            <button type="submit" className={styles.btnSubmit}>
+            </Button>
+            <Button type="submit" variant="primary" size="sm">
               Save Updates
-            </button>
+            </Button>
           </div>
         </form>
       </div>

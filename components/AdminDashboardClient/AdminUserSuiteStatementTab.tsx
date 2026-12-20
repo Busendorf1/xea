@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { RefreshCw, Download, Printer, ArrowDown } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import suiteStyles from "./AdminUserSuiteExtras.module.css";
 import { formatCurrency as globalFormatCurrency, convertNgnToUsd, getCurrencyConfig } from "@/lib/utils/currency";
@@ -243,34 +244,40 @@ export function AdminUserSuiteStatementTab({
           Live Statement Ledger ({userStatement.length})
         </h4>
         <div className={styles.flexRowWrapGapSm}>
-          <button
+          <Button
             type="button"
-            onClick={handleDownloadUserStatementCsv}
+            variant="primary"
+            size="sm"
+            loading={downloadingCsv}
             disabled={loadingDetails || downloadingCsv}
-            className={`${styles.btnAction} ${styles.btnSuccess} ${styles.subTabActionBtn}`}
+            icon={<Download size={13} />}
+            onClick={handleDownloadUserStatementCsv}
             title="Download user's account statement as CSV"
           >
-            <Download size={13} />
-            {downloadingCsv ? "Downloading..." : "Download Statement (CSV)"}
-          </button>
-          <button
+            Download Statement (CSV)
+          </Button>
+          <Button
             type="button"
-            onClick={handlePrintUserStatement}
+            variant="secondary"
+            size="sm"
             disabled={loadingDetails || userStatement.length === 0}
-            className={`${styles.btnAction} ${styles.subTabActionBtn}`}
+            icon={<Printer size={13} />}
+            onClick={handlePrintUserStatement}
             title="Print or Save user's statement as PDF"
           >
-            <Printer size={13} />
             Print / PDF
-          </button>
-          <button
-            onClick={() => fetchDetails(activeUser.id)}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            loading={loadingDetails}
             disabled={loadingDetails}
-            className={`${styles.btnAction} ${styles.subTabActionBtn}`}
+            icon={<RefreshCw size={13} />}
+            onClick={() => fetchDetails(activeUser.id)}
           >
-            <RefreshCw size={13} className={loadingDetails ? styles.spin : ""} />
             Refresh
-          </button>
+          </Button>
         </div>
       </div>
 

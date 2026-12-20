@@ -4,7 +4,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { KinematicsCollector } from "../KinematicsCollector";
 import type { KinematicVector } from "@/lib/security/kinematicsEvaluator";
 
-export type ChallengeType = "swipe" | "hold" | "tap";
+export type ChallengeType = "hold" | "tap";
+
+export const ATTEND_TIMER_SECONDS = 20;
+
+const CHALLENGE_TYPES: ChallengeType[] = ["hold", "tap"];
 
 interface UseInteractionChallengesParams {
   stage: "countdown" | "challenge" | "unlocked";
@@ -19,8 +23,7 @@ export function useInteractionChallenges({
   setBonusSecondsLeft,
   bonusTimerCancelled,
 }: UseInteractionChallengesParams) {
-  const [challengeType, setChallengeType] = useState<ChallengeType>("swipe");
-  const [swipeOffset, setSwipeOffset] = useState(0);
+  const [challengeType, setChallengeType] = useState<ChallengeType>("hold");
   const [holdProgress, setHoldProgress] = useState(0);
   const holdProgressRef = useRef(0);
   const [tapCount, setTapCount] = useState(0);
@@ -28,9 +31,6 @@ export function useInteractionChallenges({
   const lastTapTime = useRef<number>(0);
   const isHolding = useRef(false);
   const holdInterval = useRef<NodeJS.Timeout | null>(null);
-  const isDragging = useRef(false);
-  const startX = useRef(0);
-  const trackRef = useRef<HTMLDivElement>(null);
   const kinematicsRef = useRef<KinematicsCollector>(new KinematicsCollector());
   const recordedTelemetryRef = useRef<KinematicVector[]>([]);
   const holdCoords = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -49,18 +49,15 @@ export function useInteractionChallenges({
   }, [setStage]);
 
   const activateRandomChallenge = useCallback(() => {
-    const types: ChallengeType[] = ["swipe", "hold", "tap"];
-    const randomType = types[Math.floor(Math.random() * types.length)];
+    const randomType = CHALLENGE_TYPES[Math.floor(Math.random() * CHALLENGE_TYPES.length)];
     setChallengeType(randomType);
     setStage("challenge");
   }, [setStage]);
 
   const handleRetryChallenge = useCallback(
     (options?: { preserveDwellProgress?: boolean }) => {
-      isDragging.current = false;
       isHolding.current = false;
       clearHoldTimer();
-      setSwipeOffset(0);
       holdProgressRef.current = 0;
       setHoldProgress(0);
       tapCountRef.current = 0;
@@ -69,72 +66,17 @@ export function useInteractionChallenges({
       kinematicsRef.current.reset();
       recordedTelemetryRef.current = [];
       if (!options?.preserveDwellProgress) {
-        setBonusSecondsLeft(16);
+        setBonusSecondsLeft(ATTEND_TIMER_SECONDS);
       }
       bonusTimerCancelled.current = false;
 
-      const types: ChallengeType[] = ["swipe", "hold", "tap"];
-      const otherTypes = types.filter((t) => t !== challengeType);
-      const nextType = otherTypes[Math.floor(Math.random() * otherTypes.length)];
+      const otherTypes = CHALLENGE_TYPES.filter((t) => t !== challengeType);
+      const nextType = otherTypes[Math.floor(Math.random() * otherTypes.length)] || "hold";
       setChallengeType(nextType);
       setStage("challenge");
     },
     [bonusTimerCancelled, challengeType, clearHoldTimer, setBonusSecondsLeft, setStage]
   );
-
-  const handleSwipeStart = useCallback(
-    (e: React.MouseEvent | React.TouchEvent) => {
-      isDragging.current = true;
-      const clientX = "touches" in e ? e.touches[0].clientX : e.clientX;
-      const clientY = "touches" in e ? e.touches[0].clientY : e.clientY;
-      const force =
-        "touches" in e && (e.touches[0] as any).force ? (e.touches[0] as any).force : 1.0;
-      const isTrusted = "isTrusted" in e ? (e as any).isTrusted : true;
-      startX.current = clientX - swipeOffset;
-      kinematicsRef.current.start(clientX, clientY, force, "swipe", isTrusted);
-    },
-    [swipeOffset]
-  );
-
-  const handleSwipeMove = useCallback(
-    (e: React.MouseEvent | React.TouchEvent) => {
-      if (!isDragging.current || !trackRef.current) return;
-      const clientX = "touches" in e ? e.touches[0].clientX : e.clientX;
-      const clientY = "touches" in e ? e.touches[0].clientY : e.clientY;
-      const force =
-        "touches" in e && (e.touches[0] as any).force ? (e.touches[0] as any).force : 1.0;
-      kinematicsRef.current.record(clientX, clientY, force);
-
-      const maxOffset = Math.max(0, trackRef.current.clientWidth - 34);
-      const newOffset = Math.max(0, Math.min(clientX - startX.current, maxOffset));
-      setSwipeOffset(newOffset);
-
-      if (newOffset >= maxOffset * 0.9) {
-        isDragging.current = false;
-        setSwipeOffset(maxOffset);
-        recordedTelemetryRef.current = kinematicsRef.current.finish(clientX, clientY, force);
-        handleChallengeSuccess();
-      }
-    },
-    [handleChallengeSuccess]
-  );
-
-  const handleSwipeEnd = useCallback(() => {
-    if (!isDragging.current) return;
-    isDragging.current = false;
-    kinematicsRef.current.reset();
-    setSwipeOffset(0);
-  }, []);
-
-  useEffect(() => {
-    if (stage !== "challenge" || challengeType !== "swipe") return;
-    window.addEventListener("mouseup", handleSwipeEnd);
-    window.addEventListener("touchend", handleSwipeEnd, { passive: true });
-    return () => {
-      window.removeEventListener("mouseup", handleSwipeEnd);
-      window.removeEventListener("touchend", handleSwipeEnd);
-    };
-  }, [stage, challengeType, handleSwipeEnd]);
 
   const startHold = useCallback(
     (e?: React.MouseEvent | React.TouchEvent) => {
@@ -213,17 +155,13 @@ export function useInteractionChallenges({
 
   return {
     challengeType,
-    swipeOffset,
     holdProgress,
     tapCount,
     isHolding,
-    trackRef,
     recordedTelemetryRef,
     clearHoldTimer,
     activateRandomChallenge,
     handleRetryChallenge,
-    handleSwipeStart,
-    handleSwipeMove,
     startHold,
     updateHoldCoords,
     endHold,

@@ -70,8 +70,8 @@ export async function getClientMarketAnalytics(
       const worthPerSecondNgn =
         summaryWorthPerSec > 0
           ? Number(summaryWorthPerSec.toFixed(6))
-          : Number((rpcAvg16sNgn / 16).toFixed(6));
-      const baseline16sNgn = round2(worthPerSecondNgn * 16);
+          : Number((rpcAvg16sNgn / 20).toFixed(6));
+      const baseline16sNgn = round2(worthPerSecondNgn * 20);
 
       const rate16sRaw = new Array<number>(spec.bucketCount).fill(0);
       const viewSignalRaw = new Array<number>(spec.bucketCount).fill(0);
@@ -108,7 +108,7 @@ export async function getClientMarketAnalytics(
         }
       }
 
-      // Fill continuous 16s rate series (carrying forward last observed rate, anchored to baseline16sNgn)
+      // Fill continuous 20s rate series (carrying forward last observed rate, anchored to baseline16sNgn)
       const rate16sSeriesValues = new Array<number>(spec.bucketCount).fill(baseline16sNgn);
       let lastKnownRate = baseline16sNgn;
       for (let i = 0; i < spec.bucketCount; i++) {
@@ -129,7 +129,7 @@ export async function getClientMarketAnalytics(
       const units = {} as Record<ClientAttentionUnitKey, ClientAttentionUnitSummary>;
       for (const unitKey of CLIENT_ATTENTION_UNIT_ORDER) {
         const meta = CLIENT_ATTENTION_UNITS_META[unitKey];
-        const scale = meta.durationSeconds / 16;
+        const scale = meta.durationSeconds / 20;
         const points: ClientSeriesPoint[] = spec.buckets.map((b, i) => ({
           ts: b.ts,
           label: b.label,

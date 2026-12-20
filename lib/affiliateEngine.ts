@@ -5,9 +5,9 @@ import { PRECONFIGURED_SPECIAL_ROLES } from "./adminHelper";
 const AFFILIATE_BUFFER_KEY = "xea:affiliate:yield:buffer:v1";
 const AFFILIATE_FLUSH_LOCK_KEY = "xea:affiliate:yield:flush_lock:v1";
 const AFFILIATE_ROSTER_REDIS_KEY = "paayh:affiliates:roster:v1";
-// 10% of the 15% platform fee = 1.5% of raw CPI shared evenly across ALL active affiliates
-// (85% max earner + 1.5% affiliates + 13.5% net platform reserve = 100%)
-const AFFILIATE_TOTAL_POOL_SHARE = 0.015;
+// 10% of the 18% platform fee = 1.8% of raw CPI shared evenly across ALL active affiliates
+// (82% max earner + 1.8% affiliates + 16.2% net platform reserve = 100%)
+const AFFILIATE_TOTAL_POOL_SHARE = 0.018;
 
 let l1AffiliateRoster: { emails: string[]; expiresAt: number } | null = null;
 
@@ -22,10 +22,10 @@ return vals
 `;
 
 /**
- * Computes each active affiliate's equal share from the fixed 1.5% affiliate pool
- * (10% of the 15% platform fee), rounded to 4 decimals so small slices (e.g. ₦15 * 0.015 / 2 = 0.1125)
+ * Computes each active affiliate's equal share from the fixed 1.8% affiliate pool
+ * (10% of the 18% platform fee), rounded to 4 decimals so small slices (e.g. ₦25 * 0.018 / 2 = 0.225)
  * are never truncated to 0.
- * Net platform reserve remains 13.5% (85% max earner + 1.5% affiliates + 13.5% company = 100%).
+ * Net platform reserve remains 16.2% (82% max earner + 1.8% affiliates + 16.2% company = 100%).
  */
 export function calculateSharedAffiliateCut(rawCpi: number, affiliateCount: number): number {
   const safeCpi = Number(rawCpi);
@@ -232,18 +232,18 @@ async function creditSingleAffiliateDirect(email: string, amount: number): Promi
 }
 
 /**
- * Credits a fixed 1.5% total pool of `rawCpi` (10% of the 15% platform fee) shared evenly across ALL active Affiliate accounts
- * (`1.5% / N`), keeping the company's 13.5% net platform reserve untouched (85% max earner + 1.5% affiliates + 13.5% company = 100%).
+ * Credits a fixed 1.8% total pool of `rawCpi` (10% of the 18% platform fee) shared evenly across ALL active Affiliate accounts
+ * (`1.8% / N`), keeping the company's 16.2% net platform reserve untouched (82% max earner + 1.8% affiliates + 16.2% company = 100%).
  * Designed for 500M+ scale:
  *  - Primary: Lock-free SQL RPC `credit_affiliate_platform_share_atomic` reading tiny `platform_affiliates` table.
  *  - Fallback: Cached roster + Redis HINCRBYFLOAT coalesced write-behind buffer with atomic Lua drain.
  */
 export async function creditAffiliatePlatformShare(rawCpi: number, adId?: string | null, earnerEmail?: string | null): Promise<void> {
   if (!supabaseAdmin) return;
-  const safeCpi = Number(rawCpi) > 0 ? Number(rawCpi) : 15.0;
+  const safeCpi = Number(rawCpi) > 0 ? Number(rawCpi) : 25.0;
   if (safeCpi <= 0) return;
 
-  // 1. Primary: Atomic Lock-Free PostgreSQL RPC (reads tiny platform_affiliates roster, divides 1.5% / N)
+  // 1. Primary: Atomic Lock-Free PostgreSQL RPC (reads tiny platform_affiliates roster, divides 1.8% / N)
   try {
     const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc(
       "credit_affiliate_platform_share_atomic",

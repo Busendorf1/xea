@@ -268,6 +268,10 @@ export function useFeedActions({
       const publisherEmail = String(ad.user_email || ad.custom_sponsor_handle || "")
         .toLowerCase()
         .trim();
+      const publisherKey = String((ad as any).publisher_key || "")
+        .toLowerCase()
+        .trim();
+      const optimisticMutualKey = publisherEmail || publisherKey;
 
       if (viewerProfile && viewerProfile.mutual_count >= 50) {
         dispatchToast("Mutual limit reached (50 max)");
@@ -278,10 +282,17 @@ export function useFeedActions({
       setProcessingAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
 
       const hadAlreadySeen = seenIdsRef.current.has(ad.id);
+      const hadAlreadyMutual = Boolean(
+        optimisticMutualKey &&
+          Array.isArray(viewerProfile?.mutuals) &&
+          viewerProfile.mutuals.some(
+            (m) => String(m || "").toLowerCase().trim() === optimisticMutualKey
+          )
+      );
 
       // Optimistic 0ms mutual + click increment
-      if (publisherEmail) {
-        addMutual(publisherEmail);
+      if (optimisticMutualKey && !hadAlreadyMutual) {
+        addMutual(optimisticMutualKey);
       }
       if (!hadAlreadySeen) {
         incrementClicks?.(1);
@@ -290,6 +301,21 @@ export function useFeedActions({
       setSeenAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
 
       const rollbackOptimisticMutual = () => {
+        if (optimisticMutualKey && !hadAlreadyMutual && setViewerProfile) {
+          setViewerProfile((prev) => {
+            if (!prev) return null;
+            const current = Array.isArray(prev.mutuals) ? prev.mutuals : [];
+            const nextMutuals = current.filter(
+              (m) => String(m || "").toLowerCase().trim() !== optimisticMutualKey
+            );
+            if (nextMutuals.length === current.length) return prev;
+            return {
+              ...prev,
+              mutuals: nextMutuals,
+              mutual_count: Math.max(0, (prev.mutual_count || 0) - 1),
+            };
+          });
+        }
         if (!hadAlreadySeen) {
           incrementClicks?.(-1);
           seenIdsRef.current.delete(ad.id);

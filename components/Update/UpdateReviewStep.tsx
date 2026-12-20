@@ -3,6 +3,7 @@
 import React from "react";
 import { Clock } from "lucide-react";
 import styles from "./updateStyles";
+import { maskPhoneNumber } from "@/lib/utils/phoneFormat";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
 import { hasManualAvatar } from "@/lib/utils/avatar";
 
@@ -50,7 +51,11 @@ export function UpdateReviewStep({
           </div>
           <div className={styles.reviewItem}>
             <span className={styles.reviewLabel}>Phone:</span>
-            <span className={styles.reviewValue}>{formData.phone || dbProfile.phone || "None"}</span>
+            <span className={styles.reviewValue}>
+              {formData.phone
+                ? maskPhoneNumber(formData.phone)
+                : maskPhoneNumber(dbProfile.phone_masked || dbProfile.phone) || "None"}
+            </span>
           </div>
           <div className={styles.reviewItem}>
             <span className={styles.reviewLabel}>Location:</span>

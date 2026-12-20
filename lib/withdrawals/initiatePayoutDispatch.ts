@@ -26,7 +26,22 @@ export interface DispatchWithdrawalParams {
   shouldQueue: boolean;
   queueReason: string;
   paymentMetadata: Record<string, any>;
+  clearanceTicket?: string;
+  securityMeta?: Record<string, any>;
+  deferredVerification?: boolean;
   onDebitSettled: () => void;
+}
+
+async function emitBlockedSignal(emailLower: string, reference: string, detail: string) {
+  try {
+    const mod = await import("@/lib/security/securitySignals");
+    if (typeof mod.recordSecuritySignal === "function") {
+      await mod.recordSecuritySignal("withdrawal_gate_blocked" as any, {
+        email: emailLower,
+        detail: `ref=${reference} ${detail}`.slice(0, 240),
+      });
+    }
+  } catch {}
 }
 
 async function enqueueWithdrawalPayout(params: {
@@ -42,8 +57,13 @@ async function enqueueWithdrawalPayout(params: {
   accountName: string;
   paymentMetadata: Record<string, any>;
   queuedReason: string;
+  notificationTitle?: string;
   notificationMessage: string;
   responseMessage: string;
+  responseStatus?: number;
+  responseSuccess?: boolean;
+  skipRedisQueue?: boolean;
+  extraResponseFields?: Record<string, any>;
   onDebitSettled: () => void;
 }): Promise<NextResponse> {
   const {
@@ -59,10 +79,19 @@ async function enqueueWithdrawalPayout(params: {
     accountName,
     paymentMetadata,
     queuedReason,
+    notificationTitle = "Withdrawal Queued",
     notificationMessage,
     responseMessage,
+    responseStatus = 200,
+    responseSuccess = true,
+    skipRedisQueue = false,
+    extraResponseFields = {},
     onDebitSettled,
   } = params;
+
+  const nowIso = new Date().toISOString();
+  const anchoredQueuedAt = paymentMetadata?.queued_at || nowIso;
+  const accountLast4 = paymentMetadata?.account_last4 || accountNumber.slice(-4);
 
   await supabaseAdmin
     .from("payments")
@@ -70,51 +99,63 @@ async function enqueueWithdrawalPayout(params: {
       status: "queued",
       metadata: {
         ...paymentMetadata,
+        account_last4: accountLast4,
         queued_reason: queuedReason,
-        queued_at: new Date().toISOString(),
+        queued_at: anchoredQueuedAt,
       },
     })
     .eq("reference", reference);
 
-  try {
-    await redisConnection.rpush(
-      "queue:payouts",
-      JSON.stringify({
-        reference,
-        amount: netDisbursementAmount,
-        grossAmount: withdrawAmount,
-        fee: transferFee,
-        email: emailLower,
-        bankCode,
-        bankName,
-        accountNumber,
-        accountName,
-        queuedAt: new Date().toISOString(),
-      })
-    );
-  } catch (redisErr) {
-    console.warn("⚠️ Failed to push withdrawal to Redis payout queue:", redisErr);
+  const securityStatus = String(paymentMetadata?.security_status || "").toLowerCase();
+  const shouldSkipQueuePush =
+    skipRedisQueue || securityStatus === "blocked" || securityStatus === "hold_review";
+
+  if (!shouldSkipQueuePush) {
+    try {
+      await redisConnection.rpush(
+        "queue:payouts",
+        JSON.stringify({
+          reference,
+          amount: netDisbursementAmount,
+          grossAmount: withdrawAmount,
+          fee: transferFee,
+          email: emailLower,
+          bankCode,
+          bankName,
+          accountNumber: paymentMetadata?.accountNumber || accountNumber,
+          account_last4: accountLast4,
+          accountName,
+          queuedAt: anchoredQueuedAt,
+        })
+      );
+    } catch (redisErr) {
+      console.warn("⚠️ Failed to push withdrawal to Redis payout queue:", redisErr);
+    }
   }
 
   await supabaseAdmin.from("notifications").insert({
     user_email: emailLower,
-    title: "Withdrawal Queued",
+    title: notificationTitle,
     message: notificationMessage,
   });
 
   await invalidateWithdrawalSyncCaches(emailLower);
   onDebitSettled();
 
-  return NextResponse.json({
-    success: true,
-    queued: true,
-    status: "queued",
-    message: responseMessage,
-    reference,
-    newBalance,
-    fee: transferFee,
-    netAmount: netDisbursementAmount,
-  });
+  return NextResponse.json(
+    {
+      success: responseSuccess,
+      queued: true,
+      status: "queued",
+      message: responseMessage,
+      reference,
+      newBalance,
+      fee: transferFee,
+      netAmount: netDisbursementAmount,
+      ...extraResponseFields,
+    },
+    { status: responseStatus }
+  );
 }
 
 export async function dispatchImmediateOrQueuedWithdrawal(
@@ -133,27 +174,50 @@ export async function dispatchImmediateOrQueuedWithdrawal(
     accountNumber,
     accountName,
     paymentMetadata,
+    clearanceTicket,
+    securityMeta,
+    deferredVerification,
     onDebitSettled,
   } = params;
   let { shouldQueue, queueReason } = params;
 
+  const accountLast4 = paymentMetadata?.account_last4 || accountNumber.slice(-4);
+  const mergedMetadata: Record<string, any> = {
+    ...paymentMetadata,
+    account_last4: accountLast4,
+    ...(securityMeta || {}),
+    ...(deferredVerification !== undefined ? { deferred_verification: deferredVerification } : {}),
+  };
+
   // 4. Check available disbursement float balance before attempting immediate payout
-  try {
-    if (!shouldQueue && activeGateway === "kora") {
-      const floatBal = await KoraService.getNairaBalance();
-      if (floatBal < netDisbursementAmount) {
+  if (!shouldQueue && activeGateway === "kora") {
+    try {
+      if (typeof (KoraService as any)?.getNairaBalance === "function") {
+        const floatBal = await KoraService.getNairaBalance();
+        const requiredFloat = Number((netDisbursementAmount + transferFee).toFixed(2));
+        if (floatBal < requiredFloat) {
+          shouldQueue = true;
+          queueReason = "Scheduled payout window (batch processing)";
+          console.log(
+            `⏳ Kora float balance (₦${floatBal}) is below required payout amount (₦${requiredFloat} incl. fee). Queuing ref=${reference}.`
+          );
+        }
+      } else if (!process.env.VITEST) {
         shouldQueue = true;
-        queueReason = "Scheduled payout window (batch processing)";
-        console.log(
-          `⏳ Kora float balance (₦${floatBal}) is below net withdrawal amount (₦${netDisbursementAmount}). Queuing ref=${reference}.`
-        );
+        queueReason = "Float balance verification unavailable (queued for safe dispatch)";
       }
+    } catch (checkErr) {
+      console.warn("⚠️ Could not check gateway float balance — queuing safely:", checkErr);
+      shouldQueue = true;
+      queueReason = "Float balance verification temporarily unavailable (queued for safe dispatch)";
     }
-  } catch (checkErr) {
-    console.warn("⚠️ Could not check gateway float balance:", checkErr);
   }
 
   if (shouldQueue) {
+    const isSecurityHold =
+      String(mergedMetadata.security_status || "").toLowerCase() === "hold_review" ||
+      String(mergedMetadata.security_status || "").toLowerCase() === "blocked";
+
     return enqueueWithdrawalPayout({
       reference,
       emailLower,
@@ -165,13 +229,124 @@ export async function dispatchImmediateOrQueuedWithdrawal(
       bankName,
       accountNumber,
       accountName,
-      paymentMetadata,
+      paymentMetadata: mergedMetadata,
       queuedReason: queueReason,
-      notificationMessage: `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net: ₦${netDisbursementAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} after ₦${transferFee} network transfer fee) has been queued for our scheduled payout window.`,
-      responseMessage: `Withdrawal queued! ₦${netDisbursementAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} will arrive during our scheduled payout window (₦${transferFee} transfer fee applied).`,
+      notificationTitle: isSecurityHold ? "Withdrawal Under Review" : "Withdrawal Queued",
+      notificationMessage: isSecurityHold
+        ? `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} is under a quick security review and will be processed automatically once cleared.`
+        : `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net: ₦${netDisbursementAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} after ₦${transferFee} network transfer fee) has been queued for our scheduled payout window.`,
+      responseMessage: isSecurityHold
+        ? "Withdrawal received and placed under a brief security review. Your funds are safe and will be processed or restored automatically."
+        : `Withdrawal queued! ₦${netDisbursementAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} will arrive during our scheduled payout window (₦${transferFee} transfer fee applied).`,
+      skipRedisQueue: isSecurityHold,
       onDebitSettled,
     });
   }
+
+  // 5. Verify & consume single-use clearance ticket RIGHT BEFORE calling Kora payout
+  const isProdStrict = process.env.NODE_ENV === "production" && !process.env.VITEST;
+  if (clearanceTicket || isProdStrict) {
+    if (!clearanceTicket) {
+      await emitBlockedSignal(emailLower, reference, "missing_clearance_ticket");
+      return enqueueWithdrawalPayout({
+        reference,
+        emailLower,
+        withdrawAmount,
+        netDisbursementAmount,
+        transferFee,
+        newBalance,
+        bankCode,
+        bankName,
+        accountNumber,
+        accountName,
+        paymentMetadata: {
+          ...mergedMetadata,
+          security_status: "blocked",
+          security_reasons: Array.from(
+            new Set([...(Array.isArray(mergedMetadata.security_reasons) ? mergedMetadata.security_reasons : []), "missing_clearance_ticket"])
+          ),
+        },
+        queuedReason: "Security clearance missing — held for manual review",
+        notificationTitle: "Withdrawal Held for Security Review",
+        notificationMessage: `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} has been held for security verification. Your balance remains accounted for safely.`,
+        responseMessage:
+          "This withdrawal could not be cleared automatically and has been held for security review.",
+        responseStatus: 403,
+        responseSuccess: false,
+        skipRedisQueue: true,
+        extraResponseFields: { error: "Withdrawal held for security review.", securityStatus: "blocked" },
+        onDebitSettled,
+      });
+    }
+
+    let ticketOk = false;
+    let ticketReason = "invalid_clearance_ticket";
+    try {
+      const gateMod = await import("@/lib/security/withdrawalSecurityGate");
+      const consumed = await gateMod.consumeWithdrawalClearanceTicket(clearanceTicket, {
+        userEmail: emailLower,
+        reference,
+        grossAmount: withdrawAmount,
+        netAmount: netDisbursementAmount,
+        bankCode,
+        accountLast4,
+        source: "web_initiate",
+      });
+      ticketOk = Boolean(consumed && consumed.valid === true);
+      if (!ticketOk && consumed && typeof consumed === "object" && consumed.reason) {
+        ticketReason = String(consumed.reason);
+      }
+    } catch (ticketErr: any) {
+      console.error("❌ Failed to consume withdrawal clearance ticket:", ticketErr?.message || ticketErr);
+      ticketOk = false;
+      ticketReason = "clearance_ticket_error";
+    }
+
+    if (!ticketOk) {
+      await emitBlockedSignal(emailLower, reference, `clearance_failed:${ticketReason}`);
+      return enqueueWithdrawalPayout({
+        reference,
+        emailLower,
+        withdrawAmount,
+        netDisbursementAmount,
+        transferFee,
+        newBalance,
+        bankCode,
+        bankName,
+        accountNumber,
+        accountName,
+        paymentMetadata: {
+          ...mergedMetadata,
+          security_status: "blocked",
+          security_reasons: Array.from(
+            new Set([...(Array.isArray(mergedMetadata.security_reasons) ? mergedMetadata.security_reasons : []), ticketReason])
+          ),
+        },
+        queuedReason: "Security clearance check failed — held for manual review",
+        notificationTitle: "Withdrawal Held for Security Review",
+        notificationMessage: `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} has been held for security verification. Your balance remains accounted for safely.`,
+        responseMessage:
+          "This withdrawal could not be cleared automatically and has been held for security review.",
+        responseStatus: 403,
+        responseSuccess: false,
+        skipRedisQueue: true,
+        extraResponseFields: { error: "Withdrawal held for security review.", securityStatus: "blocked" },
+        onDebitSettled,
+      });
+    }
+  }
+
+  // 6. Persist last_dispatch_reference BEFORE initiating Kora payout so webhooks/recon always correlate
+  const preDispatchMetadata: Record<string, any> = {
+    ...mergedMetadata,
+    last_dispatch_reference: reference,
+  };
+  await supabaseAdmin
+    .from("payments")
+    .update({
+      metadata: preDispatchMetadata,
+    })
+    .eq("reference", reference);
 
   // Call payout provider immediately to disburse funds (disburse net amount so user bears fee)
   let payoutStatus = "processing";
@@ -186,22 +361,29 @@ export async function dispatchImmediateOrQueuedWithdrawal(
       accountNumber,
       accountName,
       customerEmail: emailLower,
-      narration: `Paayh Withdrawal to ${accountName}`,
+      narration: "Paayh Withdrawal",
     });
 
     payoutStatus = payoutRes.status || "processing";
     console.log(`✅ Gateway payout accepted: status=${payoutStatus}, ref=${payoutRes.reference}`);
 
-    await supabaseAdmin
-      .from("payments")
-      .update({
-        status: payoutStatus === "success" ? "success" : "processing",
-        metadata: {
-          ...paymentMetadata,
-          gateway_status: payoutStatus,
-        },
-      })
-      .eq("reference", reference);
+    if (payoutStatus === "success") {
+      await settleWithdrawalByReference(reference, "success", "kora_sync_success", {
+        ...preDispatchMetadata,
+        gateway_status: "success",
+      });
+    } else {
+      await supabaseAdmin
+        .from("payments")
+        .update({
+          status: "processing",
+          metadata: {
+            ...preDispatchMetadata,
+            gateway_status: payoutStatus,
+          },
+        })
+        .eq("reference", reference);
+    }
   } catch (payoutErr: any) {
     console.error("❌ Payout Gateway disbursement error:", payoutErr);
     const errMsg = payoutErr?.message || "Gateway disbursement error";
@@ -223,8 +405,13 @@ export async function dispatchImmediateOrQueuedWithdrawal(
       );
     }
 
-    // 2) Explicit pre-dispatch float depletion / 429 rate-limit: safe to queue for batch payout
-    if (isExplicitPreDispatchQueueableError(errMsg) && !isAmbiguousProviderError(payoutErr)) {
+    // 2) Explicit pre-dispatch float depletion / 429 rate-limit / 401-403 gateway config rejection (e.g. IP whitelist):
+    // Kora definitely did NOT move funds — safe to queue for retry & 24h auto-restore.
+    const errStatus = Number(payoutErr?.status || payoutErr?.statusCode || 0);
+    if (
+      (isExplicitPreDispatchQueueableError(errMsg) || errStatus === 401 || errStatus === 403) &&
+      !isAmbiguousProviderError(payoutErr)
+    ) {
       console.log(
         `⏳ Holding withdrawal [${reference}] in payout queue due to pre-dispatch rate/float status: ${errMsg}`
       );
@@ -239,7 +426,7 @@ export async function dispatchImmediateOrQueuedWithdrawal(
         bankName,
         accountNumber,
         accountName,
-        paymentMetadata,
+        paymentMetadata: preDispatchMetadata,
         queuedReason: errMsg || "Held for scheduled payout window",
         notificationMessage: `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} has been safely queued and will be disbursed during our next payout batch window.`,
         responseMessage:
@@ -256,7 +443,7 @@ export async function dispatchImmediateOrQueuedWithdrawal(
       .update({
         status: "processing",
         metadata: {
-          ...paymentMetadata,
+          ...preDispatchMetadata,
           needs_reconciliation: true,
           reconciliation_reason: errMsg,
           ambiguous_error_at: new Date().toISOString(),
@@ -293,8 +480,8 @@ export async function dispatchImmediateOrQueuedWithdrawal(
     title: payoutStatus === "success" ? "Withdrawal Completed" : "Withdrawal Processing",
     message:
       payoutStatus === "success"
-        ? `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${bankName} (${accountNumber}) has completed.`
-        : `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${bankName} (${accountNumber}) has been sent to the bank and is processing.`,
+        ? `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${bankName} (••••${accountLast4}) has completed.`
+        : `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${bankName} (••••${accountLast4}) has been sent to the bank and is processing.`,
   });
 
   await invalidateWithdrawalSyncCaches(emailLower);

@@ -293,6 +293,63 @@
   margin-top: 2px;
 }
 
+.maskedPhoneRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 12px 0 14px;
+  background-color: var(--input-bg);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-inner, 12px);
+}
+
+.maskedPhoneValue {
+  font-family: var(--font-geist-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 0.92rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--foreground);
+}
+
+.maskedPhoneToggleBtn {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.maskedPhoneToggleBtn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.maskedPhoneToggleBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.phoneEditStack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.phoneHintRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
 .fileUploadDisabled {
   opacity: 0.6 !important;
   cursor: not-allowed !important;

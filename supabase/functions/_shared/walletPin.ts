@@ -1,4 +1,4 @@
-import { hasMasterSecretConfiguredEdge, hashWalletPinEdge, verifyWalletPinEdge } from "./crypto.ts";
+import { hasMasterSecretConfiguredEdge, hashWalletPinEdge, verifyWalletPinDetailedEdge } from "./crypto.ts";
 import { hmacSha384HexEdge } from "./cnsa2Crypto.ts";
 
 export const WALLET_UNLOCK_TOKEN_PREFIX = "wut:v1:";
@@ -6,9 +6,9 @@ export const WALLET_UNLOCK_TOKEN_TTL_MS = 5 * 60 * 1000;
 
 function getWalletUnlockSecretEdge(): string {
   const s =
-    Deno.env.get("PII_ENCRYPTION_KEY") ||
-    Deno.env.get("EARN_TOKEN_SECRET") ||
-    Deno.env.get("AUTH0_SECRET") ||
+    Deno.env.get("PII_ENCRYPTION_KEY")?.trim() ||
+    Deno.env.get("EARN_TOKEN_SECRET")?.trim() ||
+    Deno.env.get("AUTH0_SECRET")?.trim() ||
     "";
   return s.trim();
 }
@@ -541,8 +541,15 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
   }
 
   try {
-    const isMatch = await verifyWalletPinEdge(pinStr, cleanEmail, storedPinHash);
-    if (!isMatch) {
+    const verifyRes = await verifyWalletPinDetailedEdge(pinStr, cleanEmail, storedPinHash);
+    if (verifyRes.configError) {
+      return {
+        valid: false,
+        statusCode: 503,
+        error: "Something went wrong, please try again.",
+      };
+    }
+    if (!verifyRes.valid) {
       const afterFail = await recordPinAttemptDb(supabaseAdmin, cleanEmail, false);
       if (afterFail.locked) {
         const msg = formatLockMessage(afterFail.secondsLeft);
@@ -561,6 +568,18 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
         } left before 45-min lockout).`,
         attemptsLeft: afterFail.remainingAttempts,
       };
+    }
+
+    if (verifyRes.needsUpgrade && hasMasterSecretConfiguredEdge()) {
+      try {
+        const upgradedHash = await hashWalletPinEdge(pinStr, cleanEmail);
+        await supabaseAdmin
+          .from("users")
+          .update({ wallet_pin_hash: upgradedHash })
+          .eq("email", cleanEmail);
+      } catch {
+        // Non-blocking transparent upgrade to primary pin:v2:
+      }
     }
 
     if (hasPendingFailures) {

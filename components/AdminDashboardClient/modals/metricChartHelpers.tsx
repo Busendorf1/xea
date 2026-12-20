@@ -70,7 +70,7 @@ export function getContextualSeriesOptions(
     return [
       { metric: "attention_worth", label: "Total Worth" },
       { metric: "attention_worth_1", label: "1 View" },
-      { metric: "attention_worth_16s", label: "16s" },
+      { metric: "attention_worth_16s", label: "20s" },
       { metric: "attention_worth_60s", label: "60s" },
       { metric: "attention_worth_1h", label: "1 Hr" },
       { metric: "attention_worth_1d", label: "1 Day" },

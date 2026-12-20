@@ -17,7 +17,7 @@ export interface HmacAndDwellOutcome {
 
 /**
  * Verifies cryptographic HMAC impression token, per-card viewToken (for earn),
- * session expiry windows, minimum 14s dwell, and pre-PoH burn/pacing checks.
+ * session expiry windows, minimum 18s dwell (for 20s mandatory countdown), and pre-PoH burn/pacing checks.
  */
 export async function verifyEarnHmacAndDwell(
   input: EarnSecurityCheckInput,
@@ -48,7 +48,7 @@ export async function verifyEarnHmacAndDwell(
         errorResponse: NextResponse.json({ error: "Server configuration error" }, { status: 500 }),
         verifiedViewDurationMs: 0,
         bonusSeconds: 0,
-        attentionSharePercent: 0.51,
+        attentionSharePercent: 0.492,
       },
     };
   }
@@ -67,7 +67,7 @@ export async function verifyEarnHmacAndDwell(
         ),
         verifiedViewDurationMs: 0,
         bonusSeconds: 0,
-        attentionSharePercent: 0.51,
+        attentionSharePercent: 0.492,
       },
     };
   }
@@ -121,24 +121,24 @@ export async function verifyEarnHmacAndDwell(
         ),
         verifiedViewDurationMs: 0,
         bonusSeconds: 0,
-        attentionSharePercent: 0.51,
+        attentionSharePercent: 0.492,
       },
     };
   }
 
   const parsedServedAt = parseInt(String(servedAt), 10);
   const batchDuration = now - parsedServedAt;
-  if (isNaN(parsedServedAt) || parsedServedAt > now + 60000 || batchDuration > 1800000) {
+  if (isNaN(parsedServedAt) || parsedServedAt > now + 60000 || batchDuration > 7_200_000) {
     return {
       verifiedViewDurationMs: 0,
       earlyReturn: {
         errorResponse: NextResponse.json(
-          { error: "Ad session expired (Max 30m). Please refresh feed." },
+          { error: "Ad session expired (Max 2h). Please refresh feed.", code: "TOKEN_EXPIRED" },
           { status: 400 }
         ),
         verifiedViewDurationMs: 0,
         bonusSeconds: 0,
-        attentionSharePercent: 0.51,
+        attentionSharePercent: 0.492,
       },
     };
   }
@@ -158,7 +158,7 @@ export async function verifyEarnHmacAndDwell(
           ),
           verifiedViewDurationMs: 0,
           bonusSeconds: 0,
-          attentionSharePercent: 0.51,
+          attentionSharePercent: 0.492,
         },
       };
     }
@@ -202,7 +202,7 @@ export async function verifyEarnHmacAndDwell(
           ),
           verifiedViewDurationMs: 0,
           bonusSeconds: 0,
-          attentionSharePercent: 0.51,
+          attentionSharePercent: 0.492,
         },
       };
     }
@@ -222,22 +222,22 @@ export async function verifyEarnHmacAndDwell(
           ),
           verifiedViewDurationMs: 0,
           bonusSeconds: 0,
-          attentionSharePercent: 0.51,
+          attentionSharePercent: 0.492,
         },
       };
     }
 
-    if (now - parsedViewStartedAt > 1800000) {
+    if (now - parsedViewStartedAt > 7_200_000) {
       return {
         verifiedViewDurationMs: 0,
         earlyReturn: {
           errorResponse: NextResponse.json(
-            { error: "Ad view session expired (Max 30m). Please refresh feed." },
+            { error: "Ad view session expired (Max 2h). Please refresh feed.", code: "TOKEN_EXPIRED" },
             { status: 400 }
           ),
           verifiedViewDurationMs: 0,
           bonusSeconds: 0,
-          attentionSharePercent: 0.51,
+          attentionSharePercent: 0.492,
         },
       };
     }
@@ -287,7 +287,7 @@ export async function verifyEarnHmacAndDwell(
     const effectiveStartMs = Math.max(parsedViewStartedAt, lastEarnAtMs);
     verifiedViewDurationMs = Math.max(0, now - effectiveStartMs);
 
-    if (verifiedViewDurationMs < 14000) {
+    if (verifiedViewDurationMs < 18000) {
       return {
         verifiedViewDurationMs,
         earlyReturn: {
@@ -300,7 +300,7 @@ export async function verifyEarnHmacAndDwell(
           ),
           verifiedViewDurationMs,
           bonusSeconds: 0,
-          attentionSharePercent: 0.51,
+          attentionSharePercent: 0.492,
         },
       };
     }
@@ -310,12 +310,12 @@ export async function verifyEarnHmacAndDwell(
         verifiedViewDurationMs,
         earlyReturn: {
           errorResponse: NextResponse.json(
-            { error: "This verification token has already been used.", code: "ALREADY_EARNED" },
+            { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
             { status: 403 }
           ),
           verifiedViewDurationMs,
           bonusSeconds: 0,
-          attentionSharePercent: 0.51,
+          attentionSharePercent: 0.492,
         },
       };
     }
@@ -335,7 +335,7 @@ export async function verifyEarnHmacAndDwell(
           ),
           verifiedViewDurationMs,
           bonusSeconds: 0,
-          attentionSharePercent: 0.51,
+          attentionSharePercent: 0.492,
         },
       };
     }
@@ -349,12 +349,12 @@ export async function verifyEarnHmacAndDwell(
             verifiedViewDurationMs,
             earlyReturn: {
               errorResponse: NextResponse.json(
-                { error: "This verification token has already been used.", code: "ALREADY_EARNED" },
+                { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
                 { status: 403 }
               ),
               verifiedViewDurationMs,
               bonusSeconds: 0,
-              attentionSharePercent: 0.51,
+              attentionSharePercent: 0.492,
             },
           };
         }
@@ -363,7 +363,7 @@ export async function verifyEarnHmacAndDwell(
           earlyReturn: {
             verifiedViewDurationMs,
             bonusSeconds: 0,
-            attentionSharePercent: 0.51,
+            attentionSharePercent: 0.492,
             adDetail: resolvedAdDetail,
             burnContext: {
               type: "mutual",
@@ -394,7 +394,7 @@ export async function verifyEarnHmacAndDwell(
             errorResponse: burnError,
             verifiedViewDurationMs,
             bonusSeconds: 0,
-            attentionSharePercent: 0.51,
+            attentionSharePercent: 0.492,
           },
         };
       }

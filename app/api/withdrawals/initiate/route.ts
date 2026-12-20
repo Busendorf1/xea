@@ -1,10 +1,15 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
-import { checkRateLimit } from "@/lib/edgeRateLimit";
+import * as edgeRateLimitMod from "@/lib/edgeRateLimit";
 import { PayoutProvider } from "@/lib/payment/payoutProvider";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import { getMinWithdrawalAmount } from "@/lib/utils/currency";
+import {
+  getMinWithdrawalAmount,
+  getPaayhPlatformFee,
+  KORA_MAX_PAYOUT_NGN,
+  KORA_MIN_PAYOUT_NGN,
+} from "@/lib/utils/currency";
 import { captureApiException } from "@/lib/logger";
 import { initiateWithdrawalApiSchema } from "@/lib/validationSchemas";
 import { decryptSensitiveField } from "@/lib/security/piiCrypto";
@@ -21,6 +26,104 @@ import {
 } from "@/lib/withdrawals/initiateGuards";
 import { dispatchImmediateOrQueuedWithdrawal } from "@/lib/withdrawals/initiatePayoutDispatch";
 
+async function emitWithdrawalSignal(
+  type:
+    | "withdrawal_gate_blocked"
+    | "withdrawal_anomaly_review"
+    | "withdrawal_bot_challenge_failed",
+  req: NextRequest,
+  email: string | undefined,
+  detail: string
+): Promise<void> {
+  try {
+    const mod = await import("@/lib/security/securitySignals");
+    if (typeof mod.recordSecuritySignal === "function") {
+      await mod.recordSecuritySignal(type as any, {
+        req,
+        email,
+        detail: detail.slice(0, 240),
+      });
+    }
+  } catch {}
+}
+
+function resolveTrustedIp(req: NextRequest): string {
+  try {
+    if ("getTrustedClientIp" in edgeRateLimitMod && typeof edgeRateLimitMod.getTrustedClientIp === "function") {
+      return edgeRateLimitMod.getTrustedClientIp(req);
+    }
+  } catch {}
+  return req.headers.get("cf-connecting-ip")?.trim() || req.headers.get("x-real-ip")?.trim() || "127.0.0.1";
+}
+
+async function checkCookieOriginSafe(req: NextRequest): Promise<boolean> {
+  try {
+    const guardsMod = await import("@/lib/withdrawals/initiateGuards");
+    if ("isValidWithdrawalWebOrigin" in guardsMod && typeof guardsMod.isValidWithdrawalWebOrigin === "function") {
+      return guardsMod.isValidWithdrawalWebOrigin(req);
+    }
+  } catch {}
+  // Fallback defense-in-depth if module mock omitted helper in legacy unit test
+  const secFetchSite = (req.headers.get("sec-fetch-site") || "").trim().toLowerCase();
+  if (secFetchSite === "cross-site") return false;
+  return true;
+}
+
+async function encryptAccountNumberForLedger(accountNumber: string): Promise<string> {
+  const isProdStrict = process.env.NODE_ENV === "production" && !process.env.VITEST;
+  try {
+    const piiMod = await import("@/lib/security/piiCrypto");
+    if ("encryptSensitiveField" in piiMod && typeof piiMod.encryptSensitiveField === "function") {
+      const encrypted = piiMod.encryptSensitiveField(accountNumber);
+      if (encrypted) return encrypted;
+    }
+  } catch (err) {
+    if (isProdStrict) throw err;
+  }
+  if (isProdStrict) {
+    throw new Error("Sensitive field encryption unavailable");
+  }
+  return accountNumber;
+}
+
+async function detectIsNewBankAccount(
+  emailLower: string,
+  bankCode: string,
+  accountLast4: string,
+  plainAccountNumber: string
+): Promise<boolean> {
+  try {
+    const paymentsTable = supabaseAdmin.from("payments") as any;
+    if (!paymentsTable || typeof paymentsTable.select !== "function") {
+      return false;
+    }
+    const { data: priorRows, error } = await paymentsTable
+      .select("status, metadata")
+      .eq("user_email", emailLower)
+      .eq("type", "withdrawal")
+      .in("status", ["success", "paid", "processing"])
+      .order("created_at", { ascending: false })
+      .limit(20);
+    if (error || !Array.isArray(priorRows)) {
+      return true;
+    }
+    for (const row of priorRows) {
+      const meta = (row?.metadata || {}) as Record<string, any>;
+      if (String(meta.bankCode || "") !== bankCode) continue;
+      if (meta.account_last4 && String(meta.account_last4) === accountLast4) {
+        return false;
+      }
+      if (meta.accountNumber) {
+        const decrypted = decryptSensitiveField(String(meta.accountNumber));
+        if (decrypted === plainAccountNumber) return false;
+      }
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 export async function POST(req: NextRequest) {
   let email: string | null = null;
   let emailLower = "";
@@ -29,20 +132,51 @@ export async function POST(req: NextRequest) {
   let walletDeducted = false;
   let l1MutexAcquired = false;
   let redisMutexKey = "";
+  let redisMutexToken = "";
   let redisIdempotencyKey = "";
   let l1IdempotencyKey = "";
   let rollbackAtomicDebit: ((reason: string) => Promise<void>) | null = null;
 
+  const isProdStrict = process.env.NODE_ENV === "production" && !process.env.VITEST;
+
   try {
+    // Defense-in-depth Same-Origin / Sec-Fetch-Site check for cookie-authenticated POSTs
+    const originAllowed = await checkCookieOriginSafe(req);
+    if (!originAllowed) {
+      await emitWithdrawalSignal(
+        "withdrawal_gate_blocked",
+        req,
+        undefined,
+        `cross_site_origin origin=${req.headers.get("origin") || "none"} sfs=${req.headers.get("sec-fetch-site") || "none"}`
+      );
+      return NextResponse.json(
+        { error: "Cross-site withdrawal requests are not allowed." },
+        { status: 403 }
+      );
+    }
+
     email = await getAuthenticatedEmail(req);
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    // 0. Per-user sliding-window rate limit + emergency circuit breaker check
     const emailClean = email.toLowerCase().trim();
-    const rl = await checkRateLimit(req, {
-      limit: 8,
+    const clientIp = resolveTrustedIp(req);
+
+    // 0. IP-based burst rate limit (15/min, block 15m on burst) + Per-user rate limit (5/min)
+    const ipRl = await edgeRateLimitMod.checkRateLimit(req, {
+      limit: 15,
+      windowSeconds: 60,
+      blockDurationSeconds: 900,
+      identifier: clientIp,
+      identifierPrefix: "withdrawals_initiate_ip",
+    });
+    if (!ipRl.allowed && ipRl.response) {
+      return ipRl.response;
+    }
+
+    const rl = await edgeRateLimitMod.checkRateLimit(req, {
+      limit: 5,
       windowSeconds: 60,
       identifier: emailClean,
       identifierPrefix: "withdrawals_initiate",
@@ -61,6 +195,7 @@ export async function POST(req: NextRequest) {
     const mutexRes = await acquireWithdrawalMutex(emailClean, nowMs);
     l1MutexAcquired = mutexRes.l1Acquired;
     redisMutexKey = mutexRes.redisMutexKey;
+    redisMutexToken = mutexRes.redisMutexToken || "";
     if (mutexRes.errorResponse) {
       return mutexRes.errorResponse;
     }
@@ -73,8 +208,19 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    const { bankCode, bankName, accountNumber, amount: parsedAmount, phone, pin, walletUnlockToken } = parsed.data;
+    const {
+      bankCode,
+      bankName,
+      accountNumber,
+      amount: parsedAmount,
+      phone,
+      pin,
+      walletUnlockToken,
+      turnstileToken,
+      withdrawalAuthToken,
+    } = parsed.data;
     withdrawAmount = parsedAmount;
+    const accountLast4 = accountNumber.slice(-4);
 
     // 0c. Strict Per-Submission Idempotency Key Enforcement
     const idemRes = await acquireWithdrawalIdempotency({
@@ -93,10 +239,72 @@ export async function POST(req: NextRequest) {
     }
     const { suppliedIdempotencyKey, effectiveIdemToken } = idemRes;
 
+    // 0d. Adaptive Cloudflare Turnstile verification (when secret configured)
+    const turnstileConfigured = Boolean(
+      process.env.TURNSTILE_SECRET_KEY || process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY
+    );
+    if (turnstileConfigured) {
+      let instantMaxNgn = 50_000;
+      try {
+        const gateMod = await import("@/lib/security/withdrawalSecurityGate");
+        if (typeof gateMod.getWithdrawalCapConfig === "function") {
+          const capCfg = await gateMod.getWithdrawalCapConfig();
+          if (Number.isFinite(capCfg?.instantMaxNgn) && capCfg.instantMaxNgn > 0) {
+            instantMaxNgn = capCfg.instantMaxNgn;
+          }
+        }
+      } catch {}
+
+      const authHeader = req.headers.get("Authorization") || "";
+      const isBearerClient = authHeader.startsWith("Bearer ") && authHeader.slice(7).trim().length > 0;
+      const hasSecFetchHeaders = Boolean(
+        req.headers.get("sec-fetch-site") || req.headers.get("sec-fetch-mode")
+      );
+      const needsTurnstile =
+        Boolean(turnstileToken) ||
+        withdrawAmount >= instantMaxNgn ||
+        (!isBearerClient && !hasSecFetchHeaders);
+
+      if (needsTurnstile) {
+        let turnstileOk = false;
+        let turnstileReason = "missing_token";
+        if (turnstileToken) {
+          try {
+            const { verifyTurnstileToken } = await import("@/lib/security/turnstile");
+            const outcome = await verifyTurnstileToken(turnstileToken, clientIp);
+            turnstileOk = Boolean(outcome.success);
+            if (!turnstileOk) {
+              turnstileReason = (outcome.errorCodes || ["invalid_token"]).join(",");
+            }
+          } catch {
+            turnstileOk = false;
+            turnstileReason = "verify_exception";
+          }
+        }
+        if (!turnstileOk) {
+          await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+          await emitWithdrawalSignal(
+            "withdrawal_bot_challenge_failed",
+            req,
+            emailClean,
+            `reason=${turnstileReason} amt=${withdrawAmount}`
+          );
+          return NextResponse.json(
+            {
+              requiresTurnstile: true,
+              error: "Please complete the human verification check.",
+            },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
     // 1. Flush any buffered/sharded affiliate yield first and fetch user's profile (including country)
     emailLower = email.toLowerCase().trim();
     const userRes = await fetchAndFlushWithdrawalUser(emailLower);
     if (userRes.errorResponse || !userRes.user) {
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return (
         userRes.errorResponse ||
         NextResponse.json({ error: "Failed to verify account balance" }, { status: 500 })
@@ -108,11 +316,12 @@ export async function POST(req: NextRequest) {
       ? Date.parse(String((user as any).security_hold_until))
       : NaN;
     if (Number.isFinite(securityHoldMs) && securityHoldMs > Date.now()) {
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       const { formatSecurityHoldRemaining } = await import("@/lib/security/securityHoldHelper");
       const remaining = formatSecurityHoldRemaining(securityHoldMs);
       return NextResponse.json(
         {
-          error: `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Withdrawals are restricted until the hold expires (${remaining}).`,
+          error: `Account on a 24-hour security hold after a PIN or phone change. Withdrawals resume in ${remaining}.`,
           securityHoldUntil: new Date(securityHoldMs).toISOString(),
         },
         { status: 403 }
@@ -127,35 +336,75 @@ export async function POST(req: NextRequest) {
       acctStatus === "banned" ||
       acctStatus === "perm_banned" ||
       acctStatus === "temp_blocked" ||
+      acctStatus === "suspended" ||
       acctStatus === "deactivated" ||
       (Number.isFinite(suspendedMs) && suspendedMs > Date.now())
     ) {
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
         { error: "Your account is currently restricted from initiating withdrawals." },
         { status: 403 }
       );
     }
 
-    // 2. Enforce 4-Digit Wallet PIN (fail closed when unset)
-    const pinCheck = await verifyTransactionPin({
-      email: emailLower,
-      pin,
-      walletUnlockToken,
-      storedPinHash: resolveStoredWalletPinHash(user),
-    });
+    // 2. Enforce strong transaction authentication: single-use withdrawalAuthToken OR Wallet PIN / walletUnlockToken
+    let authVerifiedByToken = false;
+    if (withdrawalAuthToken) {
+      try {
+        const authTokenMod = await import("@/lib/security/withdrawalAuthToken");
+        const tokenCheck = await authTokenMod.verifyAndConsumeWithdrawalAuthToken(
+          withdrawalAuthToken,
+          {
+            email: emailLower,
+            amount: withdrawAmount,
+            bankCode,
+            accountNumber,
+          }
+        );
+        authVerifiedByToken = Boolean(tokenCheck && tokenCheck.valid === true);
+      } catch {
+        authVerifiedByToken = false;
+      }
 
-    if (!pinCheck.valid) {
-      // Release idempotency slot on pre-debit auth failure so user can correct PIN
-      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
-      return NextResponse.json(
-        {
-          error: pinCheck.error,
-          code: pinCheck.code,
-          attemptsRemaining: pinCheck.attemptsRemaining,
-          retryAfter: pinCheck.retryAfter,
-        },
-        { status: pinCheck.statusCode || 401 }
-      );
+      if (!authVerifiedByToken) {
+        await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+        await emitWithdrawalSignal(
+          "withdrawal_gate_blocked",
+          req,
+          emailLower,
+          "invalid_withdrawal_auth_token"
+        );
+        return NextResponse.json(
+          {
+            error: "Withdrawal authorization token is invalid or expired. Please confirm with your Wallet PIN.",
+            code: "WITHDRAWAL_AUTH_INVALID",
+          },
+          { status: 401 }
+        );
+      }
+    }
+
+    if (!authVerifiedByToken) {
+      const pinCheck = await verifyTransactionPin({
+        email: emailLower,
+        pin,
+        walletUnlockToken,
+        storedPinHash: resolveStoredWalletPinHash(user),
+      });
+
+      if (!pinCheck.valid) {
+        // Release idempotency slot on pre-debit auth failure so user can correct PIN
+        await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+        return NextResponse.json(
+          {
+            error: pinCheck.error,
+            code: pinCheck.code,
+            attemptsRemaining: pinCheck.attemptsRemaining,
+            retryAfter: pinCheck.retryAfter,
+          },
+          { status: pinCheck.statusCode || 401 }
+        );
+      }
     }
 
     const currentBalance =
@@ -170,8 +419,9 @@ export async function POST(req: NextRequest) {
 
     const isAdmin = isAdminEmail(email) || isExemptFromBarriers(emailLower, user as any);
 
-    // Rule 1: Localized minimum balance requirement (₦10 NGN / $1 = ₦1,500 USD; bypassed for Admins)
+    // Rule 1: Localized minimum balance requirement (₦120 NGN / $1 = ₦1,500 USD; bypassed for Admins)
     if (!isAdmin && currentBalance < minWithdrawalNgn) {
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
         {
           error: `Minimum wallet balance required to initiate a withdrawal is ${minWithdrawalDisplay}. Your current balance is ₦${currentBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
@@ -182,6 +432,7 @@ export async function POST(req: NextRequest) {
 
     // Rule 2: Localized minimum withdrawal amount per transaction (Bypassed for Admins)
     if (!isAdmin && (!Number.isFinite(withdrawAmount) || withdrawAmount < minWithdrawalNgn)) {
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
         {
           error: `Minimum withdrawal amount per transaction is ${minWithdrawalDisplay}.`,
@@ -191,11 +442,13 @@ export async function POST(req: NextRequest) {
     }
 
     if (!Number.isFinite(withdrawAmount) || withdrawAmount <= 0) {
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json({ error: "Invalid withdrawal amount." }, { status: 400 });
     }
 
     // Rule 3: Users can withdraw ANY amount up to their full available balance (can empty account to ₦0)
     if (withdrawAmount > currentBalance) {
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
         {
           error: `Insufficient available balance. Your total available balance is ₦${currentBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
@@ -204,7 +457,42 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Rule C: Registered phone verification (non-placeholder, >= 7 digits, last-10 match)
+    // Rule C: Registered phone verification with brute-force lockout (5 fails -> 45 min lock)
+    let gateMod: typeof import("@/lib/security/withdrawalSecurityGate") | null = null;
+    try {
+      gateMod = await import("@/lib/security/withdrawalSecurityGate");
+    } catch (gateLoadErr) {
+      if (isProdStrict) {
+        console.error("❌ Failed to load withdrawalSecurityGate:", gateLoadErr);
+        await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+        return NextResponse.json(
+          { error: "Security verification temporarily unavailable. Please try again shortly." },
+          { status: 503 }
+        );
+      }
+    }
+
+    if (gateMod && typeof gateMod.checkPhoneAttemptLockout === "function") {
+      const lockCheck = await gateMod.checkPhoneAttemptLockout(emailLower);
+      if (lockCheck && (lockCheck as any).locked) {
+        await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+        await emitWithdrawalSignal(
+          "withdrawal_gate_blocked",
+          req,
+          emailLower,
+          "phone_attempt_lockout_active"
+        );
+        const retryAfter = Number((lockCheck as any).retryAfterSeconds || (lockCheck as any).retryAfter || 2700);
+        return NextResponse.json(
+          {
+            error: "Too many failed verification attempts. Please wait before trying again.",
+            retryAfter,
+          },
+          { status: 429, headers: { "Retry-After": String(retryAfter) } }
+        );
+      }
+    }
+
     const normalizePhone = (num: unknown) => {
       const cleaned = String(num || "").replace(/\D/g, "");
       return cleaned.slice(-10);
@@ -221,12 +509,40 @@ export async function POST(req: NextRequest) {
       profileDigits !== inputDigits
     ) {
       console.warn(`❌ Security Block: Registered phone verification failed for ${emailLower}`);
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+      let lockoutInfo: any = null;
+      if (gateMod && typeof gateMod.recordFailedPhoneAttempt === "function") {
+        lockoutInfo = await gateMod.recordFailedPhoneAttempt(emailLower).catch(() => null);
+      }
+      await emitWithdrawalSignal(
+        "withdrawal_gate_blocked",
+        req,
+        emailLower,
+        `phone_verification_failed locked=${Boolean(lockoutInfo?.locked)}`
+      );
+      if (lockoutInfo?.locked) {
+        const retryAfter = Number(lockoutInfo.retryAfterSeconds || lockoutInfo.retryAfter || 2700);
+        return NextResponse.json(
+          {
+            error: "Too many failed phone verification attempts. Withdrawals are temporarily locked.",
+            retryAfter,
+          },
+          { status: 429, headers: { "Retry-After": String(retryAfter) } }
+        );
+      }
       return NextResponse.json(
         {
           error: "Verification failed. Phone number must match your registered account phone number.",
+          ...(typeof lockoutInfo?.remainingAttempts === "number"
+            ? { attemptsRemaining: lockoutInfo.remainingAttempts }
+            : {}),
         },
         { status: 400 }
       );
+    }
+
+    if (gateMod && typeof gateMod.clearFailedPhoneAttempts === "function") {
+      await gateMod.clearFailedPhoneAttempts(emailLower).catch(() => {});
     }
 
     // Attempt Bank Resolution with High-Volume Queue Fallback
@@ -235,7 +551,7 @@ export async function POST(req: NextRequest) {
     let queueReason = "";
 
     try {
-      console.log(`🏦 Resolving bank account ${accountNumber} with code ${bankCode}`);
+      console.log(`🏦 Resolving bank account ${bankCode}/••••${accountLast4}`);
       const resolvedAccount = await PayoutProvider.resolveAccount(accountNumber, bankCode);
       if (resolvedAccount && resolvedAccount.account_name) {
         accountName = resolvedAccount.account_name;
@@ -243,6 +559,7 @@ export async function POST(req: NextRequest) {
     } catch (netErr: any) {
       const errMsg = netErr?.message || "";
       if (isTerminalBankAccountError(errMsg)) {
+        await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
         return NextResponse.json(
           {
             error: `Bank account verification failed: ${errMsg}. Your wallet balance was not deducted.`,
@@ -259,19 +576,36 @@ export async function POST(req: NextRequest) {
       queueReason = "High-volume payout queue (bank verification deferred to batch dispatch)";
     }
 
-    // Dynamic Gateway Payout Fee Breakdown BEFORE debit so ₦0 net withdrawals are rejected upfront
+    // Dynamic Gateway Payout Fee + Paayh Platform Fee (user bears ALL charges; zero cost to Paayh)
     const activeGateway = PayoutProvider.getActiveGateway();
-    const WITHDRAWAL_TRANSFER_FEE = PayoutProvider.calculateTransferFee(
+    const koraTransferFee = PayoutProvider.calculateTransferFee(
       withdrawAmount,
       activeGateway
     );
+    const paayhFeeSpec = getPaayhPlatformFee((user as any).country);
+    const paayhPlatformFee = paayhFeeSpec.amountNgn;
+    const WITHDRAWAL_TRANSFER_FEE = Number((koraTransferFee + paayhPlatformFee).toFixed(2));
     const netDisbursementAmount = Number(
       Math.max(0, withdrawAmount - WITHDRAWAL_TRANSFER_FEE).toFixed(2)
     );
-    if (netDisbursementAmount <= 0) {
+    if (netDisbursementAmount < KORA_MIN_PAYOUT_NGN) {
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
         {
-          error: `Withdrawal amount must exceed the ₦${WITHDRAWAL_TRANSFER_FEE} network transfer fee.`,
+          error:
+            netDisbursementAmount <= 0
+              ? `Withdrawal amount must exceed the ₦${WITHDRAWAL_TRANSFER_FEE.toFixed(2)} total fee (₦${koraTransferFee.toFixed(2)} Kora + ₦${paayhPlatformFee.toFixed(2)} Paayh).`
+              : `Net payout amount after ₦${WITHDRAWAL_TRANSFER_FEE.toFixed(2)} total fee (₦${koraTransferFee.toFixed(2)} Kora + ₦${paayhPlatformFee.toFixed(2)} Paayh) must be at least ₦${KORA_MIN_PAYOUT_NGN.toLocaleString("en-NG")} (minimum gross withdrawal: ₦${Math.ceil(KORA_MIN_PAYOUT_NGN + WITHDRAWAL_TRANSFER_FEE).toLocaleString("en-NG")}).`,
+        },
+        { status: 400 }
+      );
+    }
+
+    if (netDisbursementAmount > KORA_MAX_PAYOUT_NGN) {
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+      return NextResponse.json(
+        {
+          error: `Net payout amount cannot exceed ₦${KORA_MAX_PAYOUT_NGN.toLocaleString("en-NG")} per transfer.`,
         },
         { status: 400 }
       );
@@ -281,6 +615,78 @@ export async function POST(req: NextRequest) {
     reference = suppliedIdempotencyKey
       ? `trsf_${crypto.createHash("sha256").update(`${emailLower}:${suppliedIdempotencyKey}`).digest("hex").slice(0, 24)}`
       : `trsf_${Date.now()}_${crypto.randomUUID().replace(/-/g, "").substring(0, 12)}`;
+
+    // 2b. Authoritative Pre-Debit Security Gate (BEFORE deduct_wallet_atomic)
+    const nowIso = new Date().toISOString();
+    let clearanceTicket: string | undefined;
+    let securityMeta: Record<string, any> = {
+      security_status: shouldQueue ? "pending_recon" : "cleared",
+      last_dispatch_reference: reference,
+    };
+
+    if (gateMod && typeof gateMod.evaluateWithdrawalSecurityGate === "function") {
+      const isNewBankAccount = await detectIsNewBankAccount(
+        emailLower,
+        bankCode,
+        accountLast4,
+        accountNumber
+      );
+
+      const gateResult = await gateMod.evaluateWithdrawalSecurityGate({
+        source: "web_initiate",
+        mode: "initiate",
+        reference,
+        userEmail: emailLower,
+        grossAmount: withdrawAmount,
+        netAmount: netDisbursementAmount,
+        bankCode,
+        accountLast4,
+        accountNumber,
+        isNewBank: isNewBankAccount,
+        deferredVerify: shouldQueue,
+        ip: clientIp,
+        userAgent: req.headers.get("user-agent") || "",
+        headers: req.headers,
+      });
+
+      if (gateResult.decision === "block") {
+        await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+        return NextResponse.json(
+          {
+            error:
+              "This withdrawal request could not be completed due to security checks. Please contact support if you need assistance.",
+            code: gateResult.code || "SECURITY_GATE_BLOCKED",
+          },
+          { status: 403 }
+        );
+      }
+
+      if (gateResult.decision === "hold_review") {
+        shouldQueue = true;
+        queueReason = "Held for security review";
+        securityMeta = {
+          security_status: "hold_review",
+          security_reasons: Array.isArray(gateResult.reasons) ? gateResult.reasons : [],
+          risk_score: Number(gateResult.riskScore ?? 0),
+          queued_at: nowIso,
+          last_dispatch_reference: reference,
+        };
+      } else {
+        clearanceTicket = gateResult.clearanceTicket;
+        securityMeta = {
+          security_status: "cleared",
+          security_reasons: Array.isArray(gateResult.reasons) ? gateResult.reasons : [],
+          risk_score: Number(gateResult.riskScore ?? 0),
+          last_dispatch_reference: reference,
+        };
+      }
+    } else if (isProdStrict) {
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+      return NextResponse.json(
+        { error: "Security verification temporarily unavailable. Please try again shortly." },
+        { status: 503 }
+      );
+    }
 
     // Deduct user's balance atomically via PostgreSQL FOR UPDATE row-lock RPC
     let newBalance = Math.max(0, Number((currentBalance - withdrawAmount).toFixed(2)));
@@ -305,6 +711,7 @@ export async function POST(req: NextRequest) {
         );
       }
       if (deductRes.success === false) {
+        await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
         return NextResponse.json(
           { error: deductRes.error || "Insufficient wallet balance for withdrawal." },
           { status: 400 }
@@ -332,6 +739,7 @@ export async function POST(req: NextRequest) {
           "❌ Atomic withdrawal RPC unavailable:",
           deductErr?.message || atomicErr?.message
         );
+        await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
         return NextResponse.json(
           { error: "Unable to process withdrawal safely at this time. Please try again later." },
           { status: 503 }
@@ -348,6 +756,7 @@ export async function POST(req: NextRequest) {
         );
       }
       if (atomicResult.success === false) {
+        await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
         return NextResponse.json(
           { error: atomicResult.error || "Withdrawal validation failed." },
           { status: 400 }
@@ -379,27 +788,38 @@ export async function POST(req: NextRequest) {
       await invalidateWithdrawalSyncCaches(emailLower);
     };
 
+    // Encrypt accountNumber in place (enc:v2:) and never persist plaintext phone in payments.metadata
+    const encryptedAccountNumber = await encryptAccountNumberForLedger(accountNumber);
+    const phoneLast4 = inputDigits.slice(-4);
+
     // Record processing withdrawal in payments ledger
-    const paymentMetadata = {
+    const paymentMetadata: Record<string, any> = {
       bankCode,
       bankName,
-      accountNumber,
+      accountNumber: encryptedAccountNumber,
+      account_last4: accountLast4,
       accountName,
-      phone,
+      phone_verified: true,
+      phone_last4: phoneLast4,
       provider: activeGateway,
+      kora_fee: koraTransferFee,
+      paayh_fee: paayhPlatformFee,
+      paayh_fee_currency: paayhFeeSpec.currency,
       fee: WITHDRAWAL_TRANSFER_FEE,
       net_amount: netDisbursementAmount,
       fee_bearer: "user",
       idempotency_key: suppliedIdempotencyKey || effectiveIdemToken,
+      last_dispatch_reference: reference,
+      ...securityMeta,
     };
 
     const { error: paymentInsertErr } = await supabaseAdmin.from("payments").insert({
       user_email: emailLower,
       reference,
       amount: withdrawAmount,
-      status: "processing",
+      status: shouldQueue ? "queued" : "processing",
       type: "withdrawal",
-      description: `Withdrawal to ${bankName} (${accountNumber})`,
+      description: `Withdrawal to ${bankName} (••••${accountLast4})`,
       metadata: paymentMetadata,
     });
 
@@ -427,6 +847,9 @@ export async function POST(req: NextRequest) {
       shouldQueue,
       queueReason,
       paymentMetadata,
+      clearanceTicket,
+      securityMeta,
+      deferredVerification: shouldQueue,
       onDebitSettled: () => {
         walletDeducted = false;
       },
@@ -448,6 +871,6 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   } finally {
-    await releaseWithdrawalMutex(email, l1MutexAcquired, redisMutexKey);
+    await releaseWithdrawalMutex(email, l1MutexAcquired, redisMutexKey, redisMutexToken);
   }
 }

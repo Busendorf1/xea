@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Navigation, AlertTriangle, Check, LogOut } from "lucide-react";
+import Button from "./Button";
 import {
   authenticateStrictGpsLocation,
   PROOF_OF_LOCATION_KEY_PREFIX,
@@ -346,43 +347,18 @@ export default function ProofOfLocationModal({
                 </span>
               </motion.button>
 
-              <motion.button
+              <Button
                 type="button"
+                variant="primary"
+                size="md"
                 className={styles.verifyBtn}
+                loading={authenticating}
                 disabled={!agreed || authenticating}
                 onClick={handleAuthenticateWithGps}
-                whileHover={agreed && !authenticating ? { scale: 1.03, y: -1 } : undefined}
-                whileTap={agreed && !authenticating ? { scale: 0.96, y: 0 } : undefined}
-                transition={{ type: "spring", stiffness: 420, damping: 24 }}
+                icon={<Navigation size={13} className={styles.navIcon} />}
               >
-                <AnimatePresence mode="wait" initial={false}>
-                  {authenticating ? (
-                    <motion.span
-                      key="verifying"
-                      className={styles.btnContent}
-                      initial={{ opacity: 0, y: 5 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -5 }}
-                      transition={{ duration: 0.15 }}
-                    >
-                      <span className={`btnSpinner ${styles.brandSpinner}`} aria-hidden="true" />
-                      <span>Verifying</span>
-                    </motion.span>
-                  ) : (
-                    <motion.span
-                      key="continue"
-                      className={styles.btnContent}
-                      initial={{ opacity: 0, y: 5 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -5 }}
-                      transition={{ duration: 0.15 }}
-                    >
-                      <Navigation size={13} className={styles.navIcon} />
-                      <span>Continue</span>
-                    </motion.span>
-                  )}
-                </AnimatePresence>
-              </motion.button>
+                Continue
+              </Button>
             </div>
 
             <div className={styles.footerRow}>

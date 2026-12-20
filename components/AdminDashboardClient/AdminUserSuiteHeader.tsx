@@ -5,6 +5,7 @@ import { XCircle, User, Wallet, Shield, Users } from "lucide-react";
 import styles from "./adminStyles";
 import suiteStyles from "./AdminUserSuiteExtras.module.css";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
+import Button from "@/components/ui/Button";
 
 export interface AdminUserSuiteHeaderProps {
   activeUser: any;
@@ -118,8 +119,11 @@ export function AdminUserSuiteHeader({
 
               <div className={suiteStyles.headerAgentActions}>
                 {isAgentBanned ? (
-                  <button
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="sm"
+                    loading={activeActionId === `ban-agent-${activeUser.id}`}
                     disabled={userActionSubmitting}
                     onClick={() =>
                       handleBanAgent &&
@@ -128,40 +132,34 @@ export function AdminUserSuiteHeader({
                         reason: "Administrative reinstatement",
                       })
                     }
-                    className={`${styles.btnAction} ${styles.btnSuccess} ${suiteStyles.compactHeaderBtn}`}
                     title="Lift agency ban"
                   >
-                    {activeActionId === `ban-agent-${activeUser.id}` && (
-                      <span className={styles.btnSpinner} />
-                    )}
-                    {activeActionId === `ban-agent-${activeUser.id}` ? "Lifting..." : "Lift Ban"}
-                  </button>
+                    Lift Ban
+                  </Button>
                 ) : isAgent ? (
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
+                    loading={activeActionId === `toggle-agent-${activeUser.id}`}
                     disabled={userActionSubmitting}
                     onClick={() => handleToggleAgent && handleToggleAgent(activeUser, false)}
-                    className={`${styles.btnAction} ${styles.btnWarning} ${suiteStyles.compactHeaderBtn}`}
                     title="Revoke agent status (revert to standard user)"
                   >
-                    {activeActionId === `toggle-agent-${activeUser.id}` && (
-                      <span className={styles.btnSpinner} />
-                    )}
-                    {activeActionId === `toggle-agent-${activeUser.id}` ? "Revoking..." : "Revoke Agent"}
-                  </button>
+                    Revoke Agent
+                  </Button>
                 ) : (
-                  <button
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="sm"
+                    loading={activeActionId === `toggle-agent-${activeUser.id}`}
                     disabled={userActionSubmitting}
                     onClick={() => handleToggleAgent && handleToggleAgent(activeUser, true)}
-                    className={`${styles.btnAction} ${styles.btnSuccess} ${suiteStyles.compactHeaderBtn}`}
                     title="Make this user an official platform Agent"
                   >
-                    {activeActionId === `toggle-agent-${activeUser.id}` && (
-                      <span className={styles.btnSpinner} />
-                    )}
-                    {activeActionId === `toggle-agent-${activeUser.id}` ? "Activating..." : "+ Make Agent"}
-                  </button>
+                    + Make Agent
+                  </Button>
                 )}
               </div>
             </div>

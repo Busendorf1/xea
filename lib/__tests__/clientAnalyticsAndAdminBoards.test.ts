@@ -483,10 +483,10 @@ describe("Client Analytics & Privacy Firewall Suite", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
 
-    // Check all 6 unit rates scale properly from worth_per_second (2.5 -> ₦40/16s)
+    // Check all 6 unit rates scale properly from worth_per_second (2.5 -> ₦50/20s)
     expect(body.baseCurrency).toBe("NGN");
     expect(body.worthPerSecondNgn).toBe(2.5);
-    expect(body.units.attention_16s.rateNgn).toBe(40);
+    expect(body.units.attention_16s.rateNgn).toBe(50);
     expect(body.units.attention_60s.rateNgn).toBe(150);
     expect(body.units.attention_1h.rateNgn).toBe(9000);
     expect(body.units.attention_1d.rateNgn).toBe(216000);
@@ -546,7 +546,7 @@ describe("Client Analytics & Privacy Firewall Suite", () => {
         ad_id: "ad-1",
         user_email: "listener@paayh.com",
         view_count: 10,
-        total_focus_seconds: 240, // 24s avg -> 68% multiplier!
+        total_focus_seconds: 240, // 24s avg -> 55.8% multiplier under 20s+20s / 82-18 split
         last_viewed_at: nowIso,
       },
       {
@@ -571,14 +571,14 @@ describe("Client Analytics & Privacy Firewall Suite", () => {
 
     expect(body1.listener.isMonetized).toBe(true);
     expect(body1.listener.atwTier).toBe("ATW2");
-    expect(body1.listener.payoutMultiplierPct).toBe(68);
+    expect(body1.listener.payoutMultiplierPct).toBe(55.8);
     expect(body1.listener.verifiedViews).toBe(10);
     expect(body1.listener.verifiedAttentionSeconds).toBe(240);
     expect(body1.listener.verifiedEngagementClicks).toBe(4);
     expect(body1.listener.totalEarnedInPeriodNgn).toBe(125.5);
     expect(body1.listener.allTimeEarnedNgn).toBe(125.5);
-    expect(body1.listener.estimated1hNgn).toBe(6120); // 2.5 * 3600 * 0.68
-    expect(body1.listener.estimated1dNgn).toBe(146880); // 2.5 * 86400 * 0.68
+    expect(body1.listener.estimated1hNgn).toBe(5022); // 2.5 * 3600 * 0.558
+    expect(body1.listener.estimated1dNgn).toBe(120528); // 2.5 * 86400 * 0.558
     expect(body1.advertiser).toEqual({ hasCampaigns: false });
     expect(JSON.stringify(body1)).not.toContain("99999");
 
@@ -600,7 +600,7 @@ describe("Client Analytics & Privacy Firewall Suite", () => {
         ad_id: "adv-ad-1",
         user_email: "advertiser@paayh.com",
         view_count: 5,
-        total_focus_seconds: 160, // 32s avg -> 85% multiplier
+        total_focus_seconds: 160, // 32s avg -> 68.9% multiplier under 20s+20s / 82-18 split
         last_viewed_at: nowIso,
       },
     ];
@@ -622,12 +622,12 @@ describe("Client Analytics & Privacy Firewall Suite", () => {
     expect(resAdv.status).toBe(200);
     const body2 = await resAdv.json();
 
-    expect(body2.listener.payoutMultiplierPct).toBe(85);
+    expect(body2.listener.payoutMultiplierPct).toBe(68.9);
     expect(body2.advertiser.hasCampaigns).toBe(true);
     expect(body2.advertiser.activeCampaignsCount).toBe(1);
     expect(body2.advertiser.totalViews).toBeGreaterThanOrEqual(5);
     expect(body2.advertiser.totalCtaClicks).toBe(5);
-    expect(body2.advertiser.platformAvgAttentionRateNgn).toBe(40);
+    expect(body2.advertiser.platformAvgAttentionRateNgn).toBe(50);
     expect(body2.advertiser.spendSeries.points.length).toBe(30);
     expect(body2.advertiser.viewsSeries.points.length).toBe(30);
 
@@ -653,9 +653,9 @@ describe("Client Analytics & Privacy Firewall Suite", () => {
       getClientMarketAnalytics("7D"),
     ]);
 
-    expect(r1.units.attention_16s.rateNgn).toBe(40);
-    expect(r2.units.attention_16s.rateNgn).toBe(40);
-    expect(r3.units.attention_16s.rateNgn).toBe(40);
+    expect(r1.units.attention_16s.rateNgn).toBe(50);
+    expect(r2.units.attention_16s.rateNgn).toBe(50);
+    expect(r3.units.attention_16s.rateNgn).toBe(50);
     expect(mockState.rpcSpy).toHaveBeenCalledTimes(1);
 
     // Subsequent call hits L1 without touching DB or RPC

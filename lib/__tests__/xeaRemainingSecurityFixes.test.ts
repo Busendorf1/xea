@@ -362,6 +362,11 @@ describe("H6: Concurrent PIN attempt race protection in supabase/functions/user-
     vi.doMock("../../supabase/functions/_shared/crypto.ts", () => ({
       hasMasterSecretConfiguredEdge: vi.fn(() => true),
       verifyWalletPinEdge: verifyPinSpy,
+      verifyWalletPinDetailedEdge: vi.fn(async (...args: [string, string, string]) => ({
+        valid: await (verifyPinSpy as (...a: [string, string, string]) => Promise<boolean>)(...args),
+        needsUpgrade: false,
+        matchedPrimarySecret: true,
+      })),
     }));
     vi.doMock("../../supabase/functions/_shared/walletPin.ts", () => ({
       PIN_LOCKOUT_MINUTES: 45,

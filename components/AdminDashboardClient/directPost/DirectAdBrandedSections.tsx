@@ -9,6 +9,12 @@ import {
   MIN_POLL_OPTIONS,
   type DirectAdFormState,
 } from "./types";
+import {
+  formatPhoneInputLive,
+  normalizePhoneToE164,
+  PHONE_FORMAT_HINT,
+  PHONE_PLACEHOLDER,
+} from "@/lib/utils/phoneFormat";
 
 interface DirectAdBrandIdentityBoxProps {
   adForm: DirectAdFormState;
@@ -208,12 +214,21 @@ export function DirectAdBrandedCtasAndPoll({
           <div className={styles.formGroup}>
             <label className={styles.formLabel}>Phone CTA</label>
             <input
-              type="text"
-              placeholder="+234..."
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              maxLength={16}
+              placeholder={PHONE_PLACEHOLDER}
               value={adForm.actionPhone}
               onChange={(e) =>
-                setAdForm({ ...adForm, actionPhone: e.target.value })
+                setAdForm({ ...adForm, actionPhone: formatPhoneInputLive(e.target.value) })
               }
+              onBlur={() => {
+                const normalized = normalizePhoneToE164(adForm.actionPhone);
+                if (normalized && normalized !== adForm.actionPhone) {
+                  setAdForm({ ...adForm, actionPhone: normalized });
+                }
+              }}
               className={styles.inputField}
             />
           </div>
@@ -221,16 +236,28 @@ export function DirectAdBrandedCtasAndPoll({
           <div className={styles.formGroup}>
             <label className={styles.formLabel}>WhatsApp CTA</label>
             <input
-              type="text"
-              placeholder="+234..."
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              maxLength={16}
+              placeholder={PHONE_PLACEHOLDER}
               value={adForm.actionWhatsapp}
               onChange={(e) =>
-                setAdForm({ ...adForm, actionWhatsapp: e.target.value })
+                setAdForm({ ...adForm, actionWhatsapp: formatPhoneInputLive(e.target.value) })
               }
+              onBlur={() => {
+                const normalized = normalizePhoneToE164(adForm.actionWhatsapp);
+                if (normalized && normalized !== adForm.actionWhatsapp) {
+                  setAdForm({ ...adForm, actionWhatsapp: normalized });
+                }
+              }}
               className={styles.inputField}
             />
           </div>
         </div>
+        <p style={{ fontSize: "0.74rem", color: "var(--text-muted)", margin: "0 0 8px" }}>
+          {PHONE_FORMAT_HINT}
+        </p>
 
         <div className={styles.gridTwoCol}>
           <div className={styles.formGroup}>

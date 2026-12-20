@@ -100,6 +100,23 @@ export async function settleWithdrawalByReference(
           .eq("reference", reference);
       }
 
+      if (outcome === "success") {
+        void import("@/lib/payment/platformFeeService")
+          .then((m) =>
+            m.recordPaayhPlatformFee({
+              reference,
+              feeType: "withdrawal",
+              userEmail,
+              grossAmountNgn: grossAmount,
+              koraFeeNgn:
+                typeof extraMetadata?.kora_fee === "number"
+                  ? extraMetadata.kora_fee
+                  : undefined,
+            })
+          )
+          .catch(() => {});
+      }
+
       await sendSettlementNotification(userEmail, grossAmount, outcome);
       await invalidateWalletAndNotificationCaches(userEmail);
     }
@@ -201,6 +218,23 @@ export async function settleWithdrawalByReference(
         })
         .eq("email", userEmail);
     }
+  }
+
+  if (outcome === "success") {
+    void import("@/lib/payment/platformFeeService")
+      .then((m) =>
+        m.recordPaayhPlatformFee({
+          reference,
+          feeType: "withdrawal",
+          userEmail,
+          grossAmountNgn: grossAmount,
+          koraFeeNgn:
+            typeof extraMetadata?.kora_fee === "number"
+              ? extraMetadata.kora_fee
+              : undefined,
+        })
+      )
+      .catch(() => {});
   }
 
   await sendSettlementNotification(userEmail, grossAmount, outcome);

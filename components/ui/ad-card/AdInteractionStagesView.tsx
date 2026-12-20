@@ -2,19 +2,17 @@
 
 import React, { useLayoutEffect, useRef } from "react";
 import {
-  ArrowRight,
   Coins,
   Eye,
-  Loader2,
   Lock,
   RefreshCw,
-  ShieldAlert,
   UserPlus,
 } from "lucide-react";
+import Button from "../Button";
 import styles from "./AdCardInteraction.module.css";
 import EarningCooldownNotice from "../EarningCooldownNotice";
 import type { Ad } from "../AdCard";
-import type { ChallengeType } from "./useInteractionChallenges";
+import { ATTEND_TIMER_SECONDS, type ChallengeType } from "./useInteractionChallenges";
 
 export function FraudInterceptedNotice({
   containerRef,
@@ -36,7 +34,6 @@ export function FraudInterceptedNotice({
         title={pohNotice || "Verification blocked due to automated or invalid interaction."}
       >
         <span className={`${styles.cooldownNoticeText} ${styles.verificationErrorInline}`}>
-          <ShieldAlert size={12} aria-hidden="true" />
           <span>Verification blocked</span>
         </span>
       </div>
@@ -51,10 +48,8 @@ interface AdInteractionStagesViewProps {
   secondsLeft: number;
   bonusSecondsLeft: number;
   challengeType: ChallengeType;
-  swipeOffset: number;
   holdProgress: number;
   tapCount: number;
-  trackRef: React.RefObject<HTMLDivElement | null>;
   pohRetryCount: number;
   maxPohRetries: number;
   pohNotice: string | null;
@@ -69,8 +64,6 @@ interface AdInteractionStagesViewProps {
   activeAction: "seen" | "earn" | "mutual" | null;
   successAction: "seen" | "earn" | "mutual" | null;
   isAutoSeenTriggered: boolean;
-  onSwipeStart: (e: React.MouseEvent | React.TouchEvent) => void;
-  onSwipeMove: (e: React.MouseEvent | React.TouchEvent) => void;
   onStartHold: (e?: React.MouseEvent | React.TouchEvent) => void;
   onUpdateHoldCoords: (e: React.MouseEvent | React.TouchEvent) => void;
   onEndHold: () => void;
@@ -88,10 +81,8 @@ export function AdInteractionStagesView({
   secondsLeft,
   bonusSecondsLeft,
   challengeType,
-  swipeOffset,
   holdProgress,
   tapCount,
-  trackRef,
   pohRetryCount,
   maxPohRetries,
   pohNotice,
@@ -106,8 +97,6 @@ export function AdInteractionStagesView({
   activeAction,
   successAction,
   isAutoSeenTriggered,
-  onSwipeStart,
-  onSwipeMove,
   onStartHold,
   onUpdateHoldCoords,
   onEndHold,
@@ -118,27 +107,26 @@ export function AdInteractionStagesView({
   onClickMutual,
 }: AdInteractionStagesViewProps) {
   const ringCircleRef = useRef<SVGCircleElement | null>(null);
-  const swipeHandleRef = useRef<HTMLDivElement | null>(null);
   const holdBarRef = useRef<HTMLDivElement | null>(null);
 
   const isMutualAd = Boolean(isMutualTarget || isAlreadyMutual);
   const radius = 9;
   const stroke = 2;
   const circumference = 2 * Math.PI * radius;
-  const percentage = ((16 - secondsLeft) / 16) * 100;
+  const percentage = Math.min(
+    100,
+    Math.max(0, ((ATTEND_TIMER_SECONDS - secondsLeft) / ATTEND_TIMER_SECONDS) * 100)
+  );
   const strokeDashoffset = circumference - (percentage / 100) * circumference;
 
   useLayoutEffect(() => {
     if (ringCircleRef.current) {
       ringCircleRef.current.style.setProperty("--ring-dashoffset", `${strokeDashoffset}`);
     }
-    if (swipeHandleRef.current) {
-      swipeHandleRef.current.style.setProperty("--swipe-x", `${swipeOffset}px`);
-    }
     if (holdBarRef.current) {
       holdBarRef.current.style.setProperty("--hold-pct", `${holdProgress}%`);
     }
-  }, [strokeDashoffset, swipeOffset, holdProgress]);
+  }, [strokeDashoffset, holdProgress]);
 
   return (
     <>
@@ -180,25 +168,6 @@ export function AdInteractionStagesView({
 
       {stage === "challenge" && !requiresPollVote && (
         <div className={styles.challengeContainer}>
-          {challengeType === "swipe" && (
-            <div
-              ref={trackRef}
-              className={styles.swipeTrack}
-              onMouseMove={onSwipeMove}
-              onTouchMove={onSwipeMove}
-            >
-              <div
-                ref={swipeHandleRef}
-                className={styles.swipeHandle}
-                onMouseDown={onSwipeStart}
-                onTouchStart={onSwipeStart}
-              >
-                <ArrowRight size={13} />
-              </div>
-              <span className={styles.swipeText}>Swipe to Verify</span>
-            </div>
-          )}
-
           {challengeType === "hold" && (
             <button
               type="button"
@@ -269,27 +238,19 @@ export function AdInteractionStagesView({
             />
           ) : (
             <>
-              <button
+              <Button
+                variant="outline"
+                size="sm"
+                loading={activeAction === "seen"}
                 className={`${styles.seenBtn} ${successAction === "seen" ? styles.successBtn : ""}`}
                 type="button"
                 disabled={isProcessing || !!activeAction || isAutoSeenTriggered}
+                icon={successAction === "seen" ? undefined : <Eye size={11} strokeWidth={2} />}
                 onClick={onClickSeen}
                 title="Mark ad as seen"
               >
-                {activeAction === "seen" ? (
-                  <>
-                    <Loader2 size={11} className={styles.spinner} />
-                    <span>Seen...</span>
-                  </>
-                ) : successAction === "seen" ? (
-                  <span>Seen</span>
-                ) : (
-                  <>
-                    <Eye size={11} strokeWidth={2} />
-                    <span>Seen</span>
-                  </>
-                )}
-              </button>
+                Seen
+              </Button>
 
               {requiresPollVote ? (
                 <button
@@ -303,31 +264,26 @@ export function AdInteractionStagesView({
                   <span>Vote to earn</span>
                 </button>
               ) : isMonetizedUser && !isMutualAd ? (
-                <button
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={activeAction === "earn"}
                   className={`${styles.earnBtn} ${successAction === "earn" ? styles.successBtn : ""}`}
                   type="button"
                   disabled={isProcessing || !!activeAction || isAutoSeenTriggered}
+                  icon={successAction === "earn" ? undefined : <Coins size={11} strokeWidth={2} />}
                   onClick={onClickEarn}
                   title="Claim attention reward"
                 >
-                  {activeAction === "earn" ? (
-                    <>
-                      <Loader2 size={11} className={styles.spinner} />
-                      <span>Earn...</span>
-                    </>
-                  ) : successAction === "earn" ? (
-                    <span>Earned</span>
-                  ) : (
-                    <>
-                      <Coins size={11} strokeWidth={2} />
-                      <span>Earn+</span>
-                    </>
-                  )}
-                </button>
+                  {successAction === "earn" ? "Earned" : "Earn+"}
+                </Button>
               ) : null}
 
               {ad.display_mutual_button !== false && !isAlreadyMutual && !isMutualTarget && (
-                <button
+                <Button
+                  variant={mutualCount >= 50 ? "secondary" : "outline"}
+                  size="sm"
+                  loading={activeAction === "mutual"}
                   className={
                     mutualCount >= 50
                       ? styles.mutualBtnDisabled
@@ -335,23 +291,12 @@ export function AdInteractionStagesView({
                   }
                   type="button"
                   disabled={isProcessing || !!activeAction || isAutoSeenTriggered}
+                  icon={successAction === "mutual" ? undefined : <UserPlus size={11} strokeWidth={2} />}
                   onClick={onClickMutual}
                   title="Add advertiser to mutuals"
                 >
-                  {activeAction === "mutual" ? (
-                    <>
-                      <Loader2 size={11} className={styles.spinner} />
-                      <span>Mutual...</span>
-                    </>
-                  ) : successAction === "mutual" ? (
-                    <span>Added</span>
-                  ) : (
-                    <>
-                      <UserPlus size={11} strokeWidth={2} />
-                      <span>Mutual+</span>
-                    </>
-                  )}
-                </button>
+                  {successAction === "mutual" ? "Added" : "Mutual+"}
+                </Button>
               )}
 
               {isMonetizedUser &&

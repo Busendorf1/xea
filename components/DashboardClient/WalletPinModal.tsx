@@ -3,6 +3,7 @@
 import React, { useEffect, useRef } from "react";
 import { motion, AnimatePresence, useDragControls, useMotionValue } from "framer-motion";
 import { KeyRound, X, Check } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./DashboardWallet.module.css";
 
 export type PinBoxMode = "closed" | "verify" | "setup" | "forgot" | "change";
@@ -115,7 +116,7 @@ export default function WalletPinModal({
       return;
     }
 
-    if (clean.length > 1) {
+    if (clean.length >= 3 || (clean.length > 1 && !digits[index])) {
       const chars = clean.slice(0, 4).split("");
       const updated = ["", "", "", ""];
       chars.forEach((ch, idx) => {
@@ -183,6 +184,7 @@ export default function WalletPinModal({
           type="password"
           inputMode="numeric"
           pattern="[0-9]*"
+          autoComplete="off"
           maxLength={4}
           value={digits[idx]}
           disabled={pinLoading}
@@ -304,14 +306,17 @@ export default function WalletPinModal({
                     >
                       Forgot PIN?
                     </button>
-                    <button
+                    <Button
                       type="button"
+                      variant="primary"
+                      size="sm"
+                      loading={pinLoading}
                       disabled={pinLoading || pinDigits.join("").length < 4}
                       onClick={() => onSubmitVerify(pinDigits.join(""))}
                       className={styles.pinSubmitBtn}
                     >
-                      {pinLoading ? "Verifying..." : "Unlock"}
-                    </button>
+                      Unlock
+                    </Button>
                   </div>
                 </div>
               )}
@@ -329,8 +334,11 @@ export default function WalletPinModal({
 
                   {pinError && <p className={styles.pinErrorText}>{pinError}</p>}
 
-                  <button
+                  <Button
                     type="submit"
+                    variant="primary"
+                    size="md"
+                    loading={pinLoading}
                     disabled={
                       pinLoading ||
                       pinDigits.join("").length < 4 ||
@@ -338,8 +346,8 @@ export default function WalletPinModal({
                     }
                     className={styles.pinPrimaryFullBtn}
                   >
-                    {pinLoading ? "Saving PIN..." : "Set PIN & Unlock Wallet"}
-                  </button>
+                    Set PIN &amp; Unlock Wallet
+                  </Button>
                 </form>
               )}
 
@@ -381,8 +389,11 @@ export default function WalletPinModal({
                     >
                       Back to PIN
                     </button>
-                    <button
+                    <Button
                       type="submit"
+                      variant="primary"
+                      size="sm"
+                      loading={pinLoading}
                       disabled={
                         pinLoading ||
                         pinDigits.join("").length < 4 ||
@@ -390,8 +401,8 @@ export default function WalletPinModal({
                       }
                       className={styles.pinSubmitBtn}
                     >
-                      {pinLoading ? "Resetting..." : "Reset PIN"}
-                    </button>
+                      Reset PIN
+                    </Button>
                   </div>
                 </form>
               )}
@@ -432,8 +443,11 @@ export default function WalletPinModal({
                     >
                       Forgot current PIN?
                     </button>
-                    <button
+                    <Button
                       type="submit"
+                      variant="primary"
+                      size="sm"
+                      loading={pinLoading}
                       disabled={
                         pinLoading ||
                         currentPinDigits.join("").length < 4 ||
@@ -442,8 +456,8 @@ export default function WalletPinModal({
                       }
                       className={styles.pinSubmitBtn}
                     >
-                      {pinLoading ? "Updating..." : "Update PIN"}
-                    </button>
+                      Update PIN
+                    </Button>
                   </div>
                 </form>
               )}

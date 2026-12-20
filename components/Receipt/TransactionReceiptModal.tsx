@@ -14,6 +14,7 @@ import {
   ArrowDown,
 } from "lucide-react";
 import styles from "./TransactionReceiptModal.module.css";
+import Button from "@/components/ui/Button";
 import { formatCurrency } from "@/lib/utils/currency";
 import { openPrintableReceiptWindow } from "./receiptPrintBuilder";
 import {
@@ -308,13 +309,36 @@ export default function TransactionReceiptModal({
                 </div>
               )}
 
-            {data.charge > 0 && (
-              <div className={styles.detailRow}>
-                <span className={styles.detailLabel}>Withdrawal Charge</span>
-                <span className={`${styles.detailValue} ${styles.chargeValue}`}>
-                  {data.formatNaira(data.charge)}
-                </span>
-              </div>
+            {data.koraFee > 0 && data.paayhFee > 0 ? (
+              <>
+                <div className={styles.detailRow}>
+                  <span className={styles.detailLabel}>Bank Transfer Fee (Kora)</span>
+                  <span className={`${styles.detailValue} ${styles.chargeValue}`}>
+                    {data.formatNaira(data.koraFee)}
+                  </span>
+                </div>
+                <div className={styles.detailRow}>
+                  <span className={styles.detailLabel}>Paayh Service Fee</span>
+                  <span className={`${styles.detailValue} ${styles.chargeValue}`}>
+                    {data.formatNaira(data.paayhFee)}
+                  </span>
+                </div>
+                <div className={styles.detailRow}>
+                  <span className={styles.detailLabel}>Total Charges</span>
+                  <span className={`${styles.detailValue} ${styles.chargeValue}`}>
+                    {data.formatNaira(data.charge)}
+                  </span>
+                </div>
+              </>
+            ) : (
+              data.charge > 0 && (
+                <div className={styles.detailRow}>
+                  <span className={styles.detailLabel}>Withdrawal Charge</span>
+                  <span className={`${styles.detailValue} ${styles.chargeValue}`}>
+                    {data.formatNaira(data.charge)}
+                  </span>
+                </div>
+              )
             )}
 
             {data.discount > 0 && (
@@ -328,7 +352,9 @@ export default function TransactionReceiptModal({
 
             {(data.charge > 0 || data.discount > 0) && (
               <div className={`${styles.detailRow} ${styles.netRow}`}>
-                <span className={styles.netLabel}>Net Settled Amount</span>
+                <span className={styles.netLabel}>
+                  {data.isWithdrawal ? "You Received" : "Net Settled Amount"}
+                </span>
                 <span className={styles.netValue}>
                   {data.formatNaira(data.netAmount)}
                 </span>
@@ -369,25 +395,29 @@ export default function TransactionReceiptModal({
         </div>
 
         <div className={styles.actionRow}>
-          <button
+          <Button
             type="button"
+            variant="primary"
+            size="md"
             onClick={handlePrint}
             className={styles.downloadActionBtn}
             title="Download or Print Receipt as PDF"
+            icon={<Download size={15} />}
           >
-            <Download size={15} />
-            <span>Download Receipt (PDF)</span>
-          </button>
+            Download Receipt (PDF)
+          </Button>
 
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="md"
             onClick={handleCopyRef}
             className={styles.copyActionBtn}
             title="Copy Transaction Reference"
+            icon={copied ? <Check size={14} color="#10b981" /> : <Copy size={14} />}
           >
-            {copied ? <Check size={14} color="#10b981" /> : <Copy size={14} />}
-            <span>{copied ? "Copied Reference" : "Copy Reference"}</span>
-          </button>
+            {copied ? "Copied Reference" : "Copy Reference"}
+          </Button>
         </div>
       </div>
     </div>

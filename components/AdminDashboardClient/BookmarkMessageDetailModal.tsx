@@ -11,6 +11,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import {
   formatDateTime,
@@ -253,54 +254,52 @@ export const BookmarkMessageDetailModal = React.memo(function BookmarkMessageDet
                 <span>Open Ad Page</span>
               </a>
 
-              <button
+              <Button
                 type="button"
-                onClick={onDeleteMessage}
+                variant="danger"
+                size="sm"
+                loading={actionLoading === "delete"}
                 disabled={Boolean(actionLoading)}
-                className={`${styles.btnAction} ${styles.btnDanger}`}
+                icon={<Trash2 size={14} />}
+                onClick={onDeleteMessage}
               >
-                {actionLoading === "delete" ? (
-                  <span className={styles.btnSpinner} />
-                ) : (
-                  <Trash2 size={14} />
-                )}
-                <span>{actionLoading === "delete" ? "Deleting..." : "Delete Message"}</span>
-              </button>
+                Delete Message
+              </Button>
 
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
+                disabled={Boolean(actionLoading) || !detailData}
+                icon={<Clock size={14} />}
                 onClick={() => onStartModerationSubView("suspend")}
-                disabled={Boolean(actionLoading) || !detailData}
-                className={styles.btnAction}
               >
-                <Clock size={14} />
-                <span>Suspend Bookmarks</span>
-              </button>
+                Suspend Bookmarks
+              </Button>
 
-              <button
+              <Button
                 type="button"
-                onClick={() => onStartModerationSubView("perm_ban")}
+                variant="danger"
+                size="sm"
                 disabled={Boolean(actionLoading) || !detailData}
-                className={`${styles.btnAction} ${styles.btnDanger}`}
+                icon={<Ban size={14} />}
+                onClick={() => onStartModerationSubView("perm_ban")}
               >
-                <Ban size={14} />
-                <span>Permanent Bookmark Ban</span>
-              </button>
+                Permanent Bookmark Ban
+              </Button>
 
               {isRestricted && detailData && (
-                <button
+                <Button
                   type="button"
-                  onClick={onLiftRestriction}
+                  variant="primary"
+                  size="sm"
+                  loading={actionLoading === "lift"}
                   disabled={Boolean(actionLoading)}
-                  className={`${styles.btnAction} ${styles.btnSuccess}`}
+                  icon={<ShieldCheck size={14} />}
+                  onClick={onLiftRestriction}
                 >
-                  {actionLoading === "lift" ? (
-                    <span className={styles.btnSpinner} />
-                  ) : (
-                    <ShieldCheck size={14} />
-                  )}
-                  <span>{actionLoading === "lift" ? "Lifting..." : "Lift Restriction"}</span>
-                </button>
+                  Lift Restriction
+                </Button>
               )}
             </div>
           </>

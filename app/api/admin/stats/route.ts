@@ -7,6 +7,7 @@ import {
   getGlobalPendingMetricsTotals,
 } from "@/lib/impressionBuffer";
 import { getGlobalPendingFraudInterceptedTotal } from "@/lib/security/fraudTelemetry";
+import { getPaayhPlatformFeeSummary } from "@/lib/payment/platformFeeService";
 
 export const dynamic = "force-dynamic";
 
@@ -38,7 +39,31 @@ async function fetchDbCampaignAggregates(dbClient: any): Promise<DbCampaignAggre
     totalAdSpend: 0,
   };
 
-  if (!dbClient || typeof dbClient.from !== "function") return empty;
+  if (!dbClient) return empty;
+
+  // Prefer O(1) Postgres SQL aggregation RPC (safe at 500M+ rows) before bounded JS fallback
+  if (typeof dbClient.rpc === "function") {
+    try {
+      const { data: rpcAgg, error: rpcAggErr } = await dbClient.rpc("get_admin_campaign_aggregates");
+      if (!rpcAggErr && rpcAgg && typeof rpcAgg === "object") {
+        return {
+          succeeded: true,
+          totalViews: Math.max(0, Number(rpcAgg.totalViews ?? rpcAgg.total_views ?? 0) || 0),
+          totalCtaClicks: Math.max(0, Number(rpcAgg.totalCtaClicks ?? rpcAgg.total_cta_clicks ?? 0) || 0),
+          totalPollVotes: Math.max(0, Number(rpcAgg.totalPollVotes ?? rpcAgg.total_poll_votes ?? 0) || 0),
+          totalFraudIntercepted: Math.max(
+            0,
+            Number(rpcAgg.totalFraudIntercepted ?? rpcAgg.total_fraud_intercepted ?? 0) || 0
+          ),
+          totalAdSpend: Number(
+            Math.max(0, Number(rpcAgg.totalAdSpend ?? rpcAgg.total_ad_spend ?? 0) || 0).toFixed(2)
+          ),
+        };
+      }
+    } catch {}
+  }
+
+  if (typeof dbClient.from !== "function") return empty;
 
   const baseCols = [
     "impression_count",
@@ -200,26 +225,33 @@ export async function GET(req: NextRequest) {
 
     const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
 
-    // 2. Cache Miss or Fresh requested: Run single-pass Postgres RPC + live campaign aggregate totals in parallel
-    const [{ data: rpcStats, error: rpcError }, dbAgg] = await Promise.all([
-      dbClient.rpc("get_admin_overview_stats"),
-      fetchDbCampaignAggregates(dbClient),
-    ]);
+    // 2. Cache Miss or Fresh requested: Run single-pass Postgres RPC first.
+    //    Only call fetchDbCampaignAggregates when the RPC fails or omits aggregate fields (500M+ safe).
+    const { data: rpcStats, error: rpcError } = await dbClient.rpc("get_admin_overview_stats");
 
     if (!rpcError && rpcStats) {
-      const resolvedBaseViews = dbAgg.succeeded
+      const hasRpcAggregates =
+        typeof rpcStats.totalViews === "number" &&
+        typeof rpcStats.totalCtaClicks === "number" &&
+        typeof rpcStats.totalPollVotes === "number" &&
+        typeof rpcStats.totalFraudIntercepted === "number" &&
+        typeof rpcStats.totalAdSpend === "number";
+
+      const dbAgg = hasRpcAggregates ? null : await fetchDbCampaignAggregates(dbClient);
+
+      const resolvedBaseViews = dbAgg?.succeeded
         ? Math.max(dbAgg.totalViews, Number(rpcStats.totalViews ?? rpcStats.totalSeen ?? 0) || 0)
         : Number(rpcStats.totalViews ?? rpcStats.totalSeen ?? rpcStats.totalClicks ?? 0) || 0;
-      const resolvedBaseCtaClicks = dbAgg.succeeded
+      const resolvedBaseCtaClicks = dbAgg?.succeeded
         ? Math.max(dbAgg.totalCtaClicks, Number(rpcStats.totalCtaClicks ?? 0) || 0)
         : Number(rpcStats.totalCtaClicks ?? 0) || 0;
-      const resolvedBasePollVotes = dbAgg.succeeded
+      const resolvedBasePollVotes = dbAgg?.succeeded
         ? Math.max(dbAgg.totalPollVotes, Number(rpcStats.totalPollVotes ?? 0) || 0)
         : Number(rpcStats.totalPollVotes ?? 0) || 0;
-      const resolvedBaseFraud = dbAgg.succeeded
+      const resolvedBaseFraud = dbAgg?.succeeded
         ? Math.max(dbAgg.totalFraudIntercepted, Number(rpcStats.totalFraudIntercepted ?? 0) || 0)
         : Number(rpcStats.totalFraudIntercepted ?? 0) || 0;
-      const resolvedBaseSpend = dbAgg.succeeded
+      const resolvedBaseSpend = dbAgg?.succeeded
         ? Math.max(dbAgg.totalAdSpend, Number(rpcStats.totalAdSpend ?? 0) || 0)
         : Number(rpcStats.totalAdSpend ?? 0) || 0;
 
@@ -245,13 +277,20 @@ export async function GET(req: NextRequest) {
         console.warn("⚠️ Redis admin stats cache write error:", e);
       }
 
-      const liveStats = await applyLiveRedisMetricsOverlay(baseStatsData);
-      return NextResponse.json({ ...liveStats, cached: false }, { headers: NO_STORE_HEADERS });
+      const [liveStats, platformFeeSummary] = await Promise.all([
+        applyLiveRedisMetricsOverlay(baseStatsData),
+        getPaayhPlatformFeeSummary().catch(() => null),
+      ]);
+      return NextResponse.json(
+        { ...liveStats, platformFeeSummary, cached: false },
+        { headers: NO_STORE_HEADERS }
+      );
     }
 
     console.warn("⚠️ get_admin_overview_stats RPC fallback triggered:", rpcError?.message);
 
     // 3. Fallback: Execute fast parallel count queries using head: true (zero row payload, no JS array reduction)
+    const dbAgg = await fetchDbCampaignAggregates(dbClient);
     const [
       { count: totalUsersCnt },
       { count: monetizedUsersCnt },
@@ -314,10 +353,14 @@ export async function GET(req: NextRequest) {
       console.warn("⚠️ Redis admin stats cache write error:", e);
     }
 
-    const liveStats = await applyLiveRedisMetricsOverlay(baseStatsData);
+    const [liveStats, platformFeeSummary] = await Promise.all([
+      applyLiveRedisMetricsOverlay(baseStatsData),
+      getPaayhPlatformFeeSummary().catch(() => null),
+    ]);
     return NextResponse.json(
       {
         ...liveStats,
+        platformFeeSummary,
         cached: false,
       },
       { headers: NO_STORE_HEADERS }

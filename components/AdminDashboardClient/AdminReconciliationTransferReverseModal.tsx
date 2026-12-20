@@ -2,6 +2,7 @@
 
 import React from "react";
 import { RefreshCw, X } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 
 export interface AdminReconciliationTransferReverseModalProps {
@@ -97,23 +98,24 @@ export function AdminReconciliationTransferReverseModal({
           </div>
 
           <div className={styles.modalFooter}>
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => setShowReverseModal(false)}
               disabled={reversalLoading}
-              className={styles.btnAction}
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="danger"
+              size="sm"
+              loading={reversalLoading}
               disabled={reversalLoading}
-              className={`${styles.btnAction} ${styles.reverseModalSubmitBtn} ${
-                reversalLoading ? styles.btnDisabled : ""
-              }`}
             >
-              {reversalLoading ? "Executing Reversal..." : "Execute Reversal"}
-            </button>
+              Execute Reversal
+            </Button>
           </div>
         </form>
       </div>

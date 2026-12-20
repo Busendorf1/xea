@@ -236,7 +236,7 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
         impMap.set(ad.id, {
           view_count: 1,
           today_view_count: 1,
-          last_viewed_at: new Date(nowMs - 4 * 3_600_000).toISOString(),
+          last_viewed_at: new Date(nowMs - 5 * 3_600_000).toISOString(), // 5h > 4.8h (24h / 5)
         });
       }
 
@@ -270,7 +270,7 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
           impressions: 1000,
           impression_count: 10,
           cost_per_impression: 100,
-          user_frequency_cap: 3, // minSpacingMs = 43200000 / 3 = 14400000 (4h) on 1-day campaign
+          user_frequency_cap: 3, // unified minSpacingMs = 86400000 / 3 = 28800000 (8h) on 1-day campaign
           campaign_days: 1,
           created_at: new Date(nowMs - 86_400_000 * 0.3).toISOString(),
         },
@@ -331,7 +331,7 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
           {
             view_count: 1,
             today_view_count: 1,
-            last_viewed_at: new Date(nowMs - 5 * 60 * 60 * 1000).toISOString(), // 5h > 4h
+            last_viewed_at: new Date(nowMs - 9 * 60 * 60 * 1000).toISOString(), // 9h > 8h
           },
         ],
       ]);

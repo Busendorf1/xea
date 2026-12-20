@@ -11,6 +11,7 @@ import {
   EyeOff,
   X,
 } from "lucide-react";
+import Button from "@/components/ui/Button";
 import stmtStyles from "./AdminMasterStatement.module.css";
 
 export interface StatementMetrics {
@@ -247,19 +248,26 @@ export function AdminMasterStatementFilters({
 
         <div className={stmtStyles.filterActionsBar}>
           <div className={stmtStyles.buttonGroup}>
-            <button type="submit" disabled={loading} className={stmtStyles.btnPrimary}>
-              <Filter size={14} />
-              <span>Apply Filters</span>
-            </button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={loading}
+              disabled={loading}
+              icon={<Filter size={14} />}
+            >
+              Apply Filters
+            </Button>
 
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               disabled={loading}
               onClick={onResetFilters}
-              className={stmtStyles.btnSecondary}
             >
               Reset
-            </button>
+            </Button>
           </div>
 
           <div className={stmtStyles.buttonGroup}>

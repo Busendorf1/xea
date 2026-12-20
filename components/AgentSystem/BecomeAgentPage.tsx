@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { Info } from "lucide-react";
+import Button from "@/components/ui/Button";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import { buildInviteUrl } from "@/lib/utils/inviteLink";
 import { useAgentNetwork, formatCompactCount } from "./useAgentNetwork";
@@ -84,21 +85,23 @@ export function BecomeAgentPage({
 
         <div className={styles.agentActionRow}>
           {!data.isAgent ? (
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="md"
+              loading={isRegistering}
               disabled={actionLoading}
               className={styles.primaryAgentBtn}
               onClick={registerAgent}
             >
-              {isRegistering && (
-                <span className={`btnSpinner ${styles.btnSpinnerInline}`} aria-hidden="true" />
-              )}
-              <span>Become an Agent</span>
-            </button>
+              Become an Agent
+            </Button>
           ) : (
             <>
-              <button
+              <Button
                 type="button"
+                variant="primary"
+                size="md"
                 disabled={actionLoading}
                 className={styles.primaryAgentBtn}
                 onClick={() => {
@@ -107,30 +110,32 @@ export function BecomeAgentPage({
                   setShowNetworkModal(true);
                 }}
               >
-                <span>
-                  Invites ({formatCompactCount(data.invitesCount)}) · {fmt(data.totalAgentEarned)}
-                </span>
-              </button>
+                {`Invites (${formatCompactCount(data.invitesCount)}) · ${fmt(data.totalAgentEarned)}`}
+              </Button>
 
               {data.referralCode && (
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="md"
                   disabled={actionLoading}
                   className={styles.secondaryAgentBtn}
                   onClick={copyInviteLink}
                 >
-                  <span>{copiedLink ? "Copied!" : "Copy Invite Link"}</span>
-                </button>
+                  {copiedLink ? "Copied!" : "Copy Invite Link"}
+                </Button>
               )}
 
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="md"
                 disabled={actionLoading}
                 className={styles.secondaryAgentBtn}
                 onClick={() => setConfirmAgentOptOut((prev) => !prev)}
               >
-                <span>Opt Out</span>
-              </button>
+                Opt Out
+              </Button>
             </>
           )}
         </div>
@@ -142,8 +147,11 @@ export function BecomeAgentPage({
               <span>Opting out deactivates your Agent status and removes both your referrer and your invites.</span>
             </div>
             <div className={styles.optOutActionsRow}>
-              <button
+              <Button
                 type="button"
+                variant="danger"
+                size="sm"
+                loading={isForcingOptOut}
                 disabled={actionLoading}
                 className={styles.btnPrimarySmall}
                 onClick={async () => {
@@ -151,19 +159,18 @@ export function BecomeAgentPage({
                   setConfirmAgentOptOut(false);
                 }}
               >
-                {isForcingOptOut && (
-                  <span className={`btnSpinner ${styles.btnSpinnerSmall}`} aria-hidden="true" />
-                )}
-                <span>Confirm</span>
-              </button>
-              <button
+                Confirm
+              </Button>
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 disabled={actionLoading}
                 className={styles.btnSecondarySmall}
                 onClick={() => setConfirmAgentOptOut(false)}
               >
-                <span>Cancel</span>
-              </button>
+                Cancel
+              </Button>
             </div>
           </div>
         )}

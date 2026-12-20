@@ -21,13 +21,24 @@ export function resolveWithdrawalCharge(
 ): number {
   if (!isWithdrawal) return 0;
 
-  const explicitFee = meta.transfer_fee ?? meta.fee;
-  if (typeof explicitFee === "number" && Number.isFinite(explicitFee) && explicitFee >= 0) {
-    return explicitFee;
+  const koraFeeRaw = meta.kora_fee ?? meta.gateway_fee ?? meta.kora_data?.fee;
+  const paayhFeeRaw = meta.paayh_fee;
+  const parseFee = (v: unknown): number | null => {
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) return v;
+    if (typeof v === "string" && v.trim() !== "") {
+      const p = parseFloat(v);
+      if (Number.isFinite(p) && p >= 0) return p;
+    }
+    return null;
+  };
+  const parsedKoraFee = parseFee(koraFeeRaw);
+  const parsedPaayhFee = parseFee(paayhFeeRaw);
+  if (parsedKoraFee !== null && parsedPaayhFee !== null) {
+    return Number((parsedKoraFee + parsedPaayhFee).toFixed(2));
   }
-  if (typeof explicitFee === "string" && explicitFee.trim() !== "") {
-    const parsed = parseFloat(explicitFee);
-    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  const explicitFee = parsedKoraFee ?? parseFee(meta.transfer_fee ?? meta.fee);
+  if (explicitFee !== null) {
+    return explicitFee;
   }
 
   if (meta.net_amount !== undefined && meta.net_amount !== null) {

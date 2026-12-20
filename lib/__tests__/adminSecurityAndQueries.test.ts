@@ -331,9 +331,10 @@ describe("Admin Security, Queries & Cache Fixes", () => {
     expect(r2.status).toBe(200);
     expect(mockRedis.del).toHaveBeenCalledWith("monetize:status:v2:earner@example.com");
     const userUpdate = dbLog.find(
-      (e) => e.table === "users" && e.op === "update" && e.data?.monetized === "yes"
+      (e) => e.table === "users" && e.op === "update" && e.data?.monetized === "true"
     );
     expect(userUpdate?.data?.has_cancelled_monetization).toBe(false);
+    expect(typeof userUpdate?.data?.last_active_at).toBe("string");
   });
 
   it("handleUpdateUserProfile encrypts PII fields and updates phone_hash", async () => {

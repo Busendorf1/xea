@@ -5,6 +5,7 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import redisConnection from "@/lib/redis";
 import { KoraService } from "@/lib/payment/kora";
+import { extractKoraFee } from "@/lib/payment/koraTypesAndUtils";
 import { processSuccessfulPayment } from "@/lib/payment/processPayment";
 import { captureApiException } from "@/lib/logger";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
@@ -195,8 +196,30 @@ async function executeKoraWebhook(
     const verifiedStatus = String(verifiedPayout?.status || "").toLowerCase().trim();
 
     if (isSuccessful && (verifiedStatus === "success" || verifiedStatus === "successful")) {
+      const verifiedCurrency = String(verifiedPayout?.currency || data?.currency || "NGN")
+        .toUpperCase()
+        .trim();
+      if (verifiedCurrency !== "NGN") {
+        throw new Error(
+          `Kora Webhook payout currency mismatch: expected NGN, received ${verifiedCurrency}`
+        );
+      }
+      const expectedNet = Number(payment?.metadata?.net_amount ?? 0);
+      const verifiedAmount = Number(verifiedPayout?.amount ?? 0);
+      if (
+        Number.isFinite(expectedNet) &&
+        expectedNet > 0 &&
+        Number.isFinite(verifiedAmount) &&
+        verifiedAmount > 0 &&
+        Math.abs(verifiedAmount - expectedNet) > 0.01
+      ) {
+        throw new Error(
+          `Kora Webhook payout amount mismatch: expected=${expectedNet}, verified=${verifiedAmount}`
+        );
+      }
+      const actualFee = extractKoraFee(verifiedPayout?.fee ?? data?.fee);
       await settleWithdrawalByReference(canonicalRef, "success", "Kora transfer.success (verified)", {
-        kora_fee: data.fee,
+        ...(actualFee !== undefined ? { kora_fee: actualFee, gateway_fee: actualFee } : {}),
         kora_data: data,
       });
       console.log(`✅ Kora Webhook: Withdrawal finalized successfully for ${payment.user_email} [${canonicalRef}]`);

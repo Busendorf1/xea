@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
@@ -31,7 +31,11 @@ export function isExplicitPreDispatchQueueableError(msg: string): boolean {
     m.includes("insufficient funds on merchant") ||
     m.includes("rate limit") ||
     m.includes("too many requests") ||
-    m.includes("429")
+    m.includes("429") ||
+    m.includes("whitelist") ||
+    m.includes("ip address") ||
+    m.includes("unauthorized") ||
+    m.includes("forbidden")
   );
 }
 
@@ -118,11 +122,11 @@ export async function checkWithdrawalSecurityGuards(
           }
         } else {
           const remaining = Number.isFinite(holdMs)
-            ? ` (${formatSecurityHoldRemaining(holdMs)})`
+            ? formatSecurityHoldRemaining(holdMs)
             : "";
           return NextResponse.json(
             {
-              error: `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Withdrawals are restricted until the hold expires${remaining}.`,
+              error: `Account on a 24-hour security hold after a PIN or phone change. Withdrawals resume${remaining ? ` in ${remaining}` : " soon"}.`,
               ...(Number.isFinite(holdMs) ? { securityHoldUntil: new Date(holdMs).toISOString() } : {}),
             },
             { status: 403 }
@@ -150,10 +154,80 @@ export async function checkWithdrawalSecurityGuards(
   return null;
 }
 
+export function isValidWithdrawalWebOrigin(req: NextRequest): boolean {
+  const authHeader = req.headers.get("Authorization") || "";
+  if (authHeader.startsWith("Bearer ") && authHeader.slice(7).trim().length > 0) {
+    return true;
+  }
+
+  const secFetchSite = (req.headers.get("sec-fetch-site") || "").trim().toLowerCase();
+  if (secFetchSite === "cross-site") {
+    return false;
+  }
+
+  const allowedOrigins = new Set<string>(["https://paayh.com", "https://www.paayh.com"]);
+  if (req.nextUrl?.origin) {
+    allowedOrigins.add(req.nextUrl.origin);
+  }
+  const host = req.headers.get("host");
+  if (host) {
+    allowedOrigins.add(`https://${host}`);
+    if (process.env.NODE_ENV !== "production") {
+      allowedOrigins.add(`http://${host}`);
+    }
+  }
+  for (const envUrl of [
+    process.env.APP_BASE_URL,
+    process.env.AUTH0_BASE_URL,
+    process.env.NEXT_PUBLIC_BASE_URL,
+  ]) {
+    if (envUrl) {
+      try {
+        allowedOrigins.add(new URL(envUrl).origin);
+      } catch {}
+    }
+  }
+
+  const originOrReferer = req.headers.get("origin") || req.headers.get("referer");
+  if (originOrReferer) {
+    try {
+      return allowedOrigins.has(new URL(originOrReferer).origin);
+    } catch {
+      return false;
+    }
+  }
+
+  if (secFetchSite === "same-origin") {
+    return true;
+  }
+
+  // Cookie-authenticated POST with no Origin, Referer, or Sec-Fetch-Site:
+  // fail closed in production while keeping bare NextRequest unit tests working.
+  if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+    return false;
+  }
+  return true;
+}
+
+const RELEASE_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
+const WITHDRAWAL_MUTEX_TTL_SEC = 90;
+
 export async function acquireWithdrawalMutex(
   emailClean: string,
   nowMs: number
-): Promise<{ l1Acquired: boolean; redisMutexKey: string; errorResponse?: NextResponse }> {
+): Promise<{
+  l1Acquired: boolean;
+  redisMutexKey: string;
+  redisMutexToken?: string;
+  errorResponse?: NextResponse;
+}> {
+  const isProdFailClosed = process.env.NODE_ENV === "production" && !process.env.VITEST;
   const existingL1Lock = l1WithdrawalMutex.get(emailClean);
   if (existingL1Lock && existingL1Lock > nowMs) {
     return {
@@ -168,7 +242,7 @@ export async function acquireWithdrawalMutex(
       ),
     };
   }
-  l1WithdrawalMutex.set(emailClean, nowMs + 15_000);
+  l1WithdrawalMutex.set(emailClean, nowMs + WITHDRAWAL_MUTEX_TTL_SEC * 1000);
   if (l1WithdrawalMutex.size > 2000) {
     for (const [k, exp] of l1WithdrawalMutex) {
       if (exp <= nowMs) l1WithdrawalMutex.delete(k);
@@ -176,10 +250,30 @@ export async function acquireWithdrawalMutex(
   }
 
   let redisMutexKey = "";
-  if (isRedisReady()) {
+  let redisMutexToken = "";
+  if (!isRedisReady()) {
+    if (isProdFailClosed) {
+      l1WithdrawalMutex.delete(emailClean);
+      return {
+        l1Acquired: false,
+        redisMutexKey: "",
+        errorResponse: NextResponse.json(
+          { error: "Unable to acquire secure withdrawal lock. Please try again shortly." },
+          { status: 503 }
+        ),
+      };
+    }
+  } else {
     const lockKey = `withdrawal:mutex:${emailClean}`;
+    const ownerToken = crypto.randomUUID();
     try {
-      const res = await redisConnection.set(lockKey, "LOCKED", "EX", 15, "NX");
+      const res = await redisConnection.set(
+        lockKey,
+        ownerToken,
+        "EX",
+        WITHDRAWAL_MUTEX_TTL_SEC,
+        "NX"
+      );
       if (!res) {
         return {
           l1Acquired: true,
@@ -194,11 +288,13 @@ export async function acquireWithdrawalMutex(
         };
       }
       redisMutexKey = lockKey;
+      redisMutexToken = ownerToken;
     } catch (lockErr) {
       console.error("❌ Failed to acquire Redis withdrawal mutex:", lockErr);
-      if (process.env.NODE_ENV === "production") {
+      if (isProdFailClosed) {
+        l1WithdrawalMutex.delete(emailClean);
         return {
-          l1Acquired: true,
+          l1Acquired: false,
           redisMutexKey: "",
           errorResponse: NextResponse.json(
             { error: "Unable to acquire secure withdrawal lock. Please try again shortly." },
@@ -209,18 +305,26 @@ export async function acquireWithdrawalMutex(
     }
   }
 
-  return { l1Acquired: true, redisMutexKey };
+  return { l1Acquired: true, redisMutexKey, redisMutexToken };
 }
 
 export async function releaseWithdrawalMutex(
   email: string | null,
   l1MutexAcquired: boolean,
-  redisMutexKey: string
+  redisMutexKey: string,
+  redisMutexToken?: string
 ): Promise<void> {
   if (l1MutexAcquired && email) {
     l1WithdrawalMutex.delete(email.toLowerCase().trim());
   }
-  if (redisMutexKey && typeof (redisConnection as any).del === "function") {
+  if (!redisMutexKey) return;
+  if (redisMutexToken && typeof (redisConnection as any).eval === "function") {
+    try {
+      await redisConnection.eval(RELEASE_LOCK_LUA, 1, redisMutexKey, redisMutexToken);
+      return;
+    } catch {}
+  }
+  if (typeof (redisConnection as any).del === "function") {
     await redisConnection.del(redisMutexKey).catch(() => {});
   }
 }
@@ -295,8 +399,25 @@ export async function acquireWithdrawalIdempotency(params: {
     }
   }
 
+  const isProdFailClosed = process.env.NODE_ENV === "production" && !process.env.VITEST;
   let redisIdempotencyKey = "";
-  if (isRedisReady()) {
+  if (!isRedisReady()) {
+    if (isProdFailClosed) {
+      l1WithdrawalIdempotency.delete(l1IdempotencyKey);
+      return {
+        suppliedIdempotencyKey,
+        effectiveIdemToken,
+        l1IdempotencyKey: "",
+        redisIdempotencyKey: "",
+        errorResponse: NextResponse.json(
+          {
+            error: "Unable to verify withdrawal idempotency safely. Please try again shortly.",
+          },
+          { status: 503 }
+        ),
+      };
+    }
+  } else {
     const idemKey = `idempotency:withdrawal:${emailClean}:${effectiveIdemToken}`;
     try {
       const acquiredIdem = await redisConnection.set(idemKey, "LOCKED", "EX", idemTtlSeconds, "NX");
@@ -318,11 +439,12 @@ export async function acquireWithdrawalIdempotency(params: {
       redisIdempotencyKey = idemKey;
     } catch (idemErr) {
       console.error("❌ Redis withdrawal idempotency check failed:", idemErr);
-      if (process.env.NODE_ENV === "production") {
+      if (isProdFailClosed) {
+        l1WithdrawalIdempotency.delete(l1IdempotencyKey);
         return {
           suppliedIdempotencyKey,
           effectiveIdemToken,
-          l1IdempotencyKey,
+          l1IdempotencyKey: "",
           redisIdempotencyKey: "",
           errorResponse: NextResponse.json(
             {

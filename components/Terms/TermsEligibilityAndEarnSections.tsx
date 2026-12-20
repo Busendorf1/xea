@@ -9,8 +9,8 @@ export default function TermsEligibilityAndEarnSections() {
         <p>
           <strong>1.1 Platform Identity:</strong> Paayh, operated by East Sixties Limited, is a Social Attention
           Network and Services platform that connects people who wish to discover products, services, and community
-          updates (&quot;Listeners&quot;) with businesses, creators, and individuals who publish promotional campaigns
-          and highlights (&quot;Promoters&quot;).
+          updates (&quot;Listeners&quot;) with businesses, creators, and individuals who publish promotional content
+          (&quot;Promoters&quot;).
         </p>
         <p>
           <strong>1.2 Neutral Intermediary Role:</strong> Paayh acts strictly as a neutral digital venue and service
@@ -24,6 +24,13 @@ export default function TermsEligibilityAndEarnSections() {
           any link, contact any Promoter, or buy any product or service. Any transaction between a Listener and a
           Promoter is strictly between those two parties, and Paayh bears no responsibility for product quality,
           delivery, refunds, or merchant conduct.
+        </p>
+        <p>
+          <strong>1.4 Unified &quot;Content&quot; Terminology:</strong> Throughout these Terms and across the Paayh
+          platform, all advertisements, ads, sponsored posts, promotional campaigns, highlights, polls, and other
+          promotional materials published by Promoters are collectively referred to as <strong>&quot;content&quot;</strong>.
+          Any reference to &quot;ads,&quot; &quot;sponsored posts,&quot; &quot;campaigns,&quot; or &quot;highlights&quot;
+          refers to the corresponding format of content on Paayh.
         </p>
       </section>
 
@@ -55,7 +62,7 @@ export default function TermsEligibilityAndEarnSections() {
         </p>
         <p>
           <strong>2.5 Location Permissions and Regional Matching:</strong> Granting device location access is voluntary
-          for registering an account and viewing settings. However, because campaigns and community offers are matched
+          for registering an account and viewing settings. However, because content and community offers are matched
           to physical regions and payouts require regional verification, skipping or disabling location access leaves
           your feed empty until location is enabled. You agree not to use location spoofing tools, proxies, or virtual
           private networks to misrepresent your physical location.
@@ -64,6 +71,13 @@ export default function TermsEligibilityAndEarnSections() {
           <strong>2.6 Zero Cross App Tracking:</strong> Paayh does not track your activity across external websites or
           third party applications. Feed matching on Paayh relies solely on the interest categories, preferences, and
           voluntary location you provide directly inside Paayh.
+        </p>
+        <p>
+          <strong>2.7 Cryptographic Location Hashing:</strong> To protect member privacy, Paayh cryptographically hashes
+          user location data using keyed hashing (blind indexing with a server-side secret key) rather than relying on
+          plaintext location values for matching. This safeguard protects raw location details from exposure in the
+          event of unauthorized database access, while still enabling location-relevant content delivery and regional
+          verification.
         </p>
       </section>
 
@@ -76,9 +90,9 @@ export default function TermsEligibilityAndEarnSections() {
         </p>
         <p>
           <strong>3.2 Verified Focus and Reward Share:</strong> Monetized Listeners who complete verified human focus
-          on eligible campaigns receive a transparent share of the promotional value created, starting at a 51 percent
-          baseline share after 16 seconds of focus and scaling up to an 85 percent maximum share across the extended
-          focus window up to 32 seconds, with Paayh retaining a minimum 15 percent platform service charge. Reward
+          on eligible campaigns receive a transparent share of the promotional value created, starting at a 49.2 percent
+          baseline share after 20 seconds of focus and scaling up to an 82 percent maximum share across the extended
+          focus window up to 40 seconds, with Paayh retaining a minimum 18 percent platform service charge. Reward
           amounts depend on active campaign pricing, verified focus duration, and account standing, and Paayh does not
           guarantee any fixed income or minimum earnings.
         </p>
@@ -135,24 +149,24 @@ export default function TermsEligibilityAndEarnSections() {
       </section>
 
       <section id="section5">
-        <h2 className={styles.heading}>Section 5. Promoter Campaigns, Highlights, and Bidding</h2>
+        <h2 className={styles.heading}>Section 5. Promoter Content, Highlights, and Bidding</h2>
         <p>
-          <strong>5.1 Campaign Review and Placement:</strong> Submitting promotional ads or highlights is voluntary and
-          requires payment of service fees at category floor rates or competitive bids. All campaigns undergo review
-          before publication. Paayh reserves the right to reject, pause, or remove any campaign that violates law,
-          platform safety standards, or community guidelines.
+          <strong>5.1 Content Review and Placement:</strong> Submitting promotional content (including ads, sponsored
+          posts, or highlights) is voluntary and requires payment of service fees at category floor rates or competitive
+          bids. All content undergoes review before publication. Paayh reserves the right to reject, pause, or remove
+          any content that violates law, platform safety standards, or community guidelines.
         </p>
         <p>
-          <strong>5.2 Guaranteed Watch Time and Delivery:</strong> Paid campaigns purchase verified human watch time
+          <strong>5.2 Guaranteed Watch Time and Delivery:</strong> Paid content purchases verified human watch time
           and placement in front of matching Listeners. Higher bids receive priority placement alongside standard
-          campaigns. Paayh guarantees verified human attention delivery, not sales conversions, clicks, or business
+          content. Paayh guarantees verified human attention delivery, not sales conversions, clicks, or business
           profit.
         </p>
         <p>
-          <strong>5.3 Rollover and Gradual Audience Broadening:</strong> If a paid campaign reaches the end of its
-          scheduled duration with remaining undelivered attention units, the campaign automatically enters rollover and
-          gradually broadens its audience criteria so your paid attention units are fulfilled. Completed campaigns
-          remain available for 72 hours for performance review or continuation.
+          <strong>5.3 Rollover and Gradual Audience Broadening:</strong> If paid content reaches the end of its
+          scheduled duration with remaining undelivered attention units, the content automatically enters rollover and
+          gradually broadens its audience criteria so your paid attention units are fulfilled. Completed content
+          remains available for 72 hours for performance review or continuation.
         </p>
         <p>
           <strong>5.4 Highlights and Bookmark Reminders:</strong> Promoters may publish timed Highlights lasting from 1

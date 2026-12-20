@@ -11,6 +11,10 @@ import {
 } from "../_shared/targeting.ts";
 import { hydrateEdgePublisherProfiles, sanitizeEdgePublicFeedItems, signEarnTokenEdge } from "./feedProfiles.ts";
 import { normalizePollCountsEdge, normalizePollOptionsEdge } from "./engagementPollVote.ts";
+import {
+  evaluateFreshCohortEnrollmentEdge,
+  loadReservedSlotsByAdIdsEdge,
+} from "../_shared/retargetCohort.ts";
 
 async function fetchEdgeRedisViewerFreq(
   viewerEmail: string,
@@ -299,12 +303,37 @@ export async function handleGetFeed(
     return results.flat();
   };
 
-  const [deactOwnersRes, impressionRows, redisFreq] = await Promise.all([
-    candidateOwners.length > 0
-      ? supabase.from("deactivated_users").select("email").in("email", candidateOwners.slice(0, 200)).limit(200)
-      : Promise.resolve({ data: [] }),
+  const multiViewCandidateIds = poolAds
+    .filter((a) => !a.is_admin_post && Number(a.user_frequency_cap ?? a.frequency_cap ?? 1) > 1)
+    .map((a) => String(a.id));
+
+  const fetchDeactivatedOwners = async () => {
+    if (candidateOwners.length === 0) return { data: [] as Array<{ email: string }> };
+    const CHUNK = 200;
+    const chunks: string[][] = [];
+    for (let i = 0; i < candidateOwners.length; i += CHUNK) {
+      chunks.push(candidateOwners.slice(i, i + CHUNK));
+    }
+    const results = await Promise.all(
+      chunks.map(async (chunk) => {
+        const { data } = await supabase
+          .from("deactivated_users")
+          .select("email")
+          .in("email", chunk)
+          .limit(CHUNK);
+        return Array.isArray(data) ? (data as Array<{ email: string }>) : [];
+      }),
+    );
+    return { data: results.flat() };
+  };
+
+  const [deactOwnersRes, impressionRows, redisFreq, reservedSlotsByAdId] = await Promise.all([
+    fetchDeactivatedOwners(),
     fetchAllCandidateImpressions(),
     fetchEdgeRedisViewerFreq(viewerEmail, todayDate, candidateAdIds),
+    multiViewCandidateIds.length > 0
+      ? loadReservedSlotsByAdIdsEdge(multiViewCandidateIds, supabase)
+      : Promise.resolve({} as Record<string, number>),
   ]);
 
   const deactivatedSet = new Set<string>(
@@ -410,6 +439,19 @@ export async function handleGetFeed(
           if (impInfo?.lastViewedMs !== null && impInfo?.lastViewedMs !== undefined) {
             if (nowMs - impInfo.lastViewedMs < plan.minSpacingMs) continue;
           }
+        } else if (plan.effectiveUserCap > 1) {
+          const reservedSlots = Number(reservedSlotsByAdId[adId] || 0);
+          if (reservedSlots > 0 || (targetImps > 0 && targetImps - curImps < plan.effectiveUserCap)) {
+            const cohortCheck = evaluateFreshCohortEnrollmentEdge({
+              impressionsTarget: targetImps,
+              impressionCount: curImps,
+              effectiveUserCap: plan.effectiveUserCap,
+              broadeningStage: plan.broadeningStage,
+              reservedSlots,
+              isPlatformPost: plan.isUnpaidPlatform,
+            });
+            if (!cohortCheck.allowed) continue;
+          }
         }
       } else if (Number(ad.user_frequency_cap) > 0) {
         const adminCap = Math.max(1, Math.floor(Number(ad.user_frequency_cap)));
@@ -452,25 +494,13 @@ export async function handleGetFeed(
     ? [...strictRetargeted, ...relaxedGeoDemoRetargeted]
     : strictRetargeted;
 
-  const spacedFresh = interleaveBiddedAndStandardAds(rankAndSpaceAds(freshPool));
+  // Retarget-completion-first prioritization: due enrolled retargets precede fresh ads
   const spacedRetargeted = interleaveBiddedAndStandardAds(rankAndSpaceAds(retargetPool));
-
-  const combined: Array<CampaignCandidate & { _relevanceScore?: number }> = [];
-  let fIdx = 0;
-  let rIdx = 0;
-  let itemsSinceRetarget = 3;
-  while (fIdx < spacedFresh.length || rIdx < spacedRetargeted.length) {
-    let added = 0;
-    while (added < 3 && fIdx < spacedFresh.length) {
-      combined.push(spacedFresh[fIdx++]);
-      itemsSinceRetarget++;
-      added++;
-    }
-    if (rIdx < spacedRetargeted.length && (itemsSinceRetarget >= 3 || fIdx >= spacedFresh.length)) {
-      combined.push(spacedRetargeted[rIdx++]);
-      itemsSinceRetarget = 0;
-    }
-  }
+  const spacedFresh = interleaveBiddedAndStandardAds(rankAndSpaceAds(freshPool));
+  const combined: Array<CampaignCandidate & { _relevanceScore?: number }> = [
+    ...spacedRetargeted,
+    ...spacedFresh,
+  ];
 
   const servedAt = Date.now();
   const sliced = combined.slice(offset, offset + limit).map(({ _relevanceScore, ...rest }) => rest);

@@ -67,6 +67,163 @@
   color: var(--text-muted);
 }
 
+.noticeError {
+  color: #dc2626;
+  border-left: 3px solid #dc2626;
+  padding: 0.45rem 0.7rem;
+  background: rgba(220, 38, 38, 0.08);
+  border-radius: 4px;
+}
+
+.noticeSuccess {
+  color: #16a34a;
+  border-left: 3px solid #16a34a;
+  padding: 0.45rem 0.7rem;
+  background: rgba(22, 163, 74, 0.08);
+  border-radius: 4px;
+}
+
+.containmentBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  margin: 0 0 1rem;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  background: var(--sidebar-bg, transparent);
+}
+
+.containmentBarPaused {
+  border-color: rgba(220, 38, 38, 0.55);
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.containmentMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  font-size: 0.8rem;
+}
+
+.containmentTitle {
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.containmentActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.actionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.32rem 0.62rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid var(--card-border);
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.actionBtn:hover:not(:disabled) {
+  background: rgba(127, 127, 127, 0.12);
+}
+
+.actionBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.actionBtnDanger {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.45);
+}
+
+.actionBtnDanger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.12);
+}
+
+.actionBtnWarn {
+  color: #d97706;
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+.actionBtnWarn:hover:not(:disabled) {
+  background: rgba(217, 119, 6, 0.12);
+}
+
+.actionBtnOk {
+  color: #16a34a;
+  border-color: rgba(22, 163, 74, 0.45);
+}
+
+.actionBtnOk:hover:not(:disabled) {
+  background: rgba(22, 163, 74, 0.12);
+}
+
+.actionBtnSm {
+  padding: 0.18rem 0.45rem;
+  font-size: 0.68rem;
+  border-radius: 4px;
+}
+
+.signalFooterActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+
+.blockedPanel {
+  margin: 1.25rem 0 0;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+}
+
+.blockedList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.blockedItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.76rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--divider-hairline);
+}
+
+.blockedItem:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.rowActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
 .signalList {
   display: flex;
   flex-direction: column;
@@ -169,11 +326,14 @@
 }
 
 .ipList li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.75rem;
   border: 1px solid var(--card-border);
   border-radius: 4px;
-  padding: 0.15rem 0.45rem;
+  padding: 0.18rem 0.45rem;
 }
 
 .eventsTitle {

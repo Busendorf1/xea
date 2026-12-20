@@ -28,7 +28,7 @@ export type TargetingMap = Record<TargetingDimension, string[]>;
 
 export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
 
-  // ── INDIVIDUAL ── ₦15/view ────────────────────────────────────────────────
+  // ── INDIVIDUAL ── ₦25/view ────────────────────────────────────────────────
   // Minimal targeting: broad spray, no commercial specificity.
   // Individual advertisers cannot reach professional or consumer-intent audiences.
   individual: {
@@ -57,7 +57,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── BUSINESS ── ₦37/view ─────────────────────────────────────────────────
+  // ── BUSINESS ── ₦76/view ─────────────────────────────────────────────────
   // Professional audience targeting: industry + career + B2B behavior signals.
   business: {
     industry: [
@@ -118,7 +118,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── PRODUCT SALES ── ₦49/view ─────────────────────────────────────────────
+  // ── PRODUCT SALES ── ₦89/view ─────────────────────────────────────────────
   // Consumer targeting: the richest dimension on the platform.
   // Every meaningful purchase-intent and consumer-lifestyle signal.
   product_sales: {
@@ -189,7 +189,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── POLITICS ── ₦675/view ───────────────────────────────────────────────
+  // ── POLITICS ── ₦748/view ───────────────────────────────────────────────
   // Civic and advocacy targeting: media, political engagement, leadership.
   politics: {
     industry: [
@@ -219,7 +219,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── GOVERNMENT ── ₦599/view ─────────────────────────────────────────────
+  // ── GOVERNMENT ── ₦635/view ─────────────────────────────────────────────
   // Public sector targeting: institutions, civic duty, public service.
   government: {
     industry: [
@@ -252,7 +252,7 @@ export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
     ],
   },
 
-  // ── CREATORS AND ARTIST ── ₦25/view ──────────────────────────────────────
+  // ── CREATORS AND ARTIST ── ₦49/view ──────────────────────────────────────
   // Creator, arts, music, podcasting, and independent creative audience targeting.
   creators_and_artist: {
     industry: [

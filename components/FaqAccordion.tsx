@@ -14,12 +14,12 @@ export const faqs: FaqItem[] = [
     question:
       "What problem does this solve that traditional ad platforms cannot?",
     answer:
-      "Major social feeds and search ad networks charge for hurried impressions that people skip in half a second while bots waste spend. People act when they take time to hear your offer. Here, you get 16 to 32 seconds of guaranteed human watch time in front of Listeners who chose your category themselves.",
+      "Major social feeds and search ad networks charge for hurried impressions that people skip in half a second while bots waste spend. People act when they take time to hear your offer. Here, you get 20 to 40 seconds of guaranteed human watch time in front of Listeners who chose your category themselves.",
   },
   {
     question: "Do you guarantee sales, or what does a Promoter get?",
     answer:
-      "You get 16 to 32 seconds of guaranteed human watch time, visibility, and exposure in front of Listeners who chose your category. Every part of our engineering and delivery is built to turn that attention reach into measurable, predictable sales while giving you clear signal to refine your offer and scale.",
+      "You get 20 to 40 seconds of guaranteed human watch time, visibility, and exposure in front of Listeners who chose your category. Every part of our engineering and delivery is built to turn that attention reach into measurable, predictable sales while giving you clear signal to refine your offer and scale.",
   },
   {
     question: "How do I know bots or fraud farms are not wasting my budget?",
@@ -65,24 +65,24 @@ export const faqs: FaqItem[] = [
   {
     question: "What is the Earn+ button and how are rewards calculated?",
     answer:
-      "Monetized Listeners earn between 51% and 85% of the campaign impression rate (with Paayh taking as little as a 15% charge on the value we create / booked for) across two 16 second timers:\n\n1. First Countdown (51% Baseline): Complete the initial 16 second human verification countdown to unlock action buttons and secure 51%.\n\n2. Second Countdown (Up to 85% Max): A second 16 second timer counts down beside Earn+. Tap early for a prorated share between 51% and 85%, or let it reach 0s (32 seconds total focus) for the full 85% share.",
+      "Monetized Listeners earn between 49.2% and 82% of the campaign impression rate (with Paayh taking as little as an 18% charge on the value we create / booked for) across two 20 second timers:\n\n1. First Countdown (49.2% Baseline): Complete the initial 20 second human verification countdown to unlock action buttons and secure 49.2%.\n\n2. Second Countdown (Up to 82% Max): A second 20 second timer counts down beside Earn+. Tap early for a prorated share between 49.2% and 82%, or let it reach 0s (40 seconds total focus) for the full 82% share.",
   },
   {
     question:
       "What happens to inactive, banned, deactivated, or deleted accounts?",
     answer:
-      "Thirty consecutive days with zero engagement resets monetization status and click progress to zero while leaving your wallet balance untouched. Sixty consecutive days with zero login or activity permanently deactivates the account and forfeits any remaining balance to Paayh under the Paayh Platform Payment Rail & Maintenance Fee.\n\nIf your account is permanently banned for violations, or if you voluntarily delete or deactivate your account in settings, deletion is irreversible with zero silent reactivation: profile data, media, and social graphs are purged, and any unredeemed wallet balance not withdrawn beforehand is forfeited to Paayh under the Paayh Platform Payment Rail & Maintenance Fee to cover payment rail costs and platform infrastructure (withdraw eligible funds from ₦10 or $1 USD first). Settled financial ledgers are pseudonymised for 5 years strictly for Nigerian AML audit compliance.",
+      "Thirty consecutive days with zero engagement resets monetization status and click progress to zero while leaving your wallet balance untouched. Sixty consecutive days with zero login or activity permanently deactivates the account and forfeits any remaining balance to Paayh under the Paayh Platform Payment Rail & Maintenance Fee.\n\nIf your account is permanently banned for violations, or if you voluntarily delete or deactivate your account in settings, deletion is irreversible with zero silent reactivation: profile data, media, and social graphs are purged, and any unredeemed wallet balance not withdrawn beforehand is forfeited to Paayh under the Paayh Platform Payment Rail & Maintenance Fee to cover payment rail costs and platform infrastructure (withdraw eligible funds from ₦165 or $1 USD first). Settled financial ledgers are pseudonymised for 5 years strictly for Nigerian AML audit compliance.",
   },
   {
     question:
       "When can I withdraw earnings, and what security checks and fees apply?",
     answer:
-      "Withdraw anytime once your balance reaches ₦10 (or $1 USD equivalent) using your mandatory 4 digit Wallet PIN (5 wrong tries trigger a 45 minute lock) and registered profile phone number.\n\nA ₦100 or $1 Platform Payment Rail & Maintenance Fee applies where noted in policy terms, alongside statutory Korapay (Kora) NUBAN transfer fees: ₦15.00 (up to ₦5,000), ₦25.00 (₦5,001 to ₦50,000), and ₦35.00 (above ₦50,000).",
+      "Withdraw anytime once your balance reaches ₦165 (or $1 USD equivalent) using your mandatory 4 digit Wallet PIN (5 wrong tries trigger a 45 minute lock) and registered profile phone number.\n\nA ₦10 (or $0.01 USD) Paayh platform fee applies alongside Kora NUBAN transfer charges (currently ₦53.75 per payout, inclusive of 7.5% VAT).",
   },
   {
     question: "Why should I withdraw promptly and how do ATW tiers work?",
     answer:
-      "Paayh is an attention exchange, not a bank, so withdraw promptly once you hit ₦10 (or $1 USD). Attention Worth Tiers scale from ATW1 (₦30,000 cap) up to ATW14 (₦420,000 max cap, rising ₦30,000 per level) via verified interactions (500 per level) and 1 to 5 star Promoter ratings. Any balance above your cap is forfeited until you withdraw.",
+      "Paayh is an attention exchange, not a bank, so withdraw promptly once you hit ₦165 (or $1 USD). Attention Worth Tiers scale from ATW1 (₦30,000 cap) up to ATW14 (₦420,000 max cap, rising ₦30,000 per level) via verified interactions (500 per level) and 1 to 5 star Promoter ratings. Any balance above your cap is forfeited until you withdraw.",
   },
   {
     question: "Can I get a refund on advertising campaigns?",

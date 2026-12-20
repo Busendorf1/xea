@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import redisConnection, { isRedisReady } from "../redis";
-import { verifyWalletPinAsync } from "./piiCrypto";
+import { hashWalletPinAsync, verifyWalletPinDetailedAsync } from "./piiCrypto";
 
 export const WALLET_UNLOCK_TOKEN_PREFIX = "wut:v1:";
 export const WALLET_UNLOCK_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 min max while entering recipient/bank; wiped 10s post-tx on client
@@ -90,9 +90,9 @@ export async function acquirePinVerificationMutex(
 
 function getWalletUnlockSecret(): string {
   const s =
-    process.env.PII_ENCRYPTION_KEY ||
-    process.env.EARN_TOKEN_SECRET ||
-    process.env.AUTH0_SECRET ||
+    process.env.PII_ENCRYPTION_KEY?.trim() ||
+    process.env.EARN_TOKEN_SECRET?.trim() ||
+    process.env.AUTH0_SECRET?.trim() ||
     (process.env.NODE_ENV !== "production" ? "xea-dev-fallback-secret-key" : "");
   return String(s || "").trim();
 }
@@ -710,9 +710,16 @@ export async function verifyTransactionPin({
       };
     }
 
-    // Verify hash
-    const isValid = await verifyWalletPinAsync(pin.trim(), cleanEmail, storedPinHash);
-    if (!isValid) {
+    // Verify hash (supports primary + configured fallback/previous secrets & legacy formats)
+    const verifyRes = await verifyWalletPinDetailedAsync(pin.trim(), cleanEmail, storedPinHash);
+    if (verifyRes.configError) {
+      return {
+        valid: false,
+        error: "Wallet security service is temporarily unavailable. Please try again shortly.",
+        statusCode: 503,
+      };
+    }
+    if (!verifyRes.valid) {
       const failInfo = await recordFailedPinAttempt(bucketKey);
       if (failInfo.locked) {
         return {
@@ -730,6 +737,20 @@ export async function verifyTransactionPin({
         statusCode: 401,
         attemptsRemaining: failInfo.attemptsRemaining,
       };
+    }
+
+    // Best-effort transparent upgrade to current-secret CNSA 2.0 `pin:v2:` (no 24h hold)
+    if (verifyRes.needsUpgrade) {
+      try {
+        const upgradedHash = await hashWalletPinAsync(pin.trim(), cleanEmail);
+        const { default: supabaseAdmin } = await import("../utils/dbAdmin");
+        if (typeof supabaseAdmin?.from === "function") {
+          await supabaseAdmin
+            .from("users")
+            .update({ wallet_pin_hash: upgradedHash })
+            .eq("email", cleanEmail);
+        }
+      } catch {}
     }
 
     // Clear attempts on success

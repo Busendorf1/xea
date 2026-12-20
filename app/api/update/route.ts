@@ -5,6 +5,7 @@ import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { invalidateCachedProfile, invalidateCachedRecipient } from "@/lib/utils/cache";
 import { getUserCurrency } from "@/lib/utils/currency";
+import { isMaskedPhoneNumber, validatePhoneNumberInput } from "@/lib/utils/phoneFormat";
 
 const COUNTRY_TIER_COOLDOWN_DAYS = 30;
 const COUNTRY_TIER_COOLDOWN_SECONDS = COUNTRY_TIER_COOLDOWN_DAYS * 24 * 60 * 60;
@@ -54,6 +55,7 @@ import {
   coarsenDobToBirthYear,
 } from "@/lib/security/piiCrypto";
 import { validateProfileImageUrl } from "@/lib/security/profileUrlValidator";
+import { buildUserLocationHashes } from "@/lib/security/locationHash";
 import { ALL_TARGETING_OPTIONS, TargetingDimension } from "@/lib/categoryTargetingMap";
 
 function legacyPhoneSha256(digits: string): string {
@@ -300,23 +302,38 @@ export async function POST(req: NextRequest) {
     }
 
     // 2. Check phone uniqueness via indexed `phone_hash` blind indexes (HMAC + legacy SHA-256 fallback)
-    // Ignore masked display strings like "+234****1234" so opening & saving profile never corrupts phone or triggers holds
+    // Ignore masked display strings like "***********78" or legacy "••••5678" so saving profile never corrupts phone or triggers holds
     const rawPhoneInput = data.phone;
-    const isMaskedPhoneSubmission =
-      typeof rawPhoneInput === "string" && rawPhoneInput.includes("*");
+    const isMaskedPhoneSubmission = isMaskedPhoneNumber(rawPhoneInput);
     const phone = isMaskedPhoneSubmission ? undefined : rawPhoneInput;
     if (isMaskedPhoneSubmission) {
       delete data.phone;
     }
+    let normalizedIncomingPhone = "";
     if (phone !== undefined && phone !== null && String(phone).trim() !== "") {
-      const trimmedPhone = String(phone).trim();
-      const phoneDigits = trimmedPhone.replace(/\D/g, "");
-      if (phoneDigits.length < 7) {
-        return NextResponse.json({ error: "Please enter a valid phone number." }, { status: 400 });
+      const phoneCheck = validatePhoneNumberInput(phone, {
+        defaultCountry: (typeof data.country === "string" && data.country.trim()) || existingUser?.country,
+        required: true,
+      });
+      if (!phoneCheck.ok) {
+        return NextResponse.json({ error: phoneCheck.error }, { status: 400 });
+      }
+      normalizedIncomingPhone = phoneCheck.e164;
+      data.phone = normalizedIncomingPhone;
+      const phoneDigits = normalizedIncomingPhone.replace(/\D/g, "");
+      const phoneVariantDigits = new Set<string>([phoneDigits, normalizedIncomingPhone]);
+      if (phoneDigits.startsWith("234") && phoneDigits.length === 13) {
+        phoneVariantDigits.add(`0${phoneDigits.slice(3)}`);
+        phoneVariantDigits.add(phoneDigits.slice(3));
       }
 
       const candidateHashes = Array.from(
-        new Set([blindHashPII(phoneDigits), legacyPhoneSha256(phoneDigits)].filter(Boolean))
+        new Set(
+          Array.from(phoneVariantDigits).flatMap((v) => [
+            blindHashPII(v),
+            legacyPhoneSha256(v.replace(/\D/g, "")),
+          ]).filter(Boolean)
+        )
       );
 
       let phoneOwnerFound = false;
@@ -494,8 +511,21 @@ export async function POST(req: NextRequest) {
     const piiPatch: Record<string, any> = {
       email_hash: blindHashPII(emailLower),
     };
+    const locHashes: Record<string, any> = {};
+    try {
+      Object.assign(
+        locHashes,
+        buildUserLocationHashes({
+          country: updateData.country,
+          state: updateData.state,
+          location: updateData.location,
+        })
+      );
+    } catch {
+      // Non-fatal in environments missing dedicated LOCATION_HASH_SECRET
+    }
     let phoneChangedHoldUntil: string | null = null;
-    if (updateData.phone && !String(updateData.phone).includes("*")) {
+    if (updateData.phone && !isMaskedPhoneNumber(updateData.phone)) {
       const { detectGenuinePhoneChange } = await import("@/lib/security/securityHoldHelper");
       const newPhoneDigits = String(updateData.phone).replace(/\D/g, "");
       const candidateNewHashes = [
@@ -563,6 +593,7 @@ export async function POST(req: NextRequest) {
       // Direct service-role database update (includes firstName/lastName/blind hashes atomically in one row write)
       const directPayload: Record<string, any> = {
         ...piiPatch,
+        ...locHashes,
         lastUpdated: new Date().toISOString(),
         has_updated_profile: true,
       };
@@ -587,10 +618,23 @@ export async function POST(req: NextRequest) {
       if (updateData.bio !== undefined) directPayload.bio = updateData.bio;
       if (updateData.business_name !== undefined) directPayload.business_name = updateData.business_name;
 
-      const { error: directErr } = await supabaseAdmin
+      let { error: directErr } = await supabaseAdmin
         .from("users")
         .update(directPayload)
         .eq("email", emailLower);
+
+      if (
+        directErr &&
+        Object.keys(locHashes).length > 0 &&
+        (directErr.code === "42703" || String(directErr.message || "").includes("hash"))
+      ) {
+        for (const k of Object.keys(locHashes)) delete directPayload[k];
+        const retryRes = await supabaseAdmin
+          .from("users")
+          .update(directPayload)
+          .eq("email", emailLower);
+        directErr = retryRes.error;
+      }
 
       if (directErr) {
         console.error("❌ Direct service-role update failed:", directErr.message);
@@ -598,10 +642,22 @@ export async function POST(req: NextRequest) {
       }
     } else {
       // update_user_profile RPC doesn't accept firstName/lastName/blind hashes; persist them explicitly and fail closed on error
-      const { error: piiErr } = await supabaseAdmin
+      let { error: piiErr } = await supabaseAdmin
         .from("users")
-        .update(piiPatch)
+        .update({ ...piiPatch, ...locHashes })
         .eq("email", emailLower);
+
+      if (
+        piiErr &&
+        Object.keys(locHashes).length > 0 &&
+        (piiErr.code === "42703" || String(piiErr.message || "").includes("hash"))
+      ) {
+        const retryPii = await supabaseAdmin
+          .from("users")
+          .update(piiPatch)
+          .eq("email", emailLower);
+        piiErr = retryPii.error;
+      }
 
       if (piiErr) {
         console.error("❌ Failed to persist encrypted name / PII blind indexes:", piiErr.message);

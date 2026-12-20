@@ -7,6 +7,7 @@ import previewStyles from "./NewsStepPreview.module.css";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
 import Avatar from "@/components/ui/Avatar";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
+import Button from "@/components/ui/Button";
 import {
   resolveUserLogoUrl,
   isProfileMonetizedBadgeEligible,
@@ -257,31 +258,27 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
       />
 
       <div className={styles.stepActionsBetween}>
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="md"
           disabled={isSubmitting}
           onClick={() => setStep(3)}
           className={styles.secondaryNavBtn}
         >
           Back
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          variant="primary"
+          size="md"
+          loading={isSubmitting}
           disabled={isSubmitting || !agreedToPolicy}
           onClick={handleInitiateSubmit}
           className={styles.primaryNavBtn}
         >
-          {isSubmitting ? (
-            <span className={previewStyles.submitLoadingContent}>
-              <span className="btnSpinner" aria-hidden="true" />
-              <span>Submitting for Review...</span>
-            </span>
-          ) : isAdmin ? (
-            <>Publish (Admin)</>
-          ) : (
-            "Submit Highlight for Review"
-          )}
-        </button>
+          {isAdmin ? "Publish (Admin)" : "Submit Highlight for Review"}
+        </Button>
       </div>
     </motion.div>
   );

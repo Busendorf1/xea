@@ -248,4 +248,25 @@ describe("Kora, Admin Free Publish PIN Bypass, Highlight Schedule & 500M Scale F
       message: expect.stringMatching(/not found/i),
     });
   });
+
+  it("Admin batch/bulk payout handlers recover processing+needs_reconciliation rows confirmed 404 on Kora", () => {
+    const actionsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "lib/admin/adminPayoutActions.ts"),
+      "utf8"
+    );
+    const retrySrc = fs.readFileSync(
+      path.resolve(process.cwd(), "lib/admin/adminPayoutRetryActions.ts"),
+      "utf8"
+    );
+    const helpersSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "lib/admin/adminPayoutHelpers.ts"),
+      "utf8"
+    );
+
+    expect(actionsSrc).toContain('else if (check.outcome === "safe_to_dispatch")');
+    expect(actionsSrc).toContain("rejectionReasons");
+    expect(retrySrc).toContain("isReconcileProcessing");
+    expect(retrySrc).toContain("rejectionReasons");
+    expect(helpersSrc).toContain('classified.kind === "deterministic_4xx" && !hasAttemptedDispatch');
+  });
 });

@@ -1,5 +1,101 @@
-# Render Blueprint Deployment Configuration for Paayh / Xea Background Worker
+# Render Blueprint Deployment Configuration for Paayh / Xea Web Service & Background Workers
 services:
+  - type: web
+    name: xea-web
+    env: node
+    region: oregon
+    plan: standard
+    # --production=false ensures TypeScript, ESLint, and @types/* are installed
+    # for `next build` even when NODE_ENV=production is set.
+    buildCommand: yarn install --frozen-lockfile --production=false && yarn build
+    startCommand: yarn start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_BASE_URL
+        sync: false
+      - key: NEXT_PUBLIC_BASE_URL
+        sync: false
+      - key: AUTH0_BASE_URL
+        sync: false
+      - key: NEXTAUTH_URL
+        sync: false
+      - key: AUTH0_DOMAIN
+        sync: false
+      - key: AUTH0_ISSUER_BASE_URL
+        sync: false
+      - key: AUTH0_CLIENT_ID
+        sync: false
+      - key: AUTH0_CLIENT_SECRET
+        sync: false
+      - key: AUTH0_SECRET
+        sync: false
+      - key: NEXTAUTH_SECRET
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_EMAILS
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: PAYOUT_PROVIDER
+        sync: false
+      - key: NEXT_PUBLIC_KORA_PUBLIC_KEY
+        sync: false
+      - key: KORA_SECRET_KEY
+        sync: false
+      - key: KORA_ENCRYPTION_KEY
+        sync: false
+      - key: KORA_ENCRYPT_DISBURSE
+        sync: false
+      - key: KORA_ENCRYPTION_FORMAT
+        sync: false
+      - key: KORA_TRANSFER_FEE
+        sync: false
+      - key: FIXIE_URL
+        sync: false
+      - key: REDIS_HOST
+        sync: false
+      - key: REDIS_PORT
+        sync: false
+      - key: REDIS_PASSWORD
+        sync: false
+      - key: REDIS_TLS
+        value: "true"
+      - key: REDIS_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      - key: WITHDRAWAL_GATE_SECRET
+        sync: false
+      - key: PII_ENCRYPTION_KEY
+        sync: false
+      - key: EARN_TOKEN_SECRET
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+      - key: WEBHOOK_SECRET_KEY
+        sync: false
+      - key: NEXT_PUBLIC_CLOUDFLARE_TURNSTILE_SITE_KEY
+        sync: false
+      - key: CLOUDFLARE_TURNSTILE_SECRET_KEY
+        sync: false
+      - key: CLICKHOUSE_HOST
+        sync: false
+      - key: CLICKHOUSE_USER
+        value: "default"
+      - key: CLICKHOUSE_PASSWORD
+        sync: false
+      - key: CLICKHOUSE_DATABASE
+        value: "default"
+
   - type: worker
     name: xea-background-worker
     env: node
@@ -16,8 +112,8 @@ services:
       maxInstances: 10
       targetCPUPercent: 70
       targetMemoryPercent: 75
-    buildCommand: npm install
-    startCommand: npm run worker
+    buildCommand: yarn install --frozen-lockfile
+    startCommand: yarn worker
     envVars:
       - key: NODE_ENV
         value: production
@@ -78,10 +174,10 @@ services:
       maxInstances: 4
       targetCPUPercent: 70
       targetMemoryPercent: 80
-    # Ensure ffmpeg binary is available on PATH (node_modules/.bin is automatically added by npm run)
+    # Ensure ffmpeg binary is available on PATH (node_modules/.bin is automatically added by yarn)
     buildCommand: >-
-      npm install && (command -v ffmpeg >/dev/null 2>&1 || (npm install --no-save ffmpeg-static && ln -sf "$(node -e 'console.log(require("ffmpeg-static"))')" ./node_modules/.bin/ffmpeg))
-    startCommand: WORKER_ROLE=hls npm run worker
+      yarn install --frozen-lockfile && (command -v ffmpeg >/dev/null 2>&1 || (yarn add --no-lockfile ffmpeg-static && ln -sf "$(node -e 'console.log(require("ffmpeg-static"))')" ./node_modules/.bin/ffmpeg))
+    startCommand: WORKER_ROLE=hls yarn worker
     envVars:
       - key: NODE_ENV
         value: production

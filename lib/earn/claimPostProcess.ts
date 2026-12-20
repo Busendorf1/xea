@@ -5,6 +5,7 @@ import * as cacheUtils from "@/lib/utils/cache";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "../adminHelper";
 import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
+import { computeEarnRetargetSpacingMs } from "@/lib/ads/eightHourWindowCap";
 import type { EarnClaimOutput } from "./claimProcessor";
 
 export function isExplicitlyMonetized(value: unknown): boolean {
@@ -127,7 +128,7 @@ export async function checkRetargetCooldownGate(params: {
       }
     }
   }
-  if (dailyRetargetCap > 1 && !cdVal) {
+  if (!cdVal) {
     try {
       const { data: cdImp } = await supabaseAdmin
         .from("ad_impressions")
@@ -137,7 +138,7 @@ export async function checkRetargetCooldownGate(params: {
         .maybeSingle();
       if (Number(cdImp?.view_count || 0) > 0 && cdImp?.last_viewed_at) {
         const lastMs = new Date(String(cdImp.last_viewed_at)).getTime();
-        const spacingMs = Math.floor(86_400_000 / dailyRetargetCap);
+        const spacingMs = computeEarnRetargetSpacingMs(dailyRetargetCap);
         const elapsedMs = now - lastMs;
         if (Number.isFinite(lastMs) && elapsedMs + 120_000 < spacingMs) {
           const retryAfterSeconds = Math.max(1, Math.ceil((lastMs + spacingMs - now) / 1000));

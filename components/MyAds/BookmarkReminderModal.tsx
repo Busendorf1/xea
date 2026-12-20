@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Ban, Bookmark, Send, XCircle, Clock, AlertCircle } from "lucide-react";
+import Button from "@/components/ui/Button";
 import { Ad, BookmarkRestrictionInfo } from "./types";
 import { resolveActiveAccountBookmarkRestriction } from "./adUtils";
 import {
@@ -374,16 +375,22 @@ export default function BookmarkReminderModal({
               )}
 
               <div className={`${styles.modalActionBtns} ${styles.modalActionBtnsMt}`}>
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="md"
                   disabled={submitting && retryAttempt === 0}
                   className={styles.modalCancelBtn}
                   onClick={onClose}
                 >
                   Cancel
-                </button>
-                <button
+                </Button>
+                <Button
                   type="submit"
+                  variant="primary"
+                  size="md"
+                  loading={submitting}
+                  icon={<Send size={13} />}
                   disabled={
                     submitting ||
                     cooldownInfo.isOnCooldown ||
@@ -393,15 +400,8 @@ export default function BookmarkReminderModal({
                   }
                   className={`${styles.boostBtn} ${styles.gotItBtn} ${styles.bookmarkSendBtn}`}
                 >
-                  <Send size={13} />
-                  <span>
-                    {retryAttempt > 0
-                      ? "Queue busy, retrying..."
-                      : submitting
-                        ? "Sending..."
-                        : "Send Reminder"}
-                  </span>
-                </button>
+                  {retryAttempt > 0 ? "Queue busy, retrying..." : "Send Reminder"}
+                </Button>
               </div>
             </form>
           </motion.div>

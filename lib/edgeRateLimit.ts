@@ -207,7 +207,25 @@ async function checkRateLimitInner(
   request: NextRequest,
   config: RateLimitConfig
 ): Promise<{ allowed: boolean; remaining: number; reset: number; response?: NextResponse }> {
-  const subject = config.identifier ? config.identifier.toLowerCase().trim() : getClientIp(request);
+  const clientIp = getClientIp(request);
+
+  // Enforce admin-initiated IP containment blocks immediately across all rate-limited endpoints
+  if (clientIp && clientIp !== "127.0.0.1" && clientIp !== "::1") {
+    try {
+      const { isIpBlocked } = await import("./security/securitySignals");
+      if (await isIpBlocked(clientIp)) {
+        const response = NextResponse.json(
+          {
+            error: "Access denied. This IP address is temporarily blocked for security reasons.",
+          },
+          { status: 403 }
+        );
+        return { allowed: false, remaining: 0, reset: 3600, response };
+      }
+    } catch {}
+  }
+
+  const subject = config.identifier ? config.identifier.toLowerCase().trim() : clientIp;
   const key = `ratelimit:${config.identifierPrefix}:${subject}`;
   const blockKey = `ratelimit:block:${config.identifierPrefix}:${subject}`;
 

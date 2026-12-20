@@ -161,7 +161,7 @@ export async function POST(req: NextRequest) {
           redisConnection.del("admin:overview:stats:v2"),
           scanDeletePattern("admin:campaigns:*"),
           scanDeletePattern("admin:reports:*"),
-          scanDeletePattern("admin:users:list:*"),
+          redisConnection.incr("admin:lists:version"),
         ]);
       } catch {}
 
@@ -272,7 +272,7 @@ export async function POST(req: NextRequest) {
           redisConnection.del("admin:overview:stats:v2"),
           scanDeletePattern("admin:campaigns:*"),
           scanDeletePattern("admin:reports:*"),
-          scanDeletePattern("admin:users:list:*"),
+          redisConnection.incr("admin:lists:version"),
         ]);
       } catch {}
 

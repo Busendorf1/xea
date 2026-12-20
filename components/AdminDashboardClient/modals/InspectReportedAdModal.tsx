@@ -2,6 +2,7 @@
 
 import React from "react";
 import { XCircle, Megaphone } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "../adminStyles";
 import localStyles from "../AdminDashboardModals.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
@@ -193,21 +194,25 @@ export function InspectReportedAdModal({
         </div>
 
         <div className={styles.modalFooter}>
-          <button
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
             onClick={() => {
               setInspectingAd(null);
               handleDeactivateReportedAd(inspectingAd.id, "");
             }}
-            className={`${styles.btnAction} ${styles.btnDanger}`}
           >
             Deactivate Ad Campaign
-          </button>
-          <button
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
             onClick={() => setInspectingAd(null)}
-            className={`${styles.btnAction} ${styles.adminCls_177}`}
           >
             Close Inspector
-          </button>
+          </Button>
         </div>
       </div>
     </div>

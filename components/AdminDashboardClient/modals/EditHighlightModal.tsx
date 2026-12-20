@@ -2,6 +2,7 @@
 
 import React from "react";
 import { XCircle } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "../adminStyles";
 import localStyles from "../AdminDashboardModals.module.css";
 
@@ -141,16 +142,12 @@ export function EditHighlightModal({
           </div>
 
           <div className={styles.modalFooter}>
-            <button
-              type="button"
-              onClick={() => setEditHighlightData(null)}
-              className={styles.btnAction}
-            >
+            <Button type="button" variant="secondary" size="sm" onClick={() => setEditHighlightData(null)}>
               Cancel
-            </button>
-            <button type="submit" className={styles.btnSubmit}>
+            </Button>
+            <Button type="submit" variant="primary" size="sm">
               Save Updates
-            </button>
+            </Button>
           </div>
         </form>
       </div>

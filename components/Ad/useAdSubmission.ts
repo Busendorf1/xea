@@ -8,6 +8,7 @@ import { clearUserCampaignsCache } from "@/lib/campaignsClient";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { NoticeModalData } from "@/components/MyAds/NoticeModal";
 import { sanitizeAdCtasForCategory } from "@/lib/ads/ctaRestrictions";
+import { normalizePhoneToE164 } from "@/lib/utils/phoneFormat";
 import { AdFormSelections, Session } from "./types";
 import {
   AD_DRAFT_STORAGE_PREFIX,
@@ -334,8 +335,14 @@ export function useAdSubmission({
             ad_media: mediaUrlString,
             adContent: formSelections.adContent,
             adActionButtons: sanitizedCtas.adActionButtons,
-            actionPhone: sanitizedCtas.actionDetails?.phone || null,
-            actionWhatsapp: sanitizedCtas.actionDetails?.whatsapp || null,
+            actionPhone: sanitizedCtas.actionDetails?.phone
+              ? normalizePhoneToE164(sanitizedCtas.actionDetails.phone, formSelections.country) ||
+                sanitizedCtas.actionDetails.phone
+              : null,
+            actionWhatsapp: sanitizedCtas.actionDetails?.whatsapp
+              ? normalizePhoneToE164(sanitizedCtas.actionDetails.whatsapp, formSelections.country) ||
+                sanitizedCtas.actionDetails.whatsapp
+              : null,
             actionWebsite: sanitizedCtas.actionDetails?.website || null,
             actionEmail: sanitizedCtas.actionDetails?.email || null,
             actionIos: sanitizedCtas.actionDetails?.ios || null,

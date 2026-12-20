@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { Bookmark, Loader2, Share2, UserPlus } from "lucide-react";
+import { Bookmark, Share2, UserPlus } from "lucide-react";
+import Button from "../Button";
 import styles from "./AdCardModals.module.css";
 import interactionStyles from "./AdCardInteraction.module.css";
 import type { AdReportType } from "../AdOptionsMenu";
@@ -28,6 +29,8 @@ export interface SharedModalProps {
   seenAds: string[];
   hasPoll?: boolean;
   hasVotedPoll?: boolean;
+  isFocusRevealed?: boolean;
+  isAudioLocked?: boolean;
   activeAction: "seen" | "earn" | "mutual" | null;
   successAction: "seen" | "earn" | "mutual" | null;
   interactionSecondsLeft: number;
@@ -70,6 +73,7 @@ export function AdModalBottomBar({
   seenAds,
   hasPoll = false,
   hasVotedPoll = false,
+  isFocusRevealed = true,
   activeAction,
   successAction,
   interactionSecondsLeft,
@@ -101,7 +105,10 @@ export function AdModalBottomBar({
       (isPlatformPost ? ad.display_mutual_button === true : ad.display_mutual_button !== false)
   );
   const standaloneMutualButton = canShowStandaloneMutualBtn ? (
-    <button
+    <Button
+      variant={mutualCount >= 50 ? "secondary" : "outline"}
+      size="sm"
+      loading={activeAction === "mutual"}
       className={
         mutualCount >= 50
           ? interactionStyles.mutualBtnDisabled
@@ -109,6 +116,7 @@ export function AdModalBottomBar({
       }
       type="button"
       disabled={isProcessing || !!activeAction}
+      icon={successAction === "mutual" ? undefined : <UserPlus size={11} strokeWidth={2} />}
       onClick={() => {
         if (viewerProfile && mutualCount >= 50) {
           if (typeof window !== "undefined") {
@@ -122,20 +130,8 @@ export function AdModalBottomBar({
       }}
       title="Add advertiser to mutuals"
     >
-      {activeAction === "mutual" ? (
-        <>
-          <Loader2 size={11} className={interactionStyles.spinner} />
-          <span>Mutual...</span>
-        </>
-      ) : successAction === "mutual" ? (
-        <span>Added</span>
-      ) : (
-        <>
-          <UserPlus size={11} strokeWidth={2} />
-          <span>Mutual+</span>
-        </>
-      )}
-    </button>
+      {successAction === "mutual" ? "Added" : "Mutual+"}
+    </Button>
   ) : null;
 
   return (
@@ -256,6 +252,7 @@ export function AdModalBottomBar({
             forceInView={true}
             hasPoll={hasPoll}
             hasVotedPoll={hasVotedPoll}
+            isFocusRevealed={isFocusRevealed}
             externalSecondsLeft={interactionSecondsLeft}
             onSecondsLeftChange={setInteractionSecondsLeft}
             externalStage={interactionStage}

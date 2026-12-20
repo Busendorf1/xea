@@ -167,7 +167,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
       expect(activeBiz.remainingCirculation).toBe(8000);
       expect(activeBiz.totalCtaClicks).toBe(30);
       expect(activeBiz.ctr).toBe(7.5);
-      expect(activeBiz.estimatedPlatformFeeMin).toBe(600);
+      expect(activeBiz.estimatedPlatformFeeMin).toBe(720);
 
       const adminDirect = computeAdFinancials(
         {
@@ -307,7 +307,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
       expect(summary.highlightsSpend).toBe(2500);
       expect(summary.platformEarnedRealized).toBe(3500);
       expect(summary.platformTotalEarnedIncludingHighlights).toBe(6000);
-      expect(summary.platformEarningAccruingMinFee).toBe(1350);
+      expect(summary.platformEarningAccruingMinFee).toBe(1620);
       expect(summary.totalPaidOutWithdrawals).toBe(4000);
       expect(summary.totalUnpaidLiability).toBe(3500);
     });
@@ -1087,8 +1087,8 @@ describe("Admin Market & Financial Intelligence Suite", () => {
       expect(summary.totalHighlightsVolume).toBe(8750);
       expect(summary.totalAdsVolume).toBe(21000);
       expect(summary.platformGdpTotal).toBe(29750);
-      expect(summary.netCompanyAdFee13_5Pct).toBeCloseTo(1485, 2);
-      expect(summary.affiliatePool1_5Pct).toBeCloseTo(165, 2);
+      expect(summary.netCompanyAdFee13_5Pct).toBeCloseTo(1782, 2);
+      expect(summary.affiliatePool1_5Pct).toBeCloseTo(198, 2);
       expect(summary.agentFollowerPoolEarned).toBe(350);
       expect(summary.unmonetizedPlatformEarned).toBe(1200);
       expect(summary.unmonetizedViewsCount).toBe(24);
@@ -1492,7 +1492,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
 
       const attRes = await GET(new NextRequest("http://localhost/api/admin/timeseries?metric=attention_worth_60s&granularity=hours&fresh=true"));
       const attJson = await attRes.json();
-      expect(attJson.currentValue).toBeCloseTo(187.5, 1); // 100 / 32 * 60 = 187.5
+      expect(attJson.currentValue).toBeCloseTo(194.36, 1); // (85 / 0.82) / 32 * 60 = 194.36
     });
 
     it("enforces zero server-only imports in client Admin components", () => {

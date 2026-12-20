@@ -13,6 +13,7 @@ import {
   XCircle,
 } from "lucide-react";
 import styles from "./adminStyles";
+import Button from "@/components/ui/Button";
 import { useAdminDialog } from "@/components/ui/AdminDialog";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 
@@ -324,24 +325,28 @@ export const AdminRecoveryTab = React.memo(function AdminRecoveryTab() {
               {st === "pending" ? "Recoverable" : st === "restored" ? "Restored" : "All"}
             </button>
           ))}
-          <button
+          <Button
             type="button"
-            onClick={() => void fetchItems(page, status, actionGroup, debouncedSearch, true)}
+            variant="secondary"
+            size="sm"
+            loading={loading}
             disabled={loading}
-            className={styles.btnAction}
+            icon={<RefreshCw size={14} />}
+            onClick={() => void fetchItems(page, status, actionGroup, debouncedSearch, true)}
           >
-            <RefreshCw size={14} className={loading ? styles.spin : ""} />
-            <span>Refresh</span>
-          </button>
-          <button
+            Refresh
+          </Button>
+          <Button
             type="button"
-            onClick={() => void handlePurgeExpired()}
+            variant="danger"
+            size="sm"
+            loading={actionKey === "purge"}
             disabled={Boolean(actionKey)}
-            className={`${styles.btnAction} ${styles.btnDanger}`}
+            icon={<Trash2 size={14} />}
+            onClick={() => void handlePurgeExpired()}
           >
-            <Trash2 size={14} />
-            <span>Purge &gt;30d</span>
-          </button>
+            Purge &gt;30d
+          </Button>
         </div>
       </div>
 
@@ -418,53 +423,42 @@ export const AdminRecoveryTab = React.memo(function AdminRecoveryTab() {
                   </div>
 
                   <div className={`${styles.cardFooter} ${styles.adminCls_95}`}>
-                    <button
+                    <Button
                       type="button"
-                      onClick={() => void handleOpenInspect(row)}
+                      variant="outline"
+                      size="sm"
                       disabled={Boolean(actionKey)}
-                      className={styles.btnAction}
+                      icon={<Eye size={14} />}
+                      onClick={() => void handleOpenInspect(row)}
                     >
-                      <Eye size={14} />
-                      <span>Inspect Snapshot</span>
-                    </button>
+                      Inspect Snapshot
+                    </Button>
 
                     {!isRestored && (
                       <>
-                        <button
+                        <Button
                           type="button"
+                          variant="secondary"
+                          size="sm"
+                          loading={actionKey === `item-${row.id}`}
+                          disabled={Boolean(actionKey)}
+                          icon={<RotateCcw size={14} />}
                           onClick={() => void handleRollbackItem(row)}
-                          disabled={Boolean(actionKey)}
-                          className={`${styles.btnAction} ${styles.btnSuccess}`}
                         >
-                          {actionKey === `item-${row.id}` ? (
-                            <span className={styles.btnSpinner} />
-                          ) : (
-                            <RotateCcw size={14} />
-                          )}
-                          <span>
-                            {actionKey === `item-${row.id}`
-                              ? "Rolling back..."
-                              : "Rollback This Item"}
-                          </span>
-                        </button>
+                          Rollback This Item
+                        </Button>
 
-                        <button
+                        <Button
                           type="button"
-                          onClick={() => void handleRollbackBatch(row.batch_id)}
+                          variant="primary"
+                          size="sm"
+                          loading={actionKey === `batch-${row.batch_id}`}
                           disabled={Boolean(actionKey)}
-                          className={`${styles.btnAction} ${styles.btnPrimary}`}
+                          icon={<Layers size={14} />}
+                          onClick={() => void handleRollbackBatch(row.batch_id)}
                         >
-                          {actionKey === `batch-${row.batch_id}` ? (
-                            <span className={styles.btnSpinner} />
-                          ) : (
-                            <Layers size={14} />
-                          )}
-                          <span>
-                            {actionKey === `batch-${row.batch_id}`
-                              ? "Restoring batch..."
-                              : "Rollback Entire Batch"}
-                          </span>
-                        </button>
+                          Rollback Entire Batch
+                        </Button>
                       </>
                     )}
                   </div>
@@ -564,15 +558,17 @@ export const AdminRecoveryTab = React.memo(function AdminRecoveryTab() {
                             <code>
                               {so.bucket}/{so.path}
                             </code>
-                            <button
+                            <Button
                               type="button"
-                              onClick={() => void handleRestoreStorageFile(so.bucket, so.path)}
+                              variant="secondary"
+                              size="sm"
+                              loading={Boolean(actionKey)}
                               disabled={Boolean(actionKey)}
-                              className={`${styles.btnAction} ${styles.btnSuccess}`}
+                              icon={<RotateCcw size={13} />}
+                              onClick={() => void handleRestoreStorageFile(so.bucket, so.path)}
                             >
-                              <RotateCcw size={13} />
-                              <span>Restore File</span>
-                            </button>
+                              Restore File
+                            </Button>
                           </div>
                         ))}
                       </div>
@@ -592,24 +588,27 @@ export const AdminRecoveryTab = React.memo(function AdminRecoveryTab() {
             </div>
 
             <div className={styles.modalFooter}>
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 onClick={() => setInspectItem(null)}
                 disabled={Boolean(actionKey)}
-                className={styles.btnAction}
               >
                 Close
-              </button>
+              </Button>
               {!inspectItem.restored_at && (
-                <button
+                <Button
                   type="button"
-                  onClick={() => void handleRollbackItem(inspectItem)}
+                  variant="primary"
+                  size="sm"
+                  loading={actionKey === `item-${inspectItem.id}`}
                   disabled={Boolean(actionKey)}
-                  className={`${styles.btnAction} ${styles.btnSuccess}`}
+                  icon={<RotateCcw size={14} />}
+                  onClick={() => void handleRollbackItem(inspectItem)}
                 >
-                  <RotateCcw size={14} />
-                  <span>Rollback This Item</span>
-                </button>
+                  Rollback This Item
+                </Button>
               )}
             </div>
           </div>

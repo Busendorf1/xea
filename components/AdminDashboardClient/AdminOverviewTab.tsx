@@ -31,6 +31,22 @@ export interface AdminStats {
   reportedCount: number;
   helpTicketsCount: number;
   pausedAdsCount: number;
+  platformFeeSummary?: {
+    totalFeeNgn: number;
+    totalTransactions: number;
+    todayFeeNgn: number;
+    todayTransactions: number;
+    last30dFeeNgn: number;
+    last30dTransactions: number;
+    totalFeeUsdNative: number;
+    byType?: {
+      withdrawal: number;
+      p2p_transfer: number;
+      ad_payment: number;
+      highlight: number;
+      boost: number;
+    };
+  } | null;
 }
 
 interface AdminOverviewTabProps {
@@ -41,6 +57,8 @@ interface AdminOverviewTabProps {
   formatCurrency: (amount: number | string) => string;
   onOpenMarketIntelligence?: () => void;
   onOpenChart?: (req: ChartLaunchRequest) => void;
+  onInspectUser?: (email: string) => void;
+  onOpenReconciliation?: () => void;
 }
 
 export default function AdminOverviewTab({
@@ -51,6 +69,8 @@ export default function AdminOverviewTab({
   formatCurrency,
   onOpenMarketIntelligence,
   onOpenChart,
+  onInspectUser,
+  onOpenReconciliation,
 }: AdminOverviewTabProps) {
   const [marketSummary, setMarketSummary] = useState<PlatformFinancialSummary | null>(null);
 
@@ -120,7 +140,10 @@ export default function AdminOverviewTab({
       ) : (
         <>
           {/* Live activity (online users) + security signals */}
-          <AdminSecuritySignalsSection />
+          <AdminSecuritySignalsSection
+            onInspectUser={onInspectUser}
+            onOpenReconciliation={onOpenReconciliation}
+          />
 
           {/* Section 1: Financial Pulse */}
           <section className={styles.edSection}>
@@ -267,6 +290,28 @@ export default function AdminOverviewTab({
                     : `${maskMoney(stats.totalWithdrawal)} in withdrawals processing`}
                 </span>
               </div>
+              <div className={styles.edMetricCell}>
+                <span className={styles.edMetricLabel}>
+                  Paayh Charge Revenue (₦10 / $0.01)
+                </span>
+                <span
+                  className={styles.edMetricValue}
+                  title={
+                    stats.platformFeeSummary
+                      ? maskMoney(stats.platformFeeSummary.totalFeeNgn)
+                      : undefined
+                  }
+                >
+                  {stats.platformFeeSummary
+                    ? maskMoney(stats.platformFeeSummary.totalFeeNgn)
+                    : "—"}
+                </span>
+                <span className={styles.edMetricNote}>
+                  {stats.platformFeeSummary
+                    ? `Today ${maskMoney(stats.platformFeeSummary.todayFeeNgn)} · ${stats.platformFeeSummary.totalTransactions.toLocaleString()} txns · 30d ${maskMoney(stats.platformFeeSummary.last30dFeeNgn)}`
+                    : "Apply fee ledger migration to track ₦10 / $0.01 charges"}
+                </span>
+              </div>
             </div>
           </section>
 
@@ -310,7 +355,7 @@ export default function AdminOverviewTab({
                     type="button"
                     className={styles.edMetricQuickPill}
                     onClick={() =>
-                      onOpenChart({ metric: "attention_worth_16s", title: "Attention Worth (16s / 60s / 1h+)" })
+                      onOpenChart({ metric: "attention_worth_16s", title: "Attention Worth (20s / 60s / 1h+)" })
                     }
                   >
                     Attention Rate Graph

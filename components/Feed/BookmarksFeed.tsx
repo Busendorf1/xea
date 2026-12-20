@@ -356,17 +356,18 @@ export default function BookmarksFeed({
         publisherEmail?: string | null;
       }>).detail;
       if (!detail) return;
-      const targetPubKey = detail.publisherKey ? String(detail.publisherKey).trim() : "";
+      const targetPubKey = detail.publisherKey ? String(detail.publisherKey).toLowerCase().trim() : "";
       const targetPubEmail = detail.publisherEmail ? String(detail.publisherEmail).toLowerCase().trim() : "";
       const targetAdId = detail.adId ? String(detail.adId) : "";
       setAds((prev) =>
         prev.map((item: any) => {
           const sameId = targetAdId && String(item.id) === targetAdId;
-          const samePubKey = targetPubKey && String(item.publisher_key || "").trim() === targetPubKey;
+          const samePubKey =
+            targetPubKey && String(item.publisher_key || "").toLowerCase().trim() === targetPubKey;
           const samePubEmail =
             targetPubEmail && String(item.user_email || "").toLowerCase().trim() === targetPubEmail;
           if (sameId || samePubKey || samePubEmail) {
-            return { ...item, is_mutual: true };
+            return { ...item, is_mutual: true, display_mutual_button: false };
           }
           return item;
         })

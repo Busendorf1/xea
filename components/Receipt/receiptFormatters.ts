@@ -29,6 +29,8 @@ export interface ResolvedReceiptData {
   earningCategoryLabel: string;
   earningSourceLabel: string;
   charge: number;
+  koraFee: number;
+  paayhFee: number;
   discount: number;
   netAmount: number;
   formattedDateTime: string;
@@ -194,6 +196,15 @@ export function resolveReceiptData(
     : "";
 
   const charge = resolveWithdrawalCharge(rawAmount, meta, isWithdrawal);
+  const parseFeePart = (v: unknown): number => {
+    if (v === undefined || v === null || String(v).trim() === "") return 0;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Number(n.toFixed(2)) : 0;
+  };
+  const koraFee = isWithdrawal
+    ? parseFeePart(meta.kora_fee ?? meta.gateway_fee ?? meta.kora_data?.fee)
+    : 0;
+  const paayhFee = isWithdrawal ? parseFeePart(meta.paayh_fee) : 0;
   const discount =
     typeof meta.discount === "number"
       ? meta.discount
@@ -285,6 +296,8 @@ export function resolveReceiptData(
     earningCategoryLabel,
     earningSourceLabel,
     charge,
+    koraFee,
+    paayhFee,
     discount,
     netAmount,
     formattedDateTime,
@@ -347,7 +360,11 @@ export function buildPrintableReceiptPayload(
   if (data.recipientUsername && data.recipientUsername !== data.destinationName) {
     rows.push({ label: "Recipient", value: data.recipientUsername });
   }
-  if (data.charge > 0) {
+  if (data.koraFee > 0 && data.paayhFee > 0) {
+    rows.push({ label: "Bank Transfer Fee (Kora)", value: data.formatNaira(data.koraFee) });
+    rows.push({ label: "Paayh Service Fee", value: data.formatNaira(data.paayhFee) });
+    rows.push({ label: "Total Charges", value: data.formatNaira(data.charge) });
+  } else if (data.charge > 0) {
     rows.push({ label: "Withdrawal Charge", value: data.formatNaira(data.charge) });
   }
   if (data.discount > 0) {
@@ -355,7 +372,7 @@ export function buildPrintableReceiptPayload(
   }
   if (data.charge > 0 || data.discount > 0) {
     rows.push({
-      label: "Net Amount",
+      label: data.isWithdrawal ? "You Received" : "Net Amount",
       value: data.formatNaira(data.netAmount),
       highlight: true,
     });

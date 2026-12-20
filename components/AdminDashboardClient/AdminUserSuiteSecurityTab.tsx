@@ -1,6 +1,8 @@
 "use client";
 
 import React from "react";
+import Button from "@/components/ui/Button";
+import { useAdminDialog } from "@/components/ui/AdminDialog";
 import styles from "./adminStyles";
 
 export interface AdminUserSuiteSecurityTabProps {
@@ -75,6 +77,7 @@ export function AdminUserSuiteSecurityTab({
   setAgencyBanDetachFollowers,
   setShowAgencyBanDialog,
 }: AdminUserSuiteSecurityTabProps) {
+  const { promptDialog } = useAdminDialog();
   return (
     <>
       {/* MONETIZATION CONTROLS */}
@@ -89,26 +92,34 @@ export function AdminUserSuiteSecurityTab({
             </p>
           </div>
           <div className={styles.flexGapSm}>
-            <button
+            <Button
+              variant={isMonetized ? "danger" : "primary"}
+              size="sm"
+              loading={userActionSubmitting && activeActionId === `toggle-monetize-${activeUser.id}`}
               disabled={userActionSubmitting}
               onClick={() => handleToggleMonetization && handleToggleMonetization(activeUser)}
-              className={`${styles.btnAction} ${isMonetized ? styles.btnDanger : styles.btnSuccess}`}
             >
               {isMonetized ? "Disable Monetization" : "Enable Monetization"}
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={userActionSubmitting && activeActionId === `reset-clicks-${activeUser.id}`}
               disabled={userActionSubmitting}
-              onClick={() => {
-                const target = prompt("Set monetization ad clicks count (e.g. 0 to reset, 500 to unlock):", "500");
+              onClick={async () => {
+                const target = await promptDialog(
+                  "Set monetization ad clicks count (e.g. 0 to reset, 500 to unlock):",
+                  "500",
+                  "Override Monetization Clicks"
+                );
                 if (target !== null) {
                   const n = parseInt(target, 10);
                   if (!isNaN(n)) handleResetClicks && handleResetClicks(activeUser, n);
                 }
               }}
-              className={styles.btnAction}
             >
               Override Clicks
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -148,58 +159,79 @@ export function AdminUserSuiteSecurityTab({
         )}
 
         <div className={styles.suspensionButtonGroup}>
-          <button
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            loading={userActionSubmitting && activeActionId === `suspend-${activeUser.id}-2`}
             disabled={userActionSubmitting}
             onClick={() => handleSuspendUser(activeUser, 2)}
-            className={`${styles.btnAction} ${styles.btnDanger}`}
           >
             Block 2 Hrs
-          </button>
-          <button
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            loading={userActionSubmitting && activeActionId === `suspend-${activeUser.id}-24`}
             disabled={userActionSubmitting}
             onClick={() => handleSuspendUser(activeUser, 24)}
-            className={`${styles.btnAction} ${styles.btnDanger}`}
           >
             Block 24 Hrs
-          </button>
-          <button
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            loading={userActionSubmitting && activeActionId === `suspend-${activeUser.id}-72`}
             disabled={userActionSubmitting}
             onClick={() => handleSuspendUser(activeUser, 72)}
-            className={`${styles.btnAction} ${styles.btnDanger}`}
           >
             Block 3 Days
-          </button>
-          <button
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            loading={userActionSubmitting && activeActionId === `suspend-${activeUser.id}-168`}
             disabled={userActionSubmitting}
             onClick={() => handleSuspendUser(activeUser, 168)}
-            className={`${styles.btnAction} ${styles.btnDanger}`}
           >
             Block 7 Days
-          </button>
-          <button
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            loading={userActionSubmitting && activeActionId === `suspend-${activeUser.id}-720`}
             disabled={userActionSubmitting}
             onClick={() => handleSuspendUser(activeUser, 720)}
-            className={`${styles.btnAction} ${styles.btnDanger}`}
           >
             Block 30 Days
-          </button>
-          <button
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            loading={userActionSubmitting && activeActionId === `suspend-${activeUser.id}--1`}
             disabled={userActionSubmitting}
             onClick={() => handleSuspendUser(activeUser, -1)}
-            className={`${styles.btnAction} ${styles.btnDanger}`}
           >
             PERMANENT BLOCK
-          </button>
+          </Button>
           {(activeUser.suspended_until ||
             activeUser.ad_account_status === "temp_blocked" ||
             activeUser.ad_account_status === "perm_banned") && (
-            <button
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={userActionSubmitting && activeActionId === `suspend-${activeUser.id}-0`}
               disabled={userActionSubmitting}
               onClick={() => handleSuspendUser(activeUser, 0)}
-              className={`${styles.btnAction} ${styles.btnSuccess}`}
             >
               Unblock User
-            </button>
+            </Button>
           )}
         </div>
 
@@ -212,13 +244,16 @@ export function AdminUserSuiteSecurityTab({
             value={customSuspensionDateTime}
             onChange={(e) => setCustomSuspensionDateTime(e.target.value)}
           />
-          <button
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            loading={userActionSubmitting && activeActionId === `custom-suspend-${activeUser.id}`}
             disabled={userActionSubmitting}
             onClick={handleCustomSuspend}
-            className={`${styles.btnAction} ${styles.btnWarning} ${styles.fontSm}`}
           >
             Apply Exact Expiry
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -237,32 +272,41 @@ export function AdminUserSuiteSecurityTab({
             )}
           </div>
           <div className={styles.flexGapSm}>
-            <button
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={userActionSubmitting}
               onClick={() => {
                 setBanModalUser(activeUser);
                 setBanModalStatus(activeUser.ad_account_status || "temp_banned");
                 setBanModalReason(activeUser.ad_ban_reason || "");
               }}
-              className={`${styles.btnAction} ${styles.adminCls_51}`}
             >
               Ad Ban / Restrict
-            </button>
+            </Button>
             {isDeactivated ? (
-              <button
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={userActionSubmitting && activeActionId === `deactivate-${activeUser.id}`}
                 disabled={userActionSubmitting}
                 onClick={() => handleDeactivateAccount && handleDeactivateAccount(activeUser, false)}
-                className={`${styles.btnAction} ${styles.btnSuccess}`}
               >
                 Reactivate Account
-              </button>
+              </Button>
             ) : (
-              <button
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                loading={userActionSubmitting && activeActionId === `deactivate-${activeUser.id}`}
                 disabled={userActionSubmitting}
                 onClick={() => handleDeactivateAccount && handleDeactivateAccount(activeUser, true)}
-                className={`${styles.btnAction} ${styles.btnWarning}`}
               >
                 Deactivate Account
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -308,26 +352,35 @@ export function AdminUserSuiteSecurityTab({
 
         <div className={styles.suspensionButtonGroup}>
           {isAgentBanned ? (
-            <button
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={userActionSubmitting && activeActionId === `ban-agent-${activeUser.id}`}
               disabled={userActionSubmitting}
               onClick={() => handleBanAgent && handleBanAgent(activeUser, { banType: "unban", reason: "Administrative reinstatement" })}
-              className={`${styles.btnAction} ${styles.btnSuccess}`}
             >
               Lift Agency Ban
-            </button>
+            </Button>
           ) : (
             <>
               {isAgent && (
-                <button
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  loading={userActionSubmitting && activeActionId === `toggle-agent-${activeUser.id}`}
                   disabled={userActionSubmitting}
                   onClick={() => handleToggleAgent && handleToggleAgent(activeUser, false)}
-                  className={`${styles.btnAction} ${styles.btnWarning}`}
                   title="Revert user to standard account without a ban penalty"
                 >
                   Revoke Agent Status
-                </button>
+                </Button>
               )}
-              <button
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
                 disabled={userActionSubmitting}
                 onClick={() => {
                   setAgencyBanType("temp");
@@ -336,11 +389,13 @@ export function AdminUserSuiteSecurityTab({
                   setAgencyBanDetachFollowers(false);
                   setShowAgencyBanDialog(true);
                 }}
-                className={`${styles.btnAction} ${styles.btnDanger}`}
               >
                 Ban 7 Days
-              </button>
-              <button
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
                 disabled={userActionSubmitting}
                 onClick={() => {
                   setAgencyBanType("temp");
@@ -349,11 +404,13 @@ export function AdminUserSuiteSecurityTab({
                   setAgencyBanDetachFollowers(true);
                   setShowAgencyBanDialog(true);
                 }}
-                className={`${styles.btnAction} ${styles.btnDanger}`}
               >
                 Ban 30 Days
-              </button>
-              <button
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
                 disabled={userActionSubmitting}
                 onClick={() => {
                   setAgencyBanType("perm");
@@ -361,11 +418,13 @@ export function AdminUserSuiteSecurityTab({
                   setAgencyBanDetachFollowers(true);
                   setShowAgencyBanDialog(true);
                 }}
-                className={`${styles.btnAction} ${styles.btnDanger}`}
               >
                 PERMANENT BAN
-              </button>
-              <button
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
                 disabled={userActionSubmitting}
                 onClick={() => {
                   setAgencyBanType("temp");
@@ -374,21 +433,23 @@ export function AdminUserSuiteSecurityTab({
                   setAgencyBanDetachFollowers(true);
                   setShowAgencyBanDialog(true);
                 }}
-                className={`${styles.btnAction} ${styles.adminCls_51}`}
               >
                 Custom Agency Ban...
-              </button>
+              </Button>
             </>
           )}
           {(userNetwork?.invites?.length > 0 || userReferrals.length > 0) && (
-            <button
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={userActionSubmitting && activeActionId === `remove-followers-${activeUser.id}`}
               disabled={userActionSubmitting}
               onClick={() => handleRemoveAllFollowers && handleRemoveAllFollowers(activeUser)}
-              className={`${styles.btnAction} ${styles.btnDanger}`}
               title="Detach all followers from this agent"
             >
               Purge All Followers ({userNetwork?.invites?.length || userReferrals.length})
-            </button>
+            </Button>
           )}
         </div>
       </div>

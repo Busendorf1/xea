@@ -95,7 +95,7 @@ export default function OverviewHeadlineAndPulse({
               {maskMoney(s.inCirculationTotal)}
             </span>
             <span className={styles.edMetricNote}>
-              85% earner pool left: {maskMoney(s.yetToBePaidOutActiveEarnerPool)}
+              82% earner pool left: {maskMoney(s.yetToBePaidOutActiveEarnerPool)}
             </span>
           </div>
 
@@ -127,7 +127,7 @@ export default function OverviewHeadlineAndPulse({
           <div className={styles.edMetricCell}>
             <span className={styles.edMetricLabel}>
               Platform Earned (Realized)
-              <MetricInfoTip text="Realized platform ad margin (Delivered Ad Spend minus User Earner Credits Issued — captures both the 15% fee and unmonetized retained views) + Total Highlights Revenue + Forfeited Absorbed." />
+              <MetricInfoTip text="Realized platform ad margin (Delivered Ad Spend minus User Earner Credits Issued — captures both the 18% fee and unmonetized retained views) + Total Highlights Revenue + Forfeited Absorbed." />
               {onOpenChart && (
                 <GraphTriggerButton
                   title="Graph Platform Revenue"
@@ -147,7 +147,7 @@ export default function OverviewHeadlineAndPulse({
               {maskMoney(s.platformTotalEarnedIncludingHighlights)}
             </span>
             <span className={styles.edMetricNote}>
-              Accruing 15% live: {maskMoney(s.platformEarningAccruingMinFee)} · Today{" "}
+              Accruing 18% live: {maskMoney(s.platformEarningAccruingMinFee)} · Today{" "}
               {maskMoney(s.platformEarningToday)}
             </span>
           </div>
@@ -238,7 +238,7 @@ export default function OverviewHeadlineAndPulse({
           <div>
             <p className={styles.edSectionEyebrow}>Attention Valuation &amp; Priority Pools</p>
             <h2 className={styles.edSectionTitle}>
-              Worth of Attention (1 View, 16s, 60s, 1h, 1d, 1w, 1m) &amp; Bidding Pool
+              Worth of Attention (1 View, 20s, 60s, 1h, 1d, 1w, 1m) &amp; Bidding Pool
             </h2>
           </div>
         </div>
@@ -252,7 +252,7 @@ export default function OverviewHeadlineAndPulse({
                 metric: "attention_worth_1" as const,
               },
               {
-                label: "16 Seconds Block",
+                label: "20 Seconds Block",
                 val: maskMoney(s.worthOf16Seconds),
                 metric: "attention_worth_16s" as const,
               },

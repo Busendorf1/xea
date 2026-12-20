@@ -27,7 +27,8 @@
 }
 
 .modalContent {
-  background-color: var(--card-bg);
+  background-color: var(--surface-elevated, var(--card-bg));
+  color: var(--foreground);
   border: 1px solid var(--card-border);
   border-radius: var(--radius-card, 22px);
   width: 100%;
@@ -215,7 +216,7 @@ select.formInput {
 }
 
 select.formInput option {
-  background-color: var(--card-bg);
+  background-color: var(--surface-elevated, var(--card-bg));
   color: var(--foreground);
   padding: 6px 10px;
 }
@@ -235,9 +236,10 @@ select.formInput option {
 .resolvingPill {
   font-size: 0.76rem;
   color: var(--text-muted);
-  padding: 0.3rem 0.5rem;
-  background: var(--sidebar-bg);
-  border-radius: 6px;
+  padding: 0.35rem 0.65rem;
+  background: var(--input-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
 }
 
 .resolvedPill {
@@ -245,8 +247,8 @@ select.formInput option {
   align-items: center;
   gap: 0.4rem;
   padding: 0.35rem 0.65rem;
-  background-color: rgba(16, 185, 129, 0.08);
-  border: 1px solid rgba(16, 185, 129, 0.2);
+  background-color: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.28);
   border-radius: 8px;
 }
 
@@ -298,9 +300,48 @@ select.formInput option {
   transform: scale(0.98);
 }
 
+.brandSubmitBtn {
+  width: 100%;
+  margin-top: 0.25rem;
+  flex-shrink: 0;
+}
+
+.turnstileBox {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  background: var(--input-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.turnstileHidden {
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  position: absolute;
+  pointer-events: none;
+}
+
+.turnstileHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.turnstileError {
+  font-size: 0.74rem;
+  color: var(--danger);
+}
+
 .submitBtn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+  pointer-events: none;
 }
 
 /* ── Withdrawal modal: balance row ── */
@@ -409,12 +450,12 @@ select.formInput option {
 
 /* Withdrawal Modal Clean Classes */
 .balanceWarningBox {
-  background: rgba(239, 68, 68, 0.1);
-  border: 1px solid rgba(239, 68, 68, 0.25);
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.28);
   border-radius: 10px;
   padding: 10px 14px;
   font-size: 12px;
-  color: #ef4444;
+  color: var(--danger, #ef4444);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -422,7 +463,7 @@ select.formInput option {
 }
 
 .feeSummaryCard {
-  background: var(--sidebar-bg);
+  background: var(--input-bg);
   border: 1px solid var(--card-border);
   border-radius: 12px;
   padding: 12px 14px;
@@ -951,6 +992,61 @@ select.formInput option {
 
 .historyRepeatBtn:hover {
   border-color: var(--foreground);
+}
+
+/* Explicit Dark Theme & System Dark Mode Parity */
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .modalOverlay {
+    background-color: rgba(0, 0, 0, 0.72);
+  }
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .modalContent {
+    background-color: var(--surface-elevated, #0c0c0e);
+    border-color: var(--card-border, #1f1f22);
+    color: var(--foreground, #ffffff);
+  }
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .feeSummaryCard,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .resolvingPill,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .turnstileBox {
+    background-color: #141418;
+    border-color: #27272a;
+  }
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .formInput {
+    background-color: #141418;
+    border-color: #27272a;
+    color: #ffffff;
+  }
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) select.formInput option {
+    background-color: #141418;
+    color: #ffffff;
+  }
+}
+
+:global([data-theme='dark']) .modalOverlay {
+  background-color: rgba(0, 0, 0, 0.72);
+}
+
+:global([data-theme='dark']) .modalContent {
+  background-color: var(--surface-elevated, #0c0c0e);
+  border-color: var(--card-border, #1f1f22);
+  color: var(--foreground, #ffffff);
+}
+
+:global([data-theme='dark']) .feeSummaryCard,
+:global([data-theme='dark']) .resolvingPill,
+:global([data-theme='dark']) .turnstileBox {
+  background-color: #141418;
+  border-color: #27272a;
+}
+
+:global([data-theme='dark']) .formInput {
+  background-color: #141418;
+  border-color: #27272a;
+  color: #ffffff;
+}
+
+:global([data-theme='dark']) select.formInput option {
+  background-color: #141418;
+  color: #ffffff;
 }
 
 @media screen and (max-width: 768px) {

@@ -325,6 +325,7 @@ describe("XEA 500M+ Database Indexes & Hot-Path Scale Optimizations", () => {
       vi.doMock("@/lib/redis", () => ({
         default: {
           status: "ready",
+          get: vi.fn(async () => null),
           set: vi.fn(async () => "OK"),
           lrange: vi.fn(async () => []),
           eval: vi.fn(async () => 1),
@@ -335,16 +336,43 @@ describe("XEA 500M+ Database Indexes & Hot-Path Scale Optimizations", () => {
       }));
       vi.doMock("@/lib/utils/dbAdmin", () => ({
         default: {
-          from: vi.fn(() => ({
+          rpc: vi.fn(async (fn: string) => {
+            if (fn === "evaluate_withdrawal_security_gate") {
+              return {
+                data: {
+                  decision: "allow",
+                  risk_score: 0,
+                  reasons: [],
+                  code: "ALLOW",
+                  ledger_verified: true,
+                  hourly_cap_ngn: 500000,
+                  daily_cap_ngn: 2000000,
+                  instant_max_ngn: 100000,
+                  auto_restore_hours: 24,
+                },
+                error: null,
+              };
+            }
+            if (fn === "consume_withdrawal_clearance_nonce") {
+              return { data: true, error: null };
+            }
+            return { data: null, error: null };
+          }),
+          from: vi.fn((table: string) => ({
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
                 in: vi.fn().mockReturnValue({
                   order: vi.fn().mockReturnValue({
-                    limit: vi.fn(async () => ({ data: queuedPayouts, error: null })),
+                    limit: vi.fn(async () => ({
+                      data: table === "payments" ? queuedPayouts : [],
+                      error: null,
+                    })),
                   }),
                 }),
+                maybeSingle: vi.fn(async () => ({ data: null, error: null })),
               }),
             }),
+            insert: vi.fn(async () => ({ data: null, error: null })),
             update: vi.fn(() => ({
               eq: vi.fn(() => ({
                 in: vi.fn(() => ({

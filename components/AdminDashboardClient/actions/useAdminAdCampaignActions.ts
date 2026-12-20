@@ -64,6 +64,7 @@ export interface AdminAdCampaignParams {
   handleTabChange: (tab: AdminTab) => void;
   alertDialog: (message: string, title?: string) => Promise<boolean | void>;
   confirmDialog: (message: string, title?: string, isDestructive?: boolean) => Promise<boolean>;
+  promptDialog: (message: string, defaultValue?: string, title?: string) => Promise<string | null>;
 }
 
 export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
@@ -88,6 +89,7 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
     handleTabChange,
     alertDialog,
     confirmDialog,
+    promptDialog,
   } = params;
 
   const handleApproveAd = async (ad: any) => {
@@ -126,8 +128,10 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
 
   const handleRejectAd = async (ad: any) => {
     if (campaignActionLoading) return;
-    const feedback = prompt(
-      "Enter a reason or feedback for rejecting this Ad (the advertiser will see this to adjust their campaign):"
+    const feedback = await promptDialog(
+      "Enter a reason or feedback for rejecting this Ad (the advertiser will see this to adjust their campaign):",
+      "",
+      "Reject Ad Campaign"
     );
     if (feedback === null) return;
 
@@ -170,7 +174,11 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
     const targetState = !ad.is_paused;
     let statement: string | null = null;
     if (targetState) {
-      statement = prompt("Enter a reason or statement for pausing this ad campaign (visible to the advertiser):");
+      statement = await promptDialog(
+        "Enter a reason or statement for pausing this ad campaign (visible to the advertiser):",
+        "",
+        "Pause Ad Campaign"
+      );
       if (statement === null) return;
     }
 
@@ -219,8 +227,10 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
 
   const handleDeactivateAd = async (ad: any) => {
     if (campaignActionLoading) return;
-    const reason = prompt(
-      "Enter a reason or statement for deactivating this ad campaign (visible to the advertiser):"
+    const reason = await promptDialog(
+      "Enter a reason or statement for deactivating this ad campaign (visible to the advertiser):",
+      "",
+      "Deactivate Ad Campaign"
     );
     if (reason === null) return;
 

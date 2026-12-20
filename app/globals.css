@@ -113,6 +113,7 @@
     --input-border: #1f1f22;
     --sidebar-bg: var(--obsidian-dark);
     --success: #ffffff;
+    --emerald-status: #10b981;
     --danger: #ef4444;
     --badge-gold: var(--foreground);
     --badge-gold-bg: transparent;
@@ -145,6 +146,7 @@
   --input-border: #1f1f22;
   --sidebar-bg: var(--obsidian-dark);
   --success: #ffffff;
+  --emerald-status: #10b981;
   --danger: #ef4444;
   --badge-gold: var(--foreground);
   --badge-gold-bg: transparent;

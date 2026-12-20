@@ -43,11 +43,11 @@ describe("Withdrawal Validation, Kora-Only Fees & Receipt Normalization", () => 
 
   it("PayoutProvider enforces Kora-only active gateway and 3-tier Kora transfer fees", () => {
     expect(PayoutProvider.getActiveGateway()).toBe("kora");
-    expect(PayoutProvider.calculateTransferFee(5000)).toBe(15);
-    expect(PayoutProvider.calculateTransferFee(10000)).toBe(25);
-    expect(PayoutProvider.calculateTransferFee(50000)).toBe(25);
-    expect(PayoutProvider.calculateTransferFee(50001)).toBe(35);
-    expect(PayoutProvider.calculateTransferFee(250000)).toBe(35);
+    expect(PayoutProvider.calculateTransferFee(5000)).toBe(53.75);
+    expect(PayoutProvider.calculateTransferFee(10000)).toBe(53.75);
+    expect(PayoutProvider.calculateTransferFee(50000)).toBe(53.75);
+    expect(PayoutProvider.calculateTransferFee(50001)).toBe(53.75);
+    expect(PayoutProvider.calculateTransferFee(250000)).toBe(53.75);
   });
 
   it("normalizeReceiptTransaction computes Kora fees by default while preserving historical Paystack receipt fees read-only", () => {
@@ -60,8 +60,8 @@ describe("Withdrawal Validation, Kora-Only Fees & Receipt Normalization", () => 
       metadata: {},
     });
     expect(koraRow.provider).toBe("kora");
-    expect(koraRow.fee).toBe(25);
-    expect(koraRow.net_amount).toBe(24975);
+    expect(koraRow.fee).toBe(53.75);
+    expect(koraRow.net_amount).toBe(24946.25);
 
     const historicalRow = normalizeReceiptTransaction({
       id: "wd-old-1",

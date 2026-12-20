@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
-import redisConnection, { scanDeletePattern } from "@/lib/redis";
+import redisConnection from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
 
@@ -38,7 +38,7 @@ async function invalidateDualAuthCaches() {
     ];
     await Promise.all([
       ...keysToDelete.map((k) => redisConnection.del(k).catch(() => 0)),
-      scanDeletePattern("admin:users:list:*").catch(() => {}),
+      redisConnection.incr("admin:lists:version").catch(() => 0),
     ]);
   } catch {}
 }
@@ -128,7 +128,7 @@ export async function GET(req: NextRequest) {
         .from("pending_admin_requests")
         .select(
           "id, action_type, requested_by, target_identifier, amount_naira, payload, reason, status, approved_by, rejected_by, rejection_reason, created_at, updated_at",
-          { count: "exact" }
+          { count: !search && status === "ALL" ? "planned" : "exact" }
         );
 
       if (status && status !== "ALL") {

@@ -99,7 +99,7 @@ function AttentionMarketTicker({
   const isUSD = getUserCurrency(country) === "USD";
   const catKey = (selectedCategory || "business").toLowerCase();
   const localizedFloor = getLocalizedAdFloorRate(catKey, country);
-  const baseNgnFloor = NGN_AD_RATES[catKey] ?? NGN_AD_RATES.business ?? 37;
+  const baseNgnFloor = NGN_AD_RATES[catKey] ?? NGN_AD_RATES.business ?? 76;
   const rawCategoryRate = rates[catKey] || {
     floorPrice: baseNgnFloor,
     highestBid: baseNgnFloor,
@@ -192,6 +192,13 @@ function AttentionMarketTicker({
 
   const activeBidRate = bidPrice || currentCategoryRate.floorPrice;
   const totalBiddedCost = activeBidRate * (impressions || 100);
+  const nextBidAboveFloor = isUSD
+    ? Math.round((currentCategoryRate.floorPrice + 0.01) * 100) / 100
+    : Math.round(currentCategoryRate.floorPrice) + 1;
+  const nextBidAboveTop = isUSD
+    ? Math.round((currentCategoryRate.highestBid + 0.01) * 100) / 100
+    : Math.round(currentCategoryRate.highestBid) + 1;
+  const hasHigherBidder = currentCategoryRate.highestBid > currentCategoryRate.floorPrice;
 
   // Projected Rank Logic
   const rankStatus = useMemo(() => {
@@ -232,6 +239,26 @@ function AttentionMarketTicker({
           <span className={styles.slider}></span>
         </label>
       </div>
+
+      {/* Bidding Delivery Speed Guidance (always visible in bidding section) */}
+      <p className={styles.biddingHintBox} role="note">
+        {hasHigherBidder ? (
+          <>
+            The floor price is <strong>{formatCurrency(currentCategoryRate.floorPrice)}</strong>. If you bid{" "}
+            <strong>{formatCurrency(nextBidAboveFloor)}</strong> or more, your content will deliver faster than
+            content on the current floor price, and bid <strong>{formatCurrency(nextBidAboveTop)}</strong> or more
+            to deliver faster than the current highest bidder (
+            <strong>{formatCurrency(currentCategoryRate.highestBid)}</strong>).
+          </>
+        ) : (
+          <>
+            The floor price is <strong>{formatCurrency(currentCategoryRate.floorPrice)}</strong>. If you bid{" "}
+            <strong>{formatCurrency(nextBidAboveFloor)}</strong> or more, your content will deliver faster than
+            content on the current floor price and the current highest bidder (
+            <strong>{formatCurrency(currentCategoryRate.highestBid)}</strong>).
+          </>
+        )}
+      </p>
 
       {/* Expanded Spotlight Bidding Panel */}
       <AnimatePresence initial={false}>

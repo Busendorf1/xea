@@ -7,7 +7,7 @@ export interface SpecialRoleConfig {
   isCareer: boolean;
   isAffiliate: boolean;
   affiliateRole: string | null;
-  affiliateShareRate: number; // Fraction of total ad CPI (0.015 = 1.5% of ad CPI, i.e. 10% of the 15% platform fee)
+  affiliateShareRate: number; // Fraction of total ad CPI (0.018 = 1.8% of ad CPI, i.e. 10% of the 18% platform fee)
 }
 
 export const PRECONFIGURED_SPECIAL_ROLES: Record<string, SpecialRoleConfig> = {};

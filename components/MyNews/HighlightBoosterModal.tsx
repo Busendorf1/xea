@@ -8,6 +8,7 @@ import { computeHighlightBoostQuote } from "@/lib/ads/boostQuote";
 import { computeFeedRetargetDailyCost, getHighlightDailyFloorRateLocal, normalizeHighlightType } from "@/lib/highlights/highlightLifecycle";
 import LocationSelector from "../LocationSelector";
 import PaymentConfirmationModal from "@/components/ui/PaymentConfirmationModal";
+import Button from "@/components/ui/Button";
 import { isWalletPinErrorResponse, formatWalletPinErrorMessage } from "@/components/ui/WalletPinField";
 import { HighlightItem } from "./types";
 import styles from "../MyAds/CampaignBoosterModal.module.css";
@@ -426,18 +427,19 @@ export default function HighlightBoosterModal({
               </div>
             </div>
 
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="lg"
+              loading={boosting}
               className={`${styles.boostBtn} ${styles.boostLaunchBtn}`}
               onClick={handleInitiateBoost}
               disabled={boosting}
             >
-              {boosting
-                ? "Processing Booster..."
-                : totalCost > 0
+              {totalCost > 0
                 ? `Boost Highlight (${formatMoney(totalCost)})`
                 : "Update Highlight Settings"}
-            </button>
+            </Button>
           </motion.div>
         </motion.div>
       </AnimatePresence>

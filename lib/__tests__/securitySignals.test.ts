@@ -151,7 +151,7 @@ beforeEach(() => {
 
 describe("securitySignals definitions", () => {
   it("every signal has accurate codebase playbooks and sane thresholds", () => {
-    expect(SECURITY_SIGNAL_TYPES.length).toBe(16);
+    expect(SECURITY_SIGNAL_TYPES.length).toBe(22);
     for (const type of SECURITY_SIGNAL_TYPES) {
       const def = SECURITY_SIGNAL_DEFINITIONS[type];
       expect(def.action.length).toBeGreaterThan(20);

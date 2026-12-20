@@ -11,6 +11,7 @@ import {
 } from "../_shared/adPricing.ts";
 import { errorResponse, isAdminEmail, jsonResponse, sanitizeCsvArray } from "../_shared/cors.ts";
 import { validateSafeMediaUrl, validateSafeUrl } from "../_shared/urlValidation.ts";
+import { normalizePhoneToE164Edge } from "../_shared/phoneFormat.ts";
 import { ensureActiveAdvertiser, checkCampaignQueueLimitEdge } from "./manageShared.ts";
 
 export async function handleSubmitAd(
@@ -312,8 +313,14 @@ export async function handleSubmitAd(
     product_name: src?.product_name ?? src?.productName ?? null,
     product_price: src?.product_price ?? src?.productPrice ?? null,
     ad_action_buttons: normalizedActionButtons.length > 0 ? normalizedActionButtons : null,
-    action_phone: src?.action_phone ?? src?.actionPhone ?? null,
-    action_whatsapp: src?.action_whatsapp ?? src?.actionWhatsapp ?? null,
+    action_phone: (() => {
+      const raw = src?.action_phone ?? src?.actionPhone;
+      return raw ? normalizePhoneToE164Edge(String(raw)) || null : null;
+    })(),
+    action_whatsapp: (() => {
+      const raw = src?.action_whatsapp ?? src?.actionWhatsapp;
+      return raw ? normalizePhoneToE164Edge(String(raw)) || null : null;
+    })(),
     action_website: ctaCheck.sanitized,
     action_email: src?.action_email ?? src?.actionEmail ?? null,
     action_ios: iosCheck.sanitized,

@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Star, XCircle } from "lucide-react";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
+import Button from "@/components/ui/Button";
 import styles from "./CampaignDialogs.module.css";
 
 interface AudienceRatingModalProps {
@@ -104,8 +105,11 @@ export default function AudienceRatingModal({
               {hoveredStar !== null ? hoveredStar : ratingStars} Star{(hoveredStar !== null ? hoveredStar : ratingStars) > 1 ? "s" : ""} ({(hoveredStar !== null ? hoveredStar : ratingStars) * 20}% Engagement Quality)
             </div>
 
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="lg"
+              loading={ratingSubmitting}
               className={`${styles.boostBtn} ${styles.boostLaunchBtn}`}
               disabled={ratingSubmitting}
               onClick={async () => {
@@ -146,8 +150,8 @@ export default function AudienceRatingModal({
                 }
               }}
             >
-              {ratingSubmitting ? "Submitting Rating..." : `Submit ${ratingStars}-Star Rating`}
-            </button>
+              {`Submit ${ratingStars}-Star Rating`}
+            </Button>
           </motion.div>
         </motion.div>
       )}

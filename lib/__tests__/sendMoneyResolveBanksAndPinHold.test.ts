@@ -155,11 +155,11 @@ describe("Withdrawal resolve encryption fix, Kora bank list & 24h PIN change/res
     const { KORA_FALLBACK_NG_BANKS } = await import("@/lib/payment/koraTypesAndUtils");
     expect(KORA_FALLBACK_NG_BANKS.length).toBeGreaterThanOrEqual(35);
     const codes = new Set(KORA_FALLBACK_NG_BANKS.map((b) => b.code));
-    expect(codes.has("999992")).toBe(true); // OPay
-    expect(codes.has("999991")).toBe(true); // PalmPay
+    expect(codes.has("305")).toBe(true); // OPay (Kora live code)
+    expect(codes.has("100033")).toBe(true); // PalmPay (Kora live code)
     expect(codes.has("50211")).toBe(true); // Kuda
-    expect(codes.has("50515")).toBe(true); // Moniepoint
-    expect(codes.has("00103")).toBe(true); // Globus
+    expect(codes.has("090405")).toBe(true); // Moniepoint (Kora live code)
+    expect(codes.has("103")).toBe(true); // Globus (Kora live code)
   });
 
   it("POST /api/wallet/pin action=change enforces 24-hour security hold in Postgres & Redis", async () => {

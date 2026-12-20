@@ -10,7 +10,7 @@ import {
   verifyHmacSignature,
 } from "../../../../lib/targetingEngine";
 
-const MAX_AD_SESSION_MS = 1800000; // 30 minutes (matches /api/earn window)
+const MAX_AD_SESSION_MS = 7_200_000; // 2 hours (matches /api/earn window)
 const FUTURE_SKEW_MS = 60000;
 const MAX_CLIENT_DEBOUNCE_MS = 2500;
 

@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { ShieldCheck, Shield, X, Lock } from "lucide-react";
-import AppleSpinner from "@/components/ui/AppleSpinner";
+import Button from "@/components/ui/Button";
 import WalletPinField from "@/components/ui/WalletPinField";
 import styles from "./PaymentConfirmationModal.module.css";
 
@@ -156,29 +156,27 @@ export default function PaymentConfirmationModal({
 
             {/* Action Buttons */}
             <div className={styles.actions}>
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="md"
                 className={styles.cancelBtn}
                 onClick={onClose}
                 disabled={isSubmitting}
               >
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="primary"
+                size="md"
                 className={styles.confirmBtn}
                 onClick={onConfirm}
+                loading={isSubmitting}
                 disabled={!acknowledged || !isWalletPinReady || isSubmitting}
               >
-                {isSubmitting ? (
-                  <>
-                    <AppleSpinner size={16} color="currentColor" />
-                    <span>Processing...</span>
-                  </>
-                ) : (
-                  <span>Pay {amountFormatted}</span>
-                )}
-              </button>
+                {`Pay ${amountFormatted}`}
+              </Button>
             </div>
           </motion.div>
         </div>

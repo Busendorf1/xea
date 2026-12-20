@@ -2,6 +2,7 @@
 
 import React from "react";
 import { XCircle, ShieldAlert } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "../adminStyles";
 import localStyles from "../AdminDashboardModals.module.css";
 
@@ -105,23 +106,25 @@ export function AdvertiserBanModal({
         </div>
 
         <div className={styles.modalFooter}>
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
+            disabled={banSubmitting}
             onClick={() => setBanModalUser(null)}
-            className={styles.btnAction}
           >
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            onClick={handleExecuteAdBan}
+            variant={banModalStatus === "active" ? "primary" : "danger"}
+            size="sm"
+            loading={banSubmitting}
             disabled={banSubmitting}
-            className={`${styles.btnAction} ${
-              banModalStatus === "active" ? styles.btnSuccess : styles.btnDanger
-            }`}
+            onClick={handleExecuteAdBan}
           >
-            {banSubmitting ? "Updating..." : "Save Changes"}
-          </button>
+            Save Changes
+          </Button>
         </div>
       </div>
     </div>

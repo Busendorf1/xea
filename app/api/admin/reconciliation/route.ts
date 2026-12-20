@@ -20,11 +20,15 @@ export async function GET(req: NextRequest) {
     }
 
     const dbRead = supabaseReadOnly || supabaseAdmin;
-    const { data: logs } = await dbRead
+    const { data: logs, error: logsError } = await dbRead
       .from("system_reconciliation_logs")
       .select("*")
       .order("created_at", { ascending: false })
       .limit(50);
+
+    if (logsError) {
+      console.warn("⚠️ Error fetching system_reconciliation_logs:", logsError.message);
+    }
 
     const transfersPaused = await readTransfersPausedState();
     const fresh = req.nextUrl.searchParams.get("fresh") === "true";
@@ -166,7 +170,7 @@ export async function GET(req: NextRequest) {
           .from("forfeited_balances")
           .select(
             "id, user_email, username, amount, currency, reason, status, resolved_at, resolved_by, resolution_notes, created_at",
-            { count: "exact" }
+            { count: !forfeitSearch && forfeitStatus === "ALL" ? "planned" : "exact" }
           );
 
         if (forfeitStatus === "PENDING" || forfeitStatus === "RESOLVED" || forfeitStatus === "REVERSED") {
@@ -236,6 +240,7 @@ export async function GET(req: NextRequest) {
       transfersPaused,
       metrics,
       logs: logs || [],
+      logsError: logsError ? logsError.message : null,
       forfeitedBalances,
       forfeituresPagination: {
         page: forfeitPage,

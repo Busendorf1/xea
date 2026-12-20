@@ -3,6 +3,7 @@
 import React from "react";
 import { AlertTriangle, AlertCircle, X } from "lucide-react";
 import Skeleton from "@/components/ui/Skeleton";
+import Button from "@/components/ui/Button";
 import pageStyles from "./page.module.css";
 import subStyles from "./MonetizeSubcomponents.module.css";
 
@@ -207,11 +208,22 @@ export function MonetizeCancelModal({
         )}
 
         <div className={subStyles.modalFooter}>
-          <button onClick={onClose} className={subStyles.modalCancelBtn}>
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            disabled={isSubmittingCancel}
+            onClick={onClose}
+            className={subStyles.modalCancelBtn}
+          >
             Not now
-          </button>
+          </Button>
 
-          <button
+          <Button
+            type="button"
+            variant="danger"
+            size="md"
+            loading={isSubmittingCancel}
             disabled={isSubmittingCancel || !confirmEmailInput.trim()}
             onClick={async () => {
               const input = confirmEmailInput.trim();
@@ -223,8 +235,8 @@ export function MonetizeCancelModal({
             }}
             className={subStyles.modalConfirmBtn}
           >
-            {isSubmittingCancel ? "Cancelling..." : "Confirm with Input"}
-          </button>
+            Confirm with Input
+          </Button>
         </div>
       </div>
     </div>

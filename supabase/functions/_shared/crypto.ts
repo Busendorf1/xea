@@ -10,6 +10,7 @@ import {
   WALLET_PIN_PREFIX_V1,
   WALLET_PIN_PREFIX_V2,
 } from "./cnsa2Crypto.ts";
+import { maskPhoneNumberUnifiedEdge } from "./phoneFormat.ts";
 
 const PBKDF2_V1_ITERATIONS = 100_000;
 const PBKDF2_V1_KEYLEN_BYTES = 32;
@@ -47,46 +48,61 @@ function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
+function parseCsvSecretsEdge(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 16);
+}
+
+/**
+ * Returns deduplicated, trimmed candidate master secrets in priority order.
+ * Index 0 is ALWAYS used for new encryption and `pin:v2:` hashing.
+ * Additional configured secrets (rotated previous keys, `EARN_TOKEN_SECRET`, `AUTH0_SECRET`)
+ * are tried ONLY during PIN verification so PINs created under another configured secret
+ * keep working and transparently re-hash to the primary secret.
+ */
+export function getCandidateMasterSecretsEdge(): string[] {
+  const rawCandidates = [
+    Deno.env.get("PII_ENCRYPTION_KEY")?.trim() || "",
+    ...parseCsvSecretsEdge(Deno.env.get("PII_ENCRYPTION_KEY_PREVIOUS")),
+    ...parseCsvSecretsEdge(Deno.env.get("PII_ENCRYPTION_KEY_OLD")),
+    Deno.env.get("EARN_TOKEN_SECRET")?.trim() || "",
+    Deno.env.get("AUTH0_SECRET")?.trim() || "",
+    ...parseCsvSecretsEdge(Deno.env.get("AUTH0_SECRET_PREVIOUS")),
+  ].filter((s) => s.length >= 16 && s !== "xea-default-auth0-secret-key-32ch");
+
+  const unique: string[] = [];
+  for (const s of rawCandidates) {
+    if (!unique.includes(s)) unique.push(s);
+  }
+  return unique;
+}
+
 export function hasMasterSecretConfiguredEdge(): boolean {
-  const rawSecret =
-    Deno.env.get("PII_ENCRYPTION_KEY") ||
-    Deno.env.get("EARN_TOKEN_SECRET") ||
-    Deno.env.get("AUTH0_SECRET") ||
-    "";
-  return rawSecret.trim().length >= 16;
+  return getCandidateMasterSecretsEdge().length > 0;
 }
 
 function getRawMasterSecretEdge(): string {
   // Security (C-10): Fail closed — NEVER fall back to a hardcoded static encryption key
-  const rawSecret =
-    Deno.env.get("PII_ENCRYPTION_KEY") ||
-    Deno.env.get("EARN_TOKEN_SECRET") ||
-    Deno.env.get("AUTH0_SECRET") ||
-    "";
-
-  if (!rawSecret || rawSecret.trim().length < 16) {
+  const candidates = getCandidateMasterSecretsEdge();
+  if (candidates.length === 0) {
     throw new Error("CRITICAL: PII_ENCRYPTION_KEY is not configured in Edge Function environment.");
   }
 
-  return rawSecret.trim();
+  return candidates[0];
 }
 
-async function getLegacyMasterKeyBytesV1(): Promise<Uint8Array> {
-  const rawSecret = getRawMasterSecretEdge();
+async function getLegacyMasterKeyBytesV1(secretOverride?: string): Promise<Uint8Array> {
+  const rawSecret = secretOverride || getRawMasterSecretEdge();
   const data = encoder.encode(`xea-aes256gcm:${rawSecret}`);
   const digest = await crypto.subtle.digest("SHA-256", data);
   return new Uint8Array(digest);
 }
 
 export function maskPhoneNumberEdge(phone: string | null | undefined): string {
-  if (!phone) return "";
-  const raw = String(phone).trim();
-  if (!raw || raw.startsWith("PLACEHOLDER")) return "";
-  const digits = raw.replace(/\D/g, "");
-  if (digits.length < 4) return "****";
-  const prefix = raw.startsWith("+") ? `+${digits.slice(0, Math.min(3, digits.length - 4))}` : digits.slice(0, Math.min(3, digits.length - 4));
-  const suffix = digits.slice(-4);
-  return `${prefix}****${suffix}`;
+  return maskPhoneNumberUnifiedEdge(phone);
 }
 
 /**
@@ -264,9 +280,10 @@ export async function decryptProfilePIIEdge<T extends Record<string, any>>(
 
 async function computeCompositeSaltV2(
   cleanEmail: string,
-  randomSalt: Uint8Array
+  randomSalt: Uint8Array,
+  secretOverride?: string
 ): Promise<Uint8Array> {
-  const rawSecret = getRawMasterSecretEdge();
+  const rawSecret = secretOverride || getRawMasterSecretEdge();
   const pinSaltKey = await hkdfSha384Edge(rawSecret, randomSalt, CNSA2_HKDF_INFO_PIN_SALT_V2, 48);
   const hmacKey = await crypto.subtle.importKey(
     "raw",
@@ -286,9 +303,10 @@ async function computeCompositeSaltV2(
 
 async function computeCompositeSaltV1(
   cleanEmail: string,
-  randomSalt: Uint8Array
+  randomSalt: Uint8Array,
+  secretOverride?: string
 ): Promise<Uint8Array> {
-  const masterKeyBytes = await getLegacyMasterKeyBytesV1();
+  const masterKeyBytes = await getLegacyMasterKeyBytesV1(secretOverride);
   const hmacKey = await crypto.subtle.importKey(
     "raw",
     masterKeyBytes,
@@ -345,26 +363,49 @@ export async function hashWalletPinEdge(
   )}`;
 }
 
+export interface WalletPinVerifyDetailsEdge {
+  valid: boolean;
+  needsUpgrade: boolean;
+  matchedPrimarySecret: boolean;
+  configError?: boolean;
+}
+
 /**
  * Verifies a 4-digit Wallet PIN in constant time against CNSA 2.0 `pin:v2:...`,
- * legacy `pin:v1:...`, or legacy `hash:v1:...`.
+ * legacy `pin:v1:...`, or legacy `hash:v1:...`, checking all configured master secrets
+ * (primary first, then previous/fallback configured secrets) so PINs created before a
+ * key addition/rotation continue to verify cleanly and can be upgraded transparently.
  */
-export async function verifyWalletPinEdge(
+export async function verifyWalletPinDetailedEdge(
   pin: string | null | undefined,
   email: string | null | undefined,
   storedHash: string | null | undefined
-): Promise<boolean> {
-  if (!pin || !email || !storedHash) return false;
+): Promise<WalletPinVerifyDetailsEdge> {
+  if (!pin || !email || !storedHash) {
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+  }
   const cleanPin = String(pin).trim();
-  if (!/^\d{4}$/.test(cleanPin)) return false;
+  if (!/^\d{4}$/.test(cleanPin)) {
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+  }
 
   const cleanEmail = String(email).trim().toLowerCase();
   const rawStored = String(storedHash).trim();
+  const candidateSecrets = getCandidateMasterSecretsEdge();
+
+  if (
+    (rawStored.startsWith(WALLET_PIN_PREFIX_V2) || rawStored.startsWith(WALLET_PIN_PREFIX_V1)) &&
+    candidateSecrets.length === 0
+  ) {
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false, configError: true };
+  }
 
   try {
     if (rawStored.startsWith(WALLET_PIN_PREFIX_V2)) {
       const parts = rawStored.slice(WALLET_PIN_PREFIX_V2.length).split(":");
-      if (parts.length !== 2) return false;
+      if (parts.length !== 2) {
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+      }
       const [saltHex, expectedHex] = parts;
       const randomSalt = hexToBytes(saltHex);
       const expectedBytes = hexToBytes(expectedHex);
@@ -372,10 +413,9 @@ export async function verifyWalletPinEdge(
         randomSalt.length !== 16 ||
         expectedBytes.length !== PBKDF2_V2_KEYLEN_BYTES
       ) {
-        return false;
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
       }
 
-      const compositeSalt = await computeCompositeSaltV2(cleanEmail, randomSalt);
       const baseKey = await crypto.subtle.importKey(
         "raw",
         encoder.encode(`pin:v2:${cleanEmail}:${cleanPin}`),
@@ -384,23 +424,35 @@ export async function verifyWalletPinEdge(
         ["deriveBits"]
       );
 
-      const derivedBits = await crypto.subtle.deriveBits(
-        {
-          name: "PBKDF2",
-          salt: compositeSalt,
-          iterations: PBKDF2_V2_ITERATIONS,
-          hash: "SHA-512",
-        },
-        baseKey,
-        PBKDF2_V2_KEYLEN_BYTES * 8
-      );
+      for (let i = 0; i < candidateSecrets.length; i++) {
+        const compositeSalt = await computeCompositeSaltV2(cleanEmail, randomSalt, candidateSecrets[i]);
+        const derivedBits = await crypto.subtle.deriveBits(
+          {
+            name: "PBKDF2",
+            salt: compositeSalt,
+            iterations: PBKDF2_V2_ITERATIONS,
+            hash: "SHA-512",
+          },
+          baseKey,
+          PBKDF2_V2_KEYLEN_BYTES * 8
+        );
 
-      return timingSafeEqualBytes(new Uint8Array(derivedBits), expectedBytes);
+        if (timingSafeEqualBytes(new Uint8Array(derivedBits), expectedBytes)) {
+          return {
+            valid: true,
+            needsUpgrade: i !== 0,
+            matchedPrimarySecret: i === 0,
+          };
+        }
+      }
+      return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
     }
 
     if (rawStored.startsWith(WALLET_PIN_PREFIX_V1)) {
       const parts = rawStored.slice(WALLET_PIN_PREFIX_V1.length).split(":");
-      if (parts.length !== 2) return false;
+      if (parts.length !== 2) {
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+      }
       const [saltHex, expectedHex] = parts;
       const randomSalt = hexToBytes(saltHex);
       const expectedBytes = hexToBytes(expectedHex);
@@ -408,10 +460,9 @@ export async function verifyWalletPinEdge(
         randomSalt.length !== 16 ||
         expectedBytes.length !== PBKDF2_V1_KEYLEN_BYTES
       ) {
-        return false;
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
       }
 
-      const compositeSalt = await computeCompositeSaltV1(cleanEmail, randomSalt);
       const baseKey = await crypto.subtle.importKey(
         "raw",
         encoder.encode(`pin:${cleanEmail}:${cleanPin}`),
@@ -420,18 +471,28 @@ export async function verifyWalletPinEdge(
         ["deriveBits"]
       );
 
-      const derivedBits = await crypto.subtle.deriveBits(
-        {
-          name: "PBKDF2",
-          salt: compositeSalt,
-          iterations: PBKDF2_V1_ITERATIONS,
-          hash: "SHA-256",
-        },
-        baseKey,
-        PBKDF2_V1_KEYLEN_BYTES * 8
-      );
+      for (let i = 0; i < candidateSecrets.length; i++) {
+        const compositeSalt = await computeCompositeSaltV1(cleanEmail, randomSalt, candidateSecrets[i]);
+        const derivedBits = await crypto.subtle.deriveBits(
+          {
+            name: "PBKDF2",
+            salt: compositeSalt,
+            iterations: PBKDF2_V1_ITERATIONS,
+            hash: "SHA-256",
+          },
+          baseKey,
+          PBKDF2_V1_KEYLEN_BYTES * 8
+        );
 
-      return timingSafeEqualBytes(new Uint8Array(derivedBits), expectedBytes);
+        if (timingSafeEqualBytes(new Uint8Array(derivedBits), expectedBytes)) {
+          return {
+            valid: true,
+            needsUpgrade: true,
+            matchedPrimarySecret: i === 0,
+          };
+        }
+      }
+      return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
     }
 
     if (rawStored.startsWith(ONE_WAY_HASH_PREFIX_V1)) {
@@ -441,11 +502,29 @@ export async function verifyWalletPinEdge(
         "SHA-256",
         encoder.encode(`xea-wallet-pin-v1:${cleanEmail}:${cleanPin}`)
       );
-      return timingSafeEqualBytes(new Uint8Array(digest), expectedBytes);
+      const matched = timingSafeEqualBytes(new Uint8Array(digest), expectedBytes);
+      return {
+        valid: matched,
+        needsUpgrade: matched,
+        matchedPrimarySecret: matched,
+      };
     }
 
-    return false;
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
   } catch {
-    return false;
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
   }
+}
+
+/**
+ * Verifies a 4-digit Wallet PIN in constant time against CNSA 2.0 `pin:v2:...`,
+ * legacy `pin:v1:...`, or legacy `hash:v1:...`.
+ */
+export async function verifyWalletPinEdge(
+  pin: string | null | undefined,
+  email: string | null | undefined,
+  storedHash: string | null | undefined
+): Promise<boolean> {
+  const res = await verifyWalletPinDetailedEdge(pin, email, storedHash);
+  return res.valid;
 }

@@ -11,23 +11,23 @@ describe("Full 4-Phase Audit Remediation Regression Suite (Web)", () => {
     vi.clearAllMocks();
   });
 
-  it("shares a fixed 1.5% affiliate pool (10% of 15% platform fee) evenly across N active affiliates (4-decimal precision, 13.5% net company reserve)", () => {
-    // Base CPI = ₦100 -> 1.5% total pool = ₦1.50 shared across N affiliates
-    expect(calculateSharedAffiliateCut(100, 1)).toBe(1.5);
-    expect(calculateSharedAffiliateCut(100, 2)).toBe(0.75); // 2 affiliates -> 0.75% each
-    expect(calculateSharedAffiliateCut(100, 3)).toBe(0.5); // 3 affiliates -> 0.5% each
-    expect(calculateSharedAffiliateCut(100, 4)).toBe(0.375); // 4 affiliates -> 0.375% each
-    expect(calculateSharedAffiliateCut(15, 2)).toBe(0.1125); // 4-decimal precision preserved
+  it("shares a fixed 1.8% affiliate pool (10% of 18% platform fee) evenly across N active affiliates (4-decimal precision, 16.2% net company reserve)", () => {
+    // Base CPI = ₦100 -> 1.8% total pool = ₦1.80 shared across N affiliates
+    expect(calculateSharedAffiliateCut(100, 1)).toBe(1.8);
+    expect(calculateSharedAffiliateCut(100, 2)).toBe(0.9); // 2 affiliates -> 0.9% each
+    expect(calculateSharedAffiliateCut(100, 3)).toBe(0.6); // 3 affiliates -> 0.6% each
+    expect(calculateSharedAffiliateCut(100, 4)).toBe(0.45); // 4 affiliates -> 0.45% each
+    expect(calculateSharedAffiliateCut(25, 2)).toBe(0.225); // 4-decimal precision preserved
     expect(calculateSharedAffiliateCut(100, 0)).toBe(0);
     expect(calculateSharedAffiliateCut(-50, 2)).toBe(0);
 
-    // Verify 85% max earner + 1.5% affiliate pool + 13.5% net company reserve = 100%
-    const cpi = 675; // Politics floor
-    const maxEarner = cpi * 0.85;
+    // Verify 82% max earner + 1.8% affiliate pool + 16.2% net company reserve = 100%
+    const cpi = 748; // Politics floor
+    const maxEarner = cpi * 0.82;
     const fourAffiliatesTotal = Number((calculateSharedAffiliateCut(cpi, 4) * 4).toFixed(4));
     const companyShare = Number((cpi - maxEarner - fourAffiliatesTotal).toFixed(4));
-    expect(fourAffiliatesTotal).toBe(10.1252);
-    expect(companyShare).toBeCloseTo(cpi * 0.135, 3);
+    expect(fourAffiliatesTotal).toBe(13.464);
+    expect(companyShare).toBeCloseTo(cpi * 0.162, 3);
   });
 
   it("resolves NGN vs USD using exact country/region matching (never substring 'ng') and converts accurately", () => {

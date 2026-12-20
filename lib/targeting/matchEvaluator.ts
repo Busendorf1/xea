@@ -1,6 +1,10 @@
 import type { BroadeningStage, TargetableAd, TargetingMatchResult, ViewerTargetingProfile } from "./types";
 import { computeCampaignBroadeningPlan } from "./broadeningPlan";
 import {
+  isLocationHashValue,
+  matchesHashedLocationToken,
+} from "../security/locationHash";
+import {
   WILDCARD_VALUES,
   getViewerAge,
   isUnrestrictedTarget,
@@ -64,9 +68,68 @@ export function evaluateAdTargeting(
   const rawProvinceStr = typeof ad.province === "string" ? ad.province.trim() : "";
   const hasMultiLocations = rawProvinceStr.includes(";") || rawProvinceStr.includes(",");
 
-  const viewerCountryNorm = (viewer.country || "").trim().toLowerCase();
-  const viewerStateNorm = viewer.state ? normalizeLocationToken(viewer.state) : "";
-  const viewerCityNorm = viewer.location ? normalizeLocationToken(viewer.location) : "";
+  const viewerCountryHash = isLocationHashValue(viewer.country_hash)
+    ? viewer.country_hash
+    : isLocationHashValue(viewer.country)
+    ? viewer.country
+    : null;
+  const viewerStateHash = isLocationHashValue(viewer.state_hash)
+    ? viewer.state_hash
+    : isLocationHashValue(viewer.state)
+    ? viewer.state
+    : null;
+  const viewerLocationHash = isLocationHashValue(viewer.location_hash)
+    ? viewer.location_hash
+    : isLocationHashValue(viewer.location)
+    ? viewer.location
+    : null;
+
+  const viewerCountryNorm =
+    viewer.country && !isLocationHashValue(viewer.country)
+      ? viewer.country.trim().toLowerCase()
+      : "";
+  const viewerStateNorm =
+    viewer.state && !isLocationHashValue(viewer.state)
+      ? normalizeLocationToken(viewer.state)
+      : "";
+  const viewerCityNorm =
+    viewer.location && !isLocationHashValue(viewer.location)
+      ? normalizeLocationToken(viewer.location)
+      : "";
+
+  const matchesViewerCountry = (adCountries: string[]): boolean => {
+    if (viewerCountryNorm && viewerCountryNorm !== "placeholder") {
+      return adCountries.some((c) => c === viewerCountryNorm);
+    }
+    if (viewerCountryHash) {
+      return matchesHashedLocationToken(viewerCountryHash, adCountries, "country");
+    }
+    return true;
+  };
+
+  const hasViewerCountryValue =
+    (Boolean(viewerCountryNorm) && viewerCountryNorm !== "placeholder") ||
+    Boolean(viewerCountryHash);
+  const hasViewerRegionValue =
+    Boolean(viewerStateNorm) ||
+    Boolean(viewerCityNorm) ||
+    Boolean(viewerStateHash) ||
+    Boolean(viewerLocationHash);
+
+  const matchesViewerRegionTokens = (tokens: string[]): boolean => {
+    if (tokens.length === 0) return true;
+    if (viewerStateNorm || viewerCityNorm) {
+      return tokens.some(
+        (tok) =>
+          (viewerCityNorm && (viewerCityNorm === tok || viewerCityNorm.includes(tok) || tok.includes(viewerCityNorm))) ||
+          (viewerStateNorm && (viewerStateNorm === tok || viewerStateNorm.includes(tok) || tok.includes(viewerStateNorm)))
+      );
+    }
+    return Boolean(
+      (viewerStateHash && matchesHashedLocationToken(viewerStateHash, tokens, "state")) ||
+        (viewerLocationHash && matchesHashedLocationToken(viewerLocationHash, tokens, "location"))
+    );
+  };
 
   if (!isTargetingAll && hasMultiLocations && rawProvinceStr) {
     const adCountries = normalizeStringArray(ad.country);
@@ -74,8 +137,8 @@ export function evaluateAdTargeting(
     const entriesHaveExplicitCountries = locationEntries.some((entry) => entry.includes(","));
 
     if (!entriesHaveExplicitCountries && !isUnrestrictedTarget(adCountries)) {
-      if (viewerCountryNorm && viewerCountryNorm !== "placeholder") {
-        const countryMatched = adCountries.some((c) => c === viewerCountryNorm);
+      if (hasViewerCountryValue) {
+        const countryMatched = matchesViewerCountry(adCountries);
         if (!countryMatched) {
           if (stage === 2 && plan.impressionRatio < 0.5) {
             matchedDimensions.push("global_broadened");
@@ -96,29 +159,20 @@ export function evaluateAdTargeting(
       if (entryTokens.length === 0) continue;
 
       const lastPartLower = parts[parts.length - 1].toLowerCase();
-      if (viewerCountryNorm && viewerCountryNorm !== "placeholder" && parts.length >= 2) {
-        if (
-          lastPartLower !== viewerCountryNorm &&
-          normalizeLocationToken(lastPartLower) !== normalizeLocationToken(viewerCountryNorm)
-        ) {
+      if (hasViewerCountryValue && parts.length >= 2) {
+        if (!matchesViewerCountry([lastPartLower])) {
           continue;
         }
         matchedCountryInMultiLoc = true;
       }
 
-      const stateOrCityMatch = entryTokens.some(
-        (tok) =>
-          (viewerCityNorm && (viewerCityNorm === tok || viewerCityNorm.includes(tok) || tok.includes(viewerCityNorm))) ||
-          (viewerStateNorm && (viewerStateNorm === tok || viewerStateNorm.includes(tok) || tok.includes(viewerStateNorm)))
-      );
-
-      if (stateOrCityMatch) {
+      if (matchesViewerRegionTokens(entryTokens)) {
         matchedAnyMultiLoc = true;
         break;
       }
     }
 
-    if (!matchedAnyMultiLoc && (viewerStateNorm || viewerCityNorm)) {
+    if (!matchedAnyMultiLoc && hasViewerRegionValue) {
       if (stage >= 1 && (matchedCountryInMultiLoc || stage === 2)) {
         matchedDimensions.push("country_broadened");
         relevanceScore += matchedCountryInMultiLoc ? 22 : 10;
@@ -132,8 +186,8 @@ export function evaluateAdTargeting(
   } else {
     const adCountries = normalizeStringArray(ad.country);
     if (!isUnrestrictedTarget(adCountries)) {
-      if (viewerCountryNorm && viewerCountryNorm !== "placeholder") {
-        const countryMatched = adCountries.some((c) => c === viewerCountryNorm);
+      if (hasViewerCountryValue) {
+        const countryMatched = matchesViewerCountry(adCountries);
         if (!countryMatched) {
           if (stage === 2 && plan.impressionRatio < 0.5) {
             matchedDimensions.push("global_broadened");
@@ -150,14 +204,9 @@ export function evaluateAdTargeting(
 
     const adStates = [...normalizeStringArray(ad.state), ...normalizeStringArray(ad.province)];
     if (!isTargetingAll && !isUnrestrictedTarget(adStates)) {
-      const viewerStateTokens = [viewerStateNorm, viewerCityNorm].filter(Boolean);
-      if (viewerStateTokens.length > 0) {
+      if (hasViewerRegionValue) {
         const normalizedAdStates = adStates.map(normalizeLocationToken).filter(Boolean);
-        const stateMatched =
-          normalizedAdStates.length === 0 ||
-          normalizedAdStates.some((adSt) =>
-            viewerStateTokens.some((vSt) => vSt === adSt || vSt.includes(adSt) || adSt.includes(vSt))
-          );
+        const stateMatched = matchesViewerRegionTokens(normalizedAdStates);
         if (!stateMatched) {
           if (stage >= 1) {
             matchedDimensions.push("state_broadened");

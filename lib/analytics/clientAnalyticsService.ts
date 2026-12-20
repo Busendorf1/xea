@@ -291,10 +291,10 @@ export async function getClientPersonalAnalytics(
       if (isMonetized) {
         if (verifiedViews > 0 && verifiedAttentionSeconds > 0) {
           const avgFocus = verifiedAttentionSeconds / verifiedViews;
-          const bonusSecs = Math.min(16, Math.max(0, avgFocus - 16));
-          payoutMultiplierPct = Math.round((0.51 + (bonusSecs / 16) * 0.34) * 100);
+          const bonusSecs = Math.min(20, Math.max(0, avgFocus - 20));
+          payoutMultiplierPct = Math.round((0.492 + (bonusSecs / 20) * 0.328) * 1000) / 10;
         } else {
-          payoutMultiplierPct = 51;
+          payoutMultiplierPct = 49.2;
         }
       }
 

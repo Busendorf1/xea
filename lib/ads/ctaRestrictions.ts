@@ -8,6 +8,8 @@
  * - All other active categories: full CTA suite (including `poll`) allowed.
  */
 
+import { validatePhoneNumberInput } from "../utils/phoneFormat";
+
 export type AdActionButtonType =
   | "phone"
   | "whatsapp"
@@ -320,8 +322,8 @@ export function validateAdCtasForCategory(input: AdCtaValidationInput): AdCtaVal
 
   const rawWhatsapp = input.actionWhatsapp ?? (input.actionDetails && typeof input.actionDetails === "object" ? input.actionDetails.whatsapp : undefined);
   if (hasNonEmptyValue(rawWhatsapp)) {
-    const waCompact = String(rawWhatsapp).trim().replace(/[\s\-().]/g, "");
-    if (!/^\+[1-9]\d{6,14}$/.test(waCompact)) {
+    const waCheck = validatePhoneNumberInput(rawWhatsapp, { label: "WhatsApp number" });
+    if (!waCheck.ok) {
       return {
         ok: false,
         status: 400,
@@ -329,6 +331,19 @@ export function validateAdCtasForCategory(input: AdCtaValidationInput): AdCtaVal
           "WhatsApp number must include an international country code (e.g. +2348012345678, +14155550199, +447911123456).",
         disallowedButtons: [],
         disallowedFields: ["action_whatsapp"],
+      };
+    }
+  }
+  const rawPhone = input.actionPhone ?? (input.actionDetails && typeof input.actionDetails === "object" ? input.actionDetails.phone : undefined);
+  if (hasNonEmptyValue(rawPhone)) {
+    const phoneCheck = validatePhoneNumberInput(rawPhone, { label: "phone number" });
+    if (!phoneCheck.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: phoneCheck.error,
+        disallowedButtons: [],
+        disallowedFields: ["action_phone"],
       };
     }
   }

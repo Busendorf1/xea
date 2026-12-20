@@ -7,6 +7,7 @@ import redisConnection, { isRedisReady } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { getUserCurrency } from "@/lib/utils/currency";
 import { isAdminEmail } from "@/lib/adminHelper";
+import { buildUserLocationHashes } from "@/lib/security/locationHash";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -347,16 +348,40 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const updatePayload = {
+    let locationHashes: {
+      country_hash?: string | null;
+      state_hash?: string | null;
+      location_hash?: string | null;
+    } = {};
+    try {
+      locationHashes = buildUserLocationHashes({ country, state, location });
+    } catch {
+      locationHashes = {};
+    }
+
+    const updatePayload: Record<string, any> = {
       country,
       state,
       location,
+      ...locationHashes,
     };
 
-    const { error: updateErr } = await supabaseAdmin
+    let { error: updateErr } = await supabaseAdmin
       .from("users")
       .update(updatePayload)
       .eq("email", emailLower);
+
+    if (
+      updateErr &&
+      Object.keys(locationHashes).length > 0 &&
+      (updateErr.code === "42703" || String(updateErr.message || "").includes("hash"))
+    ) {
+      const retryRes = await supabaseAdmin
+        .from("users")
+        .update({ country, state, location })
+        .eq("email", emailLower);
+      updateErr = retryRes.error;
+    }
 
     if (updateErr) {
       console.error("❌ Failed to update recalibrated location:", updateErr);
@@ -396,7 +421,7 @@ export async function POST(req: NextRequest) {
     }
 
     console.log(
-      `📍 User location recalibrated for ${emailLower} via ${source}: [${userProfile.location || ""}, ${userProfile.state}, ${userProfile.country}] -> [${location}, ${state}, ${country}]`
+      `📍 User location recalibrated for ${emailLower} via ${source} (hashed: ${locationHashes.country_hash ? locationHashes.country_hash.slice(0, 15) + "…" : "n/a"})`
     );
 
     return NextResponse.json({

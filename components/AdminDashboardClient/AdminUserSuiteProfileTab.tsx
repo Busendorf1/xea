@@ -2,8 +2,16 @@
 
 import React from "react";
 import { Download, Check, Edit2, ExternalLink } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import AdminUserSuiteSpecialRolesCard from "./AdminUserSuiteSpecialRolesCard";
+import {
+  formatPhoneInputLive,
+  maskPhoneNumber,
+  normalizePhoneToE164,
+  PHONE_FORMAT_HINT,
+  PHONE_PLACEHOLDER,
+} from "@/lib/utils/phoneFormat";
 
 export interface AdminUserSuiteProfileTabProps {
   activeUser: any;
@@ -69,40 +77,49 @@ export function AdminUserSuiteProfileTab({
           User Account Information
         </h4>
         <div className={styles.flexRowWrapGapSm}>
-          <button
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            icon={<Download size={14} />}
             onClick={handleDownloadUserData}
-            className={`${styles.btnAction} ${styles.subTabActionBtn}`}
             title="Export complete user registration, traits, ledger statement and network in JSON format"
           >
-            <Download size={14} />
             Export Data (JSON)
-          </button>
+          </Button>
           {isEditingProfile ? (
             <div className={styles.flexGapSm}>
-              <button
-                onClick={handleSaveProfile}
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={savingProfile}
                 disabled={savingProfile || userActionSubmitting}
-                className={`${styles.btnAction} ${styles.btnSuccess}`}
+                icon={<Check size={14} />}
+                onClick={handleSaveProfile}
               >
-                <Check size={14} className={styles.iconSmallSpacing} />
-                {savingProfile ? "Saving..." : "Save Changes"}
-              </button>
-              <button
-                onClick={() => setIsEditingProfile(false)}
+                Save Changes
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
                 disabled={savingProfile}
-                className={styles.btnAction}
+                onClick={() => setIsEditingProfile(false)}
               >
                 Cancel
-              </button>
+              </Button>
             </div>
           ) : (
-            <button
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              icon={<Edit2 size={14} />}
               onClick={() => setIsEditingProfile(true)}
-              className={`${styles.btnAction} ${styles.btnSuccess}`}
             >
-              <Edit2 size={14} className={styles.iconSmallSpacing} />
               Edit Profile
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -139,11 +156,38 @@ export function AdminUserSuiteProfileTab({
           <div className={styles.fieldGroup}>
             <span className={styles.fieldLabel}>Phone Number</span>
             <input
-              type="text"
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              maxLength={16}
+              placeholder={
+                maskPhoneNumber(activeUser.phone_masked || activeUser.phone) || PHONE_PLACEHOLDER
+              }
               className={styles.profileInput}
               value={profileFormData.phone || ""}
-              onChange={(e) => setProfileFormData({ ...profileFormData, phone: e.target.value })}
+              onChange={(e) =>
+                setProfileFormData({
+                  ...profileFormData,
+                  phone: formatPhoneInputLive(e.target.value),
+                })
+              }
+              onBlur={() => {
+                const raw = typeof profileFormData.phone === "string" ? profileFormData.phone.trim() : "";
+                if (!raw) return;
+                const normalized = normalizePhoneToE164(
+                  raw,
+                  profileFormData.country || activeUser.country
+                );
+                if (normalized && normalized !== raw) {
+                  setProfileFormData({ ...profileFormData, phone: normalized });
+                }
+              }}
             />
+            <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
+              Leave blank to keep{" "}
+              {maskPhoneNumber(activeUser.phone_masked || activeUser.phone) || "current number"}.{" "}
+              {PHONE_FORMAT_HINT}
+            </span>
           </div>
           <div className={styles.fieldGroup}>
             <span className={styles.fieldLabel}>Country</span>
@@ -231,7 +275,9 @@ export function AdminUserSuiteProfileTab({
             </div>
             <div className={styles.fieldGroup}>
               <span className={styles.fieldLabel}>Phone Number</span>
-              <span className={styles.fieldValue}>{activeUser.phone || "Not set"}</span>
+              <span className={styles.fieldValue}>
+                {maskPhoneNumber(activeUser.phone_masked || activeUser.phone) || "Not set"}
+              </span>
             </div>
             <div className={styles.fieldGroup}>
               <span className={styles.fieldLabel}>Country &amp; State</span>

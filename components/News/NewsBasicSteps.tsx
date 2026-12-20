@@ -3,6 +3,7 @@
 import React from "react";
 import { motion } from "framer-motion";
 import { ShieldAlert, AlertCircle } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./page.module.css";
 import basicStyles from "./NewsBasicSteps.module.css";
 import { AdAccountRestriction, HIGHLIGHT_MAX_WORDS, countWords, clampToWords } from "./newsUtils";
@@ -127,16 +128,16 @@ export function NewsStepMedia({
         </label>
       )}
       <div className={styles.stepActionsEnd}>
-        <motion.button
+        <Button
           type="button"
-          whileTap={{ scale: 0.97 }}
-          whileHover={{ scale: 1.01 }}
+          variant="primary"
+          size="md"
           disabled={!hasCover}
           onClick={onNext}
           className={styles.primaryNavBtn}
         >
           Continue to Title
-        </motion.button>
+        </Button>
       </div>
     </motion.div>
   );

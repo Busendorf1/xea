@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import styles from "./adminStyles";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
+import { useAdminDialog } from "@/components/ui/AdminDialog";
 import { AdminReconciliationEmergencyHeader } from "./AdminReconciliationEmergencyHeader";
 import { AdminReconciliationDualAuthQueue } from "./AdminReconciliationDualAuthQueue";
 import { AdminReconciliationForfeituresQueue } from "./AdminReconciliationForfeituresQueue";
@@ -28,6 +29,7 @@ interface AdminReconciliationTabProps {
 }
 
 export default function AdminReconciliationTab({ renderPagination }: AdminReconciliationTabProps) {
+  const { promptDialog } = useAdminDialog();
   const [reconciliationData, setReconciliationData] = useState<{
     transfersPaused: boolean;
     metrics: { total_sent_naira: number; total_received_naira: number; variance_naira: number; status: string };
@@ -126,9 +128,15 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
       if (res.ok) {
         const data = await res.json();
         setReconciliationData(data);
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        const msg = errData.error || `Failed to load reconciliation data (HTTP ${res.status}).`;
+        setReconciliationMsg(msg);
+        showAppleAlert(msg, "error");
       }
     } catch (err) {
       console.error("Failed to fetch reconciliation data:", err);
+      showAppleAlert("Network error loading reconciliation data.", "error");
     } finally {
       setReconciliationLoading(false);
     }
@@ -143,8 +151,8 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "toggle_pause" }),
       });
-      if (res.ok) {
-        const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && !data.error) {
         setReconciliationMsg(data.message);
         setReconciliationData((prev) =>
           prev
@@ -155,10 +163,17 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
                 logs: [],
               }
         );
+        showAppleAlert(data.message || "Emergency circuit breaker updated.", data.transfersPaused ? "warning" : "success");
         setTimeout(() => setReconciliationMsg(null), 5000);
+      } else {
+        const errMsg = data.error || `Failed to toggle emergency pause (HTTP ${res.status}).`;
+        setReconciliationMsg(errMsg);
+        showAppleAlert(errMsg, "error");
       }
     } catch (err: any) {
-      setReconciliationMsg(err.message || "Failed to toggle emergency pause.");
+      const errMsg = err.message || "Failed to toggle emergency pause.";
+      setReconciliationMsg(errMsg);
+      showAppleAlert(errMsg, "error");
     } finally {
       setReconciliationActionLoading(false);
     }
@@ -166,7 +181,11 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
 
   const handleResolveReconciliationLog = async (logId: string) => {
     if (reconciliationActionLoading) return;
-    const notes = prompt("Enter audit notes or resolution details for this discrepancy:");
+    const notes = await promptDialog(
+      "Enter audit notes or resolution details for this discrepancy:",
+      "",
+      "Resolve Discrepancy"
+    );
     if (!notes) return;
 
     setReconciliationActionLoading(true);
@@ -176,11 +195,18 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "resolve_issue", logId, notes }),
       });
-      if (res.ok) {
-        await fetchReconciliationData();
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && !data.error) {
+        showAppleAlert(data.message || "Reconciliation discrepancy resolved.", "success");
+        await fetchReconciliationData(true);
+      } else {
+        const errMsg = data.error || `Failed to resolve discrepancy (HTTP ${res.status}).`;
+        setReconciliationMsg(errMsg);
+        showAppleAlert(errMsg, "error");
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to resolve reconciliation issue:", err);
+      showAppleAlert(err?.message || "Network error resolving discrepancy.", "error");
     } finally {
       setReconciliationActionLoading(false);
     }
@@ -189,7 +215,11 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
   const handleResolveForfeiture = async (forfeitureId: string, amount: number) => {
     if (forfeitureActionLoading) return;
     const formattedAmount = `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
-    const notes = prompt(`Enter resolution audit note for ${formattedAmount} forfeited balance:`, "Resolved to platform treasury by admin");
+    const notes = await promptDialog(
+      `Enter resolution audit note for ${formattedAmount} forfeited balance:`,
+      "Resolved to platform treasury by admin",
+      "Resolve Forfeited Balance"
+    );
     if (notes === null) return;
 
     setForfeitureActionLoading(forfeitureId);
@@ -272,7 +302,7 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
 
   const handleRejectRequest = async (requestId: string) => {
     if (approvingRequestId) return;
-    const reason = prompt("Enter rejection reason:");
+    const reason = await promptDialog("Enter rejection reason:", "", "Reject Request");
     if (!reason) return;
     setApprovingRequestId(requestId);
     try {

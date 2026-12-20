@@ -22,7 +22,7 @@ export default function AboutPage() {
         <section className={styles.section}>
           <h2 className={styles.sectionTitle}>Who You Become as a Promoter</h2>
           <p className={styles.sectionText}>
-            You stop guessing in the dark. You get <strong>16 to 32 seconds of guaranteed human watch time</strong> and genuine exposure at an affordable rate. All our engineering is focused on delivering measurable, predictable sales per attention reach alongside a live <strong>Fraud Intercepted</strong> record blocking bots before they touch your budget.
+            You stop guessing in the dark. You get <strong>20 to 40 seconds of guaranteed human watch time</strong> and genuine exposure at an affordable rate. All our engineering is focused on delivering measurable, predictable sales per attention reach alongside a live <strong>Fraud Intercepted</strong> record blocking bots before they touch your budget.
           </p>
         </section>
 
@@ -32,7 +32,7 @@ export default function AboutPage() {
             Your attention has value. Instead of random interruptions, you choose the exact topics you want to explore, so fashion fans see fashion and fitness fans see gym offers. Ads become useful discovery, never a burden.
           </p>
           <p className={styles.sectionText}>
-            When you give verified focus, you earn <strong>51%</strong> of the campaign impression rate after the first 16 second countdown, scaling up to <strong>85%</strong> across the second 16 second countdown, with Paayh taking only a <strong>15%</strong> charge on the value we create. Your everyday attention turns into real wallet rewards and spending power you can withdraw or spend freely.
+            When you give verified focus, you earn <strong>49.2%</strong> of the campaign impression rate after the first 20 second countdown, scaling up to <strong>82%</strong> across the second 20 second countdown, with Paayh taking only an <strong>18%</strong> charge on the value we create. Your everyday attention turns into real wallet rewards and spending power you can withdraw or spend freely.
           </p>
         </section>
 

@@ -20,6 +20,11 @@ import {
 } from "./categoryTargetingMap";
 import { validateAdCtasForCategory, validatePollPayload } from "./ads/ctaRestrictions";
 import { MIN_WITHDRAWAL_NGN } from "./utils/currency";
+import {
+  isMaskedPhoneNumber,
+  normalizePhoneToE164,
+  PHONE_VALIDATION_ERROR,
+} from "./utils/phoneFormat";
 
 export const VIEWER_TARGETING_CAP_RATIO = 0.8;
 
@@ -81,7 +86,10 @@ export const profileSetupStep1Schema = z.object({
     .string()
     .min(7, "Phone number too short")
     .max(20, "Phone number too long")
-    .regex(/^\+?[0-9\s\-()]+$/, "Enter a valid phone number (digits only)"),
+    .refine(
+      (v) => !isMaskedPhoneNumber(v) && Boolean(normalizePhoneToE164(v)),
+      PHONE_VALIDATION_ERROR
+    ),
 
   gender:     z.string().min(1, "Select a gender"),
   employment: z.string().min(1, "Select an employment status"),
@@ -154,13 +162,16 @@ export const adAudienceSchema = z.object({
 const actionDetailsSchema = z.object({
   phone: z
     .string().max(150)
-    .regex(/^\+?[0-9\s\-()]+$/, "Enter a valid phone number")
+    .refine(
+      (v) => !v || (!isMaskedPhoneNumber(v) && Boolean(normalizePhoneToE164(v))),
+      PHONE_VALIDATION_ERROR
+    )
     .optional().or(z.literal("")),
   whatsapp: z
     .string().max(150)
     .refine(
-      (v) => !v || /^\+[1-9]\d{6,14}$/.test(v.trim().replace(/[\s\-().]/g, "")),
-      "Include country code with + (e.g. +2348012345678, +14155552671, +447911123456)"
+      (v) => !v || (!isMaskedPhoneNumber(v) && Boolean(normalizePhoneToE164(v))),
+      PHONE_VALIDATION_ERROR
     )
     .optional().or(z.literal("")),
   website: z
@@ -432,9 +443,17 @@ export const initiateWithdrawalApiSchema = z.object({
     .union([z.number(), z.string()])
     .transform((val) => (typeof val === "string" ? parseFloat(val) : val))
     .refine((n) => !isNaN(n) && n > 0, "Withdrawal amount must be greater than 0"),
-  phone: z.string().min(7, "Phone number is required"),
+  phone: z
+    .string()
+    .min(7, "Phone number is required")
+    .refine(
+      (v) => !isMaskedPhoneNumber(v) && Boolean(normalizePhoneToE164(v)),
+      PHONE_VALIDATION_ERROR
+    ),
   pin: z.string().optional(),
   walletUnlockToken: z.string().max(256).optional(),
+  turnstileToken: z.string().max(4096).optional(),
+  withdrawalAuthToken: z.string().max(512).optional(),
 });
 export type InitiateWithdrawalApiPayload = z.infer<typeof initiateWithdrawalApiSchema>;
 

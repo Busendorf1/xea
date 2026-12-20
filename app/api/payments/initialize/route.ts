@@ -554,7 +554,14 @@ export async function POST(req: NextRequest) {
         callbackUrl: bridgeMobilePaymentCallbackUrl(callbackWithRef, req.nextUrl.origin),
         metadata: paymentMetadata,
         channels,
-        narration: `Payment for ${type.replace("_", " ")}`,
+        narration:
+          type === "publish_ad" || type === "continue_campaign"
+            ? "Paayh Ad Payment"
+            : type === "publish_highlight" || type === "highlight"
+            ? "Paayh Highlight"
+            : type === "boost_campaign" || type === "boost" || type === "boost_highlight"
+            ? "Paayh Boost"
+            : `Paayh ${type.replace(/_/g, " ")}`.slice(0, 25),
         reference: canonicalInitRef,
       });
     } catch (initErr) {

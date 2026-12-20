@@ -112,7 +112,7 @@ export const AT_A_GLANCE_METRICS: Array<{
 }> = [
   { metric: "gdp", label: "Platform GDP", subtitle: "Booked paid volume entering platform" },
   { metric: "attention_worth", label: "Attention Worth", subtitle: "Value generated from paid views" },
-  { metric: "attention_worth_16s", label: "16s Attention Rate", subtitle: "Market rate per 16s attention block" },
+  { metric: "attention_worth_16s", label: "20s Attention Rate", subtitle: "Market rate per 20s attention block" },
   { metric: "bidding_pool", label: "Bidding Pool", subtitle: "Priority bid capital across ads & highlights" },
   { metric: "boosted_pool", label: "Boosted Pool", subtitle: "Extra boost spend for priority reach" },
   { metric: "platform_revenue", label: "Platform Revenue", subtitle: "Realized fees + highlights + unmonetized" },
@@ -203,7 +203,7 @@ export const PLATFORM_METRICS_CATALOG: PlatformMetricCatalogItem[] = [
   { metric: "highlight_boost_rate", code: "HLBR", label: "Highlight & Boost Index", subtitle: "Highlight floor vs active boost clearing rate", category: "Boost & Highlight Index", accent: "#f97316" },
   { metric: "category_bid_rate", code: "CATB", label: "Category Bid Rate", subtitle: "Priority bid clearing rate by category", category: "Attention Category", accent: "#8b5cf6", defaultEntityId: "business" },
   { metric: "attention_worth", code: "ATW", label: "Attention Worth", subtitle: "Total economic value of human views", category: "Attention", accent: "#10b981" },
-  { metric: "attention_worth_16s", code: "ATW16", label: "16s Attention Rate", subtitle: "Unit price per 16s base watch block", category: "Attention Rate", accent: "#059669" },
+  { metric: "attention_worth_16s", code: "ATW16", label: "20s Attention Rate", subtitle: "Unit price per 20s base watch block", category: "Attention Rate", accent: "#059669" },
   { metric: "attention_worth_60s", code: "ATW60", label: "60s Attention Rate", subtitle: "Unit price per 1 minute of attention", category: "Attention Rate", accent: "#14b8a6" },
   { metric: "platform_revenue", code: "REV", label: "Platform Revenue", subtitle: "Realized fees, highlights & retained margin", category: "Treasury", accent: "#10b981" },
   { metric: "user_earnings", code: "ERN", label: "User Earnings", subtitle: "Credited payouts to monetized viewers", category: "Creators", accent: "#14b8a6" },

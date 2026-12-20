@@ -5,6 +5,7 @@ import styles from "./page.module.css";
 import { newsletterSchema } from "@/lib/validationSchemas";
 import { Info } from "lucide-react";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
+import Button from "@/components/ui/Button";
 
 export default function NewsletterForm() {
   const [newsletterSubmitting, setNewsletterSubmitting] = useState(false);
@@ -54,13 +55,16 @@ export default function NewsletterForm() {
         disabled={newsletterSubmitting}
         className={styles.newsletterInput}
       />
-      <button
+      <Button
         type="submit"
+        variant="primary"
+        size="md"
+        loading={newsletterSubmitting}
         disabled={newsletterSubmitting}
         className={styles.newsletterBtn}
       >
-        {newsletterSubmitting ? "Subscribing..." : "Subscribe"}
-      </button>
+        Subscribe
+      </Button>
 
       <div className={styles.newsletterPrivacy}>
         <Info size={14} color="#6366f1" className={styles.newsletterPrivacyIcon} />

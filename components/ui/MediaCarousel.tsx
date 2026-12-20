@@ -23,6 +23,7 @@ interface MediaCarouselProps {
   isCardVisible: boolean;
   isPreloadWarm?: boolean;
   isMuted: boolean;
+  isMuteLocked?: boolean;
   onToggleMute: () => void;
   onMediaClick?: (index: number, currentTime?: number) => void;
 }
@@ -33,9 +34,11 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
   isCardVisible,
   isPreloadWarm = true,
   isMuted,
+  isMuteLocked = false,
   onToggleMute,
   onMediaClick,
 }) => {
+  const effectiveMuted = isMuteLocked ? false : isMuted;
   const [mediaError, setMediaError] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [playingStates, setPlayingStates] = useState<Record<number, boolean>>({});
@@ -159,8 +162,25 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
     videoRefs.current.forEach((video, idx) => {
       if (!video) return;
       if (isCardVisible && idx === targetVideoIdx) {
-        video.muted = isMuted;
-        video.defaultMuted = isMuted;
+        video.muted = effectiveMuted;
+        video.defaultMuted = effectiveMuted;
+        if (isMuteLocked && video.volume === 0) {
+          video.volume = 1;
+        }
+
+        if (isMuteLocked && typeof video.addEventListener === "function") {
+          const enforceUnmuted = () => {
+            if (video.muted || video.volume === 0) {
+              video.muted = false;
+              video.defaultMuted = false;
+              if (video.volume === 0) video.volume = 1;
+            }
+          };
+          video.addEventListener("volumechange", enforceUnmuted);
+          cleanups.push(() => {
+            video.removeEventListener("volumechange", enforceUnmuted);
+          });
+        }
 
         const attemptPlay = () => {
           if (!video.paused) {
@@ -174,6 +194,33 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
               if (isFullscreen) showControlsTemporarily(idx);
             }).catch((err: any) => {
               if (err?.name === "AbortError") return;
+              if (isMuteLocked) {
+                // Browser blocked unmuted autoplay without gesture; keep unmuted preference and retry on next gesture.
+                setPlayingStates((prev) => ({ ...prev, [idx]: false }));
+                if (typeof window !== "undefined") {
+                  const unlockAudio = () => {
+                    window.removeEventListener("pointerdown", unlockAudio);
+                    window.removeEventListener("touchstart", unlockAudio);
+                    window.removeEventListener("click", unlockAudio);
+                    video.muted = false;
+                    video.defaultMuted = false;
+                    if (video.volume === 0) video.volume = 1;
+                    video
+                      .play()
+                      .then(() => setPlayingStates((prev) => ({ ...prev, [idx]: true })))
+                      .catch(() => {});
+                  };
+                  window.addEventListener("pointerdown", unlockAudio, { once: true, passive: true });
+                  window.addEventListener("touchstart", unlockAudio, { once: true, passive: true });
+                  window.addEventListener("click", unlockAudio, { once: true, passive: true });
+                  cleanups.push(() => {
+                    window.removeEventListener("pointerdown", unlockAudio);
+                    window.removeEventListener("touchstart", unlockAudio);
+                    window.removeEventListener("click", unlockAudio);
+                  });
+                }
+                return;
+              }
               if (!video.muted) {
                 video.muted = true;
                 video.defaultMuted = true;
@@ -215,7 +262,7 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
     });
 
     return () => cleanups.forEach((fn) => fn());
-  }, [isCardVisible, activeIndex, isMuted, isFullscreen, showControlsTemporarily]);
+  }, [isCardVisible, activeIndex, effectiveMuted, isMuteLocked, isFullscreen, showControlsTemporarily]);
 
   const togglePlayVideo = useCallback(
     (idx: number) => {
@@ -223,7 +270,7 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
       if (!video) return;
       showControlsTemporarily(idx);
       if (video.paused) {
-        video.muted = isMuted;
+        video.muted = effectiveMuted;
         video
           .play()
           .then(() => setPlayingStates((prev) => ({ ...prev, [idx]: true })))
@@ -233,7 +280,7 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
         setPlayingStates((prev) => ({ ...prev, [idx]: false }));
       }
     },
-    [isMuted, showControlsTemporarily]
+    [effectiveMuted, showControlsTemporarily]
   );
 
   const handleCarouselScroll = useCallback(() => {
@@ -396,7 +443,8 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
             playsInline
             autoPlay={isCardVisible && index === targetAutoPlayVideoIdx}
             preload={videoPreload}
-            muted={isMuted}
+            muted={effectiveMuted}
+            isMuteLocked={isMuteLocked}
             controls={false}
             className={styles.mediaVideo}
             onPlay={() => {
@@ -438,12 +486,24 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
           {!isFullscreen ? (
             <button
               type="button"
-              className={styles.feedVideoMuteBtn}
+              className={`${styles.feedVideoMuteBtn} ${isMuteLocked ? styles.videoMuteBtnLocked : ""}`}
+              disabled={isMuteLocked}
+              aria-disabled={isMuteLocked}
               onClick={(e) => {
                 e.stopPropagation();
                 e.preventDefault();
+                if (isMuteLocked) {
+                  const video = videoRefs.current[index];
+                  if (video) {
+                    video.muted = false;
+                    video.defaultMuted = false;
+                    if (video.volume === 0) video.volume = 1;
+                    if (video.paused && isCardVisible) video.play().catch(() => {});
+                  }
+                  return;
+                }
                 const video = videoRefs.current[index];
-                const nextMuted = !isMuted;
+                const nextMuted = !effectiveMuted;
                 if (video) {
                   video.muted = nextMuted;
                   video.defaultMuted = nextMuted;
@@ -455,16 +515,29 @@ const MediaCarousel: React.FC<MediaCarouselProps> = ({
               }}
               onMouseDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
-              title={isMuted ? "Unmute sound" : "Mute sound"}
-              aria-label={isMuted ? "Unmute sound" : "Mute sound"}
+              title={
+                isMuteLocked
+                  ? "Audio cannot be muted during the countdown"
+                  : effectiveMuted
+                  ? "Unmute sound"
+                  : "Mute sound"
+              }
+              aria-label={
+                isMuteLocked
+                  ? "Audio locked on during countdown"
+                  : effectiveMuted
+                  ? "Unmute sound"
+                  : "Mute sound"
+              }
             >
-              {isMuted ? <VolumeX size={15} strokeWidth={2.2} /> : <Volume2 size={15} strokeWidth={2.2} />}
+              {effectiveMuted ? <VolumeX size={15} strokeWidth={2.2} /> : <Volume2 size={15} strokeWidth={2.2} />}
             </button>
           ) : (
             <VideoControlBar
               index={index}
               isPlaying={playingStates[index] ?? (isCardVisible && index === activeIndex)}
-              isMuted={isMuted}
+              isMuted={effectiveMuted}
+              isMuteLocked={isMuteLocked}
               isFullscreen={isFullscreen}
               showControls={controlsVisible[index] ?? true}
               videoDuration={videoDurations[index] || 0}

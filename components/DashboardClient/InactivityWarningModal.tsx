@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Clock } from "lucide-react";
+import Button from "@/components/ui/Button";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import type { UserProfile } from "./types";
 import styles from "./DashboardModals.module.css";
@@ -41,9 +42,15 @@ export default function InactivityWarningModal({
             days of inactivity.
           </p>
         </div>
-        <button type="button" onClick={onDismiss} className={styles.inactivityModalBtn}>
+        <Button
+          type="button"
+          variant="primary"
+          size="md"
+          onClick={onDismiss}
+          className={styles.inactivityModalBtn}
+        >
           Got it
-        </button>
+        </Button>
       </div>
     </div>
   );

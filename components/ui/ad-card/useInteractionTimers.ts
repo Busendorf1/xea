@@ -39,6 +39,7 @@ export interface AdInteractionHandlerProps {
   forceInView?: boolean;
   hasPoll?: boolean;
   hasVotedPoll?: boolean;
+  isFocusRevealed?: boolean;
   externalSecondsLeft?: number;
   onSecondsLeftChange?: React.Dispatch<React.SetStateAction<number>>;
   externalStage?: "countdown" | "challenge" | "unlocked";

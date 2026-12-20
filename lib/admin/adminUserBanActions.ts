@@ -174,6 +174,7 @@ export async function handleSuspendUser(adminEmail: string, userId: string, payl
           redisConnection.del(`perm_banned:${emailLower}`),
           redisConnection.del(`deactivated:${emailLower}`),
           redisConnection.del(`revoked_before:${emailLower}`),
+          redisConnection.del(`user:frozen:${emailLower}`),
         ]);
       }
     } else {
@@ -183,9 +184,11 @@ export async function handleSuspendUser(adminEmail: string, userId: string, payl
           60,
           Math.ceil((Date.parse(normalizedUntil!) - Date.now()) / 1000)
         );
-        await redisConnection
-          .set(`revoked_before:${emailLower}`, String(Date.now()), "EX", Math.min(ttlSecs, 31536000))
-          .catch(() => {});
+        const clampedTtl = Math.min(ttlSecs, 31536000);
+        await Promise.allSettled([
+          redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", clampedTtl),
+          redisConnection.set(`user:frozen:${emailLower}`, "true", "EX", clampedTtl),
+        ]);
       }
     }
 
@@ -376,7 +379,10 @@ export async function handleAdAccountAction(adminEmail: string, userId: string, 
       }
     } else if (adStatus === "temp_blocked") {
       if (isRedisReady()) {
-        await redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 2592000).catch(() => {});
+        await Promise.allSettled([
+          redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 2592000),
+          redisConnection.set(`user:frozen:${emailLower}`, "true", "EX", 2592000),
+        ]);
       }
     } else if (adStatus === "active") {
       await supabaseAdmin
@@ -389,6 +395,7 @@ export async function handleAdAccountAction(adminEmail: string, userId: string, 
           redisConnection.del(`perm_banned:${emailLower}`),
           redisConnection.del(`deactivated:${emailLower}`),
           redisConnection.del(`revoked_before:${emailLower}`),
+          redisConnection.del(`user:frozen:${emailLower}`),
         ]);
       }
     }
@@ -479,6 +486,7 @@ export async function handleDeactivateAccount(adminEmail: string, userId: string
         await Promise.allSettled([
           redisConnection.del(`deactivated:${emailLower}`),
           redisConnection.del(`revoked_before:${emailLower}`),
+          redisConnection.del(`user:frozen:${emailLower}`),
         ]);
       }
     }

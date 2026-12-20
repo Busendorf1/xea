@@ -2,6 +2,7 @@
 
 import React from "react";
 import { CheckCircle2 } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import {
   DURATION_PRESETS,
@@ -125,28 +126,25 @@ export const BookmarkRestrictionDialog = React.memo(function BookmarkRestriction
       </div>
 
       <div className={styles.modalFooter}>
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="sm"
           onClick={onBack}
           disabled={Boolean(actionLoading)}
-          className={styles.btnAction}
         >
           Back
-        </button>
-        <button
+        </Button>
+        <Button
           type="submit"
+          variant="danger"
+          size="sm"
+          loading={Boolean(actionLoading)}
           disabled={Boolean(actionLoading)}
-          className={`${styles.btnAction} ${styles.btnDanger}`}
+          icon={<CheckCircle2 size={14} />}
         >
-          {actionLoading ? <span className={styles.btnSpinner} /> : <CheckCircle2 size={14} />}
-          <span>
-            {actionLoading
-              ? "Applying..."
-              : mode === "perm_ban"
-                ? "Confirm Permanent Ban"
-                : "Confirm Suspension"}
-          </span>
-        </button>
+          {mode === "perm_ban" ? "Confirm Permanent Ban" : "Confirm Suspension"}
+        </Button>
       </div>
     </form>
   );

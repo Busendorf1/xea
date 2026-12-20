@@ -48,9 +48,9 @@ describe("Enterprise 500M Audit Remediation Verification Suite", () => {
     vi.doMock("@/lib/payment/kora", () => ({ KoraService: {} }));
     const { PayoutProvider } = await import("../payment/payoutProvider");
     expect(PayoutProvider.getActiveGateway()).toBe("kora");
-    expect(PayoutProvider.calculateTransferFee(5000)).toBe(15);
-    expect(PayoutProvider.calculateTransferFee(25000)).toBe(25);
-    expect(PayoutProvider.calculateTransferFee(100000)).toBe(35);
+    expect(PayoutProvider.calculateTransferFee(5000)).toBe(53.75);
+    expect(PayoutProvider.calculateTransferFee(25000)).toBe(53.75);
+    expect(PayoutProvider.calculateTransferFee(100000)).toBe(53.75);
   });
 
   it("2. Enforces weak-PIN rejection, DB reset lockout, and 24h internal security hold on Wallet PIN reset & phone change", async () => {

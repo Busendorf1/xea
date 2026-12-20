@@ -2,6 +2,7 @@
 
 import React from "react";
 import { RefreshCw } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 
 export interface DlqJob {
@@ -42,21 +43,27 @@ export default function AdminQueuesTab({
           </p>
         </div>
         <div className={styles.adminCls_97}>
-          <button
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            loading={dlqLoading}
+            disabled={dlqLoading || dlqJobs.length === 0}
+            icon={<RefreshCw size={14} />}
             onClick={handleRetryDlqAll}
-            disabled={dlqLoading || dlqJobs.length === 0}
-            className={`${styles.btnAction} ${styles.adminCls_98}`}
           >
-            <RefreshCw size={14} className={dlqLoading ? "spin" : ""} />
-            <span>Retry All Failed Jobs ({dlqCount})</span>
-          </button>
-          <button
-            onClick={handleClearDlqAll}
+            Retry All Failed Jobs ({dlqCount})
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            loading={dlqLoading}
             disabled={dlqLoading || dlqJobs.length === 0}
-            className={`${styles.btnAction} ${styles.btnDanger}`}
+            onClick={handleClearDlqAll}
           >
             Clear DLQ
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -96,12 +103,16 @@ export default function AdminQueuesTab({
               </div>
 
               <div className={styles.cardFooter}>
-                <button
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={dlqLoading}
+                  disabled={dlqLoading}
                   onClick={() => handleRetryDlqSingle(job.id)}
-                  className={`${styles.btnAction} ${styles.adminCls_103}`}
                 >
                   Retry Job
-                </button>
+                </Button>
               </div>
             </div>
           ))}

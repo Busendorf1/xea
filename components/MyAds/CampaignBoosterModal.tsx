@@ -6,6 +6,7 @@ import { TrendingUp, X, AlertCircle, Info, CheckCircle2 } from "lucide-react";
 import { formatCurrency, getCurrencyConfig } from "@/lib/utils/currency";
 import { computeAdBoostQuote } from "@/lib/ads/boostQuote";
 import CustomSelect from "@/components/ui/CustomSelect";
+import Button from "@/components/ui/Button";
 import { useAdCapacityCheck } from "@/lib/hooks/useAdCapacityCheck";
 import {
   FREQUENCY_CAP_PRESETS,
@@ -529,8 +530,11 @@ export default function CampaignBoosterModal({
                 );
               })()}
 
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="lg"
+              loading={boosting}
               className={`${styles.boostBtn} ${styles.boostLaunchBtn}`}
               onClick={handleInitiateBoost}
               disabled={
@@ -539,12 +543,10 @@ export default function CampaignBoosterModal({
                 Boolean(shouldCheckBoostCapacity && boostCapacity?.telemetryAvailable && !boostCapacity.allowed)
               }
             >
-              {boosting
-                ? "Processing Booster..."
-                : totalCostNgn > 0
+              {totalCostNgn > 0
                 ? `Boost Campaign (${formatMoney(totalCostNgn)})`
                 : "Update Boost Settings"}
-            </button>
+            </Button>
           </motion.div>
         </motion.div>
       </AnimatePresence>

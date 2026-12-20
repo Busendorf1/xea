@@ -465,9 +465,9 @@ export async function POST(req: NextRequest) {
 
     const parsedServedAt = parseInt(String(servedAt), 10);
     const viewDuration = Date.now() - parsedServedAt;
-    if (isNaN(parsedServedAt) || viewDuration < 14000 || viewDuration > 1800000) {
+    if (isNaN(parsedServedAt) || viewDuration < 18000 || viewDuration > 7_200_000) {
       return NextResponse.json(
-        { error: "Minimum attention dwell time (16s) not met or token expired." },
+        { error: "Minimum attention dwell time (20s) not met or token expired." },
         { status: 400 }
       );
     }
@@ -485,8 +485,8 @@ export async function POST(req: NextRequest) {
       const tokenBurnKey = `used:feed_token:${tokenHash}`;
       const progressBurnKey = `used:feed_progress:${tokenHash}`;
       const [tokenFresh, progressFresh] = await Promise.all([
-        redisConnection.set(tokenBurnKey, "1", "EX", 1800, "NX"),
-        redisConnection.set(progressBurnKey, "1", "EX", 1800, "NX"),
+        redisConnection.set(tokenBurnKey, "1", "EX", 7500, "NX"),
+        redisConnection.set(progressBurnKey, "1", "EX", 7500, "NX"),
       ]);
       if (!tokenFresh || !progressFresh) {
         return NextResponse.json(

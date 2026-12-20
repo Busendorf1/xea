@@ -86,20 +86,17 @@ export function computeCampaignBroadeningPlanEdge(
       ? Math.max(baseDailyCap, Math.ceil(effectiveUserCap / Math.max(1, remainingDays)))
       : baseDailyCap;
 
+  // Unified strict spacing across Feed, SQL, Edge, and /api/earn:
+  // Always equals `24h / dailyUserCap` so a retargeted ad is NEVER shown before it can be earned.
   let minSpacingMs: number;
   if (effectiveUserCap <= 1) {
     minSpacingMs = durationMs * 2;
-  } else if (baseDailyCap > 12) {
-    minSpacingMs = 0;
-  } else if (broadeningStage >= 2) {
-    minSpacingMs = Math.max(90 * 60_000, Math.min(4 * 3_600_000, Math.floor(durationMs / (effectiveUserCap * 2))));
-  } else if (broadeningStage === 1) {
-    minSpacingMs = Math.max(2 * 3_600_000, Math.min(6 * 3_600_000, Math.floor(durationMs / (effectiveUserCap * 2))));
   } else {
-    minSpacingMs = Math.max(
-      2 * 3_600_000,
-      Math.min(12 * 3_600_000, Math.floor(durationMs / Math.max(2, effectiveUserCap * 2))),
-    );
+    const rawSpacingMs = Math.floor(86_400_000 / Math.max(1, dailyUserCap));
+    minSpacingMs =
+      dailyUserCap > 12
+        ? Math.max(5 * 60_000, rawSpacingMs)
+        : Math.max(2 * 3_600_000, Math.min(86_400_000, rawSpacingMs));
   }
 
   const deliveryLag = Math.max(0, Math.min(1.5, durationRatio) - impressionRatio);
@@ -127,7 +124,17 @@ export function computeCampaignBroadeningLevel(ad: CampaignCandidate): number {
 }
 
 export function rankAndSpaceAds<T extends CampaignCandidate>(ads: T[]): T[] {
+  const isBiddedCandidate = (ad: CampaignCandidate): boolean => {
+    const bidVal = Number(ad.bid_price ?? 0);
+    const cpiVal = Number(ad.cost_per_impression ?? 0);
+    return Boolean(ad.is_bidded) || (bidVal > 0 && bidVal > cpiVal);
+  };
+
   const sorted = [...ads].sort((a, b) => {
+    const biddedA = isBiddedCandidate(a) ? 1 : 0;
+    const biddedB = isBiddedCandidate(b) ? 1 : 0;
+    if (biddedB !== biddedA) return biddedB - biddedA;
+
     const bidA = Number(a.bid_price ?? a.cost_per_impression ?? 0);
     const bidB = Number(b.bid_price ?? b.cost_per_impression ?? 0);
     if (bidB !== bidA) return bidB - bidA;
@@ -160,40 +167,40 @@ export function rankAndSpaceAds<T extends CampaignCandidate>(ads: T[]): T[] {
 }
 
 export function interleaveBiddedAndStandardAds<T extends CampaignCandidate>(ads: T[]): T[] {
-  const biddedTier: T[] = [];
-  const standardTier: T[] = [];
+  const biddedQueue: T[] = [];
+  const standardQueue: T[] = [];
 
   for (const ad of ads) {
     const bidVal = Number(ad.bid_price ?? 0);
     const cpiVal = Number(ad.cost_per_impression ?? 0);
     const isBiddedAd = Boolean(ad.is_bidded) || (bidVal > 0 && bidVal > cpiVal);
-    if (isBiddedAd) biddedTier.push(ad);
-    else standardTier.push(ad);
+    if (isBiddedAd) biddedQueue.push(ad);
+    else standardQueue.push(ad);
   }
 
-  const interleaved: T[] = [];
-  let bIdx = 0;
-  let sIdx = 0;
+  const getOwner = (ad: T): string =>
+    String(ad.user_email || ad.email || "").toLowerCase().trim();
 
-  while (bIdx < biddedTier.length || sIdx < standardTier.length) {
-    for (let k = 0; k < 3 && bIdx < biddedTier.length; k++) {
-      const candidate = biddedTier[bIdx++];
-      const prevEmail =
-        interleaved.length > 0
-          ? String(interleaved[interleaved.length - 1].user_email || "").toLowerCase().trim()
-          : "";
-      const candEmail = String(candidate.user_email || "").toLowerCase().trim();
-      if (prevEmail && candEmail && prevEmail === candEmail && bIdx < biddedTier.length) {
-        const nextCandidate = biddedTier[bIdx];
-        biddedTier[bIdx] = candidate;
-        interleaved.push(nextCandidate);
-        bIdx++;
-      } else {
-        interleaved.push(candidate);
+  const pickNextDeduped = (queue: T[], prevOwner: string): T => {
+    if (prevOwner) {
+      const altIdx = queue.findIndex((item) => getOwner(item) !== prevOwner);
+      if (altIdx > 0) {
+        return queue.splice(altIdx, 1)[0];
       }
     }
-    if (sIdx < standardTier.length) {
-      interleaved.push(standardTier[sIdx++]);
+    return queue.shift()!;
+  };
+
+  const interleaved: T[] = [];
+
+  while (biddedQueue.length > 0 || standardQueue.length > 0) {
+    for (let k = 0; k < 3 && biddedQueue.length > 0; k++) {
+      const prevOwner = interleaved.length > 0 ? getOwner(interleaved[interleaved.length - 1]) : "";
+      interleaved.push(pickNextDeduped(biddedQueue, prevOwner));
+    }
+    if (standardQueue.length > 0) {
+      const prevOwner = interleaved.length > 0 ? getOwner(interleaved[interleaved.length - 1]) : "";
+      interleaved.push(pickNextDeduped(standardQueue, prevOwner));
     }
   }
 

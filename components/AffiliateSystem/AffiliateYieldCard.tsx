@@ -46,7 +46,7 @@ export function AffiliateYieldCard({
             {formatCurrency(affiliateEarnedTotal || 0)}
           </span>
           <span className={styles.metricSubtext}>
-            Lifetime accrued from 10% of the 15% charge on value created (1.5% of booked spend)
+            Lifetime accrued from 10% of the 18% charge on value created (1.8% of booked spend)
           </span>
         </div>
 
@@ -60,8 +60,8 @@ export function AffiliateYieldCard({
 
         <div className={styles.metricBox}>
           <span className={styles.metricLabel}>Affiliate Pool Share</span>
-          <span className={styles.metricValue}>1.5%</span>
-          <span className={styles.metricSubtext}>10% of 15% charge on value created per ad CPI</span>
+          <span className={styles.metricValue}>1.8%</span>
+          <span className={styles.metricSubtext}>10% of 18% charge on value created per ad CPI</span>
         </div>
       </div>
     </div>

@@ -2,6 +2,7 @@
 
 import React from "react";
 import { ArrowLeft, Bookmark, RefreshCw } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./BookmarksFeed.module.css";
 
 interface BookmarksHeaderProps {
@@ -46,14 +47,16 @@ export function BookmarksHeader({
           <RefreshCw size={14} className={refreshing ? styles.spinIcon : undefined} />
           <span>{count}</span>
         </button>
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="sm"
           onClick={onBackToFeed}
           className={styles.primaryPillBtn}
+          icon={<ArrowLeft size={14} />}
         >
-          <ArrowLeft size={14} />
-          <span>Feed</span>
-        </button>
+          Feed
+        </Button>
       </div>
     </header>
   );
@@ -69,13 +72,15 @@ export function BookmarksErrorState({
   return (
     <div className={styles.errorCard} role="alert">
       <p className={styles.errorText}>{error}</p>
-      <button
+      <Button
         type="button"
+        variant="primary"
+        size="md"
         onClick={onRetry}
         className={`${styles.primaryPillBtn} ${styles.primaryPillBtnLg}`}
       >
         Try Again
-      </button>
+      </Button>
     </div>
   );
 }
@@ -94,14 +99,16 @@ export function BookmarksEmptyState({
       <p className={styles.emptyBody}>
         Save any ad from your feed to take action later. Deleted or completed ads disappear automatically.
       </p>
-      <button
+      <Button
         type="button"
+        variant="primary"
+        size="md"
         onClick={onBackToFeed}
         className={`${styles.primaryPillBtn} ${styles.primaryPillBtnLg}`}
+        icon={<ArrowLeft size={14} />}
       >
-        <ArrowLeft size={14} />
-        <span>Back to Feed</span>
-      </button>
+        Back to Feed
+      </Button>
     </div>
   );
 }
@@ -135,14 +142,17 @@ export function BookmarksLoadMoreFooter({
         </p>
       )}
       {hasMore && (
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="md"
           onClick={onLoadMore}
+          loading={loadingMore}
           disabled={loadingMore}
           className={`${styles.primaryPillBtn} ${styles.primaryPillBtnLg}`}
         >
-          {loadingMore ? "Loading more..." : "Load More Bookmarks"}
-        </button>
+          Load More Bookmarks
+        </Button>
       )}
     </div>
   );

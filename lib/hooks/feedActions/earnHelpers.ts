@@ -18,13 +18,13 @@ export function computeOptimisticEarnContext(
   interactionData?: InteractionData
 ) {
   const categoryFloor =
-    NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 15;
+    NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 25;
   const rawCpi =
     ad.cost_per_impression && Number(ad.cost_per_impression) > 0
       ? Number(ad.cost_per_impression)
       : categoryFloor;
-  const bonusSecs = Math.min(16, Math.max(0, interactionData?.bonusSeconds ?? 0));
-  const shareRate = 0.51 + (bonusSecs / 16.0) * 0.34;
+  const bonusSecs = Math.min(20, Math.max(0, interactionData?.bonusSeconds ?? 0));
+  const shareRate = 0.492 + (bonusSecs / 20.0) * 0.328;
   const expectedRate = Math.round(rawCpi * shareRate * 100) / 100;
 
   const vpAny = viewerProfile as ViewerProfileWithMonetization | null;
@@ -65,7 +65,7 @@ export function buildEarnRequestPayload(
     telemetry: interactionData?.telemetry || [],
     turnstileToken: interactionData?.turnstileToken || undefined,
     bonusSeconds: bonusSecs,
-    focusDurationSeconds: 16 + bonusSecs,
+    focusDurationSeconds: 20 + bonusSecs,
   });
 }
 
@@ -239,10 +239,15 @@ export function handlePostCapEarnError(params: {
     errData?.code === "INVALID_VIEW_TOKEN" ||
     errData?.code === "INVALID_TOKEN" ||
     errData?.code === "TOKEN_EXPIRED" ||
-    errData?.code === "DWELL_TOO_SHORT"
+    errData?.code === "DWELL_TOO_SHORT" ||
+    errData?.code === "SLOTS_RESERVED"
   ) {
     rollbackOptimisticEarn(false);
-    const viewMsg = errData?.error || "Please wait a moment and try claiming again.";
+    const viewMsg =
+      errData?.error ||
+      (errData?.code === "SLOTS_RESERVED"
+        ? "This campaign's remaining slots are currently reserved for enrolled viewers."
+        : "Please wait a moment and try claiming again.");
     dispatchToast(viewMsg, "warning");
     interactionData?.onEarnOutcome?.({ ok: false, code: errData.code, message: viewMsg });
     return;

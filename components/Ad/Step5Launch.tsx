@@ -5,6 +5,7 @@ import { AlertCircle, CheckCircle2, Info, BarChart2 } from "lucide-react";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
 import dynamic from "next/dynamic";
 import PaymentConfirmationModal from "@/components/ui/PaymentConfirmationModal";
+import Button from "@/components/ui/Button";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { getAdCategoryLabel } from "@/lib/utils/currency";
 import { AdFormSelections, normalizePrivacySafeCapacity } from "./types";
@@ -245,26 +246,21 @@ export default function Step5Launch({
         Unexhausted campaigns enter Rollover to gradually broaden reach until fulfilled, and completed campaigns include a Campaign Performance Report in My Ads for 72 hours before archival.
       </p>
 
-      <button
+      <Button
+        type="button"
+        variant="primary"
+        size="lg"
+        loading={isSubmitting || isCheckingCapacity}
         className={`${styles.submitButton} ${styles.submitButtonContent}`}
         onClick={handleInitiateSubmit}
         disabled={isSubmitting || !agreedToPolicy || isCapacityBlocked || isCheckingCapacity}
       >
-        {isSubmitting ? (
-          <span className={styles.submitButtonSpinnerWrap}>
-            <span className="btnSpinner" aria-hidden="true" />
-            <span>Submitting for Review...</span>
-          </span>
-        ) : isCheckingCapacity ? (
-          <>Checking availability...</>
-        ) : isCapacityBlocked ? (
-          <>Audience Unavailable</>
-        ) : isAdmin ? (
-          <>Publish (Admin)</>
-        ) : (
-          <>Submit for Review</>
-        )}
-      </button>
+        {isCapacityBlocked
+          ? "Audience Unavailable"
+          : isAdmin
+          ? "Publish (Admin)"
+          : "Submit for Review"}
+      </Button>
 
       <PaymentConfirmationModal
         isOpen={showPaymentConfirmModal}

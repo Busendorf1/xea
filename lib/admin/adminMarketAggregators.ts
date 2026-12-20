@@ -369,12 +369,12 @@ export function computePlatformFinancialSummary(input: {
   const platformGdpTotal = round2(totalAdsVolume + totalHighlightsVolume);
 
   const totalEarningsCredited = round2(toPosNum(input.totalEarningsCredited));
-  const platformFee15Benchmark = round2(spentSoFarDelivered * 0.15);
-  const netCompanyAdFee13_5Pct = round2(spentSoFarDelivered * 0.135);
+  const platformFee15Benchmark = round2(spentSoFarDelivered * 0.18);
+  const netCompanyAdFee13_5Pct = round2(spentSoFarDelivered * 0.162);
   const affiliatePool1_5Pct = round2(
     toPosNum(input.affiliatePoolEarned) > 0
       ? toPosNum(input.affiliatePoolEarned)
-      : spentSoFarDelivered * 0.015
+      : spentSoFarDelivered * 0.018
   );
   const agentFollowerPoolEarned = round2(toPosNum(input.agentFollowerPoolEarned));
   const unmonetizedPlatformEarned = round2(toPosNum(input.unmonetizedPlatformEarned));
@@ -387,10 +387,10 @@ export function computePlatformFinancialSummary(input: {
     platformEarnedRealized + highlightsSpend + forfeitedAbsorbed
   );
 
-  // Accruing platform fee in active circulation (min 15% fee on remaining ad circulation)
-  const platformEarningAccruingMinFee = round2(inCirculationTotal * 0.15);
-  // Realized platform margin run-rate (using ratio of 15/85 = 17.647% of earner payouts credited in window)
-  const marginRatio = 0.15 / 0.85;
+  // Accruing platform fee in active circulation (min 18% fee on remaining ad circulation)
+  const platformEarningAccruingMinFee = round2(inCirculationTotal * 0.18);
+  // Realized platform margin run-rate (using ratio of 18/82 = 21.951% of earner payouts credited in window)
+  const marginRatio = 0.18 / 0.82;
   const platformEarningToday = round2(toPosNum(input.earningsCreditedToday) * marginRatio);
   const platformEarning7d = round2(toPosNum(input.earningsCredited7d) * marginRatio);
   const platformEarning30d = round2(toPosNum(input.earningsCredited30d) * marginRatio);
@@ -429,7 +429,7 @@ export function computePlatformFinancialSummary(input: {
   const yetToBePaidOutPendingWithdrawals = round2(
     toPosNum(input.yetToBePaidOutPendingWithdrawals)
   );
-  const yetToBePaidOutActiveEarnerPool = round2(inCirculationTotal * 0.85);
+  const yetToBePaidOutActiveEarnerPool = round2(inCirculationTotal * 0.82);
   const totalUnpaidLiability = round2(
     yetToBePaidOutWalletBalances + yetToBePaidOutPendingWithdrawals
   );

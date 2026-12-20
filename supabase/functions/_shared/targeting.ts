@@ -5,6 +5,10 @@ import {
   interleaveBiddedAndStandardAds,
   rankAndSpaceAds,
 } from "./targetingRank.ts";
+import {
+  isLocationHashValueEdge,
+  matchesHashedLocationTokenEdge,
+} from "./locationHash.ts";
 
 export {
   type CampaignBroadeningPlanEdge,
@@ -22,6 +26,9 @@ export interface ViewerTargetingProfile {
   country?: string | null;
   state?: string | null;
   location?: string | null;
+  country_hash?: string | null;
+  state_hash?: string | null;
+  location_hash?: string | null;
   interest?: string[] | string | null;
   industry?: string[] | string | null;
   behavior?: string[] | string | null;
@@ -351,4 +358,85 @@ export function evaluateAdTargeting(
 
   if (matchedDimensions > 0) relevanceScore += 12;
   return { eligible: true, relevanceScore };
+}
+
+/**
+ * Async blind-index geo matcher for Edge Functions using WebCrypto HMAC-SHA256.
+ * Supports dual-read (plaintext when present, `*_hash` when scrubbed or hashed).
+ */
+export async function matchesViewerLocationHashedEdge(params: {
+  viewer: ViewerTargetingProfile;
+  targetCountries: string[];
+  targetStates: string[];
+  secretOverride?: string;
+}): Promise<{ countryMatched: boolean; stateMatched: boolean }> {
+  const { viewer, targetCountries, targetStates, secretOverride } = params;
+
+  const viewerCountryHash = isLocationHashValueEdge(viewer.country_hash)
+    ? viewer.country_hash
+    : isLocationHashValueEdge(viewer.country)
+      ? viewer.country
+      : null;
+  const viewerStateHash = isLocationHashValueEdge(viewer.state_hash)
+    ? viewer.state_hash
+    : isLocationHashValueEdge(viewer.state)
+      ? viewer.state
+      : null;
+  const viewerLocationHash = isLocationHashValueEdge(viewer.location_hash)
+    ? viewer.location_hash
+    : isLocationHashValueEdge(viewer.location)
+      ? viewer.location
+      : null;
+
+  const viewerCountryPlain =
+    viewer.country && !isLocationHashValueEdge(viewer.country)
+      ? normalizeLocationToken(viewer.country)
+      : "";
+  const viewerStatePlain =
+    viewer.state && !isLocationHashValueEdge(viewer.state)
+      ? normalizeStateToken(String(viewer.state))
+      : "";
+  const viewerLocationPlain =
+    viewer.location && !isLocationHashValueEdge(viewer.location)
+      ? normalizeStateToken(String(viewer.location))
+      : "";
+
+  let countryMatched = true;
+  if (targetCountries.length > 0) {
+    if (viewerCountryPlain && viewerCountryPlain !== "placeholder") {
+      countryMatched = targetCountries.some((c) => normalizeLocationToken(c) === viewerCountryPlain);
+    } else if (viewerCountryHash) {
+      countryMatched = await matchesHashedLocationTokenEdge(
+        viewerCountryHash,
+        targetCountries,
+        "country",
+        secretOverride,
+      );
+    } else {
+      countryMatched = false;
+    }
+  }
+
+  let stateMatched = true;
+  if (targetStates.length > 0) {
+    const normTargets = targetStates.map(normalizeStateToken).filter(Boolean);
+    if (normTargets.length > 0) {
+      if (viewerStatePlain || viewerLocationPlain) {
+        const viewerTokens = [viewerStatePlain, viewerLocationPlain].filter(Boolean);
+        stateMatched = normTargets.some((ts) =>
+          viewerTokens.some((vs) => vs === ts || vs.includes(ts) || ts.includes(vs)),
+        );
+      } else if (viewerStateHash || viewerLocationHash) {
+        const stateHit = viewerStateHash
+          ? await matchesHashedLocationTokenEdge(viewerStateHash, targetStates, "state", secretOverride)
+          : false;
+        const locHit = !stateHit && viewerLocationHash
+          ? await matchesHashedLocationTokenEdge(viewerLocationHash, targetStates, "location", secretOverride)
+          : false;
+        stateMatched = stateHit || locHit;
+      }
+    }
+  }
+
+  return { countryMatched, stateMatched };
 }

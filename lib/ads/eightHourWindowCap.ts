@@ -35,7 +35,8 @@ export function computeEightHourWindowCap(dailyRetargetMultiplier: number): numb
  */
 export function computeEarnRetargetSpacingMs(dailyRetargetMultiplier: number): number {
   const x = Math.max(1, Math.floor(Number(dailyRetargetMultiplier) || 1));
-  return Math.floor(86_400_000 / x);
+  const raw = Math.floor(86_400_000 / x);
+  return x > 12 ? Math.max(5 * 60_000, raw) : Math.max(2 * 3600_000, Math.min(86_400_000, raw));
 }
 
 export interface EightHourQuotaResult {

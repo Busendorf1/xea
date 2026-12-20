@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Building2, RefreshCw, Search, X, Zap } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 
 export interface AdminReconciliationForfeituresQueueProps {
@@ -211,17 +212,17 @@ export function AdminReconciliationForfeituresQueue({
 
                   {isPending && (
                     <div className={styles.cardFooter}>
-                      <button
+                      <Button
                         type="button"
+                        variant="primary"
+                        size="sm"
+                        loading={forfeitureActionLoading === item.id}
+                        disabled={Boolean(forfeitureActionLoading) || reconciliationLoading}
+                        icon={<Zap size={14} />}
                         onClick={() => handleResolveForfeiture(item.id, parseFloat(item.amount) || 0)}
-                        disabled={forfeitureActionLoading === item.id || reconciliationLoading}
-                        className={`${styles.btnAction} ${styles.resolveBtnForfeiture} ${
-                          forfeitureActionLoading === item.id || reconciliationLoading ? styles.btnDisabled : ""
-                        }`}
                       >
-                        <Zap size={14} />
-                        <span>{forfeitureActionLoading === item.id ? "Resolving..." : "Resolve to Platform Balance"}</span>
-                      </button>
+                        Resolve to Platform Balance
+                      </Button>
                     </div>
                   )}
                 </div>

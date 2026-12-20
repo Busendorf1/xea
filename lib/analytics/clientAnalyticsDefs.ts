@@ -39,7 +39,7 @@ export interface ClientMetricGuide {
 
 export const CLIENT_METRIC_GUIDES: Record<ClientMetricKey, ClientMetricGuide> = {
   attention_16s: {
-    what: "Tracks the live base market rate in NGN equivalent for one verified 16-second attention block across active campaigns.",
+    what: "Tracks the live base market rate in NGN equivalent for one verified 20-second attention block across active campaigns.",
     up: "It rises when advertisers compete with higher bids and priority boosts for human focus.",
     down: "It softens when active campaign demand shifts toward lower floor rates or bid competition cools.",
   },
@@ -103,7 +103,7 @@ export const CLIENT_ATTENTION_UNITS_META: Record<
   ClientAttentionUnitKey,
   { label: string; shortLabel: string; durationSeconds: number }
 > = {
-  attention_16s: { label: "1 Attention (16s)", shortLabel: "16s", durationSeconds: 16 },
+  attention_16s: { label: "1 Attention (20s)", shortLabel: "20s", durationSeconds: 20 },
   attention_60s: { label: "1 Minute (60s)", shortLabel: "1m", durationSeconds: 60 },
   attention_1h: { label: "1 Hour", shortLabel: "1h", durationSeconds: 3600 },
   attention_1d: { label: "1 Day (24h)", shortLabel: "1d", durationSeconds: 86400 },

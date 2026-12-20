@@ -2,6 +2,7 @@
 
 import * as Sentry from "@sentry/nextjs";
 import { useEffect } from "react";
+import Button from "@/components/ui/Button";
 import styles from "./global-error.module.css";
 
 export default function GlobalError({
@@ -21,9 +22,9 @@ export default function GlobalError({
     <html lang="en">
       <body className={styles.errorBody}>
         <h2>Something went wrong</h2>
-        <button onClick={() => reset()} className={styles.retryBtn}>
+        <Button type="button" variant="primary" size="md" onClick={() => reset()} className={styles.retryBtn}>
           Try again
-        </button>
+        </Button>
       </body>
     </html>
   );

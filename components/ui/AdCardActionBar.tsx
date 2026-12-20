@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { Share2, Bookmark, Loader2, UserPlus } from "lucide-react";
+import { Share2, Bookmark, UserPlus } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./AdCard.module.css";
 import interactionStyles from "./ad-card/AdCardInteraction.module.css";
 import { formatCurrency } from "@/lib/utils/currency";
@@ -30,6 +31,7 @@ export interface AdCardActionBarProps {
   earnedAds?: string[];
   hasPoll?: boolean;
   hasVotedPoll?: boolean;
+  isFocusRevealed?: boolean;
   activeAction: "seen" | "earn" | "mutual" | null;
   successAction: "seen" | "earn" | "mutual" | null;
   interactionSecondsLeft: number;
@@ -68,6 +70,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
   earnedAds = [],
   hasPoll = false,
   hasVotedPoll = false,
+  isFocusRevealed = true,
   activeAction,
   successAction,
   interactionSecondsLeft,
@@ -104,7 +107,10 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
       (isPlatformPost ? ad.display_mutual_button === true : ad.display_mutual_button !== false)
   );
   const standaloneMutualButton = canShowStandaloneMutualBtn ? (
-    <button
+    <Button
+      variant={mutualCount >= 50 ? "secondary" : "outline"}
+      size="sm"
+      loading={activeAction === "mutual"}
       className={
         mutualCount >= 50
           ? interactionStyles.mutualBtnDisabled
@@ -112,6 +118,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
       }
       type="button"
       disabled={isProcessing || !!activeAction}
+      icon={successAction === "mutual" ? undefined : <UserPlus size={11} strokeWidth={2} />}
       onClick={() => {
         if (viewerProfile && mutualCount >= 50) {
           if (typeof window !== "undefined") {
@@ -125,20 +132,8 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
       }}
       title="Add advertiser to mutuals"
     >
-      {activeAction === "mutual" ? (
-        <>
-          <Loader2 size={11} className={interactionStyles.spinner} />
-          <span>Mutual...</span>
-        </>
-      ) : successAction === "mutual" ? (
-        <span>Added</span>
-      ) : (
-        <>
-          <UserPlus size={11} strokeWidth={2} />
-          <span>Mutual+</span>
-        </>
-      )}
-    </button>
+      {successAction === "mutual" ? "Added" : "Mutual+"}
+    </Button>
   ) : null;
 
   if (ad.ad_type === "product_sales") {
@@ -254,6 +249,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
                 targetLink={targetLink}
                 hasPoll={hasPoll}
                 hasVotedPoll={hasVotedPoll}
+                isFocusRevealed={isFocusRevealed}
                 externalSecondsLeft={interactionSecondsLeft}
                 onSecondsLeftChange={setInteractionSecondsLeft}
                 externalStage={interactionStage}
@@ -384,6 +380,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
               targetLink={targetLink}
               hasPoll={hasPoll}
               hasVotedPoll={hasVotedPoll}
+              isFocusRevealed={isFocusRevealed}
               externalSecondsLeft={interactionSecondsLeft}
               onSecondsLeftChange={setInteractionSecondsLeft}
               externalStage={interactionStage}

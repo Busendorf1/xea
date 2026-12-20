@@ -7,6 +7,7 @@ import styles from "./page.module.css";
 import HeaderJoin from "@/components/HeaderJoin/page";
 import Footer from "@/components/Footer/page";
 import { profileSetupStep1Schema } from "@/lib/validationSchemas";
+import { validatePhoneNumber } from "@/lib/utils/phoneFormat";
 import { AlertCircle } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import FormStepProgress from "@/components/ui/FormStepProgress";
@@ -234,7 +235,20 @@ export default function ProfileSetup() {
       return false;
     }
 
-    const result = profileSetupStep1Schema.safeParse(formData);
+    const phoneCheck = validatePhoneNumber(formData.phone, formData.country);
+    if (!phoneCheck.ok) {
+      setFieldErrors({ phone: phoneCheck.error });
+      setErrorMessage(phoneCheck.error);
+      return false;
+    }
+    if (phoneCheck.normalized !== formData.phone) {
+      setFormData((prev) => ({ ...prev, phone: phoneCheck.normalized }));
+    }
+
+    const result = profileSetupStep1Schema.safeParse({
+      ...formData,
+      phone: phoneCheck.normalized,
+    });
     if (!result.success) {
       const errs: Record<string, string> = {};
       result.error.issues.forEach((issue) => {
@@ -294,6 +308,14 @@ export default function ProfileSetup() {
       }
     }
 
+    const phoneCheck = validatePhoneNumber(formData.phone, formData.country);
+    if (!phoneCheck.ok) {
+      setStep(1);
+      setFieldErrors({ phone: phoneCheck.error });
+      setErrorMessage(phoneCheck.error);
+      return;
+    }
+
     setLoading(true);
     setErrorMessage(null);
 
@@ -306,7 +328,7 @@ export default function ProfileSetup() {
         body: JSON.stringify({
           username: formData.username,
           dob: formData.dob,
-          phone: formData.phone,
+          phone: phoneCheck.normalized,
           country: formData.country,
           state: formData.state,
           location: formData.location,

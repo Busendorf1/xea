@@ -172,9 +172,11 @@ export function useAdCardDerivedMeta({
 
   const isMutualTarget = useMemo(() => {
     if (ad.is_mutual_target === true) return true;
+    const cleanViewerEmail = userEmail.toLowerCase().trim();
+    if (!cleanViewerEmail) return false;
     return (ad.mutual_targets ?? [])
-      .map((e: string) => e.toLowerCase())
-      .includes(userEmail.toLowerCase());
+      .map((e: string) => String(e || "").toLowerCase().trim())
+      .includes(cleanViewerEmail);
   }, [ad.is_mutual_target, ad.mutual_targets, userEmail]);
 
   const [mutualEventMatched, setMutualEventMatched] = useState(false);
@@ -194,19 +196,21 @@ export function useAdCardDerivedMeta({
         }>
       ).detail;
       if (!d) return;
-      const adPubKey = String((ad as any).publisher_key || "").trim();
-      const adEmail = String(ad.user_email || "").toLowerCase().trim();
+      const adPubKey = String((ad as any).publisher_key || "").toLowerCase().trim();
+      const adEmail = String(ad.user_email || advertiserProfile?.email || "").toLowerCase().trim();
+      const eventPubKey = String(d.publisherKey || "").toLowerCase().trim();
+      const eventPubEmail = String(d.publisherEmail || "").toLowerCase().trim();
       if (
-        (d.adId && d.adId === ad.id) ||
-        (d.publisherKey && adPubKey && d.publisherKey === adPubKey) ||
-        (d.publisherEmail && adEmail && d.publisherEmail.toLowerCase().trim() === adEmail)
+        (d.adId && String(d.adId) === String(ad.id)) ||
+        (eventPubKey && adPubKey && eventPubKey === adPubKey) ||
+        (eventPubEmail && adEmail && eventPubEmail === adEmail)
       ) {
         setMutualEventMatched(true);
       }
     };
     window.addEventListener("xea:mutual-added", onMutualAdded);
     return () => window.removeEventListener("xea:mutual-added", onMutualAdded);
-  }, [ad.id, (ad as any).publisher_key, ad.user_email]);
+  }, [ad.id, (ad as any).publisher_key, ad.user_email, advertiserProfile?.email]);
 
   const isAlreadyMutual = useMemo(() => {
     if (mutualEventMatched || ad.is_mutual === true || isMutualTarget) return true;
@@ -216,10 +220,40 @@ export function useAdCardDerivedMeta({
       : typeof rawMutuals === "string"
       ? rawMutuals.split(",")
       : [];
+    const normalizedMutuals = new Set(
+      mutualList.map((m) => String(m || "").toLowerCase().trim()).filter(Boolean)
+    );
+    if (normalizedMutuals.size === 0) return false;
     const targetEmail = (ad.user_email ?? "").toLowerCase().trim();
-    if (!targetEmail) return false;
-    return mutualList.some((m) => String(m || "").toLowerCase().trim() === targetEmail);
-  }, [mutualEventMatched, ad.is_mutual, isMutualTarget, viewerProfile?.mutuals, ad.user_email]);
+    const profileEmail = (advertiserProfile?.email ?? "").toLowerCase().trim();
+    const pubKey = String((ad as any).publisher_key || "").toLowerCase().trim();
+    const authorId = String(
+      (ad as any).user_id ||
+        (ad as any).publisher_id ||
+        (ad as any).author_id ||
+        (advertiserProfile as any)?.id ||
+        ""
+    )
+      .toLowerCase()
+      .trim();
+    if (targetEmail && normalizedMutuals.has(targetEmail)) return true;
+    if (profileEmail && normalizedMutuals.has(profileEmail)) return true;
+    if (pubKey && normalizedMutuals.has(pubKey)) return true;
+    if (authorId && normalizedMutuals.has(authorId)) return true;
+    return false;
+  }, [
+    mutualEventMatched,
+    ad.is_mutual,
+    isMutualTarget,
+    viewerProfile?.mutuals,
+    ad.user_email,
+    (ad as any).publisher_key,
+    (ad as any).user_id,
+    (ad as any).publisher_id,
+    (ad as any).author_id,
+    advertiserProfile?.email,
+    (advertiserProfile as any)?.id,
+  ]);
 
   const isSuspended = useMemo(() => {
     return viewerProfile?.suspended_until
@@ -248,6 +282,7 @@ export function useAdCardViewportObservers({
   isPlatformPost,
   shouldObserveAutoSeen,
   isAdSeen,
+  isAudioLocked = false,
   setIsPreloadWarm,
   setIsCardVisible,
   setIsPlatformViewable,
@@ -258,6 +293,7 @@ export function useAdCardViewportObservers({
   isPlatformPost: boolean;
   shouldObserveAutoSeen?: boolean;
   isAdSeen: boolean;
+  isAudioLocked?: boolean;
   setIsPreloadWarm: (v: boolean) => void;
   setIsCardVisible: (v: boolean) => void;
   setIsPlatformViewable: (v: boolean) => void;
@@ -292,6 +328,7 @@ export function useAdCardViewportObservers({
 
   useEffect(() => {
     const onOtherVideoUnmute = (e: Event) => {
+      if (isAudioLocked) return;
       const customEvent = e as CustomEvent<{ adId: string }>;
       if (customEvent.detail?.adId && customEvent.detail.adId !== adId) {
         setIsMuted(true);
@@ -299,7 +336,7 @@ export function useAdCardViewportObservers({
     };
     window.addEventListener("xea:feed-video-unmute", onOtherVideoUnmute);
     return () => window.removeEventListener("xea:feed-video-unmute", onOtherVideoUnmute);
-  }, [adId, setIsMuted]);
+  }, [adId, isAudioLocked, setIsMuted]);
 
   const observeAutoSeen = Boolean(shouldObserveAutoSeen ?? isPlatformPost);
 

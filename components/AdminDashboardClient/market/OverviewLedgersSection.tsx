@@ -233,14 +233,14 @@ export default function OverviewLedgersSection({
           <div className={styles.edLedgerCol}>
             <div className={styles.edLedgerHeading}>
               <h3 className={styles.edLedgerTitle}>Revenue &amp; Fee Pools</h3>
-              <span className={styles.edLedgerSub}>15% floor, pools &amp; unmonetized</span>
+              <span className={styles.edLedgerSub}>18% floor, pools &amp; unmonetized</span>
             </div>
 
             <div className={styles.edLedgerList}>
               <div className={styles.edLedgerRow}>
                 <span className={styles.edLedgerKeyStrong}>
                   Total Platform Earned (Realized)
-                  <MetricInfoTip text="Net Realized Ad Margin (15% floor + unmonetized retained impressions) + Highlights Revenue + Forfeited Absorbed." />
+                  <MetricInfoTip text="Net Realized Ad Margin (18% floor + unmonetized retained impressions) + Highlights Revenue + Forfeited Absorbed." />
                 </span>
                 <span className={`${styles.edLedgerVal} ${styles.edLedgerValStrong}`}>
                   {maskMoney(s.platformTotalEarnedIncludingHighlights)}
@@ -254,17 +254,17 @@ export default function OverviewLedgersSection({
               </div>
               <div className={`${styles.edLedgerRow} ${styles.edLedgerRowIndent}`}>
                 <span className={styles.edLedgerKey}>
-                  15% Total Ad Fee Benchmark
-                  <MetricInfoTip text="13.5% net company fee + 1.5% affiliate pool = 15% minimum floor on Delivered Ad Spend." />
+                  18% Total Ad Fee Benchmark
+                  <MetricInfoTip text="16.2% net company fee + 1.8% affiliate pool = 18% minimum floor on Delivered Ad Spend." />
                 </span>
                 <span className={styles.edLedgerVal}>{maskMoney(s.platformFee15Benchmark)}</span>
               </div>
               <div className={`${styles.edLedgerRow} ${styles.edLedgerRowIndent}`}>
-                <span className={styles.edLedgerKey}>Net Company Ad Fee (13.5%)</span>
+                <span className={styles.edLedgerKey}>Net Company Ad Fee (16.2%)</span>
                 <span className={styles.edLedgerVal}>{maskMoney(s.netCompanyAdFee13_5Pct)}</span>
               </div>
               <div className={`${styles.edLedgerRow} ${styles.edLedgerRowIndent}`}>
-                <span className={styles.edLedgerKey}>Affiliate Pool Earned (1.5% Share)</span>
+                <span className={styles.edLedgerKey}>Affiliate Pool Earned (1.8% Share)</span>
                 <span className={styles.edLedgerVal}>{maskMoney(s.affiliatePool1_5Pct)}</span>
               </div>
               <div className={`${styles.edLedgerRow} ${styles.edLedgerRowIndent}`}>
@@ -295,7 +295,7 @@ export default function OverviewLedgersSection({
               </div>
               <div className={styles.edLedgerRow}>
                 <span className={styles.edLedgerKeyStrong}>
-                  Earning Live (15% of Active Circulation)
+                  Earning Live (18% of Active Circulation)
                 </span>
                 <span
                   className={`${styles.edLedgerVal} ${styles.edLedgerValStrong} ${styles.edLedgerValPositive}`}
@@ -401,8 +401,8 @@ export default function OverviewLedgersSection({
               </div>
               <div className={styles.edLedgerRow}>
                 <span className={styles.edLedgerKeyStrong}>
-                  85% Active Pool Left (Yet to Be Exhausted)
-                  <MetricInfoTip text="85% of money currently in circulation inside active paid ads waiting to be earned by monetized users as remaining views occur." />
+                  82% Active Pool Left (Yet to Be Exhausted)
+                  <MetricInfoTip text="82% of money currently in circulation inside active paid ads waiting to be earned by monetized users as remaining views occur." />
                 </span>
                 <span className={`${styles.edLedgerVal} ${styles.edLedgerValStrong}`}>
                   {maskMoney(s.yetToBePaidOutActiveEarnerPool)}

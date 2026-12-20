@@ -68,11 +68,11 @@ export function mapSummaryRollupToSummary(row: Record<string, any>): PlatformFin
   const platformGdpTotal = Math.round((totalAdsVolume + totalHighlightsVolume) * 100) / 100;
 
   const totalEarningsCredited = Math.max(0, Number(row.total_earnings_credited || 0));
-  const platformFee15Benchmark = Math.round(spentSoFarDelivered * 0.15 * 100) / 100;
-  const netCompanyAdFee13_5Pct = Math.round(spentSoFarDelivered * 0.135 * 100) / 100;
+  const platformFee15Benchmark = Math.round(spentSoFarDelivered * 0.18 * 100) / 100;
+  const netCompanyAdFee13_5Pct = Math.round(spentSoFarDelivered * 0.162 * 100) / 100;
   const affiliatePoolRaw = Math.max(0, Number(row.affiliate_pool_earned || 0));
   const affiliatePool1_5Pct =
-    affiliatePoolRaw > 0 ? affiliatePoolRaw : Math.round(spentSoFarDelivered * 0.015 * 100) / 100;
+    affiliatePoolRaw > 0 ? affiliatePoolRaw : Math.round(spentSoFarDelivered * 0.018 * 100) / 100;
   const agentFollowerPoolEarned = Math.max(0, Number(row.agent_follower_pool_earned || 0));
   const unmonetizedPlatformEarned = Math.max(0, Number(row.unmonetized_platform_earned || 0));
   const unmonetizedViewsCount = Math.max(0, Number(row.unmonetized_views_count || 0));
@@ -83,8 +83,8 @@ export function mapSummaryRollupToSummary(row: Record<string, any>): PlatformFin
   const platformTotalEarnedIncludingHighlights =
     Math.round((platformEarnedRealized + highlightsSpend + forfeitedAbsorbed) * 100) / 100;
 
-  const marginRatio = 0.15 / 0.85;
-  const platformEarningAccruingMinFee = Math.round(inCirculationTotal * 0.15 * 100) / 100;
+  const marginRatio = 0.18 / 0.82;
+  const platformEarningAccruingMinFee = Math.round(inCirculationTotal * 0.18 * 100) / 100;
   const platformEarningToday =
     Math.round(Math.max(0, Number(row.earnings_credited_today || 0)) * marginRatio * 100) / 100;
   const platformEarning7d =
@@ -132,7 +132,7 @@ export function mapSummaryRollupToSummary(row: Record<string, any>): PlatformFin
     0,
     Number(row.yet_to_be_paid_out_pending_withdrawals || 0)
   );
-  const yetToBePaidOutActiveEarnerPool = Math.round(inCirculationTotal * 0.85 * 100) / 100;
+  const yetToBePaidOutActiveEarnerPool = Math.round(inCirculationTotal * 0.82 * 100) / 100;
   const totalUnpaidLiability =
     Math.round((yetToBePaidOutWalletBalances + yetToBePaidOutPendingWithdrawals) * 100) / 100;
 

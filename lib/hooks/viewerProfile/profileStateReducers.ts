@@ -11,6 +11,15 @@ import type {
   ViewerProfileState,
 } from "./types";
 
+function areStringArraysEqual(a: string[], b: string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export function resolveNextClicks(params: {
   prevClicks: number;
   prevMonetized: boolean;
@@ -152,6 +161,9 @@ export function mergeInitialProfileIntoState(
     typeof initialProfile.mutual_count === "number"
       ? Math.max(prev.mutual_count, initialProfile.mutual_count)
       : prev.mutual_count;
+  const nextMutuals = Array.isArray(initialProfile.mutuals)
+    ? initialProfile.mutuals
+    : prev.mutuals;
 
   if (
     prev.monetized === status.isMonetized &&
@@ -160,6 +172,7 @@ export function mergeInitialProfileIntoState(
     prev.monetization_clicks === nextClicks &&
     prev.balance === nextBalance &&
     prev.mutual_count === nextMutualCount &&
+    areStringArraysEqual(prev.mutuals || [], nextMutuals || []) &&
     Boolean(prev.is_career) === Boolean(nextCareer) &&
     Boolean(prev.is_affiliate) === Boolean(nextAffiliate) &&
     (prev.affiliate_role ?? null) === (nextAffiliateRole ?? null)
@@ -173,6 +186,7 @@ export function mergeInitialProfileIntoState(
     balance: nextBalance,
     monetization_clicks: nextClicks,
     mutual_count: nextMutualCount,
+    mutuals: nextMutuals,
     monetized: status.isMonetized,
     has_cancelled_monetization: status.hasCancelled,
     monetization_disabled: nextDisabled,
@@ -316,6 +330,7 @@ export function applyRealtimeUserRowUpdate(
     balance: updatedBalance,
     monetization_clicks: updatedClicks,
     mutual_count: updatedMutualCount,
+    mutuals: Array.isArray(newRow.mutuals) ? newRow.mutuals : prev.mutuals,
     monetized: status.isMonetized,
     has_cancelled_monetization: status.hasCancelled,
     monetization_disabled: nextDisabled,

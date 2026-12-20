@@ -192,6 +192,23 @@
   background: var(--card-border);
 }
 
+.biddingHintBox {
+  margin: 14px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-inner, 12px);
+  background: var(--surface-elevated, var(--input-bg));
+  border: 1px solid var(--card-border);
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  line-height: 1.48;
+}
+
+.biddingHintBox strong {
+  color: var(--foreground);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Projected Rank Card */
 .rankCard {
   border-radius: var(--radius-inner, 12px);

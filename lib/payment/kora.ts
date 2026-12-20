@@ -1,9 +1,12 @@
 // lib/payment/kora.ts
 import redisConnection from "@/lib/redis";
 import { initializeKoraCharge, verifyKoraCharge } from "./koraCharges";
+import { encryptKoraPayload, isKoraDisburseEncryptionEnabled } from "./koraEncryption";
+import { koraFetch } from "./koraFetch";
 import {
   KORA_FALLBACK_NG_BANKS,
   appendPaymentRefToRedirectUrl,
+  formatKoraNarration,
   getKoraBaseUrl,
   getKoraPublicKey,
   getKoraSecretKey,
@@ -70,6 +73,7 @@ export class KoraService {
           Authorization: `Bearer ${bankListToken}`,
           "Content-Type": "application/json",
         },
+        signal: AbortSignal.timeout(8_000),
       });
 
       const result = await response.json();
@@ -122,18 +126,22 @@ export class KoraService {
       if (cached) return JSON.parse(cached);
     } catch {}
 
-    const response = await fetch(`${this.getBaseUrl()}/misc/banks/resolve`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${this.getSecretKey()}`,
-        "Content-Type": "application/json",
+    const response = await koraFetch(
+      `${this.getBaseUrl()}/misc/banks/resolve`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.getSecretKey()}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          bank: bankCode,
+          account: accountNumber,
+          currency: "NGN",
+        }),
       },
-      body: JSON.stringify({
-        bank: bankCode,
-        account: accountNumber,
-        currency: "NGN",
-      }),
-    });
+      8_000
+    );
 
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
@@ -167,13 +175,17 @@ export class KoraService {
       return [{ currency: "NGN", available_balance: 5000000, pending_balance: 0 }];
     }
 
-    const response = await fetch(`${this.getBaseUrl()}/balances`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${this.getSecretKey()}`,
-        "Content-Type": "application/json",
+    const response = await koraFetch(
+      `${this.getBaseUrl()}/balances`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${this.getSecretKey()}`,
+          "Content-Type": "application/json",
+        },
       },
-    });
+      8_000
+    );
 
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
@@ -254,7 +266,7 @@ export class KoraService {
         type: "bank_account",
         amount: params.amount,
         currency: "NGN",
-        narration: params.narration || "Paayh Earnings Withdrawal",
+        narration: formatKoraNarration(params.narration, "Paayh Withdrawal"),
         bank_account: {
           bank: params.bankCode,
           account: params.accountNumber,
@@ -266,14 +278,22 @@ export class KoraService {
       },
     };
 
-    const response = await fetch(`${this.getBaseUrl()}/transactions/disburse`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${this.getSecretKey()}`,
-        "Content-Type": "application/json",
+    const requestBody = isKoraDisburseEncryptionEnabled()
+      ? encryptKoraPayload(payload)
+      : payload;
+
+    const response = await koraFetch(
+      `${this.getBaseUrl()}/transactions/disburse`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.getSecretKey()}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(requestBody),
       },
-      body: JSON.stringify(payload),
-    });
+      15_000
+    );
 
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
@@ -322,7 +342,7 @@ export class KoraService {
         reference: p.reference,
         amount: p.amount,
         type: "bank_account",
-        narration: p.narration || "Paayh Withdrawal",
+        narration: formatKoraNarration(p.narration, "Paayh Withdrawal"),
         bank_account: {
           bank_code: p.bankCode,
           account_number: p.accountNumber,
@@ -334,14 +354,22 @@ export class KoraService {
       })),
     };
 
-    const response = await fetch(`${this.getBaseUrl()}/transactions/disburse/bulk`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${this.getSecretKey()}`,
-        "Content-Type": "application/json",
+    const requestBody = isKoraDisburseEncryptionEnabled()
+      ? encryptKoraPayload(payload)
+      : payload;
+
+    const response = await koraFetch(
+      `${this.getBaseUrl()}/transactions/disburse/bulk`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.getSecretKey()}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(requestBody),
       },
-      body: JSON.stringify(payload),
-    });
+      15_000
+    );
 
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
@@ -377,13 +405,17 @@ export class KoraService {
       throw new Error("Invalid Kora payout reference format");
     }
 
-    const response = await fetch(`${this.getBaseUrl()}/transactions/${encodeURIComponent(cleanRef)}`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${this.getSecretKey()}`,
-        "Content-Type": "application/json",
+    const response = await koraFetch(
+      `${this.getBaseUrl()}/transactions/${encodeURIComponent(cleanRef)}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${this.getSecretKey()}`,
+          "Content-Type": "application/json",
+        },
       },
-    });
+      8_000
+    );
 
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {

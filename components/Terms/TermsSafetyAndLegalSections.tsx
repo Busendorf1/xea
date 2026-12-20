@@ -17,9 +17,9 @@ export default function TermsSafetyAndLegalSections() {
           misleading health or investment claims.
         </p>
         <p>
-          <strong>6.3 Enforcement and Reporting:</strong> Members may report or block campaigns and advertisers
-          directly from the feed. Paayh may suspend, permanently ban, or remove any account or campaign that breaches
-          these Terms, threatens platform integrity, or creates legal exposure.
+          <strong>6.3 Enforcement and Reporting:</strong> Members may report or block content and Promoters directly
+          from the feed. Paayh may suspend, permanently ban, or remove any account or content that breaches these Terms,
+          threatens platform integrity, or creates legal exposure.
         </p>
         <p>
           <strong>6.4 Bookmark Messaging Conduct and Enforcement:</strong> Promoters and members are strictly

@@ -368,6 +368,19 @@ export async function POST(req: NextRequest) {
     await recordLiveTransferDelta(amountKobo);
     runAutomatedDiscrepancyCheck().catch(() => {});
 
+    // Record Paayh platform fee (₦10 NGN / $0.01 USD) for Admin Overview revenue tracking
+    void import("@/lib/payment/platformFeeService")
+      .then((m) =>
+        m.recordPaayhPlatformFee({
+          reference: finalReference,
+          feeType: "p2p_transfer",
+          userEmail: cleanSender,
+          grossAmountNgn: amountNum,
+          metadata: { recipient: recipientHandle },
+        })
+      )
+      .catch(() => {});
+
     // 11. Immediately Invalidate Profile, Notification & Statement Caches for BOTH Sender and Recipient
     const canIncr = typeof (redisConnection as any).incr === "function";
     await Promise.all([

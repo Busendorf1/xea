@@ -4,6 +4,7 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import { AlertCircle } from "lucide-react";
 import styles from "./page.module.css";
 import FormStepProgress from "@/components/ui/FormStepProgress";
+import Button from "@/components/ui/Button";
 import { categoryTargetingMap, TARGETING_DIMENSIONS, type AdCategory } from "@/lib/categoryTargetingMap";
 import { isAdminEmail } from "@/lib/adminHelper";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
@@ -478,14 +479,18 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
 
         <div className={styles.buttonGroup}>
           {step > 0 && (
-            <button
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              disabled={isSubmitting}
               onClick={() => {
                 setStepError("");
                 setStep(step - 1);
               }}
             >
               Back
-            </button>
+            </Button>
           )}
           {stepError && !stepError.includes("limit of 2") && (
             <span className={styles.stepValidationError}>
@@ -493,7 +498,12 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
             </span>
           )}
           {step < 5 && (
-            <button
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              loading={step >= 2 && !isAdmin && checkingCapacity}
+              disabled={isSubmitting}
               onClick={() => {
                 if (step === 2) {
                   setHasSetAttentions(true);
@@ -518,7 +528,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
               }}
             >
               Next
-            </button>
+            </Button>
           )}
         </div>
       </div>

@@ -85,20 +85,20 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
     it("exposes exact NGN & USD floor rates, includes creators_and_artist, and excludes religion from selectable categories", () => {
       expect(NGN_PER_USD).toBe(1500);
       expect(NGN_AD_RATES).toEqual({
-        individual: 15,
-        creators_and_artist: 25,
-        business: 37,
-        product_sales: 49,
-        government: 599,
-        politics: 675,
+        individual: 25,
+        creators_and_artist: 49,
+        business: 76,
+        product_sales: 89,
+        government: 635,
+        politics: 748,
       });
       expect(USD_AD_RATES).toEqual({
-        individual: 0.04,
-        creators_and_artist: 0.07,
-        business: 0.1,
-        product_sales: 0.13,
-        government: 1.6,
-        politics: 1.8,
+        individual: 0.07,
+        creators_and_artist: 0.13,
+        business: 0.2,
+        product_sales: 0.24,
+        government: 1.69,
+        politics: 1.99,
       });
 
       expect(AD_FLOOR_CATEGORIES).toContain("creators_and_artist");
@@ -113,10 +113,10 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
 
       // Read-only legacy fallback for historical religion rows
       expect(getAdCategoryLabel("religion")).toBe("Religion (Legacy)");
-      expect(LEGACY_NGN_AD_RATES.religion).toBe(675);
-      expect(LEGACY_USD_AD_RATES.religion).toBe(1.8);
-      expect(getLocalizedAdFloorRate("religion", "Nigeria")).toBe(675);
-      expect(getLocalizedAdFloorRate("religion", "United States")).toBe(1.8);
+      expect(LEGACY_NGN_AD_RATES.religion).toBe(748);
+      expect(LEGACY_USD_AD_RATES.religion).toBe(1.99);
+      expect(getLocalizedAdFloorRate("religion", "Nigeria")).toBe(748);
+      expect(getLocalizedAdFloorRate("religion", "United States")).toBe(1.99);
     });
 
     it("enforces creators_and_artist floor rates and rejects religion on POST /api/campaigns/submit", async () => {
@@ -180,28 +180,28 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       );
       expect(relRes.status).toBe(400);
 
-      // creators_and_artist below NGN floor (24 < 25) rejected
+      // creators_and_artist below NGN floor (48 < 49) rejected
       const lowCreatorRes = await POST(
         makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
           adData: {
             adType: "creators_and_artist",
             impressions: 100,
-            costPerImpression: 24,
-            totalCost: 2400,
+            costPerImpression: 48,
+            totalCost: 4800,
             adContent: "New single drop",
           },
         })
       );
       expect(lowCreatorRes.status).toBe(400);
 
-      // creators_and_artist at NGN floor (25) with allowed email CTA accepted
+      // creators_and_artist at NGN floor (49) with allowed email CTA accepted
       const okCreatorRes = await POST(
         makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
           adData: {
             adType: "creators_and_artist",
             impressions: 100,
-            costPerImpression: 25,
-            totalCost: 2500,
+            costPerImpression: 49,
+            totalCost: 4900,
             adActionButtons: ["email", "whatsapp"],
             actionDetails: {
               email: "booking@artiststudio.ng",
@@ -213,17 +213,17 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       );
       expect(okCreatorRes.status).toBe(200);
       expect(insertedRows[0]?.ad_type).toBe("creators_and_artist");
-      expect(insertedRows[0]?.cost_per_impression).toBe(25);
+      expect(insertedRows[0]?.cost_per_impression).toBe(49);
 
-      // US advertiser: creators_and_artist USD floor ($0.07 accepted, $0.06 rejected)
+      // US advertiser: creators_and_artist USD floor ($0.13 accepted, $0.12 rejected)
       mockCountry = "United States";
       const lowUsdRes = await POST(
         makeJsonReq("http://localhost/api/campaigns/submit", "POST", {
           adData: {
             adType: "creators_and_artist",
             impressions: 100,
-            costPerImpression: 0.06,
-            totalCost: 6,
+            costPerImpression: 0.12,
+            totalCost: 12,
             adContent: "Too low USD creator bid",
           },
         })
@@ -235,8 +235,8 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
           adData: {
             adType: "creators_and_artist",
             impressions: 100,
-            costPerImpression: 0.07,
-            totalCost: 7,
+            costPerImpression: 0.13,
+            totalCost: 13,
             adActionButtons: ["email"],
             actionDetails: { email: "mgmt@creator.com" },
             adContent: "Valid USD creator campaign",
@@ -248,35 +248,35 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
 
     it("keeps Edge _shared/adPricing.ts synchronized with Web NGN/USD rates and category exclusion", () => {
       const edgePricing = readRepoFile("supabase/functions/_shared/adPricing.ts");
-      expect(edgePricing).toContain("creators_and_artist: 25");
-      expect(edgePricing).toContain("creators_and_artist: 0.07");
-      expect(edgePricing).toContain("politics: 675");
-      expect(edgePricing).toContain("government: 599");
-      expect(edgePricing).toContain("product_sales: 49");
-      expect(edgePricing).toContain("business: 37");
-      expect(edgePricing).toContain("business: 0.10");
-      expect(edgePricing).toContain("individual: 15");
-      expect(edgePricing).toContain("politics: 1.8");
-      expect(edgePricing).toContain("government: 1.6");
+      expect(edgePricing).toContain("creators_and_artist: 49");
+      expect(edgePricing).toContain("creators_and_artist: 0.13");
+      expect(edgePricing).toContain("politics: 748");
+      expect(edgePricing).toContain("government: 635");
+      expect(edgePricing).toContain("product_sales: 89");
+      expect(edgePricing).toContain("business: 76");
+      expect(edgePricing).toContain("business: 0.20");
+      expect(edgePricing).toContain("individual: 25");
+      expect(edgePricing).toContain("politics: 1.99");
+      expect(edgePricing).toContain("government: 1.69");
     });
   });
 
   // =========================================================================
-  // 2. 85/15 REVENUE SPLIT & 1.5% (4-DECIMAL) AFFILIATE POOL
+  // 2. 82/18 REVENUE SPLIT & 1.8% (4-DECIMAL) AFFILIATE POOL
   // =========================================================================
-  describe("2. 85/15 Revenue Split (51%-85% Earner) & 1.5% 4-Decimal Affiliate Pool", () => {
-    it("computes 1.5% affiliate pool (10% of 15% fee) with 4-decimal precision and sets adminHelper affiliateShareRate=0.015", () => {
-      expect(calculateSharedAffiliateCut(100, 1)).toBe(1.5);
-      expect(calculateSharedAffiliateCut(100, 2)).toBe(0.75);
-      expect(calculateSharedAffiliateCut(15, 2)).toBe(0.1125); // Small floor CPI never truncated to 0
-      expect(calculateSharedAffiliateCut(20, 3)).toBe(0.1);
-      expect(calculateSharedAffiliateCut(675, 4)).toBe(2.5313);
-      expect(calculateSharedAffiliateCut(15, 0)).toBe(0);
+  describe("2. 82/18 Revenue Split (49.2%-82% Earner) & 1.8% 4-Decimal Affiliate Pool", () => {
+    it("computes 1.8% affiliate pool (10% of 18% fee) with 4-decimal precision and sets adminHelper affiliateShareRate=0.018", () => {
+      expect(calculateSharedAffiliateCut(100, 1)).toBe(1.8);
+      expect(calculateSharedAffiliateCut(100, 2)).toBe(0.9);
+      expect(calculateSharedAffiliateCut(25, 2)).toBe(0.225); // Small floor CPI never truncated to 0
+      expect(calculateSharedAffiliateCut(20, 3)).toBe(0.12);
+      expect(calculateSharedAffiliateCut(748, 4)).toBe(3.366);
+      expect(calculateSharedAffiliateCut(25, 0)).toBe(0);
       expect(calculateSharedAffiliateCut(0, 2)).toBe(0);
 
       for (const cfg of Object.values(PRECONFIGURED_SPECIAL_ROLES)) {
         if (cfg.isAffiliate) {
-          expect(cfg.affiliateShareRate).toBe(0.015);
+          expect(cfg.affiliateShareRate).toBe(0.018);
         }
       }
     });
@@ -323,13 +323,13 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       ];
 
       for (const [idx, bonusTarget, expectedShare] of [
-        [1, 0, 0.51],
-        [2, 8, 0.68],
-        [3, 16, 0.85],
+        [1, 0, 0.492],
+        [2, 10, 0.656],
+        [3, 20, 0.82],
       ] as const) {
         store.clear();
         const adId = `00000000-0000-4000-8000-00000000000${idx}`;
-        const viewStartedAt = Date.now() - (16_500 + bonusTarget * 1000);
+        const viewStartedAt = Date.now() - (20_500 + bonusTarget * 1000);
         const res = await validateEarnSecurityAndPoh({
           adId,
           type: "earn",
@@ -348,14 +348,14 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       }
     });
 
-    it("reflects 85/15 split and 1.5% affiliate pool in Edge earn-payout and Affiliate UI components", () => {
+    it("reflects 82/18 split and 1.8% affiliate pool in Edge earn-payout and Affiliate UI components", () => {
       const edgeClaim = readRepoFile("supabase/functions/earn-payout/claimProcessor.ts");
-      expect(edgeClaim).toContain("0.51 + (bonusSeconds / 16.0) * 0.34");
+      expect(edgeClaim).toContain("0.492 + (bonusSeconds / 20.0) * 0.328");
 
       const breakdownUi = readRepoFile("components/AffiliateSystem/AffiliateCommissionBreakdown.tsx");
-      expect(breakdownUi).toContain("85%");
-      expect(breakdownUi).toContain("1.5%");
-      expect(breakdownUi).toContain("13.5%");
+      expect(breakdownUi).toContain("82%");
+      expect(breakdownUi).toContain("1.8%");
+      expect(breakdownUi).toContain("16.2%");
     });
   });
 
@@ -484,19 +484,19 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
   });
 
   // =========================================================================
-  // 4. LOWER WITHDRAWAL MINIMUMS (₦10 NGN / $1 USD) & SECURITY-FIRST API
+  // 4. LOWER WITHDRAWAL MINIMUMS (₦120 NGN / $1 USD) & SECURITY-FIRST API
   // =========================================================================
-  describe("4. Lower Withdrawal Minimums (₦10 NGN / $1 = ₦1,500 USD) & Security Guards", () => {
-    it("computes localized ₦10 / $1 withdrawal minimums accurately", () => {
-      expect(MIN_WITHDRAWAL_NGN).toBe(10);
+  describe("4. Lower Withdrawal Minimums (₦120 NGN / $1 = ₦1,500 USD) & Security Guards", () => {
+    it("computes localized ₦120 / $1 withdrawal minimums accurately", () => {
+      expect(MIN_WITHDRAWAL_NGN).toBe(165);
       expect(MIN_WITHDRAWAL_USD).toBe(1);
       expect(MIN_WITHDRAWAL_USD_EQUIVALENT_NGN).toBe(1500);
 
       expect(getMinWithdrawalAmount("Nigeria")).toEqual({
         currency: "NGN",
-        amountLocal: 10,
-        amountNgn: 10,
-        formatted: "₦10.00",
+        amountLocal: 165,
+        amountNgn: 165,
+        formatted: "₦165.00",
       });
       expect(getMinWithdrawalAmount("United States")).toEqual({
         currency: "USD",
@@ -512,7 +512,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       });
     });
 
-    it("enforces ₦10 (NG) and ₦1,500 ($1 USD) minimums and strict idempotency on POST /api/withdrawals/initiate", async () => {
+    it("enforces ₦120 (NG) and ₦1,500 ($1 USD) minimums and strict idempotency on POST /api/withdrawals/initiate", async () => {
       let mockUserCountry = "Nigeria";
       const makeBuilder = (table: string) => {
         const b: any = {
@@ -600,7 +600,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       );
       expect(badIdemRes.status).toBe(400);
 
-      // Nigeria: ₦9 rejected (< ₦10 minimum)
+      // Nigeria: ₦164 rejected (< ₦165 minimum)
       const ngTooLow = await POST(
         makeJsonReq(
           "http://localhost/api/withdrawals/initiate",
@@ -609,7 +609,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
             bankCode: "058",
             bankName: "GTBank",
             accountNumber: "0123456789",
-            amount: 9,
+            amount: 164,
             phone: "+2348012345678",
             pin: "1234",
           },
@@ -618,7 +618,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       );
       expect(ngTooLow.status).toBe(400);
       const ngBody = await ngTooLow.json();
-      expect(String(ngBody.error)).toContain("10");
+      expect(String(ngBody.error)).toContain("165");
 
       // United States: ₦1,499 (< $1 = ₦1,500) rejected
       mockUserCountry = "United States";
@@ -1269,8 +1269,8 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
         bonusSecondsInput: 4,
       });
       expect(ad2RetrySuccess.errorResponse).toBeUndefined();
-      expect(ad2RetrySuccess.attentionSharePercent).toBeGreaterThanOrEqual(0.51);
-      expect(ad2RetrySuccess.attentionSharePercent).toBeLessThanOrEqual(0.85);
+      expect(ad2RetrySuccess.attentionSharePercent).toBeGreaterThanOrEqual(0.492);
+      expect(ad2RetrySuccess.attentionSharePercent).toBeLessThanOrEqual(0.82);
 
       // Forged HMAC token -> 403 + records fraud_intercepted_count
       const forgedRes = await validateEarnSecurityAndPoh({

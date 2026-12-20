@@ -142,9 +142,9 @@ export async function validateEarnSecurityAndPoh(
       }
       const clientBonusSeconds =
         typeof bonusSecondsInput === "number" && Number.isFinite(bonusSecondsInput) ? bonusSecondsInput : 0;
-      const serverMaxBonusSeconds = Math.max(0, Math.floor(verifiedViewDurationMs / 1000) - 16);
-      const bonusSeconds = Math.max(0, Math.min(16, clientBonusSeconds, serverMaxBonusSeconds));
-      const attentionSharePercent = 0.51 + (bonusSeconds / 16.0) * 0.34;
+      const serverMaxBonusSeconds = Math.max(0, Math.floor(verifiedViewDurationMs / 1000) - 20);
+      const bonusSeconds = Math.max(0, Math.min(20, clientBonusSeconds, serverMaxBonusSeconds));
+      const attentionSharePercent = 0.492 + (bonusSeconds / 20.0) * 0.328;
       return {
         verifiedViewDurationMs,
         bonusSeconds,
@@ -161,16 +161,16 @@ export async function validateEarnSecurityAndPoh(
         errorResponse: burnError,
         verifiedViewDurationMs,
         bonusSeconds: 0,
-        attentionSharePercent: 0.51,
+        attentionSharePercent: 0.492,
       };
     }
   }
 
   const clientBonusSeconds =
     typeof bonusSecondsInput === "number" && Number.isFinite(bonusSecondsInput) ? bonusSecondsInput : 0;
-  const serverMaxBonusSeconds = Math.max(0, Math.floor(verifiedViewDurationMs / 1000) - 16);
-  const bonusSeconds = Math.max(0, Math.min(16, clientBonusSeconds, serverMaxBonusSeconds));
-  const attentionSharePercent = 0.51 + (bonusSeconds / 16.0) * 0.34;
+  const serverMaxBonusSeconds = Math.max(0, Math.floor(verifiedViewDurationMs / 1000) - 20);
+  const bonusSeconds = Math.max(0, Math.min(20, clientBonusSeconds, serverMaxBonusSeconds));
+  const attentionSharePercent = 0.492 + (bonusSeconds / 20.0) * 0.328;
 
   return {
     verifiedViewDurationMs,

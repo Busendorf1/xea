@@ -361,7 +361,7 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
   ];
 
   const fallbackRate =
-    NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 15;
+    NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 25;
 
   const escapeCsvCell = (val: string) => {
     const clean = String(val || "");

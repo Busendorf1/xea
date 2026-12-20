@@ -361,10 +361,17 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    const rawViewerMonetized = String((viewerProfile as any)?.monetized ?? "").toLowerCase().trim();
     const isViewerMonetized =
-      (viewerProfile as any)?.monetized === "yes" ||
-      (viewerProfile as any)?.monetized === "true" ||
-      (viewerProfile as any)?.monetized === true;
+      !Boolean((viewerProfile as any)?.has_cancelled_monetization) &&
+      rawViewerMonetized !== "no" &&
+      (rawViewerMonetized === "yes" ||
+        rawViewerMonetized === "true" ||
+        (viewerProfile as any)?.monetized === true ||
+        Number((viewerProfile as any)?.monetization_clicks || 0) >= 500 ||
+        Boolean((viewerProfile as any)?.is_career) ||
+        Boolean((viewerProfile as any)?.is_affiliate) ||
+        isViewerAdmin);
 
     let viewerBehaviorSnapPromise: Promise<UserBehavioralSnapshot | null> | null = null;
     const getBehaviorSnapOnce = () => {

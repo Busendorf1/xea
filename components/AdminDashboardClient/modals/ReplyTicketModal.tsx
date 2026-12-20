@@ -2,6 +2,7 @@
 
 import React from "react";
 import { XCircle } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "../adminStyles";
 import localStyles from "../AdminDashboardModals.module.css";
 
@@ -57,17 +58,19 @@ export function ReplyTicketModal({
           </div>
         </div>
         <div className={styles.modalFooter}>
-          <button type="button" onClick={closeModal} className={styles.btnAction}>
+          <Button type="button" variant="secondary" size="sm" disabled={replyLoading} onClick={closeModal}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            onClick={() => handleReplyTicket(replyingTicket.id)}
+            variant="primary"
+            size="sm"
+            loading={replyLoading}
             disabled={replyLoading || !replyText.trim()}
-            className={styles.btnSubmit}
+            onClick={() => handleReplyTicket(replyingTicket.id)}
           >
-            {replyLoading ? "Sending..." : "Send Reply"}
-          </button>
+            Send Reply
+          </Button>
         </div>
       </div>
     </div>

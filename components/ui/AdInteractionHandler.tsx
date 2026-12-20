@@ -5,7 +5,7 @@ import { Lock } from "lucide-react";
 import styles from "./ad-card/AdCardInteraction.module.css";
 import { EarnOutcome } from "@/lib/hooks/useFeedActions";
 import { computeEffectiveMonetizationStatus } from "@/lib/utils/monetizationStatus";
-import { useInteractionChallenges } from "./ad-card/useInteractionChallenges";
+import { ATTEND_TIMER_SECONDS, useInteractionChallenges } from "./ad-card/useInteractionChallenges";
 import {
   AdInteractionStagesView,
   FraudInterceptedNotice,
@@ -101,14 +101,15 @@ export default function AdInteractionHandler({
   forceInView = false,
   hasPoll,
   hasVotedPoll,
+  isFocusRevealed = true,
   externalSecondsLeft,
   onSecondsLeftChange,
   externalStage,
   onStageChange,
 }: AdInteractionHandlerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [localSecondsLeft, setLocalSecondsLeft] = useState(16);
-  const [bonusSecondsLeft, setBonusSecondsLeft] = useState(16);
+  const [localSecondsLeft, setLocalSecondsLeft] = useState(ATTEND_TIMER_SECONDS);
+  const [bonusSecondsLeft, setBonusSecondsLeft] = useState(ATTEND_TIMER_SECONDS);
   const bonusTimerCancelled = useRef(false);
   const [observedInView, setObservedInView] = useState(false);
   const [tabVisible, setTabVisible] = useState(true);
@@ -164,7 +165,7 @@ export default function AdInteractionHandler({
   const secondsLeft = externalSecondsLeft !== undefined ? externalSecondsLeft : localSecondsLeft;
   const setSecondsLeft = onSecondsLeftChange || setLocalSecondsLeft;
   const rawStage = externalStage !== undefined ? externalStage : localStage;
-  // Mutual ads show ONLY the Seen button immediately (no 16s countdown, PoH challenge, or Earn+ button).
+  // Mutual ads show ONLY the Seen button immediately (no 20s countdown, PoH challenge, or Earn+ button).
   const stage: "countdown" | "challenge" | "unlocked" = isMutualAd ? "unlocked" : rawStage;
   const setStage = onStageChange || setLocalStage;
   const inView = forceInView || observedInView;
@@ -235,7 +236,6 @@ export default function AdInteractionHandler({
     viewToken: string;
   } | null> | null>(null);
 
-  const VIEW_START_DEBOUNCE_MS = 2500;
   const adId = ad?.id;
   const adToken = ad?.verification_token || (ad as any)?._token || "";
   const adServedAt = String(ad?.served_at || (ad as any)?._served_at || "");
@@ -301,7 +301,7 @@ export default function AdInteractionHandler({
   );
 
   useEffect(() => {
-    setBonusSecondsLeft(16);
+    setBonusSecondsLeft(ATTEND_TIMER_SECONDS);
     bonusTimerCancelled.current = false;
     isAutoSeenTriggered.current = false;
     hasTakenAction.current = false;
@@ -329,7 +329,7 @@ export default function AdInteractionHandler({
   });
 
   useEffect(() => {
-    if (isPlatformPost || isOwner || isMutualAd || !isMonetizedUser || !inView || !tabVisible) return;
+    if (isPlatformPost || isOwner || isMutualAd || !isMonetizedUser || !isFocusRevealed || !inView || !tabVisible) return;
     if (
       viewStartDataRef.current?.adId === ad.id &&
       viewStartDataRef.current?.servedAt === adServedAt
@@ -337,12 +337,8 @@ export default function AdInteractionHandler({
       return;
     }
 
-    const timer = setTimeout(() => {
-      void ensureViewStarted(VIEW_START_DEBOUNCE_MS);
-    }, VIEW_START_DEBOUNCE_MS);
-
-    return () => clearTimeout(timer);
-  }, [ad.id, isPlatformPost, isOwner, inView, tabVisible, ensureViewStarted]);
+    void ensureViewStarted(0);
+  }, [ad.id, adServedAt, isPlatformPost, isOwner, isMutualAd, isMonetizedUser, isFocusRevealed, inView, tabVisible, ensureViewStarted]);
 
   useEffect(() => {
     if (inView) {
@@ -403,7 +399,16 @@ export default function AdInteractionHandler({
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (isPlatformPost || isOwner || isMutualAd || stage !== "countdown") return;
+    if (
+      isPlatformPost ||
+      isOwner ||
+      isMutualAd ||
+      !isMonetizedUser ||
+      stage !== "countdown" ||
+      !isFocusRevealed
+    ) {
+      return;
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
     const scheduleTick = (delayMs: number) => {
@@ -425,7 +430,7 @@ export default function AdInteractionHandler({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [isPlatformPost, isOwner, isMutualAd, inView, tabVisible, secondsLeft, stage, setSecondsLeft, challenges.activateRandomChallenge]);
+  }, [isPlatformPost, isOwner, isMutualAd, isMonetizedUser, isFocusRevealed, inView, tabVisible, secondsLeft, stage, setSecondsLeft, challenges.activateRandomChallenge]);
 
   if (
     isPlatformPost ||
@@ -447,7 +452,7 @@ export default function AdInteractionHandler({
   const handleEarnClick = () => {
     bonusTimerCancelled.current = true;
     hasTakenAction.current = true;
-    const finalBonusSecs = 16 - bonusSecondsLeft;
+    const finalBonusSecs = ATTEND_TIMER_SECONDS - bonusSecondsLeft;
     handleAction("earn", async () => {
       const outcomeBox: { current: EarnOutcome | null } = { current: null };
       const viewEntry = await ensureViewStarted();
@@ -464,14 +469,14 @@ export default function AdInteractionHandler({
       }
       if (viewEntry?.viewStartedAt) {
         const elapsed = Date.now() - viewEntry.viewStartedAt;
-        if (elapsed < 14_200) {
-          await new Promise((r) => setTimeout(r, Math.min(14_250, Math.max(0, 14_250 - elapsed))));
+        if (elapsed < 18_200) {
+          await new Promise((r) => setTimeout(r, Math.min(18_250, Math.max(0, 18_250 - elapsed))));
         }
       }
       const success = await onAdEarn(ad, {
         telemetry: challenges.recordedTelemetryRef.current,
         bonusSeconds: finalBonusSecs,
-        focusDurationSeconds: 16 + finalBonusSecs,
+        focusDurationSeconds: ATTEND_TIMER_SECONDS + finalBonusSecs,
         viewStartedAt: viewEntry?.viewStartedAt,
         viewToken: viewEntry?.viewToken,
         onEarnOutcome: (res) => {
@@ -526,13 +531,26 @@ export default function AdInteractionHandler({
           void ensureViewStarted(0);
           return false;
         }
+        if (outcome?.code === "TOKEN_REPLAYED" || outcome?.code === "TOKEN_EXPIRED") {
+          sharedViewStartMap.delete(`${ad.id}:${adServedAt}`);
+          viewStartDataRef.current = null;
+          hasTakenAction.current = false;
+          bonusTimerCancelled.current = false;
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("xea:toast", {
+                detail: { message: "Session refreshed. Please tap Earn+ after refreshing your feed.", type: "warning" },
+              })
+            );
+          }
+          return false;
+        }
         if (
           outcome?.code === "ALREADY_EARNED" ||
           outcome?.code === "MUTUAL_AD_NOT_EARNABLE" ||
           outcome?.code === "FREQUENCY_CAP_REACHED" ||
           outcome?.code === "CAMPAIGN_COMPLETED" ||
           outcome?.code === "RETARGET_COOLDOWN" ||
-          outcome?.code === "TOKEN_REPLAYED" ||
           outcome?.code === "RATE_PACING"
         ) {
           hasTakenAction.current = true;
@@ -568,9 +586,9 @@ export default function AdInteractionHandler({
       <AdInteractionStagesView
         ad={ad} stage={stage} requiresPollVote={requiresPollVote}
         secondsLeft={secondsLeft} bonusSecondsLeft={bonusSecondsLeft}
-        challengeType={challenges.challengeType} swipeOffset={challenges.swipeOffset}
+        challengeType={challenges.challengeType}
         holdProgress={challenges.holdProgress} tapCount={challenges.tapCount}
-        trackRef={challenges.trackRef} pohRetryCount={pohRetryCount}
+        pohRetryCount={pohRetryCount}
         maxPohRetries={MAX_POH_RETRIES_PER_AD} pohNotice={pohNotice}
         isCooldownActive={isCooldownActive} activeCooldownUntil={activeCooldownUntil}
         activeCooldownType={activeCooldownType} isMonetizedUser={isMonetizedUser}
@@ -578,7 +596,6 @@ export default function AdInteractionHandler({
         mutualCount={viewerProfile?.mutual_count ?? 0} isProcessing={isProcessing}
         activeAction={activeAction} successAction={successAction}
         isAutoSeenTriggered={isAutoSeenTriggered.current}
-        onSwipeStart={challenges.handleSwipeStart} onSwipeMove={challenges.handleSwipeMove}
         onStartHold={(e) => { if (challenges.isHolding.current) return; challenges.startHold(e); }}
         onUpdateHoldCoords={challenges.updateHoldCoords}
         onEndHold={challenges.endHold} onTap={challenges.handleTap}

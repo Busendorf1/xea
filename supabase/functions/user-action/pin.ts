@@ -1,5 +1,5 @@
 import { errorResponse, jsonResponse } from "../_shared/cors.ts";
-import { hasMasterSecretConfiguredEdge, verifyWalletPinEdge } from "../_shared/crypto.ts";
+import { hasMasterSecretConfiguredEdge, verifyWalletPinDetailedEdge } from "../_shared/crypto.ts";
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
 import {
   getPinLockoutStatusDb,
@@ -348,8 +348,11 @@ export async function handleWalletPinAction(
       console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN verify.");
       return errorResponse("Something went wrong, please try again.", 503);
     }
-    const ok = await verifyWalletPinEdge(pin, cleanEmail, existingPinHash);
-    if (!ok) {
+    const verifyRes = await verifyWalletPinDetailedEdge(pin, cleanEmail, existingPinHash);
+    if (verifyRes.configError) {
+      return errorResponse("Something went wrong, please try again.", 503);
+    }
+    if (!verifyRes.valid) {
       const nextLock = await recordPinAttemptDb(supabase, cleanEmail, false);
       if (nextLock.locked) {
         return errorResponse(
@@ -370,7 +373,7 @@ export async function handleWalletPinAction(
       await recordPinAttemptDb(supabase, cleanEmail, true);
     }
     let effectiveHashForToken = existingPinHash;
-    if (existingPinHash.startsWith("hash:v1:") && hasMasterSecretConfiguredEdge()) {
+    if (verifyRes.needsUpgrade && hasMasterSecretConfiguredEdge()) {
       try {
         const upgradedHash = await hashAndFormatPin(pin, cleanEmail);
         const { error: upgradeErr } = await supabase
@@ -381,7 +384,7 @@ export async function handleWalletPinAction(
           effectiveHashForToken = upgradedHash;
         }
       } catch {
-        // Non-blocking transparent migration from legacy SHA-256 hash:v1: to PBKDF2 pin:v2:
+        // Non-blocking transparent upgrade from legacy/fallback secret to primary pin:v2:
       }
     }
     const walletUnlockToken = await mintWalletUnlockTokenEdge(cleanEmail, effectiveHashForToken);
@@ -417,8 +420,11 @@ export async function handleWalletPinAction(
       console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN change.");
       return errorResponse("Something went wrong, please try again.", 503);
     }
-    const ok = await verifyWalletPinEdge(currentPin, cleanEmail, existingPinHash);
-    if (!ok) {
+    const currentVerify = await verifyWalletPinDetailedEdge(currentPin, cleanEmail, existingPinHash);
+    if (currentVerify.configError) {
+      return errorResponse("Something went wrong, please try again.", 503);
+    }
+    if (!currentVerify.valid) {
       const nextLock = await recordPinAttemptDb(supabase, cleanEmail, false);
       if (nextLock.locked) {
         return errorResponse(

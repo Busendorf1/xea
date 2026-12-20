@@ -42,9 +42,21 @@ export function normalizeReceiptTransaction<T extends Record<string, any>>(row: 
   if (row.type === "withdrawal") {
     const historicalProvider =
       meta.provider === "paystack" || meta.provider === "kora" ? meta.provider : undefined;
+    const parseFeeVal = (v: unknown): number | null => {
+      if (v === undefined || v === null || String(v).trim() === "") return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Number(n.toFixed(2)) : null;
+    };
+    const actualKoraFee = parseFeeVal(meta.kora_fee ?? meta.gateway_fee ?? meta.kora_data?.fee);
+    const paayhFee = parseFeeVal(meta.paayh_fee);
+    const fallbackExplicitFee = parseFeeVal(meta.transfer_fee ?? meta.fee);
     const fee =
-      typeof meta.fee === "number" && Number.isFinite(meta.fee)
-        ? meta.fee
+      actualKoraFee !== null && paayhFee !== null
+        ? Number((actualKoraFee + paayhFee).toFixed(2))
+        : actualKoraFee !== null
+        ? actualKoraFee
+        : fallbackExplicitFee !== null
+        ? fallbackExplicitFee
         : historicalProvider === "paystack"
         ? grossAmount <= 5000
           ? 10.75

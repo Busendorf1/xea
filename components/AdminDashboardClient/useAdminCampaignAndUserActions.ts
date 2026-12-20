@@ -45,7 +45,7 @@ export function useAdminCampaignAndUserActions(params: {
   fetchOverviewStats: (fresh?: boolean) => void;
   handleTabChange: (tab: AdminTab) => void;
 }) {
-  const { alertDialog, confirmDialog } = useAdminDialog();
+  const { alertDialog, confirmDialog, promptDialog } = useAdminDialog();
   const [activeActionId, setActiveActionId] = React.useState<string | null>(null);
 
   const userManagement = useAdminUserManagementActions({
@@ -57,6 +57,7 @@ export function useAdminCampaignAndUserActions(params: {
     handleRefresh: params.handleRefresh,
     alertDialog,
     confirmDialog,
+    promptDialog,
   });
 
   const userNetwork = useAdminUserNetworkActions({
@@ -91,6 +92,7 @@ export function useAdminCampaignAndUserActions(params: {
     handleTabChange: params.handleTabChange,
     alertDialog,
     confirmDialog,
+    promptDialog,
   });
 
   const highlightCampaign = useAdminHighlightCampaignActions({
@@ -114,6 +116,7 @@ export function useAdminCampaignAndUserActions(params: {
     handleTabChange: params.handleTabChange,
     alertDialog,
     confirmDialog,
+    promptDialog,
   });
 
   return {

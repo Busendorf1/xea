@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Megaphone, Sparkles, Upload, X } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "../adminStyles";
 import localStyles from "../AdminDirectPost.module.css";
 import { BehavioralTargetingSection } from "./BehavioralTargetingSection";
@@ -330,11 +331,15 @@ export function DirectHighlightForm({
         }
       />
 
-      <button type="submit" disabled={uploading} className={styles.btnSubmit}>
-        {uploading
-          ? "Uploading cover & publishing..."
-          : "Publish Free Highlight Directly"}
-      </button>
+      <Button
+        type="submit"
+        variant="primary"
+        size="lg"
+        loading={uploading}
+        disabled={uploading}
+      >
+        Publish Free Highlight Directly
+      </Button>
     </form>
   );
 }

@@ -3,6 +3,9 @@ export interface ViewerTargetingProfile {
   country?: string | null;
   state?: string | null;
   location?: string | null;
+  country_hash?: string | null;
+  state_hash?: string | null;
+  location_hash?: string | null;
   gender?: string | null;
   dob?: string | Date | null;
   age?: number | null;

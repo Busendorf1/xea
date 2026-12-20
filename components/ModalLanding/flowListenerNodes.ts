@@ -108,7 +108,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l1_start: {
     id: 'listener_l1_start',
     aiMessage:
-      'Pick the topics you want to see, like fashion or fitness, so ads never feel like noise. When the 16 second timer finishes, confirm you are human and tap Earn+ to credit your wallet immediately.',
+      'Pick the topics you want to see, like fashion or fitness, so ads never feel like noise. When the 20 second timer finishes, confirm you are human and tap Earn+ to credit your wallet immediately.',
     referralLink: {
       label: 'Read Earning Guidelines in our FAQs',
       url: '/faq',
@@ -116,7 +116,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
     choices: [
       {
         id: 'c_l1_start_next',
-        text: 'Why 16 second countdown?',
+        text: 'Why 20 second countdown?',
         nextNodeId: 'listener_l2',
       },
       {
@@ -134,11 +134,11 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
     ],
   },
 
-  // L2. Why 16 second countdown?
+  // L2. Why 20 second countdown?
   listener_l2: {
     id: 'listener_l2',
     aiMessage:
-      'It gives you real time to hear the offer instead of racing past it. That solves skipped ads for businesses and pays you fairly: 51% baseline at 16 seconds, scaling up to 85% if you stay through the second 16 second timer.',
+      'It gives you real time to hear the offer instead of racing past it. That solves skipped ads for businesses and pays you fairly: 49.2% baseline at 20 seconds, scaling up to 82% if you stay through the second 20 second timer.',
     referralLink: {
       label: 'Review Interaction Standards in Terms',
       url: '/terms',
@@ -168,7 +168,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l3: {
     id: 'listener_l3',
     aiMessage:
-      'You earn 51% to 85% of the campaign impression rate depending on your verified focus time and Promoter bids. Over time, your focus becomes extra cash you can withdraw or spend on offers you actually want.',
+      'You earn 49.2% to 82% of the campaign impression rate depending on your verified focus time and Promoter bids. Over time, your focus becomes extra cash you can withdraw or spend on offers you actually want.',
     referralLink: {
       label: 'Read Payout Rules in Terms',
       url: '/terms',

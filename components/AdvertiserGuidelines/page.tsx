@@ -56,8 +56,8 @@ export default function AdvertiserGuidelinesPage() {
           <ul className={styles.list}>
             <li className={styles.listItem}>
               <strong>Guaranteed Mandatory Watch Time &amp; Chosen Interests:</strong> Campaigns run in front of
-              Listeners who selected your category themselves, with a mandatory 16 second human verification window (and
-              an optional second 16 second countdown up to 32 seconds total) so your message is heard rather than skipped.
+              Listeners who selected your category themselves, with a mandatory 20 second human verification window (and
+              an optional second 20 second countdown up to 40 seconds total) so your message is heard rather than skipped.
             </li>
             <li className={styles.listItem}>
               <strong>Bot &amp; Fraud Farm Interception Record:</strong> Every campaign dashboard displays a live{" "}
@@ -69,8 +69,8 @@ export default function AdvertiserGuidelinesPage() {
               and flash highlight rotations.
             </li>
             <li className={styles.listItem}>
-              <strong>Audience Reward Alignment (15% Charge on Value Created):</strong> Verified monetized Listeners earn
-              between 51% baseline and 85% maximum of your campaign impression rate (leaving as little as a 15% charge on
+              <strong>Audience Reward Alignment (18% Charge on Value Created):</strong> Verified monetized Listeners earn
+              between 49.2% baseline and 82% maximum of your campaign impression rate (leaving as little as an 18% charge on
               the value we create / booked for) for completing the focus countdown, retaining real attention without forcing patronage.
             </li>
             <li className={styles.listItem}>

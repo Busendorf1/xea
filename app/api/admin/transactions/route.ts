@@ -19,6 +19,69 @@ function escapeCsvCell(val: unknown): string {
   return `"${str.replace(/"/g, '""')}"`;
 }
 
+function parseOptionalMoney(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const num = typeof raw === "number" ? raw : parseFloat(String(raw));
+  return Number.isFinite(num) ? Math.round(num * 100) / 100 : null;
+}
+
+function maskTransactionRowForAdmin(tx: any) {
+  const meta = { ...(tx?.metadata || {}) };
+  const rawAcct = String(meta.accountNumber ?? meta.account_number ?? "").trim();
+  const explicitLast4 = String(meta.account_last4 ?? "").trim();
+  const isEnc = /^enc:v[12]:/i.test(rawAcct);
+  const last4 =
+    explicitLast4.length >= 4
+      ? explicitLast4.slice(-4)
+      : !isEnc && rawAcct.length >= 4
+      ? rawAcct.slice(-4)
+      : "";
+  if (last4) {
+    meta.accountNumber = `••••${last4}`;
+    meta.account_last4 = last4;
+  } else if ("accountNumber" in meta || "account_number" in meta) {
+    meta.accountNumber = rawAcct ? "••••••••" : "";
+  }
+  delete meta.account_number_enc;
+  delete meta.account_number;
+  return { ...tx, metadata: meta };
+}
+
+function extractFeeColumns(tx: any): {
+  gross: number;
+  koraFee: number;
+  paayhFee: number;
+  totalCharges: number;
+  net: number;
+} {
+  const meta = tx?.metadata || {};
+  const gross = parseOptionalMoney(tx?.amount ?? meta.amount) ?? 0;
+  const isWithdrawal = String(tx?.type || "").toLowerCase().trim() === "withdrawal";
+  const koraFee =
+    parseOptionalMoney(meta.kora_fee ?? meta.gateway_fee ?? meta.kora_data?.fee ?? meta.transfer_fee) ??
+    null;
+  const paayhFee = parseOptionalMoney(meta.paayh_fee) ?? 0;
+  const rawFee = parseOptionalMoney(meta.fee);
+  const resolvedKora =
+    koraFee !== null
+      ? koraFee
+      : isWithdrawal && rawFee !== null
+      ? Math.max(0, Math.round((rawFee - paayhFee) * 100) / 100)
+      : 0;
+  const totalCharges =
+    koraFee !== null || paayhFee > 0
+      ? Math.round((resolvedKora + paayhFee) * 100) / 100
+      : rawFee ?? 0;
+  const explicitNet = parseOptionalMoney(meta.net_amount);
+  const net =
+    explicitNet !== null
+      ? explicitNet
+      : isWithdrawal
+      ? Math.max(0, Math.round((gross - totalCharges) * 100) / 100)
+      : gross;
+  return { gross, koraFee: resolvedKora, paayhFee, totalCharges, net };
+}
+
 export async function GET(req: NextRequest) {
   try {
     const admin = await verifyAdminUser(req);
@@ -133,15 +196,24 @@ export async function GET(req: NextRequest) {
         "Reference",
         "User Email",
         "Type",
-        "Amount (NGN)",
+        "Gross Amount (NGN)",
+        "Kora Fee (NGN)",
+        "Paayh Fee (NGN)",
+        "Total Charges (NGN)",
+        "Net Amount (NGN)",
         "Status",
         "Description",
         "Destination/Gateway",
       ];
-      const rows = exportData.map((tx: any) => {
+      const rows = exportData.map((rawTx: any) => {
+        const tx = maskTransactionRowForAdmin(rawTx);
         const meta = tx.metadata || {};
-        const dest = meta.bankName
-          ? `${meta.bankName} - ${meta.accountNumber} (${meta.accountName || ""})`
+        const fees = extractFeeColumns(tx);
+        const bankLabel = meta.bankName || meta.bank_name || "";
+        const acctLabel = meta.accountNumber || (meta.account_last4 ? `••••${meta.account_last4}` : "");
+        const holderLabel = meta.accountName || meta.account_name || "";
+        const dest = bankLabel
+          ? `${bankLabel}${acctLabel ? ` · ${acctLabel}` : ""}${holderLabel ? ` (${holderLabel})` : ""}`
           : meta.gateway || meta.provider || "";
         return [
           escapeCsvCell(tx.id),
@@ -149,7 +221,11 @@ export async function GET(req: NextRequest) {
           escapeCsvCell(tx.reference || ""),
           escapeCsvCell(tx.user_email || ""),
           escapeCsvCell(tx.type || ""),
-          escapeCsvCell(tx.amount ?? 0),
+          escapeCsvCell(fees.gross.toFixed(2)),
+          escapeCsvCell(fees.koraFee.toFixed(2)),
+          escapeCsvCell(fees.paayhFee.toFixed(2)),
+          escapeCsvCell(fees.totalCharges.toFixed(2)),
+          escapeCsvCell(fees.net.toFixed(2)),
           escapeCsvCell(tx.status || ""),
           escapeCsvCell(tx.description || ""),
           escapeCsvCell(dest),
@@ -273,7 +349,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         success: true,
-        transactions: transactions || [],
+        transactions: (transactions || []).map(maskTransactionRowForAdmin),
         pagination: {
           page,
           limit,

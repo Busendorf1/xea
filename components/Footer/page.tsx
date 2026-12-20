@@ -7,7 +7,7 @@ const faqs = [
   {
     question: "Why Not Traditional Social or Search Ad Feeds?",
     answer:
-      "Crowded social and search feeds charge for half second scrolls where people tune out and bots drain spend. Here, you get 16 to 32 seconds of verified watch time in front of Listeners who chose your category, plus a live Fraud Intercepted record.",
+      "Crowded social and search feeds charge for half second scrolls where people tune out and bots drain spend. Here, you get 20 to 40 seconds of verified watch time in front of Listeners who chose your category, plus a live Fraud Intercepted record.",
   },
   {
     question: "Why Mandatory Watch Time?",
@@ -17,7 +17,7 @@ const faqs = [
   {
     question: "Why Reward Listeners?",
     answer:
-      "Your attention has value. Choose the topics you love so ads are never a burden, and earn 51% to 85% of the campaign impression rate as real spending power.",
+      "Your attention has value. Choose the topics you love so ads are never a burden, and earn 49.2% to 82% of the campaign impression rate as real spending power.",
   },
   {
     question: "How Long is Monetization?",

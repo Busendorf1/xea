@@ -34,7 +34,7 @@ export default function FrontText() {
           <div className={styles.stepItem}>
             <div className={styles.stepNum}>1</div>
             <p className={styles.stepText}>
-              <strong>Guaranteed Watch Time:</strong> Crowded social and search ad feeds let people scroll past in half a second. Here, your offer gets 16 to 32 seconds of real attention so people actually hear you.
+              <strong>Guaranteed Watch Time:</strong> Crowded social and search ad feeds let people scroll past in half a second. Here, your offer gets 20 to 40 seconds of real attention so people actually hear you.
             </p>
           </div>
           <div className={styles.stepItem}>
@@ -52,7 +52,7 @@ export default function FrontText() {
           <div className={styles.stepItem}>
             <div className={styles.stepNum}>4</div>
             <p className={styles.stepText}>
-              <strong>Turn Focus Into Buying Power:</strong> Your attention has value. Earn up to 85% of campaign spend in real wallet rewards while exploring topics you chose, with spending power ready when an offer clicks.
+              <strong>Turn Focus Into Buying Power:</strong> Your attention has value. Earn up to 82% of campaign spend in real wallet rewards while exploring topics you chose, with spending power ready when an offer clicks.
             </p>
           </div>
           <div className={styles.stepItem}>

@@ -2,6 +2,7 @@
 
 import React, { useLayoutEffect, useRef } from "react";
 import { ArrowRight, MapPin } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./FeedStateViews.module.css";
 import { getLocalizedWelcomeMessage } from "@/lib/utils/welcomeMessage";
 
@@ -69,9 +70,9 @@ export const FeedPullIndicator: React.FC<PullIndicatorProps> = ({
 export const FeedErrorState: React.FC<{ onRetry: () => void }> = ({ onRetry }) => (
   <div className={styles.errorContainer}>
     <p className={styles.errorMessage}>Unable to load ads right now.</p>
-    <button type="button" onClick={onRetry} className={styles.retryBtn}>
+    <Button type="button" variant="primary" size="md" onClick={onRetry} className={styles.retryBtn}>
       Try Again
-    </button>
+    </Button>
   </div>
 );
 
@@ -84,8 +85,10 @@ export const FeedLocationSkippedState: React.FC = () => (
     <p className={styles.stateSubtitle}>
       Offers are matched to your area. Turn on location to start seeing campaigns.
     </p>
-    <button
+    <Button
       type="button"
+      variant="primary"
+      size="md"
       onClick={() => {
         if (typeof window !== "undefined") {
           try {
@@ -98,7 +101,7 @@ export const FeedLocationSkippedState: React.FC = () => (
       className={styles.primaryActionBtn}
     >
       Enable Location
-    </button>
+    </Button>
   </div>
 );
 
@@ -107,9 +110,9 @@ export const FeedSharedAdBanner: React.FC<{
 }> = ({ onExit }) => (
   <div data-testid="shared-ad-banner" className={styles.sharedAdBanner}>
     <span className={styles.sharedAdBannerTitle}>Viewing shared ad</span>
-    <button type="button" onClick={onExit} className={styles.sharedAdBannerBtn}>
+    <Button type="button" variant="secondary" size="sm" onClick={onExit} className={styles.sharedAdBannerBtn}>
       Browse full feed
-    </button>
+    </Button>
   </div>
 );
 
@@ -121,9 +124,9 @@ export const FeedSharedAdUnavailableState: React.FC<{
     <p className={styles.stateSubtitleWide}>
       This shared campaign may have expired, completed, or been paused by the advertiser.
     </p>
-    <button type="button" onClick={onBrowseFeed} className={styles.primaryActionBtn}>
+    <Button type="button" variant="primary" size="md" onClick={onBrowseFeed} className={styles.primaryActionBtn}>
       Browse full feed
-    </button>
+    </Button>
   </div>
 );
 
@@ -143,10 +146,9 @@ export const FeedWelcomeAdItem: React.FC<{
       <p className={styles.welcomeLead}>{welcome.feedBody}</p>
       <p className={styles.welcomeSecondary}>{welcome.feedBusinessLine}</p>
       <div className={styles.welcomeActions}>
-        <button type="button" onClick={onStartCampaign} className={styles.welcomeCtaBtn}>
-          <span>{welcome.ctaLabel}</span>
-          <ArrowRight size={15} strokeWidth={2} />
-        </button>
+        <Button type="button" variant="primary" size="md" onClick={onStartCampaign} className={styles.welcomeCtaBtn} icon={<ArrowRight size={15} strokeWidth={2} />}>
+          {welcome.ctaLabel}
+        </Button>
       </div>
     </article>
   );

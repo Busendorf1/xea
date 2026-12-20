@@ -419,7 +419,7 @@ export async function handleViewStartAction(
     !token ||
     !Number.isFinite(parsedServedAt) ||
     parsedServedAt > nowMs + 60_000 ||
-    nowMs - parsedServedAt > 1_800_000
+    nowMs - parsedServedAt > 7_200_000
   ) {
     return jsonResponse(
       {

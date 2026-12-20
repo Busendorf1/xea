@@ -3,6 +3,7 @@
 import React from "react";
 import { Edit2, Check } from "lucide-react";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 
 export interface AdminUserSuiteSpecialRolesCardProps {
@@ -51,19 +52,24 @@ export function AdminUserSuiteSpecialRolesCard({
           />
         </div>
         {!editingSpecialRoles ? (
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
+            icon={<Edit2 size={12} />}
             onClick={() => setEditingSpecialRoles(true)}
-            className={`${styles.btnAction} ${styles.fontSm}`}
           >
-            <Edit2 size={12} className={styles.iconSmallSpacing} />
             Edit Badges
-          </button>
+          </Button>
         ) : (
           <div className={styles.flexGapSm}>
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
+              loading={userActionSubmitting}
               disabled={userActionSubmitting}
+              icon={<Check size={12} />}
               onClick={async () => {
                 if (handleUpdateSpecialRoles) {
                   await handleUpdateSpecialRoles(activeUser, {
@@ -74,23 +80,23 @@ export function AdminUserSuiteSpecialRolesCard({
                   setEditingSpecialRoles(false);
                 }
               }}
-              className={`${styles.btnAction} ${styles.btnSuccess} ${styles.fontSm}`}
             >
-              <Check size={12} className={styles.iconSmallSpacing} />
               Save
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
+              disabled={userActionSubmitting}
               onClick={() => {
                 setSpecialCareer(Boolean(activeUser.is_career));
                 setSpecialAffiliate(Boolean(activeUser.is_affiliate));
                 setSpecialAffiliateRole(activeUser.affiliate_role || "");
                 setEditingSpecialRoles(false);
               }}
-              className={`${styles.btnAction} ${styles.fontSm}`}
             >
               Cancel
-            </button>
+            </Button>
           </div>
         )}
       </div>

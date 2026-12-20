@@ -127,6 +127,8 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
               formatCurrency={formatCurrency}
               onOpenMarketIntelligence={() => s.handleTabChange("market-intelligence")}
               onOpenChart={setActiveChart}
+              onInspectUser={s.handleSelectUserByEmail}
+              onOpenReconciliation={() => s.handleTabChange("reconciliation")}
             />
           )}
 

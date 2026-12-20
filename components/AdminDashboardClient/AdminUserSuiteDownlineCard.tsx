@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 
@@ -92,25 +93,34 @@ export function AdminUserSuiteDownlineCard({
 
           <div className={styles.flexRowWrapGapSm}>
             {isAgentBanned ? (
-              <button
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={userActionSubmitting}
                 disabled={userActionSubmitting}
                 onClick={() => handleBanAgent && handleBanAgent(activeUser, { banType: "unban", reason: "Administrative reinstatement" })}
-                className={`${styles.btnAction} ${styles.btnSuccess}`}
                 title="Lift agency ban and restore eligibility"
               >
                 Lift Agency Ban
-              </button>
+              </Button>
             ) : isAgent ? (
               <>
-                <button
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  loading={userActionSubmitting}
                   disabled={userActionSubmitting}
                   onClick={() => handleToggleAgent && handleToggleAgent(activeUser, false)}
-                  className={`${styles.btnAction} ${styles.btnWarning}`}
                   title="Revoke agent status (revert to standard user)"
                 >
                   Revoke Agent Status
-                </button>
-                <button
+                </Button>
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="sm"
                   disabled={userActionSubmitting}
                   onClick={() => {
                     setAgencyBanType("temp");
@@ -119,22 +129,27 @@ export function AdminUserSuiteDownlineCard({
                     setAgencyBanDetachFollowers(true);
                     setShowAgencyBanDialog(true);
                   }}
-                  className={`${styles.btnAction} ${styles.btnDanger}`}
                   title="Ban user from being an agent due to complaint or policy violation"
                 >
                   Ban Agency Privileges
-                </button>
+                </Button>
               </>
             ) : (
               <>
-                <button
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  loading={userActionSubmitting}
                   disabled={userActionSubmitting}
                   onClick={() => handleToggleAgent && handleToggleAgent(activeUser, true)}
-                  className={`${styles.btnAction} ${styles.btnSuccess}`}
                 >
                   Grant Agent Status
-                </button>
-                <button
+                </Button>
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="sm"
                   disabled={userActionSubmitting}
                   onClick={() => {
                     setAgencyBanType("perm");
@@ -142,11 +157,10 @@ export function AdminUserSuiteDownlineCard({
                     setAgencyBanDetachFollowers(true);
                     setShowAgencyBanDialog(true);
                   }}
-                  className={`${styles.btnAction} ${styles.btnDanger}`}
                   title="Pre-emptively ban user from becoming an agent"
                 >
                   Ban From Agent Status
-                </button>
+                </Button>
               </>
             )}
           </div>
@@ -175,7 +189,11 @@ export function AdminUserSuiteDownlineCard({
             Upline Agent (Who Invited This User)
           </h5>
           {userNetwork?.uplineAgent && (
-            <button
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={userActionSubmitting}
               disabled={userActionSubmitting}
               onClick={() => {
                 handleDetachUplineAgent &&
@@ -184,11 +202,10 @@ export function AdminUserSuiteDownlineCard({
                     `@${userNetwork.uplineAgent.username} (${userNetwork.uplineAgent.email || userNetwork.uplineAgent.referrerEmail || ""})`
                   );
               }}
-              className={`${styles.btnAction} ${styles.btnDanger} ${styles.btnCompactSm}`}
               title="Remove upline referrer from this user"
             >
               Detach Referrer
-            </button>
+            </Button>
           )}
         </div>
         {userNetwork?.uplineAgent ? (
@@ -225,14 +242,17 @@ export function AdminUserSuiteDownlineCard({
           </p>
         </div>
         {(userNetwork?.invites?.length > 0 || userReferrals.length > 0) && (
-          <button
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            loading={userActionSubmitting}
             disabled={userActionSubmitting}
             onClick={() => handleRemoveAllFollowers && handleRemoveAllFollowers(activeUser)}
-            className={`${styles.btnAction} ${styles.btnDanger}`}
             title="Remove and detach all followers from this agent"
           >
             Detach All Followers
-          </button>
+          </Button>
         )}
       </div>
 
@@ -269,18 +289,20 @@ export function AdminUserSuiteDownlineCard({
                     </span>
                   </td>
                   <td>
-                    <button
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="sm"
                       disabled={userActionSubmitting}
                       onClick={() => {
                         const refEmail = inv.email || inv.refereeKey || inv.refereeEmail;
                         handleRemoveFollower &&
                           handleRemoveFollower(activeUser, refEmail, `@${inv.username || refEmail}`);
                       }}
-                      className={`${styles.btnAction} ${styles.btnDanger} ${styles.fontXs}`}
                       title="Remove and detach this follower from the agent's downline"
                     >
                       Remove Follower
-                    </button>
+                    </Button>
                   </td>
                 </tr>
               ))}
@@ -309,17 +331,19 @@ export function AdminUserSuiteDownlineCard({
                   <td>{ref.interactions_count ?? 0}</td>
                   <td>{new Date(ref.created_at).toLocaleDateString()}</td>
                   <td>
-                    <button
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="sm"
                       disabled={userActionSubmitting}
                       onClick={() => {
                         handleRemoveFollower &&
                           handleRemoveFollower(activeUser, ref.referee_email, ref.referee_email);
                       }}
-                      className={`${styles.btnAction} ${styles.btnDanger} ${styles.fontXs}`}
                       title="Remove and detach this follower from the agent's downline"
                     >
                       Remove Follower
-                    </button>
+                    </Button>
                   </td>
                 </tr>
               ))}

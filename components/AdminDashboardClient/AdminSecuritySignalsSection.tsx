@@ -1,9 +1,23 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { RefreshCw, ShieldAlert, ShieldCheck, ChevronDown, ChevronRight } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  ChevronDown,
+  ChevronRight,
+  Ban,
+  PauseCircle,
+  CheckCircle2,
+  UserX,
+  LogOut,
+  ExternalLink,
+} from "lucide-react";
 import styles from "./adminStyles";
 import s from "./AdminSecuritySignals.module.css";
+import Button from "@/components/ui/Button";
+import { useAdminDialog } from "@/components/ui/AdminDialog";
 
 type SignalStatus = "ok" | "warning" | "critical";
 
@@ -32,6 +46,14 @@ interface RecentEvent {
   detail?: string;
 }
 
+interface BlockedIpEntry {
+  ip: string;
+  reason: string;
+  blockedBy: string;
+  blockedAt: string;
+  expiresAt: string;
+}
+
 interface SecuritySignalsResponse {
   online: {
     available: boolean;
@@ -47,6 +69,13 @@ interface SecuritySignalsResponse {
   overallStatus: SignalStatus;
   signals: SignalSummary[];
   recentEvents: RecentEvent[];
+  blockedIps?: BlockedIpEntry[];
+  transfersPaused?: boolean;
+}
+
+interface AdminSecuritySignalsSectionProps {
+  onInspectUser?: (email: string) => void;
+  onOpenReconciliation?: () => void;
 }
 
 const POLL_INTERVAL_MS = 30_000;
@@ -81,42 +110,112 @@ function formatTime(iso: string): string {
   });
 }
 
-export default function AdminSecuritySignalsSection() {
+function isActionableIp(ip?: string): boolean {
+  if (!ip) return false;
+  const clean = ip.trim().toLowerCase();
+  return (
+    clean.length > 0 &&
+    clean !== "-" &&
+    clean !== "unknown" &&
+    clean !== "127.0.0.1" &&
+    clean !== "::1" &&
+    clean !== "::ffff:127.0.0.1" &&
+    clean !== "localhost"
+  );
+}
+
+export default function AdminSecuritySignalsSection({
+  onInspectUser,
+  onOpenReconciliation,
+}: AdminSecuritySignalsSectionProps) {
+  const { confirmDialog } = useAdminDialog();
   const [data, setData] = useState<SecuritySignalsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [actionBusyKey, setActionBusyKey] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const mountedRef = useRef(true);
+  const activeAbortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async (fresh = false) => {
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
     setRefreshing(true);
     try {
-      const res = await fetch("/api/admin/security-signals", { cache: "no-store", signal });
+      const url = fresh ? "/api/admin/security-signals?fresh=true" : "/api/admin/security-signals";
+      const res = await fetch(url, { cache: "no-store", signal: controller.signal });
+      if (!mountedRef.current || controller.signal.aborted) return;
       if (!res.ok) {
         setError(`Security telemetry unavailable (HTTP ${res.status})`);
         return;
       }
       const json = (await res.json()) as SecuritySignalsResponse;
+      if (!mountedRef.current || controller.signal.aborted) return;
       setData(json);
       setError(null);
     } catch (e: any) {
-      if (e?.name !== "AbortError") setError("Security telemetry unavailable (network error)");
+      if (e?.name !== "AbortError" && mountedRef.current) {
+        setError("Security telemetry unavailable (network error)");
+      }
     } finally {
-      setRefreshing(false);
+      if (mountedRef.current) setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
+    mountedRef.current = true;
+    void load(false);
     const id = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      void load(controller.signal);
+      void load(false);
     }, POLL_INTERVAL_MS);
     return () => {
+      mountedRef.current = false;
       clearInterval(id);
-      controller.abort();
+      activeAbortRef.current?.abort();
     };
   }, [load]);
+
+  const runContainmentAction = useCallback(
+    async (busyKey: string, payload: Record<string, any>, confirmText?: string) => {
+      if (actionBusyKey) return;
+      if (confirmText && !(await confirmDialog(confirmText, "Confirm Containment Action", true))) {
+        return;
+      }
+      setActionBusyKey(busyKey);
+      setActionFeedback(null);
+      try {
+        const res = await fetch("/api/admin/security-signals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || json.error) {
+          setActionFeedback({
+            kind: "error",
+            text: json.error || `Containment action failed (HTTP ${res.status})`,
+          });
+          return;
+        }
+        setActionFeedback({
+          kind: "ok",
+          text: json.message || "Containment action executed.",
+        });
+        await load(true);
+      } catch (err: any) {
+        setActionFeedback({
+          kind: "error",
+          text: err?.message || "Network error executing containment action.",
+        });
+      } finally {
+        if (mountedRef.current) setActionBusyKey(null);
+      }
+    },
+    [actionBusyKey, confirmDialog, load]
+  );
 
   const overall: SignalStatus = data?.overallStatus || "ok";
   const firing = (data?.signals || []).filter((sig) => sig.status !== "ok");
@@ -127,6 +226,10 @@ export default function AdminSecuritySignalsSection() {
   const onlineNow = data?.online?.available ? data.online.onlineNow : null;
   const active15 = data?.online?.available ? data.online.activeLast15m : null;
   const active24hDb = typeof data?.online?.activeLast24hDb === "number" ? data.online.activeLast24hDb : null;
+  const blockedIps = data?.blockedIps || [];
+  const blockedIpSet = new Set(blockedIps.map((b) => b.ip));
+  const transfersPaused = Boolean(data?.transfersPaused);
+  const statusDisplay = error && !data ? "Unavailable" : data ? (data.available ? STATUS_LABEL[overall] : "Unknown") : "—";
 
   return (
     <>
@@ -172,15 +275,17 @@ export default function AdminSecuritySignalsSection() {
           </div>
           <div className={styles.edMetricCell}>
             <span className={styles.edMetricLabel}>Security Status</span>
-            <span className={`${styles.edMetricValue} ${styles.edMetricValueMd} ${data?.available ? statusClass(overall) : ""}`}>
-              {data ? (data.available ? STATUS_LABEL[overall] : "Unknown") : "—"}
+            <span className={`${styles.edMetricValue} ${styles.edMetricValueMd} ${error ? s.critical : data?.available ? statusClass(overall) : ""}`}>
+              {statusDisplay}
             </span>
             <span className={styles.edMetricNote}>
-              {data
-                ? data.available
-                  ? `${firing.length} signal${firing.length === 1 ? "" : "s"} above 1h threshold${isMemSignals ? " · local memory" : " · Redis"}`
-                  : "Signal telemetry unavailable"
-                : "Syncing security signals..."}
+              {error
+                ? "Last refresh failed — showing stale data if present"
+                : data
+                  ? data.available
+                    ? `${firing.length} signal${firing.length === 1 ? "" : "s"} above 1h threshold${isMemSignals ? " · local memory" : " · Redis"}`
+                    : "Signal telemetry unavailable"
+                  : "Syncing security signals..."}
             </span>
           </div>
           <div className={styles.edMetricCell}>
@@ -190,7 +295,7 @@ export default function AdminSecuritySignalsSection() {
             </span>
             <span className={styles.edMetricNote}>
               {data?.available
-                ? `${total1h.toLocaleString()} in last 1h · ${data.signals.length} monitored signals`
+                ? `${total1h.toLocaleString()} in last 1h · ${blockedIps.length} IP${blockedIps.length === 1 ? "" : "s"} blocked`
                 : "Across all monitored signals"}
             </span>
           </div>
@@ -205,25 +310,91 @@ export default function AdminSecuritySignalsSection() {
             <h2 className={styles.edSectionTitle}>Security Signals &amp; Response Playbook</h2>
           </div>
           <div style={{ display: "flex", gap: "0.6rem", alignItems: "center" }}>
-            <span className={`${s.statusPill} ${data?.available ? statusClass(overall) : ""}`}>
-              {overall === "ok" ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
-              {data ? (data.available ? STATUS_LABEL[overall] : "Telemetry offline") : "Loading"}
+            <span className={`${s.statusPill} ${error ? s.critical : data?.available ? statusClass(overall) : ""}`}>
+              {overall === "ok" && !error ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
+              {error ? "Telemetry degraded" : data ? (data.available ? STATUS_LABEL[overall] : "Telemetry offline") : "Loading"}
             </span>
-            <button
+            <Button
               type="button"
-              className={styles.edGhostBtn}
-              onClick={() => void load()}
+              variant="secondary"
+              size="sm"
+              loading={refreshing}
               disabled={refreshing}
+              icon={<RefreshCw size={14} />}
+              onClick={() => void load(true)}
               aria-label="Refresh security signals"
               title="Refresh security signals"
             >
-              <RefreshCw size={14} />
-              <span>{refreshing ? "Refreshing" : "Refresh"}</span>
-            </button>
+              Refresh
+            </Button>
           </div>
         </div>
 
-        {error && <p className={s.notice}>{error}</p>}
+        {/* Quick Containment Bar */}
+        <div className={`${s.containmentBar} ${transfersPaused ? s.containmentBarPaused : ""}`}>
+          <div className={s.containmentMeta}>
+            <span className={s.containmentTitle}>
+              {transfersPaused ? (
+                <>
+                  <ShieldAlert size={15} className={s.critical} />
+                  <span className={s.critical}>EMERGENCY PAUSE ACTIVE — Transfers &amp; Withdrawals Halted</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck size={15} className={s.ok} />
+                  <span>Emergency Circuit Breaker Ready (Transfers &amp; Withdrawals Active)</span>
+                </>
+              )}
+            </span>
+            <span className={s.mutedText}>
+              Use immediate containment below during an active hack, wallet drain, or credential stuffing spike.
+            </span>
+          </div>
+          <div className={s.containmentActions}>
+            <Button
+              type="button"
+              variant={transfersPaused ? "outline" : "danger"}
+              size="sm"
+              loading={actionBusyKey === "emergency_pause"}
+              disabled={actionBusyKey !== null}
+              icon={<PauseCircle size={14} />}
+              onClick={() =>
+                void runContainmentAction(
+                  "emergency_pause",
+                  { action: "emergency_pause" },
+                  transfersPaused
+                    ? "Submit a dual-authorization request to lift the emergency pause on P2P transfers and withdrawals?"
+                    : "IMMEDIATE ACTION: Pause ALL P2P transfers and withdrawals platform-wide right now?"
+                )
+              }
+            >
+              {transfersPaused ? "Request Unpause (Dual-Auth)" : "Emergency Pause Funds"}
+            </Button>
+            {onOpenReconciliation && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                icon={<ExternalLink size={13} />}
+                onClick={onOpenReconciliation}
+              >
+                Open Reconciliation
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {actionFeedback && (
+          <p className={`${s.notice} ${actionFeedback.kind === "error" ? s.noticeError : s.noticeSuccess}`}>
+            {actionFeedback.text}
+          </p>
+        )}
+        {error && (
+          <p className={`${s.notice} ${s.noticeError}`}>
+            {error}
+            {data ? ` (last synced ${formatTime(data.generatedAt)})` : ""}
+          </p>
+        )}
         {data && data.available && isMemSignals && (
           <p className={s.notice}>
             Redis is offline or over quota — showing single-instance in-memory telemetry for this
@@ -239,7 +410,7 @@ export default function AdminSecuritySignalsSection() {
         )}
         <p className={s.notice}>
           Status thresholds evaluate a rolling ~60-minute window (1h) alongside 24h totals, refreshing
-          every 30 seconds. Click any signal to view what it checks and the exact response steps.
+          every 30 seconds. Click any signal to view what it checks, top source IPs, and one-click mitigation controls.
         </p>
 
         <div className={s.signalList}>
@@ -284,20 +455,128 @@ export default function AdminSecuritySignalsSection() {
                           Top source IPs (last ~2h):
                         </p>
                         <ul className={s.ipList}>
-                          {sig.topIps.map((row) => (
-                            <li key={row.ip}>
-                              {row.ip} × {row.count.toLocaleString()}
-                            </li>
-                          ))}
+                          {sig.topIps.map((row) => {
+                            const isBlocked = blockedIpSet.has(row.ip);
+                            return (
+                              <li key={row.ip}>
+                                <span>
+                                  {row.ip} × {row.count.toLocaleString()}
+                                </span>
+                                {isActionableIp(row.ip) && (
+                                  <button
+                                    type="button"
+                                    className={`${s.actionBtn} ${s.actionBtnSm} ${isBlocked ? s.actionBtnOk : s.actionBtnDanger}`}
+                                    disabled={actionBusyKey !== null}
+                                    onClick={() =>
+                                      void runContainmentAction(
+                                        `${isBlocked ? "unblock" : "block"}:${row.ip}`,
+                                        isBlocked
+                                          ? { action: "unblock_ip", ip: row.ip }
+                                          : {
+                                              action: "block_ip",
+                                              ip: row.ip,
+                                              durationHours: 24,
+                                              reason: `High volume on ${sig.label} (${row.count} events)`,
+                                            },
+                                        isBlocked
+                                          ? `Unblock IP ${row.ip}?`
+                                          : `Block IP ${row.ip} across rate-limited API endpoints for 24 hours?`
+                                      )
+                                    }
+                                  >
+                                    <Ban size={11} />
+                                    <span>{isBlocked ? "Unblock" : "Block 24h"}</span>
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          })}
                         </ul>
                       </>
                     )}
+                    <div className={s.signalFooterActions}>
+                      {sig.status !== "ok" && (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          loading={actionBusyKey === `ack:${sig.type}`}
+                          disabled={actionBusyKey !== null}
+                          icon={<CheckCircle2 size={13} />}
+                          onClick={() =>
+                            void runContainmentAction(
+                              `ack:${sig.type}`,
+                              { action: "acknowledge_signal", signalType: sig.type },
+                              `Mark "${sig.label}" as investigated and reset its rolling 1h counter?`
+                            )
+                          }
+                        >
+                          Acknowledge &amp; Clear Alert
+                        </Button>
+                      )}
+                      {sig.status === "critical" && !transfersPaused && (
+                        <Button
+                          type="button"
+                          variant="danger"
+                          size="sm"
+                          loading={actionBusyKey === "emergency_pause"}
+                          disabled={actionBusyKey !== null}
+                          icon={<PauseCircle size={13} />}
+                          onClick={() =>
+                            void runContainmentAction(
+                              "emergency_pause",
+                              { action: "emergency_pause" },
+                              `Critical alert "${sig.label}" active. Pause ALL P2P transfers & withdrawals immediately?`
+                            )
+                          }
+                        >
+                          Emergency Pause Funds
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
             );
           })}
         </div>
+
+        {/* Active IP Blocks */}
+        {blockedIps.length > 0 && (
+          <div className={s.blockedPanel}>
+            <h3 className={s.eventsTitle} style={{ margin: 0 }}>
+              Active IP Blocks ({blockedIps.length})
+            </h3>
+            <ul className={s.blockedList}>
+              {blockedIps.map((entry) => (
+                <li key={entry.ip} className={s.blockedItem}>
+                  <div>
+                    <span className={s.mono}><strong>{entry.ip}</strong></span>
+                    <span className={s.mutedText}>
+                      {" "}· {entry.reason} · expires {formatTime(entry.expiresAt)}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    loading={actionBusyKey === `unblock:${entry.ip}`}
+                    disabled={actionBusyKey !== null}
+                    onClick={() =>
+                      void runContainmentAction(
+                        `unblock:${entry.ip}`,
+                        { action: "unblock_ip", ip: entry.ip },
+                        `Lift block on ${entry.ip}?`
+                      )
+                    }
+                  >
+                    Unblock
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <h3 className={s.eventsTitle}>Recent security events</h3>
         {data && data.recentEvents.length === 0 ? (
@@ -312,20 +591,118 @@ export default function AdminSecuritySignalsSection() {
                   <th>IP</th>
                   <th>Account</th>
                   <th>Path / Detail</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {(data?.recentEvents || []).map((ev, idx) => (
-                  <tr key={`${ev.at}-${ev.type}-${idx}`}>
-                    <td>{formatTime(ev.at)}</td>
-                    <td>{ev.label}</td>
-                    <td className={s.mono}>{ev.ip || "—"}</td>
-                    <td className={s.mono}>{ev.email || "—"}</td>
-                    <td className={s.mono}>
-                      {[ev.path, ev.detail].filter(Boolean).join(" · ") || "—"}
-                    </td>
-                  </tr>
-                ))}
+                {(data?.recentEvents || []).map((ev, idx) => {
+                  const canBlockIp = isActionableIp(ev.ip);
+                  const isBlocked = Boolean(ev.ip && blockedIpSet.has(ev.ip));
+                  const canActOnUser = Boolean(ev.email && ev.email.includes("@"));
+                  return (
+                    <tr key={`${ev.at}-${ev.type}-${idx}`}>
+                      <td>{formatTime(ev.at)}</td>
+                      <td>{ev.label}</td>
+                      <td className={s.mono}>{ev.ip || "—"}</td>
+                      <td className={s.mono}>{ev.email || "—"}</td>
+                      <td className={s.mono}>
+                        {[ev.path, ev.detail].filter(Boolean).join(" · ") || "—"}
+                      </td>
+                      <td>
+                        <div className={s.rowActions}>
+                          {canBlockIp && (
+                            <Button
+                              type="button"
+                              variant={isBlocked ? "primary" : "danger"}
+                              size="sm"
+                              loading={actionBusyKey === `${isBlocked ? "unblock" : "block"}:${ev.ip}`}
+                              disabled={actionBusyKey !== null}
+                              icon={<Ban size={11} />}
+                              title={isBlocked ? "Unblock IP" : "Block IP for 24h"}
+                              onClick={() =>
+                                void runContainmentAction(
+                                  `${isBlocked ? "unblock" : "block"}:${ev.ip}`,
+                                  isBlocked
+                                    ? { action: "unblock_ip", ip: ev.ip }
+                                    : {
+                                        action: "block_ip",
+                                        ip: ev.ip,
+                                        durationHours: 24,
+                                        reason: `${ev.label} (${ev.path || "api"})`,
+                                      },
+                                  isBlocked ? `Unblock IP ${ev.ip}?` : `Block IP ${ev.ip} for 24 hours?`
+                                )
+                              }
+                            >
+                              {isBlocked ? "Unblock" : "Block IP"}
+                            </Button>
+                          )}
+                          {canActOnUser && (
+                            <>
+                              <Button
+                                type="button"
+                                variant="danger"
+                                size="sm"
+                                loading={actionBusyKey === `freeze:${ev.email}`}
+                                disabled={actionBusyKey !== null}
+                                icon={<UserX size={11} />}
+                                title="Freeze account for 24h and revoke sessions"
+                                onClick={() =>
+                                  void runContainmentAction(
+                                    `freeze:${ev.email}`,
+                                    {
+                                      action: "freeze_account",
+                                      email: ev.email,
+                                      durationHours: 24,
+                                      reason: `Security signal: ${ev.label}`,
+                                    },
+                                    `Freeze ${ev.email} for 24h and force-revoke all active sessions?`
+                                  )
+                                }
+                              >
+                                Freeze 24h
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                loading={actionBusyKey === `revoke:${ev.email}`}
+                                disabled={actionBusyKey !== null}
+                                icon={<LogOut size={11} />}
+                                title="Revoke active sessions immediately"
+                                onClick={() =>
+                                  void runContainmentAction(
+                                    `revoke:${ev.email}`,
+                                    {
+                                      action: "revoke_sessions",
+                                      email: ev.email,
+                                      reason: `Security signal: ${ev.label}`,
+                                    },
+                                    `Force sign-out all active sessions for ${ev.email}?`
+                                  )
+                                }
+                              >
+                                Revoke
+                              </Button>
+                              {onInspectUser && (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  title="Inspect user account"
+                                  onClick={() => onInspectUser(ev.email!)}
+                                >
+                                  Inspect
+                                </Button>
+                              )}
+                            </>
+                          )}
+                          {!canBlockIp && !canActOnUser && <span className={s.mutedText}>—</span>}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -41,6 +41,7 @@ export interface AdminHighlightCampaignParams {
   handleTabChange: (tab: AdminTab) => void;
   alertDialog: (message: string, title?: string) => Promise<boolean | void>;
   confirmDialog: (message: string, title?: string, isDestructive?: boolean) => Promise<boolean>;
+  promptDialog: (message: string, defaultValue?: string, title?: string) => Promise<string | null>;
 }
 
 export function useAdminHighlightCampaignActions(params: AdminHighlightCampaignParams) {
@@ -65,6 +66,7 @@ export function useAdminHighlightCampaignActions(params: AdminHighlightCampaignP
     handleTabChange,
     alertDialog,
     confirmDialog,
+    promptDialog,
   } = params;
 
   const handleApproveHighlight = async (highlight: any) => {
@@ -103,8 +105,10 @@ export function useAdminHighlightCampaignActions(params: AdminHighlightCampaignP
 
   const handleRejectHighlight = async (highlight: any) => {
     if (campaignActionLoading) return;
-    const feedback = prompt(
-      "Enter a reason or feedback for rejecting this Highlight (visible to the user to adjust):"
+    const feedback = await promptDialog(
+      "Enter a reason or feedback for rejecting this Highlight (visible to the user to adjust):",
+      "",
+      "Reject Highlight"
     );
     if (feedback === null) return;
 

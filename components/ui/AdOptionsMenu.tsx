@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MoreVertical, ShieldAlert, UserX, EyeOff, X } from "lucide-react";
+import Button from "./Button";
 import styles from "./ad-card/AdOptionsMenu.module.css";
 
 export type AdReportType = "ad" | "advertiser" | "dont_show";
@@ -348,21 +349,26 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
               )}
 
               <div className={styles.reportActions}>
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   disabled={Boolean(submittingType)}
                   onClick={() => setModalReportType(null)}
                   className={styles.reportCancelBtn}
                 >
                   Cancel
-                </button>
-                <button
+                </Button>
+                <Button
                   type="submit"
+                  variant="danger"
+                  size="sm"
+                  loading={Boolean(submittingType)}
                   disabled={Boolean(submittingType)}
                   className={styles.reportSubmitBtn}
                 >
-                  {submittingType ? "Submitting..." : "Submit & Block"}
-                </button>
+                  Submit &amp; Block
+                </Button>
               </div>
             </form>
           </div>,

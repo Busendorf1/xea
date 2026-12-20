@@ -1,4 +1,5 @@
 // lib/payment/processPayment.ts
+import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { clampFrequencyCap } from "../ads/frequencyCap";
@@ -25,18 +26,32 @@ import {
 } from "./processPaymentAdActions";
 import { normalizeMutualTargets } from "../ads/mutualTargets";
 
+const RELEASE_PROC_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
 export async function processSuccessfulPayment(
   reference: string,
   metadata: Record<string, unknown>,
   paidAmount?: number
 ) {
-  // Distributed Redis mutex to prevent race condition between webhook and client redirect verification
+  // Distributed Redis mutex with owner token (secondary fast-path; Postgres atomic status claim below is authoritative)
   const procLockKey = `lock:payment_proc:${reference}`;
+  const procLockToken = crypto.randomUUID();
+  let procLockAcquired = false;
   if (isRedisReady()) {
-    const acquired = await redisConnection.set(procLockKey, "1", "EX", 30, "NX").catch(() => "OK");
-    if (!acquired) {
-      console.log(`ℹ️ Payment ${reference} is currently being processed by another worker.`);
-      return { alreadyProcessed: true };
+    try {
+      const acquired = await redisConnection.set(procLockKey, procLockToken, "EX", 60, "NX");
+      if (!acquired) {
+        console.log(`ℹ️ Payment ${reference} is currently being processed by another worker.`);
+        return { alreadyProcessed: true };
+      }
+      procLockAcquired = true;
+    } catch (lockErr) {
+      console.warn("⚠️ Redis lock unavailable in processSuccessfulPayment; relying on atomic DB claim:", lockErr);
     }
   }
 
@@ -463,7 +478,7 @@ export async function processSuccessfulPayment(
         await sendIdempotentNotification(
           user_email,
           type === "boost_highlight" ? "Highlight Boosted" : "Campaign Boosted",
-          `Priority boost active at ₦${Number(cost_per_impression || 15).toLocaleString()}.`
+          `Priority boost active at ₦${Number(cost_per_impression || 25).toLocaleString()}.`
         );
       }
     } else if (type === "ad") {
@@ -555,6 +570,19 @@ export async function processSuccessfulPayment(
     }
     completedSuccessfully = true;
 
+    // Record Paayh platform fee (₦10 NGN / $0.01 USD) for Admin Overview revenue tracking
+    void import("@/lib/payment/platformFeeService")
+      .then((m) =>
+        m.recordPaayhPlatformFee({
+          reference,
+          feeType: type,
+          userEmail: user_email,
+          grossAmountNgn: expectedAmount || Number(paidAmount || 0),
+          metadata: { source: "processSuccessfulPayment" },
+        })
+      )
+      .catch(() => {});
+
     // 4. Invalidate cached profile, user campaigns, statement payments, and monetize status in Redis
     await invalidatePostPaymentCaches(user_email);
 
@@ -572,6 +600,14 @@ export async function processSuccessfulPayment(
           .eq("status", "processing");
       } catch {}
     }
-    await redisConnection.del(procLockKey).catch(() => {});
+    if (procLockAcquired) {
+      if (typeof (redisConnection as any).eval === "function") {
+        await redisConnection
+          .eval(RELEASE_PROC_LOCK_LUA, 1, procLockKey, procLockToken)
+          .catch(() => {});
+      } else {
+        await redisConnection.del(procLockKey).catch(() => {});
+      }
+    }
   }
 }

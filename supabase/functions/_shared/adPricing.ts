@@ -1,3 +1,5 @@
+import { validatePhoneNumberInputEdge } from "./phoneFormat.ts";
+
 export type PlatformCurrency = "NGN" | "USD";
 
 const NIGERIAN_REGIONS = [
@@ -66,29 +68,29 @@ export function computeHighlightTierDailyNgnEdge(
 }
 
 export const NGN_AD_RATES: Record<string, number> = {
-  individual: 15,
-  creators_and_artist: 25,
-  business: 37,
-  product_sales: 49,
-  government: 599,
-  politics: 675,
+  individual: 25,
+  creators_and_artist: 49,
+  business: 76,
+  product_sales: 89,
+  government: 635,
+  politics: 748,
 };
 
 export const USD_AD_RATES: Record<string, number> = {
-  individual: 0.04,
-  creators_and_artist: 0.07,
-  business: 0.10,
-  product_sales: 0.13,
-  government: 1.60,
-  politics: 1.80,
+  individual: 0.07,
+  creators_and_artist: 0.13,
+  business: 0.20,
+  product_sales: 0.24,
+  government: 1.69,
+  politics: 1.99,
 };
 
 export const LEGACY_NGN_AD_RATES_EDGE: Record<string, number> = {
-  religion: 675,
+  religion: 748,
 };
 
 export const LEGACY_USD_AD_RATES_EDGE: Record<string, number> = {
-  religion: 1.80,
+  religion: 1.99,
 };
 
 export function getUserCurrencyEdge(country?: string | null): PlatformCurrency {
@@ -114,9 +116,9 @@ export function isValidAdCategoryEdge(category: string): boolean {
 export function getLocalizedAdFloorRateEdge(category: string, country?: string | null): number {
   const cat = category.trim().toLowerCase();
   if (getUserCurrencyEdge(country) === "USD") {
-    return USD_AD_RATES[cat] ?? LEGACY_USD_AD_RATES_EDGE[cat] ?? 0.04;
+    return USD_AD_RATES[cat] ?? LEGACY_USD_AD_RATES_EDGE[cat] ?? 0.07;
   }
-  return NGN_AD_RATES[cat] ?? LEGACY_NGN_AD_RATES_EDGE[cat] ?? 15;
+  return NGN_AD_RATES[cat] ?? LEGACY_NGN_AD_RATES_EDGE[cat] ?? 25;
 }
 
 const EDGE_CATEGORY_ALLOWED_BUTTONS: Partial<Record<string, readonly string[]>> = {
@@ -277,13 +279,28 @@ export function validateAdCtasForCategoryEdge(input: {
       ? input.actionDetails.whatsapp
       : undefined);
   if (rawWhatsapp !== undefined && rawWhatsapp !== null && String(rawWhatsapp).trim() !== "") {
-    const waCompact = String(rawWhatsapp).trim().replace(/[\s\-().]/g, "");
-    if (!/^\+[1-9]\d{6,14}$/.test(waCompact)) {
+    const waCheck = validatePhoneNumberInputEdge(rawWhatsapp, { label: "WhatsApp number" });
+    if (!waCheck.ok) {
       return {
         ok: false,
         status: 400,
         error:
           "WhatsApp number must include an international country code (e.g. +2348012345678, +14155550199, +447911123456).",
+      };
+    }
+  }
+  const rawActionPhone =
+    input.actionPhone ??
+    (input.actionDetails && typeof input.actionDetails === "object"
+      ? input.actionDetails.phone
+      : undefined);
+  if (rawActionPhone !== undefined && rawActionPhone !== null && String(rawActionPhone).trim() !== "") {
+    const phoneCheck = validatePhoneNumberInputEdge(rawActionPhone, { label: "phone number" });
+    if (!phoneCheck.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: phoneCheck.error,
       };
     }
   }

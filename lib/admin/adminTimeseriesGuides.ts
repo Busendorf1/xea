@@ -39,13 +39,13 @@ const METRIC_GUIDES: Record<TimeseriesMetricKey, MetricGuide> = {
     down: "Falls when advertisers shift back to standard floor-rate delivery.",
   },
   platform_revenue: {
-    what: "Realized platform earnings from the 15% ad fee, highlights, and unmonetized views.",
+    what: "Realized platform earnings from the 18% ad fee, highlights, and unmonetized views.",
     up: "Rises as paid views settle, highlights publish, or unmonetized views accrue margin.",
     down: "Falls when paid impression delivery or highlight publishing slows down.",
   },
   user_earnings: {
     what: "Total cash earnings credited to monetized viewers for verified attention.",
-    up: "Rises when monetized accounts complete paid 16s+ views and poll engagements.",
+    up: "Rises when monetized accounts complete paid 20s+ views and poll engagements.",
     down: "Falls when fewer monetized views settle in the selected period.",
   },
   payouts: {
@@ -89,7 +89,7 @@ const METRIC_GUIDES: Record<TimeseriesMetricKey, MetricGuide> = {
     down: "Falls when lower-floor categories make up a larger share of views.",
   },
   attention_worth_16s: {
-    what: "Live market valuation per 16-second base attention block.",
+    what: "Live market valuation per 20-second base attention block.",
     up: "Rises when higher-priced campaigns and priority bids clear in the feed.",
     down: "Falls when average campaign CPI moves closer to base category floors.",
   },
@@ -254,7 +254,7 @@ export function getMetricDisplayTitle(
     case "attention_worth_1":
       return "Worth of 1 Attention Unit (Avg View)";
     case "attention_worth_16s":
-      return "Worth of 16s Attention";
+      return "Worth of 20s Attention";
     case "attention_worth_60s":
       return "Worth of 60s (1 Min) Attention";
     case "attention_worth_1h":

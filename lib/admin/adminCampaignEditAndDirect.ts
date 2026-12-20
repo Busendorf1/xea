@@ -19,6 +19,7 @@ import {
   parseTargetEmailsInput,
   sanitizeBehavioralSegments,
 } from "../targeting/behavioralSegments";
+import { validatePhoneNumberInput } from "../utils/phoneFormat";
 
 const MIGRATION_NEW_AD_COLUMNS = [
   "allow_bookmark",
@@ -347,10 +348,24 @@ export async function handleDirectPostAd(
       payload.custom_brand_name ?? payload.customBrandName ?? payload.custom_sponsor_name
     );
 
-    const actionPhone = payload.action_phone ? String(payload.action_phone).trim() || null : null;
-    const actionWhatsapp = payload.action_whatsapp
-      ? String(payload.action_whatsapp).trim() || null
-      : null;
+    const rawActionPhone = payload.action_phone ? String(payload.action_phone).trim() : "";
+    let actionPhone: string | null = null;
+    if (rawActionPhone) {
+      const check = validatePhoneNumberInput(rawActionPhone, { label: "phone number" });
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: 400 });
+      }
+      actionPhone = check.e164;
+    }
+    const rawActionWhatsapp = payload.action_whatsapp ? String(payload.action_whatsapp).trim() : "";
+    let actionWhatsapp: string | null = null;
+    if (rawActionWhatsapp) {
+      const check = validatePhoneNumberInput(rawActionWhatsapp, { label: "WhatsApp number" });
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: 400 });
+      }
+      actionWhatsapp = check.e164;
+    }
     const actionEmail = payload.action_email ? String(payload.action_email).trim() || null : null;
 
     const requestedButtons = Array.isArray(payload.ad_action_buttons)

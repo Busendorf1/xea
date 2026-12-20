@@ -20,7 +20,7 @@ return count
 
 export const ATOMIC_BURN_EARN_LUA = `
 if KEYS[1] ~= "" then
-  local tOk = redis.call("SET", KEYS[1], "1", "EX", 2100, "NX")
+  local tOk = redis.call("SET", KEYS[1], "1", "EX", 7500, "NX")
   if not tOk then
     if KEYS[2] ~= "" then
       redis.call("DEL", KEYS[2])
@@ -32,13 +32,13 @@ local paceOk = redis.call("SET", KEYS[3], "1", "EX", 10, "NX")
 if not paceOk then
   return "PACE_LOCKED"
 end
-local tokOk = redis.call("SET", KEYS[4], "1", "EX", 2100, "NX")
+local tokOk = redis.call("SET", KEYS[4], "1", "EX", 7500, "NX")
 if not tokOk then
-  return "ALREADY_EARNED"
+  return "TOKEN_REPLAYED"
 end
 redis.call("DEL", KEYS[5])
-redis.call("SET", KEYS[6], "1", "EX", 2100, "NX")
-redis.call("SET", KEYS[7], "1", "EX", 2100, "NX")
+redis.call("SET", KEYS[6], "1", "EX", 7500, "NX")
+redis.call("SET", KEYS[7], "1", "EX", 7500, "NX")
 return "OK"
 `;
 
@@ -47,11 +47,11 @@ local paceOk = redis.call("SET", KEYS[1], "1", "EX", 2, "NX")
 if not paceOk then
   return "PACE_LOCKED"
 end
-local tokOk = redis.call("SET", KEYS[2], "1", "EX", 2100, "NX")
+local tokOk = redis.call("SET", KEYS[2], "1", "EX", 7500, "NX")
 if not tokOk then
-  return "ALREADY_EARNED"
+  return "TOKEN_REPLAYED"
 end
-redis.call("SET", KEYS[3], "1", "EX", 2100, "NX")
+redis.call("SET", KEYS[3], "1", "EX", 7500, "NX")
 return "OK"
 `;
 
@@ -174,7 +174,7 @@ export async function buildPohFailureResult(params: {
       ),
       verifiedViewDurationMs: params.verifiedViewDurationMs,
       bonusSeconds: 0,
-      attentionSharePercent: 0.51,
+      attentionSharePercent: 0.492,
     };
   }
 
@@ -195,7 +195,7 @@ export async function buildPohFailureResult(params: {
     ),
     verifiedViewDurationMs: params.verifiedViewDurationMs,
     bonusSeconds: 0,
-    attentionSharePercent: 0.51,
+    attentionSharePercent: 0.492,
   };
 }
 
@@ -238,9 +238,9 @@ export async function burnEarnTokensAndPace(
             { status: 429 }
           );
         }
-        if (mutualRes === "ALREADY_EARNED") {
+        if (mutualRes === "ALREADY_EARNED" || mutualRes === "TOKEN_REPLAYED") {
           return NextResponse.json(
-            { error: "This verification token has already been used.", code: "ALREADY_EARNED" },
+            { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
             { status: 403 }
           );
         }
@@ -252,14 +252,14 @@ export async function burnEarnTokensAndPace(
             { status: 429 }
           );
         }
-        const tokenFresh = await redisConnection.set(mutualTokenBurnKey, "1", "EX", 2100, "NX").catch(() => null);
+        const tokenFresh = await redisConnection.set(mutualTokenBurnKey, "1", "EX", 7500, "NX").catch(() => null);
         if (!tokenFresh) {
           return NextResponse.json(
-            { error: "This verification token has already been used.", code: "ALREADY_EARNED" },
+            { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
             { status: 403 }
           );
         }
-        await redisConnection.set(progressBurnKey, "1", "EX", 2100, "NX").catch(() => {});
+        await redisConnection.set(progressBurnKey, "1", "EX", 7500, "NX").catch(() => {});
       }
       return null;
     }
@@ -293,16 +293,16 @@ export async function burnEarnTokensAndPace(
           { status: 429 }
         );
       }
-      if (burnStatus === "ALREADY_EARNED") {
+      if (burnStatus === "ALREADY_EARNED" || burnStatus === "TOKEN_REPLAYED") {
         return NextResponse.json(
-          { error: "This verification token has already been used.", code: "ALREADY_EARNED" },
+          { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
           { status: 403 }
         );
       }
     } else {
       await redisConnection.del(retryKey).catch(() => {});
       if (telemetryReplayKey) {
-        const isFreshTelemetry = await redisConnection.set(telemetryReplayKey, "1", "EX", 2100, "NX");
+        const isFreshTelemetry = await redisConnection.set(telemetryReplayKey, "1", "EX", 7500, "NX");
         if (!isFreshTelemetry) {
           console.warn("🚨 Telemetry replay attack blocked in /api/earn for user:", emailKey);
           const failRes = await buildPohFailureResult({
@@ -322,16 +322,16 @@ export async function burnEarnTokensAndPace(
           { status: 429 }
         );
       }
-      const tokenFresh = await redisConnection.set(tokenBurnKey, "1", "EX", 2100, "NX");
+      const tokenFresh = await redisConnection.set(tokenBurnKey, "1", "EX", 7500, "NX");
       if (!tokenFresh) {
         return NextResponse.json(
-          { error: "This verification token has already been used.", code: "ALREADY_EARNED" },
+          { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
           { status: 403 }
         );
       }
       await Promise.all([
-        redisConnection.set(legacyBurnKey, "1", "EX", 2100, "NX").catch(() => {}),
-        redisConnection.set(progressBurnKey, "1", "EX", 2100, "NX").catch(() => {}),
+        redisConnection.set(legacyBurnKey, "1", "EX", 7500, "NX").catch(() => {}),
+        redisConnection.set(progressBurnKey, "1", "EX", 7500, "NX").catch(() => {}),
       ]);
     }
   } catch {}

@@ -9,6 +9,8 @@ import { bufferAdImpression } from "@/lib/impressionBuffer";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "../adminHelper";
 import { isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
+import { computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
+import { computeEarnRetargetSpacingMs } from "@/lib/ads/eightHourWindowCap";
 import { syncPostEarnCaches, publishEarnSideEffects } from "./redisSync";
 import { runEarnClaimFallback } from "./claimFallback";
 import { bufferAdImpressionTelemetry } from "@/lib/admin/marketTelemetryBuffer";
@@ -36,6 +38,8 @@ const LEGIT_REJECTION_CODES = new Set([
   "POLL_REQUIRED",
   "MONETIZATION_REQUIRED",
   "RETARGET_COOLDOWN",
+  "SLOTS_RESERVED",
+  "TOKEN_REPLAYED",
 ]);
 
 export interface EarnClaimInput {
@@ -75,7 +79,7 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
 
   let earnedRateNumber = Math.round(rawCpi * attentionSharePercent * 100) / 100;
   if (earnedRateNumber <= 0) {
-    earnedRateNumber = Math.round(15.0 * attentionSharePercent * 100) / 100;
+    earnedRateNumber = Math.round(25.0 * attentionSharePercent * 100) / 100;
   }
 
   let adIdToUnlock: string | null = null;
@@ -193,20 +197,34 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     `\n========================================================================\n🟢 [EARN CLAIM INITIATED]\n   👤 User Email : ${emailKey}\n   📢 Ad ID      : ${adId}\n   📊 Base CPI   : ₦${rawCpi.toFixed(2)}\n   ⏱️ Focus Bonus: +${bonusSeconds}s (${Math.round(attentionSharePercent * 100)}% Rate: ₦${earnedRateNumber.toFixed(2)})\n========================================================================\n`
   );
 
-  // 1a. Enforce well-spaced 24h Earn+ retargeting cadence (`24h / X`) via Redis (or DB fallback) when retargeted `X > 1`
+  // 1a. Enforce unified strict retargeting cadence (`24h / dailyUserCap`) via Redis (or DB fallback)
+  // matching Feed & SQL `minSpacingMs` so every ad shown in feed is earnable when shown.
   const detailRef = input.adDetail;
-  const detailFreqCap = Math.max(1, Number(detailRef?.user_frequency_cap || 1));
-  const detailDays = Math.max(1, Number(detailRef?.campaign_days || 1));
-  const dailyRetargetCap = Math.max(1, Math.ceil(detailFreqCap / detailDays));
+  const detailPlan = detailRef ? computeCampaignBroadeningPlan(detailRef as any, now) : null;
+  const effectiveUserCapPre = detailPlan
+    ? detailPlan.effectiveUserCap
+    : Math.max(1, Number(detailRef?.user_frequency_cap || 1));
+  const dailyRetargetCap = detailPlan
+    ? detailPlan.dailyUserCap
+    : Math.max(
+        1,
+        Math.ceil(
+          Math.max(1, Number(detailRef?.user_frequency_cap || 1)) /
+            Math.max(1, Number(detailRef?.campaign_days || 1))
+        )
+      );
   const earnCdKey = `ad:earn_cd:${emailKey}:${adId}`;
-  const retargetError = await checkRetargetCooldownGate({
-    adId,
-    emailKey,
-    now,
-    dailyRetargetCap,
-    earnCdKey,
-    adIdToUnlock,
-  });
+  const retargetError =
+    effectiveUserCapPre > 1
+      ? await checkRetargetCooldownGate({
+          adId,
+          emailKey,
+          now,
+          dailyRetargetCap,
+          earnCdKey,
+          adIdToUnlock,
+        })
+      : null;
   if (retargetError) {
     return retargetError;
   }
@@ -343,12 +361,22 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     fallbackEarningMeta = fb.earningMetadata ?? null;
   } else if (atomicResult && !atomicResult.success) {
     console.warn("⚠️ [POST /api/earn] Atomic DB claim rejected:", atomicResult);
-    if (atomicResult.code === "ALREADY_EARNED" && isRedisReady()) {
+    const rejViews = Number(atomicResult.views ?? atomicResult.views_used ?? 0);
+    const rejCap = Number(atomicResult.cap ?? atomicResult.max_views ?? 0);
+    const rejStage = Number(atomicResult.broadening_stage ?? 0);
+    const rejMaxPossible = rejCap > 0 ? rejCap + (rejStage >= 2 ? 0 : rejStage === 1 ? 1 : 2) : 0;
+    if (
+      isRedisReady() &&
+      ((atomicResult.code === "ALREADY_EARNED" && rejCap <= 1) ||
+        (atomicResult.code === "FREQUENCY_CAP_REACHED" && rejMaxPossible > 0 && rejViews >= rejMaxPossible))
+    ) {
       await redisConnection.sadd(earnedSetKey, adId).catch(() => {});
     }
     const statusCode =
-      atomicResult.code === "CONCURRENT_CLAIM"
+      atomicResult.code === "CONCURRENT_CLAIM" || atomicResult.code === "RETARGET_COOLDOWN"
         ? 429
+        : atomicResult.code === "SLOTS_RESERVED"
+        ? 409
         : atomicResult.code === "USER_SUSPENDED" ||
           atomicResult.code === "ACCOUNT_DEACTIVATED" ||
           atomicResult.code === "MONETIZATION_REQUIRED"
@@ -364,6 +392,9 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
           error: atomicResult.error || "Reward for this ad has already been credited.",
           views: atomicResult.views ?? atomicResult.views_used,
           cap: atomicResult.cap ?? atomicResult.max_views,
+          ...(atomicResult.retryAfterSeconds !== undefined
+            ? { retryAfterSeconds: atomicResult.retryAfterSeconds }
+            : {}),
         },
         { status: statusCode }
       ),
@@ -401,8 +432,12 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     if (budgetReservedInRedis && isRedisReady()) {
       bufferAdImpression(adId).catch(() => {});
     }
-    if (dailyRetargetCap > 1 && isRedisReady()) {
-      const spacingMs = Math.floor(86_400_000 / dailyRetargetCap);
+    if (atomicCap > 1 && isRedisReady()) {
+      const resolvedDailyCap = Math.max(
+        1,
+        Number(atomicResult.daily_user_cap ?? dailyRetargetCap ?? 1)
+      );
+      const spacingMs = computeEarnRetargetSpacingMs(resolvedDailyCap);
       const spacingTtlSec = Math.max(60, Math.floor(spacingMs / 1000) - 120);
       const nextAtMs = now + spacingMs - 120_000;
       await redisConnection.set(earnCdKey, String(nextAtMs), "EX", spacingTtlSec).catch(() => {});
@@ -429,8 +464,8 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   }
 
   // 3. Agent commission deduction & direct referrer credit
-  const clampedBonusSeconds = Math.min(16, Math.max(0, Math.round(bonusSeconds || 0)));
-  const focusDurationSeconds = 16 + clampedBonusSeconds;
+  const clampedBonusSeconds = Math.min(20, Math.max(0, Math.round(bonusSeconds || 0)));
+  const focusDurationSeconds = 20 + clampedBonusSeconds;
   const txRef: string | null =
     (typeof atomicResult?.transaction_reference === "string" && atomicResult.transaction_reference.trim()
       ? atomicResult.transaction_reference.trim()

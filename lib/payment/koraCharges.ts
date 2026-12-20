@@ -1,7 +1,9 @@
 // lib/payment/koraCharges.ts
 import { bridgeMobilePaymentCallbackUrl, resolvePublicPaymentOrigin } from "./paymentLookup";
+import { koraFetch } from "./koraFetch";
 import {
   appendPaymentRefToRedirectUrl,
+  formatKoraNarration,
   getKoraBaseUrl,
   getKoraSecretKey,
   isKoraMockMode,
@@ -33,13 +35,17 @@ export async function verifyKoraCharge(reference: string): Promise<{
     throw new Error("Invalid Kora charge reference format");
   }
 
-  const response = await fetch(`${getKoraBaseUrl()}/charges/${encodeURIComponent(cleanRef)}`, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${getKoraSecretKey()}`,
-      "Content-Type": "application/json",
+  const response = await koraFetch(
+    `${getKoraBaseUrl()}/charges/${encodeURIComponent(cleanRef)}`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${getKoraSecretKey()}`,
+        "Content-Type": "application/json",
+      },
     },
-  });
+    8_000
+  );
 
   const result = await response.json().catch(() => ({}));
   if (!response.ok || !result.status) {
@@ -136,7 +142,7 @@ export async function initializeKoraCharge(
     amount: normalizedAmount,
     currency: "NGN",
     reference,
-    narration: (narration || "Paayh Payment").slice(0, 100),
+    narration: formatKoraNarration(narration, "Paayh Payment"),
     redirect_url: targetRedirectUrl,
     notification_url: `${publicBaseUrl}/api/payments/kora-webhook`,
     merchant_bears_cost: true,
@@ -148,28 +154,36 @@ export async function initializeKoraCharge(
     metadata: cleanMetadata,
   });
 
-  let response = await fetch(`${getKoraBaseUrl()}/charges/initialize`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${getKoraSecretKey()}`,
-      "Content-Type": "application/json",
+  let response = await koraFetch(
+    `${getKoraBaseUrl()}/charges/initialize`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${getKoraSecretKey()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(buildPayload(safeRedirectUrl)),
     },
-    body: JSON.stringify(buildPayload(safeRedirectUrl)),
-  });
+    15_000
+  );
 
   let result = await response.json().catch(() => ({}));
 
   // Fallback safety if caller still passed a relative/unbridged URL and first request fails
   if ((!response.ok || !result.status) && isCustomScheme && safeRedirectUrl === redirectWithRef) {
     const bounceUrl = bridgeMobilePaymentCallbackUrl(redirectWithRef, publicBaseUrl);
-    response = await fetch(`${getKoraBaseUrl()}/charges/initialize`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${getKoraSecretKey()}`,
-        "Content-Type": "application/json",
+    response = await koraFetch(
+      `${getKoraBaseUrl()}/charges/initialize`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${getKoraSecretKey()}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(buildPayload(bounceUrl)),
       },
-      body: JSON.stringify(buildPayload(bounceUrl)),
-    });
+      15_000
+    );
     result = await response.json().catch(() => ({}));
   }
   if (!response.ok || !result.status) {

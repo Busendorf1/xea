@@ -1,7 +1,8 @@
 "use client";
 
-import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from "react";
 import { CheckCircle2, HelpCircle, X, AlertTriangle } from "lucide-react";
+import Button from "./Button";
 import styles from "./AdminDialog.module.css";
 
 export type DialogType = "alert" | "confirm" | "prompt" | "warning";
@@ -31,9 +32,13 @@ export function AdminDialogProvider({ children }: { children: React.ReactNode })
   const [options, setOptions] = useState<DialogOptions>({ message: "" });
   const [inputValue, setInputValue] = useState("");
   const [resolver, setResolver] = useState<((val: any) => void) | null>(null);
+  const [acting, setActing] = useState(false);
+  const actingRef = useRef(false);
 
   const openDialog = useCallback((opts: DialogOptions): Promise<any> => {
     return new Promise((resolve) => {
+      actingRef.current = false;
+      setActing(false);
       setOptions(opts);
       setInputValue(opts.defaultValue || "");
       setResolver(() => resolve);
@@ -73,6 +78,9 @@ export function AdminDialogProvider({ children }: { children: React.ReactNode })
   }, [openDialog]);
 
   const handleConfirm = () => {
+    if (actingRef.current) return;
+    actingRef.current = true;
+    setActing(true);
     setIsOpen(false);
     if (resolver) {
       if (options.type === "prompt") {
@@ -84,6 +92,9 @@ export function AdminDialogProvider({ children }: { children: React.ReactNode })
   };
 
   const handleCancel = useCallback(() => {
+    if (actingRef.current) return;
+    actingRef.current = true;
+    setActing(true);
     setIsOpen(false);
     if (resolver) {
       if (options.type === "prompt") {
@@ -181,23 +192,28 @@ export function AdminDialogProvider({ children }: { children: React.ReactNode })
             {/* Footer Actions */}
             <div className={styles.footer}>
               {(options.type === "confirm" || options.type === "warning" || options.type === "prompt") && (
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={acting}
                   onClick={handleCancel}
-                  className={styles.cancelBtn}
                 >
                   {options.cancelText || "Cancel"}
-                </button>
+                </Button>
               )}
 
-              <button
+              <Button
                 type="button"
+                variant={options.isDangerous ? "danger" : "primary"}
+                size="sm"
                 autoFocus={options.type !== "prompt"}
+                loading={acting}
+                disabled={acting}
                 onClick={handleConfirm}
-                className={`${styles.confirmBtn} ${options.isDangerous ? styles.confirmBtnDanger : ""}`.trim()}
               >
                 {options.confirmText || "OK"}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

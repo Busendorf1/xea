@@ -5,12 +5,54 @@ import { motion } from "framer-motion";
 import styles from "./page.module.css";
 import targetingStyles from "./NewsStepTargeting.module.css";
 
+export interface NewsBiddingGuidanceNoteProps {
+  floorDaily: number;
+  effectiveHighestBid: number;
+  isUSD?: boolean;
+  formatCurrency: (amount: number | string) => string;
+}
+
+export const NewsBiddingGuidanceNote = React.memo(function NewsBiddingGuidanceNote({
+  floorDaily,
+  effectiveHighestBid,
+  isUSD = false,
+  formatCurrency,
+}: NewsBiddingGuidanceNoteProps) {
+  // NGN base increments by ₦1; for USD displays use ₦15 (≈$0.01 at 1500 NGN/USD) so the suggested bid visibly rises.
+  const bidIncrementNgn = isUSD ? 15 : 1;
+  const nextBidAboveFloor = Math.round(floorDaily) + bidIncrementNgn;
+  const nextBidAboveTop = Math.round(effectiveHighestBid) + bidIncrementNgn;
+  const hasHigherBidder = effectiveHighestBid > floorDaily;
+
+  return (
+    <p className={targetingStyles.spotlightBidHint} role="note">
+      {hasHigherBidder ? (
+        <>
+          The floor price is <strong>{formatCurrency(floorDaily)}/day</strong>. If you bid{" "}
+          <strong>{formatCurrency(nextBidAboveFloor)}/day</strong> or more, your content will deliver faster than
+          content on the current floor price, and bid <strong>{formatCurrency(nextBidAboveTop)}/day</strong> or more
+          to deliver faster than the current highest bidder (
+          <strong>{formatCurrency(effectiveHighestBid)}/day</strong>).
+        </>
+      ) : (
+        <>
+          The floor price is <strong>{formatCurrency(floorDaily)}/day</strong>. If you bid{" "}
+          <strong>{formatCurrency(nextBidAboveFloor)}/day</strong> or more, your content will deliver faster than
+          content on the current floor price and the current highest bidder (
+          <strong>{formatCurrency(effectiveHighestBid)}/day</strong>).
+        </>
+      )}
+    </p>
+  );
+});
+
 export interface NewsTargetingBiddingPanelProps {
   interest: string;
   highlightType: "status" | "feed";
   floorDaily: number;
   effectiveHighestBid: number;
   effectiveBidRate: number;
+  isUSD?: boolean;
   setBidPrice: (v: number) => void;
   formatCurrency: (amount: number | string) => string;
 }
@@ -21,6 +63,7 @@ export const NewsTargetingBiddingPanel = React.memo(function NewsTargetingBiddin
   floorDaily,
   effectiveHighestBid,
   effectiveBidRate,
+  isUSD = false,
   setBidPrice,
   formatCurrency,
 }: NewsTargetingBiddingPanelProps) {
@@ -28,6 +71,7 @@ export const NewsTargetingBiddingPanel = React.memo(function NewsTargetingBiddin
   const isMatched = effectiveBidRate === effectiveHighestBid && effectiveBidRate > floorDaily;
   const leadStep = highlightType === "feed" ? 2500 : 200;
   const outbidStep = highlightType === "feed" ? 5000 : 500;
+  void isUSD;
 
   return (
     <>
@@ -129,7 +173,7 @@ export const NewsTargetingBiddingPanel = React.memo(function NewsTargetingBiddin
         <input
           type="number"
           min={floorDaily}
-          step={highlightType === "feed" ? 500 : 100}
+          step={1}
           value={effectiveBidRate}
           onChange={(e) => {
             const parsed = parseFloat(e.target.value);

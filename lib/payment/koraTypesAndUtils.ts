@@ -49,29 +49,29 @@ export interface KoraBulkPayoutParams {
 
 export const KORA_FALLBACK_NG_BANKS: KoraBank[] = [
   { name: "Access Bank", code: "044" },
-  { name: "Carbon", code: "565" },
+  { name: "Carbon", code: "940" },
   { name: "Citibank Nigeria", code: "023" },
   { name: "Ecobank Nigeria", code: "050" },
-  { name: "FairMoney Microfinance Bank", code: "51318" },
+  { name: "FairMoney Microfinance Bank", code: "090551" },
   { name: "Fidelity Bank", code: "070" },
   { name: "First Bank of Nigeria", code: "011" },
   { name: "First City Monument Bank (FCMB)", code: "214" },
-  { name: "Globus Bank", code: "00103" },
+  { name: "Globus Bank", code: "103" },
   { name: "Guaranty Trust Bank (GTBank)", code: "058" },
   { name: "Heritage Bank", code: "030" },
   { name: "Jaiz Bank", code: "301" },
   { name: "Keystone Bank", code: "082" },
   { name: "Kuda Bank", code: "50211" },
   { name: "Lotus Bank", code: "303" },
-  { name: "Moniepoint MFB", code: "50515" },
-  { name: "Opay (Paycom)", code: "999992" },
-  { name: "Palmpay", code: "999991" },
-  { name: "Parallex Bank", code: "104" },
+  { name: "Moniepoint MFB", code: "090405" },
+  { name: "Opay (Paycom)", code: "305" },
+  { name: "Palmpay", code: "100033" },
+  { name: "Parallex Bank", code: "526" },
   { name: "Polaris Bank", code: "076" },
   { name: "PremiumTrust Bank", code: "105" },
   { name: "Providus Bank", code: "101" },
   { name: "Rubies Microfinance Bank", code: "125" },
-  { name: "Sparkle Microfinance Bank", code: "51310" },
+  { name: "Sparkle Microfinance Bank", code: "090325" },
   { name: "Stanbic IBTC Bank", code: "221" },
   { name: "Standard Chartered Bank", code: "068" },
   { name: "Sterling Bank", code: "232" },
@@ -164,6 +164,39 @@ export function normalizeKoraReference(rawRef?: string | null): string | null {
   const clean = rawRef.trim().replace(/[^A-Za-z0-9_-]/g, "");
   if (clean.length < 6 || clean.length > 50) return null;
   return clean;
+}
+
+/**
+ * Formats a short, NIP/NIBSS bank-safe narration (alphanumeric + spaces, <= 25 chars)
+ * so Nigerian receiving banks do not strip/truncate it or fall back to generic text.
+ */
+export function formatKoraNarration(
+  raw?: string | null,
+  fallback: string = "Paayh Withdrawal",
+  maxLen: number = 25
+): string {
+  const clean = String(raw || "")
+    .replace(/[^A-Za-z0-9 ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const base = clean || fallback;
+  return base.slice(0, maxLen).trim() || fallback.slice(0, maxLen);
+}
+
+/**
+ * Safely parses a finite, non-negative numeric fee returned by Kora (number or numeric string).
+ */
+export function extractKoraFee(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return Number(value.toFixed(2));
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Number(parsed.toFixed(2));
+    }
+  }
+  return undefined;
 }
 
 export function appendPaymentRefToRedirectUrl(

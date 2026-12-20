@@ -42,12 +42,16 @@ export async function readTransfersPausedState(): Promise<boolean> {
     try {
       const { data: ctrl, error: ctrlErr } = await supabaseAdmin
         .from("system_controls")
-        .select("transfers_paused")
+        .select("transfers_paused, withdrawals_paused")
         .eq("id", "primary")
         .maybeSingle();
 
-      if (!ctrlErr && ctrl && typeof ctrl.transfers_paused === "boolean") {
-        return ctrl.transfers_paused;
+      if (!ctrlErr && ctrl) {
+        const paused = Boolean(ctrl.transfers_paused || ctrl.withdrawals_paused);
+        try {
+          await redisConnection.set("system:transfers_paused", paused ? "true" : "false", "EX", 30);
+        } catch {}
+        return paused;
       }
     } catch {}
 
@@ -73,14 +77,10 @@ export async function handleToggleEmergencyPause(
   userEmail: string,
   req: NextRequest
 ): Promise<NextResponse> {
-  const velocity = await checkAdminVelocityLimit(userEmail, 0);
-  if (!velocity.allowed) {
-    return NextResponse.json({ error: velocity.reason }, { status: 429 });
-  }
-
   const currentState = await readTransfersPausedState();
 
-  // Pausing transfers is an immediate emergency brake; unpausing requires Four-Eyes dual approval
+  // Pausing transfers & withdrawals is an immediate emergency kill switch:
+  // NEVER block pausing behind admin velocity caps during an active incident!
   if (!currentState) {
     try {
       await redisConnection.set("system:transfers_paused", "true");
@@ -109,7 +109,7 @@ export async function handleToggleEmergencyPause(
       targetType: "circuit_breaker",
       reason: "Emergency Pause Triggered by Admin",
       previousState: { transfers_paused: false },
-      newState: { transfers_paused: true },
+      newState: { transfers_paused: true, withdrawals_paused: true },
       req,
     });
 
@@ -118,8 +118,14 @@ export async function handleToggleEmergencyPause(
     return NextResponse.json({
       success: true,
       transfersPaused: true,
-      message: "P2P Transfers Emergency Paused",
+      message: "P2P Transfers and Withdrawals Emergency Paused",
     });
+  }
+
+  // Only enforce velocity limit when requesting to lift the emergency pause
+  const velocity = await checkAdminVelocityLimit(userEmail, 0);
+  if (!velocity.allowed) {
+    return NextResponse.json({ error: velocity.reason }, { status: 429 });
   }
 
   // Lifting emergency pause requires second-admin approval via pending_admin_requests

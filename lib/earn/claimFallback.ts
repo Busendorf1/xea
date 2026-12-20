@@ -8,6 +8,11 @@ import { bufferAdImpression } from "@/lib/impressionBuffer";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
 import { computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
+import { computeEarnRetargetSpacingMs } from "@/lib/ads/eightHourWindowCap";
+import {
+  evaluateFreshCohortEnrollment,
+  loadReservedSlotsByAdIds,
+} from "@/lib/ads/retargetCohort";
 import { isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
 
 export interface EarnClaimFallbackInput {
@@ -278,14 +283,71 @@ export async function runEarnClaimFallback(
     );
   }
 
-  // Enforce well-spaced 24h Earn+ cadence (`24h / X`, e.g. 8h for 3x/day retargets)
+  // Cohort lock-in: fresh viewers cannot consume slots reserved for enrolled retarget viewers
+  if (existingViews === 0 && userFreqCap > 1) {
+    const reservedMap = await loadReservedSlotsByAdIds([adId], supabaseAdmin);
+    const reservedSlots = Number(reservedMap[adId] || 0);
+    const cohortCheck = evaluateFreshCohortEnrollment({
+      impressionsTarget,
+      impressionCount,
+      effectiveUserCap: userFreqCap,
+      broadeningStage: plan.broadeningStage,
+      reservedSlots,
+      isPlatformPost: plan.isPlatformPost,
+    });
+    if (!cohortCheck.allowed) {
+      return emptyFailure(
+        NextResponse.json(
+          {
+            success: false,
+            code: "SLOTS_RESERVED",
+            error: "This campaign's remaining slots are currently reserved for enrolled viewers.",
+            reserved_slots: cohortCheck.reservedSlots,
+            unreserved_slots: cohortCheck.unreservedSlots,
+            cap: userFreqCap,
+          },
+          { status: 409 }
+        ),
+        userFreqCap,
+        maxCap,
+        0
+      );
+    }
+  }
+
+  // Enforce strict daily cap & unified spacing (`24h / dailyUserCap`) matching Feed & SQL
+  const nowIsoCheck = new Date(now).toISOString().slice(0, 10);
+  const existingLastDate = existingImp?.last_viewed_at
+    ? String(existingImp.last_viewed_at).slice(0, 10)
+    : "";
+  const existingTodayViews =
+    existingLastDate === nowIsoCheck ? Number(existingImp?.today_view_count || 0) : 0;
+  const dailyUserCap = Math.max(1, Math.floor(Number(plan?.dailyUserCap || 1)));
+
+  if (existingViews > 0 && existingTodayViews >= dailyUserCap) {
+    return emptyFailure(
+      NextResponse.json(
+        {
+          success: false,
+          code: "RETARGET_COOLDOWN",
+          error: "Daily retarget earn limit reached for this campaign. Please try again tomorrow.",
+          views: existingViews,
+          cap: userFreqCap,
+          retryAfterSeconds: 3600,
+        },
+        { status: 429 }
+      ),
+      userFreqCap,
+      maxCap,
+    );
+  }
+
   if (existingViews > 0 && existingImp?.last_viewed_at) {
     const lastMs = new Date(String(existingImp.last_viewed_at)).getTime();
-    const dailyRetargets = Math.max(1, Math.floor(Number(plan?.dailyUserCap || 1)));
-    const spacingMs = Math.floor(86_400_000 / dailyRetargets);
-    const elapsedMs = Date.now() - lastMs;
+    const spacingMs = computeEarnRetargetSpacingMs(dailyUserCap);
+    const elapsedMs = now - lastMs;
     if (Number.isFinite(lastMs) && elapsedMs + 120_000 < spacingMs) {
-      const retryAfterSeconds = Math.max(1, Math.ceil((lastMs + spacingMs - Date.now()) / 1000));
+      const retryAfterSeconds = Math.max(1, Math.ceil((lastMs + spacingMs - now) / 1000));
       return emptyFailure(
         NextResponse.json(
           {
@@ -316,7 +378,7 @@ export async function runEarnClaimFallback(
     attentionWorthScore
   );
   const holdingCap = tierDetails.isUnlimited ? Infinity : tierDetails.holdingCap;
-  const dynamicFallbackShare = 0.51 + (bonusSeconds / 16.0) * 0.34;
+  const dynamicFallbackShare = 0.492 + (bonusSeconds / 20.0) * 0.328;
   const uncappedEarn = isMonetized ? Math.round(adCpi * dynamicFallbackShare * 100) / 100 : 0;
   const remainingCapRoom =
     holdingCap === Infinity ? Infinity : Math.max(0, Math.round((holdingCap - currentBal) * 100) / 100);

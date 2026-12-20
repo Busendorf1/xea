@@ -330,3 +330,32 @@
   height: 14px;
   flex-shrink: 0;
 }
+
+/* Duo Book-Mode: keep notifications panel cleanly inside Right Screen 1 0 */
+@media (horizontal-viewport-segments: 2) {
+  .notificationDropdown {
+    width: min(380px, calc(env(viewport-segment-width 1 0, 50vw) - 24px)) !important;
+    max-width: calc(env(viewport-segment-width 1 0, 50vw) - 24px) !important;
+    max-height: calc(
+      100dvh - 88px - var(--safe-top, env(safe-area-inset-top, 0px)) - var(--safe-bottom, env(safe-area-inset-bottom, 0px))
+    ) !important;
+  }
+}
+
+/* Duo Flex-Mode: keep notifications panel strictly inside Top Screen 0 0 above the fold */
+@media (vertical-viewport-segments: 2) {
+  .notificationDropdown {
+    position: fixed !important;
+    top: calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 74px) !important;
+    bottom: auto !important;
+    left: 14px !important;
+    right: 14px !important;
+    width: auto !important;
+    max-width: min(440px, calc(100vw - 28px)) !important;
+    margin: 0 auto !important;
+    height: auto !important;
+    max-height: calc(
+      env(viewport-segment-height 0 0, 50dvh) - 86px - var(--safe-top, env(safe-area-inset-top, 0px))
+    ) !important;
+  }
+}

@@ -140,25 +140,16 @@ export class PayoutProvider {
   }
 
   /**
-   * Dynamically calculates the exact interbank payout charge levied by Kora:
-   * - <= ₦5,000        -> ₦15.00
-   * - ₦5,001 - ₦50,000 -> ₦25.00
-   * - > ₦50,000        -> ₦35.00 (or custom KORA_TRANSFER_FEE when > 50,000)
+   * Returns Kora's actual interbank payout fee borne by the merchant on Kora
+   * (verified live: ₦53.75 = ₦50.00 + 7.5% VAT per payout).
+   * Override across all tiers with `KORA_TRANSFER_FEE` env var if Kora updates pricing.
    */
-  static calculateTransferFee(amount: number, _provider?: PayoutGateway): number {
-    const parsedAmount = Math.max(0, Number(amount) || 0);
-
-    if (parsedAmount <= 5000) {
-      return 15;
-    } else if (parsedAmount <= 50000) {
-      return 25;
-    }
-
+  static calculateTransferFee(_amount: number, _provider?: PayoutGateway): number {
     const envKoraFee = parseFloat(process.env.KORA_TRANSFER_FEE || "");
     if (Number.isFinite(envKoraFee) && envKoraFee >= 0) {
-      return envKoraFee;
+      return Number(envKoraFee.toFixed(2));
     }
-    return 35;
+    return 53.75;
   }
 }
 

@@ -46,6 +46,7 @@ export function useViewerProfile(userEmail: string, initialProfile?: InitialProf
     initialProfile?.monetization_clicks,
     initialProfile?.balance,
     initialProfile?.mutual_count,
+    initialProfile?.mutuals,
     initialProfile?.is_career,
     initialProfile?.is_affiliate,
     initialProfile?.affiliate_role,

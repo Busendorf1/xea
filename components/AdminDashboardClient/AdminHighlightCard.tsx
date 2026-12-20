@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Zap, CheckCircle, Trash2, Play, Pause, Edit3, Sparkles } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import campaignStyles from "./AdminCampaignsExtras.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
@@ -283,92 +284,88 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
         {isQueue ? (
           <>
             {isApproved ? (
-              <button
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
                 disabled
-                className={`${styles.btnApprovedDisabled} ${campaignStyles.highlightFlexOne}`}
+                icon={<CheckCircle size={14} />}
                 title="Highlight is already approved and waiting for advertiser payment"
               >
-                <CheckCircle size={14} />
-                <span>Approved • Pending Payment</span>
-              </button>
+                Approved • Pending Payment
+              </Button>
             ) : (
-              <button
-                onClick={() => handleApproveHighlight(highlight)}
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={campaignActionLoading === `approve-hl-${highlight.id}`}
                 disabled={!!campaignActionLoading}
-                className={`${styles.btnSubmit} ${campaignStyles.highlightApproveBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
+                onClick={() => handleApproveHighlight(highlight)}
               >
-                {campaignActionLoading === `approve-hl-${highlight.id}` && (
-                  <span className={styles.btnSpinner} />
-                )}
-                <span>
-                  {campaignActionLoading === `approve-hl-${highlight.id}`
-                    ? "Approving..."
-                    : "Approve Highlight"}
-                </span>
-              </button>
+                Approve Highlight
+              </Button>
             )}
-            <button
-              onClick={() => handleRejectHighlight(highlight)}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={campaignActionLoading === `reject-hl-${highlight.id}`}
               disabled={!!campaignActionLoading}
-              className={`${styles.btnAction} ${styles.btnWarning} ${campaignStyles.highlightQueueActionBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
+              onClick={() => handleRejectHighlight(highlight)}
               title="Reject highlight with feedback reason for advertiser to adjust"
             >
-              {campaignActionLoading === `reject-hl-${highlight.id}` && (
-                <span className={styles.btnSpinner} />
-              )}
-              <span>{campaignActionLoading === `reject-hl-${highlight.id}` ? "Rejecting..." : "Reject"}</span>
-            </button>
-            <button
-              onClick={() => handleDeleteHighlight(highlight)}
+              Reject
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={campaignActionLoading === `delete-hl-${highlight.id}`}
               disabled={!!campaignActionLoading}
-              className={`${styles.btnAction} ${styles.btnDanger} ${campaignStyles.highlightQueueActionBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
+              icon={<Trash2 size={14} />}
+              onClick={() => handleDeleteHighlight(highlight)}
               title="Permanently delete highlight"
             >
-              {campaignActionLoading === `delete-hl-${highlight.id}` && (
-                <span className={styles.btnSpinner} />
-              )}
-              <Trash2 size={14} />
-              <span>{campaignActionLoading === `delete-hl-${highlight.id}` ? "Deleting..." : "Delete"}</span>
-            </button>
+              Delete
+            </Button>
           </>
         ) : (
           <>
-            <button
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={campaignActionLoading === `pause-hl-${highlight.id}`}
+              disabled={!!campaignActionLoading}
+              icon={highlight.is_paused ? <Play size={14} /> : <Pause size={14} />}
               onClick={() => handleTogglePauseHighlight(highlight)}
-              disabled={!!campaignActionLoading}
-              className={`${styles.btnAction} ${campaignStyles.highlightPauseBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
             >
-              {campaignActionLoading === `pause-hl-${highlight.id}` && (
-                <span className={styles.btnSpinner} />
-              )}
-              {highlight.is_paused ? <Play size={14} /> : <Pause size={14} />}
-              <span>
-                {campaignActionLoading === `pause-hl-${highlight.id}`
-                  ? "Updating..."
-                  : highlight.is_paused
-                  ? "Resume"
-                  : "Pause"}
-              </span>
-            </button>
-            <button
-              onClick={() => setEditHighlightData(highlight)}
+              {highlight.is_paused ? "Resume" : "Pause"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               disabled={!!campaignActionLoading}
-              className={`${styles.btnAction} ${styles.adminCls_34}`}
+              icon={<Edit3 size={14} />}
+              onClick={() => setEditHighlightData(highlight)}
               title="Edit highlight"
             >
-              <Edit3 size={14} />
-            </button>
-            <button
-              onClick={() => handleDeleteHighlight(highlight)}
+              Edit
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={campaignActionLoading === `delete-hl-${highlight.id}`}
               disabled={!!campaignActionLoading}
-              className={`${styles.btnAction} ${styles.btnDanger} ${campaignStyles.highlightDeleteIconBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
+              icon={<Trash2 size={14} />}
+              onClick={() => handleDeleteHighlight(highlight)}
               title="Delete highlight"
             >
-              {campaignActionLoading === `delete-hl-${highlight.id}` && (
-                <span className={styles.btnSpinner} />
-              )}
-              <Trash2 size={14} />
-            </button>
+              Delete
+            </Button>
           </>
         )}
       </div>

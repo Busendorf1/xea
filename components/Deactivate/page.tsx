@@ -5,6 +5,7 @@ import { deactivationSchema } from "@/lib/validationSchemas";
 import styles from "./page.module.css";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, ShieldAlert, AlertCircle, X, AlertTriangle } from "lucide-react";
+import Button from "@/components/ui/Button";
 import { motion, AnimatePresence } from "framer-motion";
 
 interface Session {
@@ -177,16 +178,20 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
             )}
 
             <div className={styles.buttons}>
-              <motion.button
-                whileTap={{ scale: 0.97 }}
+              <Button
+                type="button"
+                variant="danger"
+                size="md"
                 onClick={handleOpenConfirmation}
                 disabled={loading}
                 className={styles.danger}
               >
                 Permanently Delete
-              </motion.button>
-              <motion.button
-                whileTap={{ scale: 0.97 }}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
                 onClick={() => {
                   document.cookie = "paayh_active_tab=feed; path=/; max-age=604800; SameSite=Lax";
                   try {
@@ -198,7 +203,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                 className={styles.cancel}
               >
                 Not now
-              </motion.button>
+              </Button>
             </div>
           </div>
         )}
@@ -330,8 +335,10 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                       </motion.button>
                     );
                   })()}
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
                     onClick={() => {
                       cancelHold();
                       setShowModal(false);
@@ -340,7 +347,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                     className={styles.cancelModalBtn}
                   >
                     Cancel
-                  </motion.button>
+                  </Button>
                 </div>
               </motion.div>
             </div>

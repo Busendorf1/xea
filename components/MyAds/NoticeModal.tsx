@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Info, AlertOctagon, XCircle, RotateCw, CheckCircle2 } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./CampaignDialogs.module.css";
 
 export interface NoticeModalData {
@@ -72,16 +73,21 @@ export default function NoticeModal({ notice, onClose }: NoticeModalProps) {
             <div className={styles.noticeModalFooter}>
               {notice.onConfirm ? (
                 <div className={styles.modalActionBtns}>
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="md"
                     disabled={isConfirming}
                     className={styles.modalCancelBtn}
                     onClick={isConfirming ? undefined : onClose}
                   >
                     {notice.cancelText || "Not Now"}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant={notice.isDestructive ? "danger" : "primary"}
+                    size="md"
+                    loading={isConfirming}
                     disabled={isConfirming}
                     className={notice.isDestructive ? styles.modalDeleteBtn : `${styles.boostBtn} ${styles.gotItBtn}`}
                     onClick={async () => {
@@ -101,24 +107,19 @@ export default function NoticeModal({ notice, onClose }: NoticeModalProps) {
                       }
                     }}
                   >
-                    {isConfirming ? (
-                      <span className={styles.confirmSpinnerRow}>
-                        <span className="btnSpinner" aria-hidden="true" />
-                        <span>{notice.isDestructive ? "Deleting..." : "Processing..."}</span>
-                      </span>
-                    ) : (
-                      notice.confirmText || "Delete"
-                    )}
-                  </button>
+                    {notice.confirmText || "Delete"}
+                  </Button>
                 </div>
               ) : (
-                <button
+                <Button
                   type="button"
+                  variant="primary"
+                  size="md"
                   className={`${styles.boostBtn} ${styles.gotItBtn}`}
                   onClick={onClose}
                 >
                   Got it
-                </button>
+                </Button>
               )}
             </div>
           </motion.div>

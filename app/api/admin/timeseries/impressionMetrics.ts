@@ -133,7 +133,7 @@ export async function populateImpressionAndAttentionMetrics(
     const focusSecs = Math.max(vCount * 16, Number(imp.total_focus_seconds || 0));
     const earned = Math.max(0, Number(imp.total_earned || 0));
     const retained = Math.max(0, Number(imp.platform_retained_revenue || 0));
-    const estEarnedWorth = earned > 0 ? round2(earned / 0.85) : 0;
+    const estEarnedWorth = earned > 0 ? round2(earned / 0.82) : 0;
     const impWorth = Math.max(estEarnedWorth + retained, retained);
 
     if (metric === "user_views_single" || metric === "campaign_views") {

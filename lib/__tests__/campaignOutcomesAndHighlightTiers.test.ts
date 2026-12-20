@@ -1104,8 +1104,8 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
               campaignDays: 5,
               adMediaType: "text",
               adContent: "Adjusted offer after fair rating",
-              costPerImpression: 37,
-              totalCost: 7400,
+              costPerImpression: 76,
+              totalCost: 15200,
             },
           }),
         })

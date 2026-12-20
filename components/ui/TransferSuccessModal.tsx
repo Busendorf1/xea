@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { Copy, Check, ShieldCheck, Building2 } from "lucide-react";
+import Button from "./Button";
 import styles from "./TransferSuccessModal.module.css";
 
 export interface TransferSuccessData {
@@ -176,14 +177,16 @@ export default function TransferSuccessModal({
  </div>
 
  {/* Action Button */}
- <button
+ <Button
  type="button"
+ variant="primary"
+ size="md"
  onClick={onClose}
  className={styles.doneBtn}
  autoFocus
  >
- <span>Done</span>
- </button>
+ Done
+ </Button>
  </div>
  </div>
  );

@@ -307,6 +307,23 @@
   background-color: var(--card-border);
 }
 
+.spotlightBidHint {
+  margin: 12px 0 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-inner, 12px);
+  background-color: var(--surface-elevated, var(--input-bg));
+  border: 1px solid var(--card-border);
+  color: var(--text-muted);
+  font-size: var(--font-size-xs, 0.78125rem);
+  line-height: 1.48;
+}
+
+.spotlightBidHint strong {
+  color: var(--foreground);
+  font-weight: var(--font-weight-bold, 700);
+  font-variant-numeric: tabular-nums;
+}
+
 .spotlightRankCard {
   border-radius: var(--radius-inner, 12px);
   padding: 12px 14px;

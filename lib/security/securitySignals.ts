@@ -32,7 +32,13 @@ export type SecuritySignalType =
   | "transfer_velocity_abuse"
   | "ledger_variance_alert"
   | "wallet_pin_failed"
-  | "wallet_pin_lockout";
+  | "wallet_pin_lockout"
+  | "withdrawal_gate_blocked"
+  | "withdrawal_anomaly_review"
+  | "withdrawal_global_cap_tripped"
+  | "withdrawal_bot_challenge_failed"
+  | "withdrawal_cap_updated"
+  | "withdrawal_auto_restored";
 
 export type SecuritySeverity = "low" | "medium" | "high" | "critical";
 
@@ -227,6 +233,72 @@ export const SECURITY_SIGNAL_DEFINITIONS: Record<SecuritySignalType, SecuritySig
     action:
       "Contact the locked user, temporarily block their account in User Accounts → Security & Bans (blocks API access on next cache-invalidated request), revoke their Auth0 sessions, and hold pending payouts in Payouts Queue until identity is confirmed.",
   },
+  withdrawal_gate_blocked: {
+    type: "withdrawal_gate_blocked",
+    label: "Withdrawal security gate blocks",
+    severity: "high",
+    description:
+      "The withdrawal security gate blocked a payout request due to account restriction, missing ledger debit, velocity limit, security hold, or circuit breaker.",
+    warnPerHour: 3,
+    criticalPerHour: 15,
+    action:
+      "Review recent withdrawal_security_audits rows for the offending email/reference. Confirm whether the debit exists in wallet_atomic_ops and inspect the account for unauthorized access.",
+  },
+  withdrawal_anomaly_review: {
+    type: "withdrawal_anomaly_review",
+    label: "Withdrawals queued for security review",
+    severity: "medium",
+    description:
+      "A withdrawal exceeded the instant payout threshold or triggered elevated risk scoring (e.g. new bank account, high frequency, or deferred verification) and was held for review.",
+    warnPerHour: 5,
+    criticalPerHour: 25,
+    action:
+      "Inspect the queued payout in Admin → Payouts Queue, verify user identity and bank account history, and approve or cancel accordingly.",
+  },
+  withdrawal_global_cap_tripped: {
+    type: "withdrawal_global_cap_tripped",
+    label: "Global withdrawal outflow cap tripped",
+    severity: "critical",
+    description:
+      "Cumulative global withdrawal outflow breached the configured 1-hour or 24-hour cap, automatically pausing withdrawals in system_controls.",
+    warnPerHour: 1,
+    criticalPerHour: 1,
+    action:
+      "Withdrawals are already auto-paused. Audit recent payouts and ledger reconciliation immediately. Only unpause or raise the cap via /api/admin/payouts/cap after verifying all outflow is legitimate.",
+  },
+  withdrawal_bot_challenge_failed: {
+    type: "withdrawal_bot_challenge_failed",
+    label: "Withdrawal bot / automation signals",
+    severity: "high",
+    description:
+      "A web withdrawal request carried suspicious automation headers or failed bot-protection checks.",
+    warnPerHour: 3,
+    criticalPerHour: 10,
+    action:
+      "Inspect top offending IPs and accounts. Block persistent bot IPs at your edge/WAF and place compromised accounts on a temporary security hold.",
+  },
+  withdrawal_cap_updated: {
+    type: "withdrawal_cap_updated",
+    label: "Withdrawal outflow caps modified",
+    severity: "medium",
+    description:
+      "An admin updated the withdrawal circuit breaker hourly, daily, or instant-max caps in system_controls.",
+    warnPerHour: 2,
+    criticalPerHour: 5,
+    action:
+      "Confirm the change matches an authorized operational decision in admin_audit_logs. Investigate immediately if the change was unexpected.",
+  },
+  withdrawal_auto_restored: {
+    type: "withdrawal_auto_restored",
+    label: "Expired withdrawals auto-restored",
+    severity: "low",
+    description:
+      "A queued or failed withdrawal exceeded the configured auto-restore window (default 24h from initial failure/queue) and was automatically refunded back to the user wallet.",
+    warnPerHour: 10,
+    criticalPerHour: 50,
+    action:
+      "Monitor Payouts Queue for upstream Kora outages or insufficient float if auto-restores spike.",
+  },
 };
 
 export const SECURITY_SIGNAL_TYPES = Object.keys(SECURITY_SIGNAL_DEFINITIONS) as SecuritySignalType[];
@@ -332,6 +404,7 @@ interface MemSecurityStore {
   presence: Map<string, { lastSeen: number; syncedToRedis: boolean }>;
   adminDevices: Map<string, Set<string>>;
   adminNetworks: Map<string, Set<string>>;
+  blockedIps: Map<string, { reason: string; blockedBy: string; blockedAt: string; expiresAt: number }>;
 }
 
 const MEM_STORE_SYMBOL = "__xeaSecuritySignalsMemStore";
@@ -347,7 +420,11 @@ function getMemStore(): MemSecurityStore {
       presence: new Map(),
       adminDevices: new Map(),
       adminNetworks: new Map(),
+      blockedIps: new Map(),
     };
+  }
+  if (!g[MEM_STORE_SYMBOL]!.blockedIps) {
+    g[MEM_STORE_SYMBOL]!.blockedIps = new Map();
   }
   return g[MEM_STORE_SYMBOL]!;
 }
@@ -362,9 +439,14 @@ export function resetInMemorySecurityTelemetryForTests(): void {
   mem.presence.clear();
   mem.adminDevices.clear();
   mem.adminNetworks.clear();
+  mem.blockedIps.clear();
   recentDedup.clear();
   presenceL1.clear();
   adminFingerprintL1.clear();
+  blockedIpL1.clear();
+  snapshotCache = null;
+  onlineCountsCache = null;
+  lastPresencePruneMs = 0;
 }
 
 function recordSignalInMemory(
@@ -451,6 +533,8 @@ export function recordSecuritySignal(
 
     const dedupKey = `${type}|${resolved.ip || ""}|${resolved.email || ""}|${resolved.detail || ""}`;
     const pushRecent = shouldPushRecent(dedupKey, now);
+    // Invalidate short local snapshot cache so newly recorded signals show immediately on next read
+    snapshotCache = null;
 
     if (!redisReadySafe() || !hasPipeline()) {
       kickoffRedisConnect();
@@ -680,7 +764,229 @@ export interface OnlineUserCounts {
 }
 
 const DB_ACTIVE_24H_CACHE_TTL_MS = 60_000;
+const PRESENCE_PRUNE_THROTTLE_MS = 60_000;
+const ADMIN_READ_CACHE_TTL_MS = 5_000;
 let dbActive24hCache: { count: number | null; expiresAt: number } | null = null;
+let lastPresencePruneMs = 0;
+let onlineCountsCache: { value: OnlineUserCounts; expiresAt: number } | null = null;
+let snapshotCache: { value: SecuritySignalsSnapshot; expiresAt: number } | null = null;
+
+// ---------------------------------------------------------------------------
+// IP Blocklist (one-click containment from Admin Security Signals)
+// ---------------------------------------------------------------------------
+
+const BLOCKED_IPS_HASH_KEY = `${KEY_PREFIX}:blocked_ips`;
+const BLOCKED_IP_KEY_PREFIX = `${KEY_PREFIX}:blocked_ip:`;
+const BLOCKED_IP_L1_TTL_MS = 10_000;
+const BLOCKED_IP_L1_MAX = 10_000;
+const blockedIpL1 = new Map<string, { blocked: boolean; expiresAt: number }>();
+
+export interface BlockedIpEntry {
+  ip: string;
+  reason: string;
+  blockedBy: string;
+  blockedAt: string;
+  expiresAt: string;
+}
+
+export function isLoopbackOrInvalidIp(rawIp: string | null | undefined): boolean {
+  const clean = String(rawIp || "").trim();
+  if (!clean || clean === "-" || clean === "unknown") return true;
+  const lower = clean.toLowerCase();
+  if (lower === "127.0.0.1" || lower === "::1" || lower === "::ffff:127.0.0.1" || lower === "localhost") {
+    return true;
+  }
+  const isV4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(clean) && clean.split(".").every((o) => Number(o) <= 255);
+  const isV6 = clean.includes(":") && /^[0-9a-f:.]+$/i.test(clean);
+  return !isV4 && !isV6;
+}
+
+export async function blockIpAddress(params: {
+  ip: string;
+  reason: string;
+  adminEmail: string;
+  durationHours?: number;
+}): Promise<{ success: boolean; entry?: BlockedIpEntry; error?: string }> {
+  const cleanIp = String(params.ip || "").trim();
+  if (isLoopbackOrInvalidIp(cleanIp)) {
+    return { success: false, error: "Cannot block loopback or invalid IP address." };
+  }
+  const hours = Math.max(1, Math.min(24 * 30, Number(params.durationHours) || 24));
+  const ttlSeconds = Math.round(hours * 3600);
+  const now = Date.now();
+  const expiresAtMs = now + ttlSeconds * 1000;
+  const record = {
+    reason: truncate(params.reason || "Blocked via Admin Security Signals", 240) || "Blocked by admin",
+    blockedBy: String(params.adminEmail || "admin").toLowerCase().trim(),
+    blockedAt: new Date(now).toISOString(),
+    expiresAt: expiresAtMs,
+  };
+
+  getMemStore().blockedIps.set(cleanIp, record);
+  if (blockedIpL1.size >= BLOCKED_IP_L1_MAX) blockedIpL1.clear();
+  blockedIpL1.set(cleanIp, { blocked: true, expiresAt: Math.min(expiresAtMs, now + BLOCKED_IP_L1_TTL_MS) });
+
+  if (redisReadySafe() && typeof (redisConnection as any)?.set === "function") {
+    try {
+      await redisConnection.set(`${BLOCKED_IP_KEY_PREFIX}${cleanIp}`, JSON.stringify(record), "EX", ttlSeconds);
+      if (typeof (redisConnection as any)?.hset === "function") {
+        await (redisConnection as any).hset(BLOCKED_IPS_HASH_KEY, cleanIp, JSON.stringify(record)).catch(() => {});
+        await (redisConnection as any).expire?.(BLOCKED_IPS_HASH_KEY, 30 * 24 * 3600)?.catch?.(() => {});
+      }
+    } catch {}
+  }
+
+  return {
+    success: true,
+    entry: {
+      ip: cleanIp,
+      reason: record.reason,
+      blockedBy: record.blockedBy,
+      blockedAt: record.blockedAt,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    },
+  };
+}
+
+export async function unblockIpAddress(ip: string): Promise<{ success: boolean; error?: string }> {
+  const cleanIp = String(ip || "").trim();
+  if (!cleanIp) return { success: false, error: "IP address is required." };
+
+  getMemStore().blockedIps.delete(cleanIp);
+  blockedIpL1.set(cleanIp, { blocked: false, expiresAt: Date.now() + BLOCKED_IP_L1_TTL_MS });
+
+  if (redisReadySafe()) {
+    try {
+      if (typeof (redisConnection as any)?.del === "function") {
+        await redisConnection.del(`${BLOCKED_IP_KEY_PREFIX}${cleanIp}`).catch(() => {});
+      }
+      if (typeof (redisConnection as any)?.hdel === "function") {
+        await (redisConnection as any).hdel(BLOCKED_IPS_HASH_KEY, cleanIp).catch(() => {});
+      }
+    } catch {}
+  }
+  return { success: true };
+}
+
+export async function isIpBlocked(ip: string | null | undefined): Promise<boolean> {
+  const cleanIp = String(ip || "").trim();
+  if (isLoopbackOrInvalidIp(cleanIp)) return false;
+
+  const now = Date.now();
+  const cached = blockedIpL1.get(cleanIp);
+  if (cached && cached.expiresAt > now) {
+    return cached.blocked;
+  }
+
+  const memEntry = getMemStore().blockedIps.get(cleanIp);
+  if (memEntry) {
+    if (memEntry.expiresAt > now) {
+      blockedIpL1.set(cleanIp, { blocked: true, expiresAt: Math.min(memEntry.expiresAt, now + BLOCKED_IP_L1_TTL_MS) });
+      return true;
+    }
+    getMemStore().blockedIps.delete(cleanIp);
+  }
+
+  if (redisReadySafe() && typeof (redisConnection as any)?.get === "function") {
+    try {
+      const raw = await redisConnection.get(`${BLOCKED_IP_KEY_PREFIX}${cleanIp}`);
+      if (raw) {
+        blockedIpL1.set(cleanIp, { blocked: true, expiresAt: now + BLOCKED_IP_L1_TTL_MS });
+        return true;
+      }
+      if (blockedIpL1.size >= BLOCKED_IP_L1_MAX) blockedIpL1.clear();
+      blockedIpL1.set(cleanIp, { blocked: false, expiresAt: now + BLOCKED_IP_L1_TTL_MS });
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+export async function listBlockedIps(): Promise<BlockedIpEntry[]> {
+  const now = Date.now();
+  const merged = new Map<string, BlockedIpEntry>();
+
+  for (const [ip, entry] of getMemStore().blockedIps) {
+    if (entry.expiresAt <= now) {
+      getMemStore().blockedIps.delete(ip);
+      continue;
+    }
+    merged.set(ip, {
+      ip,
+      reason: entry.reason,
+      blockedBy: entry.blockedBy,
+      blockedAt: entry.blockedAt,
+      expiresAt: new Date(entry.expiresAt).toISOString(),
+    });
+  }
+
+  if (redisReadySafe() && typeof (redisConnection as any)?.hgetall === "function") {
+    try {
+      const rawHash = await (redisConnection as any).hgetall(BLOCKED_IPS_HASH_KEY);
+      if (rawHash && typeof rawHash === "object") {
+        const expiredIps: string[] = [];
+        for (const [ip, rawVal] of Object.entries(rawHash)) {
+          try {
+            const parsed = JSON.parse(String(rawVal));
+            const expMs = Number(parsed?.expiresAt || 0);
+            if (!expMs || expMs <= now) {
+              expiredIps.push(ip);
+              continue;
+            }
+            merged.set(ip, {
+              ip,
+              reason: String(parsed.reason || "Blocked by admin"),
+              blockedBy: String(parsed.blockedBy || "admin"),
+              blockedAt: String(parsed.blockedAt || new Date(now).toISOString()),
+              expiresAt: new Date(expMs).toISOString(),
+            });
+          } catch {
+            expiredIps.push(ip);
+          }
+        }
+        if (expiredIps.length > 0 && typeof (redisConnection as any)?.hdel === "function") {
+          await (redisConnection as any).hdel(BLOCKED_IPS_HASH_KEY, ...expiredIps).catch(() => {});
+        }
+      }
+    } catch {}
+  }
+
+  return Array.from(merged.values()).sort((a, b) => b.blockedAt.localeCompare(a.blockedAt));
+}
+
+/**
+ * Resets rolling 5m/1h/IP counters for a single acknowledged security signal
+ * so the dashboard returns to clear after incident mitigation.
+ */
+export async function acknowledgeSecuritySignal(type: SecuritySignalType): Promise<boolean> {
+  if (!SECURITY_SIGNAL_DEFINITIONS[type]) return false;
+  const now = Date.now();
+  const fiveIdx = Math.floor(now / FIVE_MIN_MS);
+  const hourIdx = Math.floor(now / HOUR_MS);
+  const mem = getMemStore();
+
+  const keysToDelete: string[] = [];
+  for (let i = 0; i < 12; i++) {
+    const k = fiveMinKey(type, fiveIdx - i);
+    mem.fiveMin.delete(k);
+    keysToDelete.push(k);
+  }
+  for (const zk of [ipZsetKey(type, hourIdx), ipZsetKey(type, hourIdx - 1)]) {
+    mem.ips.delete(zk);
+    keysToDelete.push(zk);
+  }
+
+  if (redisReadySafe() && typeof (redisConnection as any)?.del === "function") {
+    try {
+      await redisConnection.del(...keysToDelete);
+    } catch {}
+  }
+  snapshotCache = null;
+  return true;
+}
 
 async function getDbActive24hCount(now: number): Promise<number | null> {
   if (dbActive24hCache && dbActive24hCache.expiresAt > now) {
@@ -755,8 +1061,11 @@ function getMemOnlineCounts(now: number, activeLast24hDb: number | null): Online
   };
 }
 
-export async function getOnlineUserCounts(): Promise<OnlineUserCounts> {
+export async function getOnlineUserCounts(opts?: { fresh?: boolean }): Promise<OnlineUserCounts> {
   const now = Date.now();
+  if (!opts?.fresh && onlineCountsCache && onlineCountsCache.expiresAt > now) {
+    return onlineCountsCache.value;
+  }
   const [, activeLast24hDb] = await Promise.all([
     ensureRedisConnectedSafe(3000),
     getDbActive24hCount(now),
@@ -791,12 +1100,16 @@ export async function getOnlineUserCounts(): Promise<OnlineUserCounts> {
       }
     }
 
-    await redisConnection.zremrangebyscore(PRESENCE_KEY, "-inf", now - ACTIVE_WINDOW_MS).catch(() => 0);
+    // Throttle ZREMRANGEBYSCORE to avoid O(M) write churn when many admin tabs poll concurrently
+    if (now - lastPresencePruneMs >= PRESENCE_PRUNE_THROTTLE_MS) {
+      lastPresencePruneMs = now;
+      await redisConnection.zremrangebyscore(PRESENCE_KEY, "-inf", now - ACTIVE_WINDOW_MS).catch(() => 0);
+    }
     const [onlineNow, active15] = await Promise.all([
       redisConnection.zcount(PRESENCE_KEY, now - ONLINE_WINDOW_MS, "+inf"),
       redisConnection.zcount(PRESENCE_KEY, now - ACTIVE_WINDOW_MS, "+inf"),
     ]);
-    return {
+    const result: OnlineUserCounts = {
       available: true,
       storageMode: "redis",
       onlineNow: Math.max(0, Number(onlineNow) || 0),
@@ -804,6 +1117,8 @@ export async function getOnlineUserCounts(): Promise<OnlineUserCounts> {
       activeLast24hDb,
       windowMinutes: ONLINE_WINDOW_MS / 60000,
     };
+    onlineCountsCache = { value: result, expiresAt: now + ADMIN_READ_CACHE_TTL_MS };
+    return result;
   } catch {
     return getMemOnlineCounts(now, activeLast24hDb);
   }
@@ -863,8 +1178,13 @@ function parseZsetWithScores(raw: unknown): Array<{ ip: string; count: number }>
   return out;
 }
 
-export async function getSecuritySignalsSnapshot(): Promise<SecuritySignalsSnapshot> {
+export async function getSecuritySignalsSnapshot(opts?: {
+  fresh?: boolean;
+}): Promise<SecuritySignalsSnapshot> {
   const now = Date.now();
+  if (!opts?.fresh && snapshotCache && snapshotCache.expiresAt > now) {
+    return snapshotCache.value;
+  }
   const fiveIdx = Math.floor(now / FIVE_MIN_MS);
   const hourIdx = Math.floor(now / HOUR_MS);
   const mem = getMemStore();
@@ -1035,7 +1355,7 @@ export async function getSecuritySignalsSnapshot(): Promise<SecuritySignalsSnaps
         ? "warning"
         : "ok";
 
-    return {
+    const snapshot: SecuritySignalsSnapshot = {
       available: true,
       storageMode: "redis",
       generatedAt: new Date(now).toISOString(),
@@ -1043,6 +1363,8 @@ export async function getSecuritySignalsSnapshot(): Promise<SecuritySignalsSnaps
       signals,
       recentEvents,
     };
+    snapshotCache = { value: snapshot, expiresAt: now + ADMIN_READ_CACHE_TTL_MS };
+    return snapshot;
   } catch {
     return buildMemSnapshot();
   }

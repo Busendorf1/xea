@@ -26,11 +26,11 @@ export function estimateFocusSecondsFromEarning(
   const safeAmt = toPosNum(amount);
   const safeCpi = toPosNum(rawCpi);
   if (safeAmt > 0 && safeCpi > 0) {
-    const share = Math.min(0.85, Math.max(0.51, safeAmt / safeCpi));
-    const bonus = ((share - 0.51) / 0.34) * 16;
-    return { seconds: Math.round(16 + bonus), estimated: true };
+    const share = Math.min(0.82, Math.max(0.492, safeAmt / safeCpi));
+    const bonus = ((share - 0.492) / 0.328) * 20;
+    return { seconds: Math.round(20 + bonus), estimated: true };
   }
-  return { seconds: 16, estimated: true };
+  return { seconds: 20, estimated: true };
 }
 
 export function mergeAdAudienceEntries(input: {

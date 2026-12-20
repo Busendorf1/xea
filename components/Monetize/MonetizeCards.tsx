@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Calendar,
 } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./page.module.css";
 
 interface MonetizeStatusCardProps {
@@ -83,13 +84,17 @@ export function MonetizeStatusCard({
           {hasCancelled ? (
             <>
               <span className={styles.badgeOptedOut}>Browsing Only</span>
-              <button
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={isResuming}
                 onClick={onResume}
                 disabled={isResuming}
                 className={styles.resumeBtn}
               >
-                {isResuming ? "Reapplying..." : "Reapply for Monetization"}
-              </button>
+                Reapply for Monetization
+              </Button>
             </>
           ) : (
             <>
@@ -97,9 +102,16 @@ export function MonetizeStatusCard({
                 {isMonetized ? "Monetized" : `${clicksPercent}% Complete`}
               </span>
               {isMonetized && (
-                <button onClick={onOpenCancel} className={styles.cancelBtn}>
-                  <AlertTriangle size={14} /> Cancel
-                </button>
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="sm"
+                  onClick={onOpenCancel}
+                  className={styles.cancelBtn}
+                  icon={<AlertTriangle size={14} />}
+                >
+                  Cancel
+                </Button>
               )}
             </>
           )}

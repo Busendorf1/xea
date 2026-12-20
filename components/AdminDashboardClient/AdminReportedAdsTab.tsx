@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Search } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 
 export interface AdminReportedAdsTabProps {
@@ -137,46 +138,48 @@ export const AdminReportedAdsTab = React.memo(function AdminReportedAdsTab({
                 </div>
 
                 <div className={`${styles.cardFooter} ${styles.adminCls_95}`}>
-                  <button onClick={() => handleInspectAd(report.ad_id)} disabled={Boolean(adActionLoading)} className={styles.inspectAdLink}>
-                    Inspect Ad Details
-                  </button>
-                  <button
-                    onClick={() => handleDeactivateReportedAd(report.ad_id, report.id)}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
                     disabled={Boolean(adActionLoading)}
-                    className={`${styles.btnAction} ${styles.btnDanger}`}
+                    onClick={() => handleInspectAd(report.ad_id)}
                   >
-                    {adActionLoading === `deactivate-${report.id || report.ad_id}` && (
-                      <span className={styles.btnSpinner} />
-                    )}
-                    {adActionLoading === `deactivate-${report.id || report.ad_id}`
-                      ? "Deactivating..."
-                      : "Deactivate Ad for All Users"}
-                  </button>
+                    Inspect Ad Details
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="danger"
+                    size="sm"
+                    loading={adActionLoading === `deactivate-${report.id || report.ad_id}`}
+                    disabled={Boolean(adActionLoading)}
+                    onClick={() => handleDeactivateReportedAd(report.ad_id, report.id)}
+                  >
+                    Deactivate Ad for All Users
+                  </Button>
                   {report.advertiser_email && (
-                    <button
-                      onClick={() => handleBlockReportedAdvertiser(report.advertiser_email, report.id)}
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="sm"
+                      loading={adActionLoading === `block-${report.id || report.advertiser_email}`}
                       disabled={Boolean(adActionLoading)}
-                      className={`${styles.btnAction} ${styles.btnDanger}`}
+                      onClick={() => handleBlockReportedAdvertiser(report.advertiser_email, report.id)}
                     >
-                      {adActionLoading === `block-${report.id || report.advertiser_email}` && (
-                        <span className={styles.btnSpinner} />
-                      )}
-                      {adActionLoading === `block-${report.id || report.advertiser_email}`
-                        ? "Blocking..."
-                        : "Block Advertiser Account"}
-                    </button>
+                      Block Advertiser Account
+                    </Button>
                   )}
                   {report.status === "pending" && (
-                    <button
-                      onClick={() => handleDismissReport(report.id)}
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      loading={adActionLoading === `dismiss-${report.id}`}
                       disabled={Boolean(adActionLoading)}
-                      className={styles.btnAction}
+                      onClick={() => handleDismissReport(report.id)}
                     >
-                      {adActionLoading === `dismiss-${report.id}` && (
-                        <span className={styles.btnSpinner} />
-                      )}
-                      {adActionLoading === `dismiss-${report.id}` ? "Dismissing..." : "Dismiss Report"}
-                    </button>
+                      Dismiss Report
+                    </Button>
                   )}
                 </div>
               </div>

@@ -101,29 +101,45 @@ export function recordFeedAdInteractionForRefresh(
   } catch {}
 }
 
-export function updateFeedClientCacheAd(
+export function updateFeedClientCacheAds(
   email: string | undefined,
-  adId: string,
   updater: (ad: Ad) => Ad
 ): void {
-  if (typeof window === "undefined" || !email || !adId) return;
+  if (typeof window === "undefined" || !email) return;
   try {
     const cacheKey = getFeedCacheKey(email);
     const raw = sessionStorage.getItem(cacheKey);
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed?.ads)) {
-      sessionStorage.setItem(
-        cacheKey,
-        JSON.stringify({
-          ...parsed,
-          ads: parsed.ads.map((item: Ad) =>
-            String(item.id) === String(adId) ? updater(item) : item
-          ),
-        })
-      );
+      let changed = false;
+      const nextAds = parsed.ads.map((item: Ad) => {
+        const nextItem = updater(item);
+        if (nextItem !== item) changed = true;
+        return nextItem;
+      });
+      if (changed) {
+        sessionStorage.setItem(
+          cacheKey,
+          JSON.stringify({
+            ...parsed,
+            ads: nextAds,
+          })
+        );
+      }
     }
   } catch {}
+}
+
+export function updateFeedClientCacheAd(
+  email: string | undefined,
+  adId: string,
+  updater: (ad: Ad) => Ad
+): void {
+  if (!adId) return;
+  updateFeedClientCacheAds(email, (item: Ad) =>
+    String(item.id) === String(adId) ? updater(item) : item
+  );
 }
 
 export function readFeedClientCache(

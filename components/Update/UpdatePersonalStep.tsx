@@ -1,9 +1,16 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { Info } from "lucide-react";
 import styles from "./updateStyles";
 import LocationSelector from "../LocationSelector";
+import {
+  formatPhoneInputLive,
+  maskPhoneNumber,
+  normalizePhoneToE164,
+  PHONE_FORMAT_HINT,
+  PHONE_PLACEHOLDER,
+} from "@/lib/utils/phoneFormat";
 
 export interface UpdatePersonalStepProps {
   dbProfile: any;
@@ -20,6 +27,34 @@ export function UpdatePersonalStep({
   setFormData,
   isFormDisabled,
 }: UpdatePersonalStepProps) {
+  const [isEditingPhone, setIsEditingPhone] = useState(false);
+  const resolvedCountry =
+    formData.country !== undefined ? formData.country : dbProfile.country || "";
+  const maskedSavedPhone = maskPhoneNumber(dbProfile.phone_masked || dbProfile.phone);
+
+  const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const formatted = formatPhoneInputLive(e.target.value);
+    setFormData((prev: any) => ({ ...prev, phone: formatted }));
+  };
+
+  const handlePhoneBlur = () => {
+    const raw = typeof formData.phone === "string" ? formData.phone.trim() : "";
+    if (!raw) return;
+    const normalized = normalizePhoneToE164(raw, resolvedCountry);
+    if (normalized) {
+      setFormData((prev: any) => ({ ...prev, phone: normalized }));
+    }
+  };
+
+  const handleCancelPhoneChange = () => {
+    setFormData((prev: any) => {
+      const next = { ...prev };
+      delete next.phone;
+      return next;
+    });
+    setIsEditingPhone(false);
+  };
+
   return (
     <div className={styles.formSection}>
       <div className={styles.formGrid}>
@@ -74,15 +109,53 @@ export function UpdatePersonalStep({
         </div>
 
         <div className={styles.formGroup}>
-          <label>Phone Number</label>
-          <input
-            name="phone"
-            type="tel"
-            placeholder={dbProfile.phone || "Phone"}
-            value={formData.phone || ""}
-            onChange={handleChange}
-            disabled={isFormDisabled}
-          />
+          <label htmlFor="update-phone-input">Phone Number</label>
+          {!isEditingPhone && !formData.phone ? (
+            <div className={styles.maskedPhoneRow}>
+              <span className={styles.maskedPhoneValue} data-testid="masked-saved-phone">
+                {maskedSavedPhone || "Not set"}
+              </span>
+              <button
+                type="button"
+                className={styles.maskedPhoneToggleBtn}
+                disabled={isFormDisabled}
+                onClick={() => setIsEditingPhone(true)}
+              >
+                {maskedSavedPhone ? "Change" : "Add"}
+              </button>
+            </div>
+          ) : (
+            <div className={styles.phoneEditStack}>
+              <input
+                id="update-phone-input"
+                name="phone"
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                maxLength={16}
+                placeholder={PHONE_PLACEHOLDER}
+                value={formData.phone || ""}
+                onChange={handlePhoneChange}
+                onBlur={handlePhoneBlur}
+                disabled={isFormDisabled}
+              />
+              <div className={styles.phoneHintRow}>
+                <span>
+                  {maskedSavedPhone
+                    ? `Current: ${maskedSavedPhone}. ${PHONE_FORMAT_HINT}`
+                    : PHONE_FORMAT_HINT}
+                </span>
+                <button
+                  type="button"
+                  className={styles.maskedPhoneToggleBtn}
+                  disabled={isFormDisabled}
+                  onClick={handleCancelPhoneChange}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className={styles.formGroup}>

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { Ad } from "../ui/AdCard";
 import { getFirstFeedSeenStorageKey } from "@/lib/utils/welcomeMessage";
-import { updateFeedClientCacheAd } from "./feedClientCache";
+import { updateFeedClientCacheAd, updateFeedClientCacheAds } from "./feedClientCache";
 
 interface UseFeedEventsParams {
   userEmail: string;
@@ -80,6 +80,52 @@ export function useFeedEvents({
     window.addEventListener("xea:ad-metrics-updated", onAdMetricsUpdated);
     return () => window.removeEventListener("xea:ad-metrics-updated", onAdMetricsUpdated);
   }, [setAds]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onMutualAdded = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          adId?: string;
+          publisherKey?: string | null;
+          publisherEmail?: string | null;
+        }>
+      ).detail;
+      if (!detail) return;
+      const targetAdId = detail.adId ? String(detail.adId) : "";
+      const targetPubKey = detail.publisherKey
+        ? String(detail.publisherKey).toLowerCase().trim()
+        : "";
+      const targetPubEmail = detail.publisherEmail
+        ? String(detail.publisherEmail).toLowerCase().trim()
+        : "";
+      const applyMutualState = (item: Ad): Ad => {
+        const sameId = targetAdId && String(item.id) === targetAdId;
+        const samePubKey =
+          targetPubKey &&
+          String((item as any).publisher_key || "").toLowerCase().trim() === targetPubKey;
+        const samePubEmail =
+          targetPubEmail &&
+          String(item.user_email || "").toLowerCase().trim() === targetPubEmail;
+        if (sameId || samePubKey || samePubEmail) {
+          return { ...item, is_mutual: true, display_mutual_button: false };
+        }
+        return item;
+      };
+      setAds((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          const updated = applyMutualState(item);
+          if (updated !== item) changed = true;
+          return updated;
+        });
+        return changed ? next : prev;
+      });
+      updateFeedClientCacheAds(userEmail, applyMutualState);
+    };
+    window.addEventListener("xea:mutual-added", onMutualAdded);
+    return () => window.removeEventListener("xea:mutual-added", onMutualAdded);
+  }, [userEmail, setAds]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;

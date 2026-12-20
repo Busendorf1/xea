@@ -9,6 +9,12 @@ import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/Terms
 import styles from "../page.module.css";
 import controlStyles from "./stepControls.module.css";
 import { ProfileFormData } from "./types";
+import {
+  formatPhoneInputLive,
+  normalizePhoneToE164,
+  PHONE_FORMAT_HINT,
+  PHONE_PLACEHOLDER,
+} from "@/lib/utils/phoneFormat";
 
 interface ProfileSetupStep1Props {
   formData: ProfileFormData;
@@ -135,15 +141,36 @@ export default function ProfileSetupStep1({
           </label>
           <input
             type="tel"
+            inputMode="tel"
+            autoComplete="tel"
             id="phone"
             name="phone"
-            placeholder="e.g. +2348012345678"
+            placeholder={PHONE_PLACEHOLDER}
             required
-            maxLength={20}
+            maxLength={16}
             value={formData.phone}
-            onChange={handleInputChange}
+            onChange={(e) => {
+              const formatted = formatPhoneInputLive(e.target.value);
+              setFormData((prev) => ({ ...prev, phone: formatted }));
+              if (fieldErrors.phone) {
+                setFieldErrors((prev) => {
+                  const next = { ...prev };
+                  delete next.phone;
+                  return next;
+                });
+              }
+            }}
+            onBlur={() => {
+              const normalized = normalizePhoneToE164(formData.phone, formData.country);
+              if (normalized && normalized !== formData.phone) {
+                setFormData((prev) => ({ ...prev, phone: normalized }));
+              }
+            }}
             className={styles.inputField}
           />
+          <span style={{ fontSize: "0.74rem", color: "var(--text-muted)", marginTop: 4 }}>
+            {PHONE_FORMAT_HINT}
+          </span>
           {fieldErrors.phone && <span className={styles.fieldError}>{fieldErrors.phone}</span>}
         </div>
 

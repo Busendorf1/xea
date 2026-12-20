@@ -17,6 +17,7 @@ import {
   Sparkles,
   Eye,
 } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import campaignStyles from "./AdminCampaignsExtras.module.css";
 import { AdminAdMediaBox } from "./AdminDashboardModals";
@@ -385,89 +386,117 @@ export const AdminAdCard = React.memo(function AdminAdCard({
           {isQueue ? (
             <>
               {isApproved ? (
-                <button
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
                   disabled
-                  className={styles.btnApprovedDisabled}
+                  icon={<CheckCircle size={14} />}
                   title="Ad is already approved and waiting for advertiser payment"
                 >
-                  <CheckCircle size={14} />
-                  <span>Approved • Pending Payment</span>
-                </button>
+                  Approved • Pending Payment
+                </Button>
               ) : (
-                <button
-                  onClick={() => handleApproveAd(ad)}
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  loading={campaignActionLoading === `approve-ad-${ad.id}`}
                   disabled={!!campaignActionLoading}
-                  className={`${styles.btnSubmit} ${campaignStyles.adApproveBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
+                  onClick={() => handleApproveAd(ad)}
                 >
-                  {campaignActionLoading === `approve-ad-${ad.id}` && <span className={styles.btnSpinner} />}
-                  <span>{campaignActionLoading === `approve-ad-${ad.id}` ? "Approving..." : "Approve Campaign"}</span>
-                </button>
+                  Approve Campaign
+                </Button>
               )}
-              <button
-                onClick={() => handleRejectAd(ad)}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                loading={campaignActionLoading === `reject-ad-${ad.id}`}
                 disabled={!!campaignActionLoading}
-                className={`${styles.btnAction} ${styles.btnWarning} ${campaignStyles.adQueueActionBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
+                onClick={() => handleRejectAd(ad)}
                 title="Reject ad with feedback reason for advertiser to adjust"
               >
-                {campaignActionLoading === `reject-ad-${ad.id}` && <span className={styles.btnSpinner} />}
-                <span>{campaignActionLoading === `reject-ad-${ad.id}` ? "Rejecting..." : "Reject"}</span>
-              </button>
-              <button
-                onClick={() => handleDeleteAd(ad)}
+                Reject
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                loading={campaignActionLoading === `delete-ad-${ad.id}`}
                 disabled={!!campaignActionLoading}
-                className={`${styles.btnAction} ${styles.btnDanger} ${campaignStyles.adQueueActionBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
+                icon={<Trash2 size={14} />}
+                onClick={() => handleDeleteAd(ad)}
                 title="Permanently delete ad"
               >
-                {campaignActionLoading === `delete-ad-${ad.id}` && <span className={styles.btnSpinner} />}
-                <Trash2 size={14} />
-                <span>{campaignActionLoading === `delete-ad-${ad.id}` ? "Deleting..." : "Delete"}</span>
-              </button>
+                Delete
+              </Button>
             </>
           ) : (
             <>
-              <button
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={campaignActionLoading === `pause-ad-${ad.id}`}
+                disabled={isCompleted || !!campaignActionLoading}
+                icon={ad.is_paused ? <Play size={14} /> : <Pause size={14} />}
                 onClick={() => handleTogglePauseAd(ad)}
-                disabled={isCompleted || !!campaignActionLoading}
-                className={`${styles.btnAction} ${campaignStyles.adActiveActionBtn} ${isCompleted || campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
               >
-                {campaignActionLoading === `pause-ad-${ad.id}` && <span className={styles.btnSpinner} />}
-                {ad.is_paused ? <Play size={14} /> : <Pause size={14} />}
-                <span>{campaignActionLoading === `pause-ad-${ad.id}` ? "Updating..." : ad.is_paused ? "Resume" : "Pause"}</span>
-              </button>
+                {ad.is_paused ? "Resume" : "Pause"}
+              </Button>
 
-              <button
-                onClick={() => handleDeactivateAd(ad)}
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                loading={campaignActionLoading === `deactivate-ad-${ad.id}`}
                 disabled={isCompleted || !!campaignActionLoading}
-                className={`${styles.btnAction} ${styles.btnDanger} ${campaignStyles.adActiveActionBtn} ${campaignStyles.adDeactivateBtn} ${isCompleted || campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
+                icon={<AlertCircle size={14} />}
+                onClick={() => handleDeactivateAd(ad)}
                 title="Deactivate campaign and set statement for advertiser"
               >
-                {campaignActionLoading === `deactivate-ad-${ad.id}` && <span className={styles.btnSpinner} />}
-                <AlertCircle size={14} />
-                <span>{campaignActionLoading === `deactivate-ad-${ad.id}` ? "Deactivating..." : "Deactivate Ad"}</span>
-              </button>
+                Deactivate Ad
+              </Button>
 
               {onInspectAdDetails && (
-                <button onClick={() => onInspectAdDetails(ad)} disabled={!!campaignActionLoading} className={`${styles.btnAction} ${styles.adminCls_25}`} title="View full campaign analytics & audience">
-                  <Eye size={14} />
-                  <span>Details & Audience</span>
-                </button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!!campaignActionLoading}
+                  icon={<Eye size={14} />}
+                  onClick={() => onInspectAdDetails(ad)}
+                  title="View full campaign analytics & audience"
+                >
+                  Details &amp; Audience
+                </Button>
               )}
 
-              <button onClick={() => setEditAdData(ad)} disabled={!!campaignActionLoading} className={`${styles.btnAction} ${styles.adminCls_25}`} title="Edit campaign settings">
-                <Edit3 size={14} />
-                <span>Edit</span>
-              </button>
-
-              <button
-                onClick={() => handleDeleteAd(ad)}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
                 disabled={!!campaignActionLoading}
-                className={`${styles.btnAction} ${styles.btnDanger} ${campaignStyles.adActiveActionBtn} ${campaignActionLoading ? campaignStyles.btnBusyOpacity : ""}`}
+                icon={<Edit3 size={14} />}
+                onClick={() => setEditAdData(ad)}
+                title="Edit campaign settings"
+              >
+                Edit
+              </Button>
+
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                loading={campaignActionLoading === `delete-ad-${ad.id}`}
+                disabled={!!campaignActionLoading}
+                icon={<Trash2 size={14} />}
+                onClick={() => handleDeleteAd(ad)}
                 title="Permanently delete campaign"
               >
-                {campaignActionLoading === `delete-ad-${ad.id}` && <span className={styles.btnSpinner} />}
-                <Trash2 size={14} />
-                <span>{campaignActionLoading === `delete-ad-${ad.id}` ? "Deleting..." : "Delete"}</span>
-              </button>
+                Delete
+              </Button>
             </>
           )}
         </div>

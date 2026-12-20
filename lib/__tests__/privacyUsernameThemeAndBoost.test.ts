@@ -248,41 +248,41 @@ describe("Boost Calculations Accuracy (NGN, USD, Combined Upgrades & Completed A
   });
 
   it("handles USD global advertisers cleanly without 1,500x unit mismatch", () => {
-    // Global business floor: $0.12 = ₦180; user upgrades to $0.20 = ₦300
+    // Global business floor: $0.20 = ₦300; user upgrades to $0.30 = ₦450
     // 100 remaining + 100 added:
-    // Extra: 100 * 300 = ₦30,000 ($20.00)
-    // Upgrade: (300 - 180) * 100 = ₦12,000 ($8.00)
-    // Total: ₦42,000 ($28.00)
+    // Extra: 100 * 450 = ₦45,000 ($30.00)
+    // Upgrade: (450 - 300) * 100 = ₦15,000 ($10.00)
+    // Total: ₦60,000 ($40.00)
     const quote = computeAdBoostQuote({
       adType: "business",
       pricingCountry: "United States",
       currentImpressions: 100,
       deliveredImpressions: 0,
-      currentCostPerImpressionNgn: 180,
+      currentCostPerImpressionNgn: 300,
       additionalImpressions: 100,
-      requestedBidLocal: 0.2,
+      requestedBidLocal: 0.3,
     });
     expect(quote.isUsd).toBe(true);
-    expect(quote.currentCostLocal).toBeCloseTo(0.12, 4);
-    expect(quote.effectiveCostNgn).toBe(300);
-    expect(quote.extraImpressionsCostNgn).toBe(30000);
-    expect(quote.bidUpgradeCostNgn).toBe(12000);
-    expect(quote.totalCostNgn).toBe(42000);
+    expect(quote.currentCostLocal).toBeCloseTo(0.2, 4);
+    expect(quote.effectiveCostNgn).toBe(450);
+    expect(quote.extraImpressionsCostNgn).toBe(45000);
+    expect(quote.bidUpgradeCostNgn).toBe(15000);
+    expect(quote.totalCostNgn).toBe(60000);
   });
 
-  it("enforces full standard product_sales floor rate (49 NGN) on boost without subscriber subsidy", () => {
+  it("enforces full standard product_sales floor rate (89 NGN) on boost without subscriber subsidy", () => {
     const quote = computeAdBoostQuote({
       adType: "product_sales",
       pricingCountry: "Nigeria",
       currentImpressions: 100,
       deliveredImpressions: 0,
-      currentCostPerImpressionNgn: 49,
+      currentCostPerImpressionNgn: 89,
       additionalImpressions: 100,
       requestedBidLocal: 33.6,
     });
-    expect(quote.adFloorNgn).toBe(49);
-    expect(quote.currentCostNgn).toBe(49);
-    expect(quote.totalCostNgn).toBe(4900);
+    expect(quote.adFloorNgn).toBe(89);
+    expect(quote.currentCostNgn).toBe(89);
+    expect(quote.totalCostNgn).toBe(8900);
   });
 
   it("computes exact Highlight boost totals in both NGN and USD", () => {

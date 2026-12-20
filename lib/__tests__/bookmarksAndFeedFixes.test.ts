@@ -280,8 +280,8 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
 
     expect(handlerSrc).toContain('if (outcome?.code === "POH_RETRY")');
     expect(handlerSrc).toContain("viewStartDataRef.current.servedAt === adServedAt");
-    expect(handlerSrc).toContain("VIEW_START_DEBOUNCE_MS = 2500");
-    expect(handlerSrc).toContain("14_200");
+    expect(handlerSrc).toContain("ensureViewStarted(0)");
+    expect(handlerSrc).toContain("18_200");
     expect(actionsSrc).toContain("FREQUENCY_CAP_REACHED");
     expect(actionsSrc).toContain('"xea:mutual-added"');
   });

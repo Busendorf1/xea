@@ -282,9 +282,7 @@ export async function executeBoostCardCheckout(ctx: BoostPaymentContext): Promis
         ...boostMetadata,
         boost_reference: reference,
       },
-      narration: isHighlight
-        ? `Paayh Boost for Highlight #${adId.substring(0, 8)}`
-        : `Paayh Boost for Ad #${adId.substring(0, 8)}`,
+      narration: isHighlight ? "Paayh Highlight Boost" : "Paayh Ad Boost",
       reference,
     });
 

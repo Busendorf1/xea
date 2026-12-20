@@ -12,6 +12,8 @@ import {
   encryptSensitiveFieldEdge,
 } from "../_shared/crypto.ts";
 import { getUserCurrencyEdge } from "../_shared/adPricing.ts";
+import { buildUserLocationHashesEdge } from "../_shared/locationHash.ts";
+import { isMaskedPhoneNumberEdge, validatePhoneNumberInputEdge } from "../_shared/phoneFormat.ts";
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
 import { sanitizePostgrestValue, validateSafeMediaUrl } from "../_shared/urlValidation.ts";
 import { getDeactivationState, isDeactivatedEmail } from "./profileRead.ts";
@@ -281,12 +283,18 @@ export async function handleUpdateProfile(
   let nextPhone = existingUser.phone;
   let nextPhoneHash = existingUser.phone_hash;
   let phoneChangedHoldUntil: string | null = null;
-  if (body.phone !== undefined && String(body.phone).trim() !== "" && !String(body.phone).includes("*")) {
-    const rawPhone = String(body.phone).trim();
-    const digits = rawPhone.replace(/\D/g, "");
-    if (digits.length < 10 || digits.length > 15) {
-      return errorResponse("Please provide a valid phone number (10-15 digits).", 400);
+  if (body.phone !== undefined && String(body.phone).trim() !== "" && !isMaskedPhoneNumberEdge(body.phone)) {
+    const phoneCheck = validatePhoneNumberInputEdge(body.phone, {
+      defaultCountry:
+        (typeof body.country === "string" && body.country.trim()) ||
+        (typeof existingUser.country === "string" ? existingUser.country : null),
+      required: true,
+    });
+    if (!phoneCheck.ok) {
+      return errorResponse(phoneCheck.error, 400);
     }
+    const rawPhone = phoneCheck.e164;
+    const digits = rawPhone.replace(/\D/g, "");
     const phoneHash = await computePhoneHash(rawPhone);
     const phoneHashCandidates = await computePhoneHashCandidatesEdge(rawPhone);
     const { data: hashConflict } = await supabase
@@ -449,6 +457,18 @@ export async function handleUpdateProfile(
     }
   }
 
+  const nextCountryVal =
+    body.country !== undefined ? String(body.country).trim() : existingUser.country;
+  const nextStateVal =
+    body.state !== undefined ? String(body.state).trim() : existingUser.state;
+  const nextLocationVal =
+    body.location !== undefined ? String(body.location).trim() : existingUser.location;
+  const edgeLocHashes = await buildUserLocationHashesEdge({
+    country: body.country !== undefined ? nextCountryVal : undefined,
+    state: body.state !== undefined ? nextStateVal : undefined,
+    location: body.location !== undefined ? nextLocationVal : undefined,
+  }).catch(() => ({}));
+
   const updatePayload: Record<string, unknown> = {
     username: nextUsername,
     firstName: nextFirstName,
@@ -463,9 +483,10 @@ export async function handleUpdateProfile(
     phone: nextPhone,
     phone_hash: nextPhoneHash,
     email_hash: emailHash,
-    country: body.country !== undefined ? String(body.country).trim() : existingUser.country,
-    state: body.state !== undefined ? String(body.state).trim() : existingUser.state,
-    location: body.location !== undefined ? String(body.location).trim() : existingUser.location,
+    country: nextCountryVal,
+    state: nextStateVal,
+    location: nextLocationVal,
+    ...edgeLocHashes,
     gender: body.gender !== undefined ? String(body.gender).trim() : existingUser.gender,
     employment: body.employment !== undefined ? String(body.employment).trim() : existingUser.employment,
     interest: nextTargeting.interest,
@@ -483,12 +504,28 @@ export async function handleUpdateProfile(
     ...(phoneChangedHoldUntil ? { security_hold_until: phoneChangedHoldUntil } : {}),
   };
 
-  const { data: updated, error: updErr } = await supabase
+  let { data: updated, error: updErr } = await supabase
     .from("users")
     .update(updatePayload)
     .eq("email", cleanEmail)
     .select("*")
     .maybeSingle();
+
+  if (
+    updErr &&
+    Object.keys(edgeLocHashes).length > 0 &&
+    (updErr.code === "42703" || String(updErr.message || "").includes("hash"))
+  ) {
+    for (const k of Object.keys(edgeLocHashes)) delete updatePayload[k];
+    const retry = await supabase
+      .from("users")
+      .update(updatePayload)
+      .eq("email", cleanEmail)
+      .select("*")
+      .maybeSingle();
+    updated = retry.data;
+    updErr = retry.error;
+  }
 
   if (updErr) {
     return errorResponse(updErr.message || "Failed to update profile.", 400);
@@ -644,10 +681,27 @@ export async function handleRecalibrateLocation(
     }
   }
 
-  await supabase
+  const recalLocHashes = await buildUserLocationHashesEdge({
+    country,
+    state,
+    location,
+  }).catch(() => ({}));
+
+  const recalUpdRes = await supabase
     .from("users")
-    .update({ country, state, location })
+    .update({ country, state, location, ...recalLocHashes })
     .eq("email", cleanEmail);
+
+  if (
+    recalUpdRes?.error &&
+    Object.keys(recalLocHashes).length > 0 &&
+    (recalUpdRes.error.code === "42703" || String(recalUpdRes.error.message || "").includes("hash"))
+  ) {
+    await supabase
+      .from("users")
+      .update({ country, state, location })
+      .eq("email", cleanEmail);
+  }
 
   if (isCurrencyTierSwitch) {
     await setCurrencyTierCooldownEdge(cleanEmail);

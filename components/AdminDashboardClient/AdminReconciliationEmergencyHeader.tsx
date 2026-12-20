@@ -13,6 +13,7 @@ import {
   Eye,
   EyeOff,
 } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import miscStyles from "./AdminMiscExtras.module.css";
 
@@ -68,75 +69,58 @@ export function AdminReconciliationEmergencyHeader({
             {isPaused ? (
               <>
                 <ShieldAlert size={20} className={styles.textDanger} />
-                <span>EMERGENCY P2P TRANSFERS PAUSED</span>
+                <span>EMERGENCY PAUSE ACTIVE — P2P TRANSFERS &amp; WITHDRAWALS</span>
               </>
             ) : (
               <>
                 <ShieldCheck size={20} className={styles.textSuccess} />
-                <span>System P2P Transfers Active</span>
+                <span>System P2P Transfers &amp; Withdrawals Active</span>
               </>
             )}
           </h3>
           <p className={styles.adminCls_104}>
             {isPaused
-              ? "P2P transfer processing is currently frozen to contain financial variance."
+              ? "P2P transfers and withdrawals are currently frozen to contain financial variance or an active security incident."
               : "System double-entry ledger is operating normally without balance drift."}
           </p>
         </div>
 
         <div className={styles.adminCls_105}>
-          <button
+          <Button
             type="button"
-            onClick={handleToggleEmergencyPause}
+            variant={isPaused ? "primary" : "danger"}
+            size="sm"
+            loading={reconciliationActionLoading}
             disabled={isActionDisabled}
-            className={`${styles.btnAction} ${styles.emergencyBtn} ${isPaused ? styles.emergencyBtnPaused : ""} ${isActionDisabled ? styles.btnDisabled : ""}`}
+            icon={isPaused ? <Play size={14} /> : <Pause size={14} />}
+            onClick={handleToggleEmergencyPause}
           >
-            {reconciliationActionLoading ? (
-              <>
-                <RefreshCw size={15} className={styles.spin} />
-                <span>{isPaused ? "Unpausing Transfers..." : "Pausing Transfers..."}</span>
-              </>
-            ) : isPaused ? (
-              <>
-                <Play size={15} />
-                <span>Unpause P2P Transfers</span>
-              </>
-            ) : (
-              <>
-                <Pause size={15} />
-                <span>Emergency Pause Transfers</span>
-              </>
-            )}
-          </button>
+            {isPaused ? "Unpause Transfers & Withdrawals" : "Emergency Pause Funds"}
+          </Button>
 
-          <button
+          <Button
             type="button"
-            onClick={() => fetchReconciliationData(true)}
+            variant="secondary"
+            size="sm"
+            loading={reconciliationLoading}
             disabled={isScanDisabled}
-            className={`${styles.btnAction} ${styles.scanBtn} ${isScanDisabled ? styles.btnDisabled : ""}`}
+            icon={<Search size={14} />}
+            onClick={() => fetchReconciliationData(true)}
           >
-            {reconciliationLoading ? (
-              <>
-                <RefreshCw size={15} className={styles.spin} />
-                <span>Running Audit Scan...</span>
-              </>
-            ) : (
-              <>
-                <Search size={15} />
-                <span>Run Audit Scan</span>
-              </>
-            )}
-          </button>
+            Run Audit Scan
+          </Button>
 
-          <button
+          <Button
             type="button"
-            onClick={onOpenReverseModal}
+            variant="outline"
+            size="sm"
+            loading={reversalLoading}
             disabled={isReverseDisabled}
-            className={`${styles.btnAction} ${styles.reverseBtn} ${isReverseDisabled ? styles.btnDisabled : ""}`}
+            icon={<RefreshCw size={14} />}
+            onClick={onOpenReverseModal}
           >
-            <RefreshCw size={15} />
-            <span>Reverse a Transfer</span>
-          </button>
+            Reverse a Transfer
+          </Button>
         </div>
       </div>
 

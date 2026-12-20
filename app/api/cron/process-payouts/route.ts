@@ -2,11 +2,18 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { KoraService } from "@/lib/payment/kora";
+import { extractKoraFee } from "@/lib/payment/koraTypesAndUtils";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
 import { checkEmergencyPause } from "@/lib/security/rateLimiter";
 import { isUserAccountFrozen } from "@/lib/security/discrepancyAuditor";
+import { consumeWithdrawalClearanceTicket } from "@/lib/security/withdrawalSecurityGate";
+import { sweepExpiredWithdrawalsForAutoRestore } from "@/lib/services/payoutAutoRestoreService";
+import {
+  resolveDecryptedAccountNumber,
+  runPreDispatchSecurityGateForPayment,
+} from "@/lib/admin/adminPayoutHelpers";
 
 // Kora supports up to 50 payouts per bulk batch; use 45 as a safe threshold.
 const BATCH_SIZE = 45;
@@ -77,6 +84,7 @@ export async function POST(req: NextRequest) {
 }
 
 async function claimPaymentForProcessing(payment: any, batchMeta: Record<string, unknown> = {}): Promise<boolean> {
+  const nowIso = new Date().toISOString();
   const { data: claimed, error } = await supabaseAdmin
     .from("payments")
     .update({
@@ -85,7 +93,8 @@ async function claimPaymentForProcessing(payment: any, batchMeta: Record<string,
         ...(payment.metadata || {}),
         ...batchMeta,
         gateway: "kora",
-        claimed_at: new Date().toISOString(),
+        claimed_at: nowIso,
+        last_dispatch_reference: payment.reference,
       },
     })
     .eq("id", payment.id)
@@ -157,6 +166,21 @@ async function handleCron(req: NextRequest) {
       );
     }
 
+    // 2c. Auto-restore any withdrawals older than 24h BEFORE fetching candidates for dispatch
+    let autoRestoredCount = 0;
+    let blockedBySecurityCount = 0;
+    let heldForReviewCount = 0;
+    try {
+      const sweep = await sweepExpiredWithdrawalsForAutoRestore({
+        limit: 100,
+        actorEmail: "SYSTEM_AUTO_RESTORE",
+        source: "cron_auto_restore",
+      });
+      autoRestoredCount += sweep.restoredCount;
+    } catch (sweepErr) {
+      console.warn("⚠️ Cron: 24h auto-restore sweep warning:", sweepErr);
+    }
+
     // 3. Fetch bounded pending and queued withdrawals, oldest first (excludes needs_reconciliation rows below)
     const { data: rawPendingPayments, error: fetchErr } = await supabaseAdmin
       .from("payments")
@@ -171,7 +195,7 @@ async function handleCron(req: NextRequest) {
       return NextResponse.json({ error: "Failed to fetch payouts" }, { status: 500 });
     }
 
-    // Never auto-dispatch rows flagged needs_reconciliation OR belonging to banned/suspended/deactivated/frozen accounts
+    // Never auto-dispatch rows flagged needs_reconciliation OR belonging to banned/suspended/deactivated/security-held/frozen accounts
     const uniqueEmails = Array.from(
       new Set(
         (rawPendingPayments || [])
@@ -184,7 +208,7 @@ async function handleCron(req: NextRequest) {
       try {
         const userQuery: any = supabaseAdmin
           .from("users")
-          ?.select("email, ad_account_status, suspended_until");
+          ?.select("email, ad_account_status, suspended_until, security_hold_until");
         const deactQuery: any = supabaseAdmin
           .from("deactivated_users")
           ?.select("email");
@@ -202,13 +226,15 @@ async function handleCron(req: NextRequest) {
             const em = String((u as any).email || "").toLowerCase().trim();
             const st = String((u as any).ad_account_status || "").toLowerCase().trim();
             const suspMs = (u as any).suspended_until ? new Date((u as any).suspended_until).getTime() : 0;
+            const secHoldMs = (u as any).security_hold_until ? new Date((u as any).security_hold_until).getTime() : 0;
             if (
               st === "banned" ||
               st === "perm_banned" ||
               st === "temp_blocked" ||
               st === "suspended" ||
               st === "deactivated" ||
-              (Number.isFinite(suspMs) && suspMs > nowMs)
+              (Number.isFinite(suspMs) && suspMs > nowMs) ||
+              (Number.isFinite(secHoldMs) && secHoldMs > nowMs)
             ) {
               restrictedEmails.add(em);
             }
@@ -240,6 +266,11 @@ async function handleCron(req: NextRequest) {
     const pendingPayments: any[] = [];
     let heldRestrictedCount = 0;
     for (const row of rawPendingPayments || []) {
+      if (row?.metadata?.admin_paused === true) {
+        heldRestrictedCount += 1;
+        console.log(`⏸️ Cron: Skipping admin-paused payout ${row.reference}.`);
+        continue;
+      }
       if (row?.metadata?.needs_reconciliation === true) {
         await supabaseAdmin
           .from("payments")
@@ -251,7 +282,7 @@ async function handleCron(req: NextRequest) {
       const rowEmail = String(row?.user_email || "").toLowerCase().trim();
       if (rowEmail && restrictedEmails.has(rowEmail)) {
         heldRestrictedCount += 1;
-        console.warn(`🛡️ Cron: Holding queued payout ${row.reference} for restricted/frozen account.`);
+        console.warn(`🛡️ Cron: Holding queued payout ${row.reference} for restricted/frozen/security-held account.`);
         continue;
       }
       pendingPayments.push(row);
@@ -260,6 +291,9 @@ async function handleCron(req: NextRequest) {
     if (!pendingPayments || pendingPayments.length === 0) {
       return NextResponse.json({
         success: true,
+        autoRestoredCount,
+        blockedBySecurityCount,
+        heldForReviewCount,
         heldRestrictedCount,
         message: "No pending or queued payouts to process.",
       });
@@ -281,6 +315,9 @@ async function handleCron(req: NextRequest) {
         console.warn("⚠️ Kora float balance is empty (₦0). Holding all queued withdrawals until merchant funds account.");
         return NextResponse.json({
           success: true,
+          autoRestoredCount,
+          blockedBySecurityCount,
+          heldForReviewCount,
           message: "Disbursement float balance is ₦0. All withdrawal requests held safely in queue.",
           heldCount: pendingPayments.length,
         });
@@ -305,7 +342,13 @@ async function handleCron(req: NextRequest) {
     }
 
     if (eligiblePayments.length === 0) {
-      return NextResponse.json({ success: true, message: "No payouts eligible within current float limit." });
+      return NextResponse.json({
+        success: true,
+        autoRestoredCount,
+        blockedBySecurityCount,
+        heldForReviewCount,
+        message: "No payouts eligible within current float limit.",
+      });
     }
 
     // 5. Split eligible payouts into safe chunks (<= 45)
@@ -326,17 +369,53 @@ async function handleCron(req: NextRequest) {
       const paymentUpdates: Promise<any>[] = [];
 
       for (const payment of chunk) {
-        const { bankCode, bankName, accountNumber, accountName } = payment.metadata || {};
+        const bankCode = String(payment.metadata?.bankCode || payment.metadata?.bank_code || "").trim();
+        const bankName = payment.metadata?.bankName || payment.metadata?.bank_name;
+        const decryptedAccountNumber = resolveDecryptedAccountNumber(payment);
 
-        if (!bankCode || !accountNumber) {
-          console.error(`❌ Cron: Missing bank metadata for payment reference ${payment.reference}`);
+        if (!bankCode || !decryptedAccountNumber) {
+          console.error(`❌ Cron: Missing or undecryptable bank metadata for payment reference ${payment.reference}`);
           failedCount++;
           paymentUpdates.push(failPayment(payment, "Missing bank details"));
           continue;
         }
 
+        // Run central pre-dispatch security gate (24h expiry, deferred NUBAN resolve, ledger integrity, caps, bans/holds)
+        const gateRes = await runPreDispatchSecurityGateForPayment(
+          payment,
+          "cron_auto",
+          "SYSTEM_CRON",
+          { skipAutoRestore: false }
+        );
+
+        if (gateRes.outcome === "auto_restored") {
+          autoRestoredCount++;
+          continue;
+        }
+        if (gateRes.outcome === "settled_success") {
+          processedCount++;
+          continue;
+        }
+        if (gateRes.outcome === "kept_processing") {
+          reconciliationHoldCount++;
+          continue;
+        }
+        if (gateRes.outcome === "blocked") {
+          blockedBySecurityCount++;
+          continue;
+        }
+        if (gateRes.outcome === "hold_review") {
+          heldForReviewCount++;
+          continue;
+        }
+
         // Atomically transition to 'processing' BEFORE dispatching to Kora (prevents concurrent double-payouts)
-        const claimed = await claimPaymentForProcessing(payment);
+        const claimed = await claimPaymentForProcessing(payment, {
+          accountName: gateRes.resolvedAccountName,
+          security_status: "cleared",
+          risk_score: gateRes.riskScore,
+          security_checked_at: new Date().toISOString(),
+        });
         if (!claimed) {
           console.warn(`⚠️ Cron: Payment ${payment.reference} already claimed by another worker. Skipping.`);
           continue;
@@ -349,11 +428,21 @@ async function handleCron(req: NextRequest) {
           Boolean(payment.metadata?.ambiguous_error_at)
         ) {
           try {
-            const existingPayout = await KoraService.verifyPayout(payment.reference);
+            const verifyRef = String(payment.metadata?.last_dispatch_reference || payment.reference).trim() || payment.reference;
+            const existingPayout =
+              verifyRef === payment.reference
+                ? await KoraService.verifyPayout(payment.reference)
+                : await KoraService.verifyPayout(verifyRef);
             const existingStatus = String(existingPayout?.status || "").toLowerCase().trim();
             if (existingStatus === "success" || existingStatus === "successful") {
+              const actualFee = extractKoraFee(existingPayout?.fee);
               paymentUpdates.push(
-                settleWithdrawalByReference(payment.reference, "success", "Reconciled via Kora verifyPayout before dispatch")
+                settleWithdrawalByReference(
+                  payment.reference,
+                  "success",
+                  "Reconciled via Kora verifyPayout before dispatch",
+                  actualFee !== undefined ? { kora_fee: actualFee, gateway_fee: actualFee } : undefined
+                )
               );
               processedCount++;
               continue;
@@ -385,17 +474,45 @@ async function handleCron(req: NextRequest) {
           }
         }
 
+        // Consume single-use clearance ticket immediately before queuing for dispatch
+        if (gateRes.clearanceTicket) {
+          const consumed = await consumeWithdrawalClearanceTicket(gateRes.clearanceTicket, {
+            source: "cron_auto",
+            reference: payment.reference,
+            userEmail: String(payment.user_email || "").toLowerCase().trim(),
+            grossAmount: Number(payment.amount || 0),
+            netAmount: payment.metadata?.net_amount ?? Math.max(0, Number(payment.amount || 0) - 35),
+            bankCode,
+            accountLast4: gateRes.accountNumber.slice(-4),
+          });
+          if (!consumed.valid) {
+            blockedBySecurityCount++;
+            paymentUpdates.push(
+              updatePaymentStatus(payment.id, "queued", {
+                ...(payment.metadata || {}),
+                security_status: "blocked",
+                security_reasons: [consumed.reason || "Clearance ticket invalid or replayed"],
+                security_checked_at: new Date().toISOString(),
+              })
+            );
+            continue;
+          }
+        }
+
         validPayouts.push({
           id: payment.id,
           reference: payment.reference,
           amount: payment.amount,
           bankCode,
           bankName,
-          accountNumber,
-          accountName: accountName || "Paayh User",
+          accountNumber: gateRes.accountNumber,
+          accountName: gateRes.resolvedAccountName || "Paayh User",
           customerEmail: payment.user_email,
-          narration: payment.description || "Paayh Withdrawal",
-          metadata: payment.metadata,
+          narration: "Paayh Withdrawal",
+          metadata: {
+            ...(payment.metadata || {}),
+            last_dispatch_reference: payment.reference,
+          },
         });
       }
 
@@ -403,8 +520,17 @@ async function handleCron(req: NextRequest) {
         const vp = validPayouts[0];
         const rawAmount = vp.amount;
         const netAmount = vp.metadata?.net_amount ?? Math.max(0, rawAmount - 35);
+        const nowIso = new Date().toISOString();
 
         try {
+          // Persist last_dispatch_reference & dispatched_at BEFORE hitting Kora
+          await updatePaymentStatus(vp.id, "processing", {
+            ...vp.metadata,
+            gateway: "kora",
+            last_dispatch_reference: vp.reference,
+            dispatched_at: nowIso,
+          });
+
           console.log(
             `🏦 Cron: 1 withdrawal in batch. Dispatching via Kora Single Payout ref=${vp.reference} netAmount=₦${netAmount}`
           );
@@ -422,7 +548,8 @@ async function handleCron(req: NextRequest) {
             paymentUpdates.push(
               settleWithdrawalByReference(vp.reference, "success", "Dispatched and settled via Kora Single Payout", {
                 gateway: "kora",
-                dispatched_at: new Date().toISOString(),
+                dispatched_at: nowIso,
+                last_dispatch_reference: vp.reference,
               })
             );
           } else {
@@ -430,7 +557,8 @@ async function handleCron(req: NextRequest) {
               updatePaymentStatus(vp.id, "processing", {
                 ...vp.metadata,
                 gateway: "kora",
-                dispatched_at: new Date().toISOString(),
+                dispatched_at: nowIso,
+                last_dispatch_reference: vp.reference,
               })
             );
           }
@@ -447,6 +575,7 @@ async function handleCron(req: NextRequest) {
                 needs_reconciliation: true,
                 reconciliation_reason: singleErr?.message || "Ambiguous gateway timeout during dispatch",
                 reconciliation_flagged_at: new Date().toISOString(),
+                ambiguous_error_at: vp.metadata?.ambiguous_error_at || new Date().toISOString(),
               })
             );
           } else if (isTerminalAccountError(singleErr)) {
@@ -459,13 +588,28 @@ async function handleCron(req: NextRequest) {
                 gateway: "kora",
                 hold_reason: singleErr?.message || "Deterministic pre-dispatch rejection; held for retry",
                 held_at: new Date().toISOString(),
+                queued_at: vp.metadata?.queued_at || new Date().toISOString(),
               })
             );
           }
         }
       } else if (validPayouts.length >= 2) {
         const batchReference = `kora_batch_${Date.now()}_${idx}`;
+        const nowIso = new Date().toISOString();
         try {
+          // Persist last_dispatch_reference & batchReference BEFORE calling Kora bulk payout
+          await Promise.all(
+            validPayouts.map((vp) =>
+              updatePaymentStatus(vp.id, "processing", {
+                ...vp.metadata,
+                gateway: "kora",
+                batchReference,
+                last_dispatch_reference: vp.reference,
+                dispatched_at: nowIso,
+              })
+            )
+          );
+
           console.log(
             `🏦 Cron: Calling Kora Bulk Payout API for ${validPayouts.length} items (batchRef=${batchReference})`
           );
@@ -492,7 +636,8 @@ async function handleCron(req: NextRequest) {
                 ...vp.metadata,
                 gateway: "kora",
                 batchReference,
-                dispatched_at: new Date().toISOString(),
+                last_dispatch_reference: vp.reference,
+                dispatched_at: nowIso,
               })
             );
             processedCount++;
@@ -514,6 +659,7 @@ async function handleCron(req: NextRequest) {
                   needs_reconciliation: true,
                   reconciliation_reason: bulkErr?.message || "Ambiguous gateway timeout during bulk dispatch",
                   reconciliation_flagged_at: new Date().toISOString(),
+                  ambiguous_error_at: vp.metadata?.ambiguous_error_at || new Date().toISOString(),
                 })
               );
             } else {
@@ -526,6 +672,7 @@ async function handleCron(req: NextRequest) {
                     retry_count: retries,
                     hold_reason: bulkErr?.message || "Held for next payout window",
                     held_at: new Date().toISOString(),
+                    queued_at: vp.metadata?.queued_at || new Date().toISOString(),
                   })
                 );
               } else {
@@ -561,7 +708,7 @@ async function handleCron(req: NextRequest) {
     }
 
     console.log(
-      `✅ Cron: Completed processing. Processed: ${processedCount}, Failed: ${failedCount}, ReconciliationHolds: ${reconciliationHoldCount}`
+      `✅ Cron: Completed processing. Processed: ${processedCount}, Failed: ${failedCount}, AutoRestored: ${autoRestoredCount}, Blocked: ${blockedBySecurityCount}, HoldReview: ${heldForReviewCount}, ReconciliationHolds: ${reconciliationHoldCount}`
     );
 
     return NextResponse.json({
@@ -569,8 +716,12 @@ async function handleCron(req: NextRequest) {
       gateway: "kora",
       processedCount,
       failedCount,
+      autoRestoredCount,
+      blockedBySecurityCount,
+      heldForReviewCount,
+      heldRestrictedCount,
       reconciliationHoldCount,
-      message: `Completed processing. Processed: ${processedCount}, Failed: ${failedCount}`,
+      message: `Completed processing. Processed: ${processedCount}, Failed: ${failedCount}, Auto-Restored: ${autoRestoredCount}`,
     });
   } catch (err: any) {
     console.error("❌ Cron: Unexpected crash in process-payouts:", err);

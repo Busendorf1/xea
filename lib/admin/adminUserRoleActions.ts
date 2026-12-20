@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import supabaseAdmin from "../utils/dbAdmin";
 import redisConnection, { isRedisReady } from "../redis";
 import { blindHashPII, encryptSensitiveField } from "../security/piiCrypto";
+import { isMaskedPhoneNumber, validatePhoneNumberInput } from "../utils/phoneFormat";
 import { recordAdminAudit } from "./adminAudit";
 
 async function invalidateMonetizationAndClickCaches(email: string): Promise<void> {
@@ -12,6 +13,9 @@ async function invalidateMonetizationAndClickCaches(email: string): Promise<void
   if (isRedisReady()) {
     await Promise.allSettled([
       redisConnection.del(`user:live_clicks:v2:${emailLower}`),
+      redisConnection.del(`user:live_clicks:${emailLower}`),
+      redisConnection.del(`user:live_atw_score:v2:${emailLower}`),
+      redisConnection.del(`profile:${emailLower}`),
       redisConnection.del(`monetize:status:v2:${emailLower}`),
       redisConnection.del(`monetize:status:${emailLower}`),
       redisConnection.del(`monetize:${emailLower}`),
@@ -43,14 +47,18 @@ export async function handleToggleMonetization(adminEmail: string, userId: strin
   }
 
   const enabling = normalizedVal === "yes";
+  const nowIso = new Date().toISOString();
   const updateData: Record<string, any> = {
-    monetized: normalizedVal,
+    // Store canonical "true" / "false" (or "no" when explicitly disabled by admin so 500-click auto-enable does not override admin revocation)
+    monetized: enabling ? "true" : "no",
     monetization_type: null,
     monetized_until: null,
-    monetized_at: enabling ? new Date().toISOString() : null,
+    monetized_at: enabling ? nowIso : null,
   };
   if (enabling) {
     updateData.has_cancelled_monetization = false;
+    // Refresh last_active_at so an admin-enabled user who was inactive >=30d is not immediately auto-reset on /api/monetize read
+    updateData.last_active_at = nowIso;
   }
 
   const { error } = await supabaseAdmin
@@ -71,7 +79,7 @@ export async function handleToggleMonetization(adminEmail: string, userId: strin
     "user",
     null,
     { monetized: previousUser.monetized, wasCurrentlyMonetized: isCurrentlyMonetized },
-    { monetized: normalizedVal, monetization_type: nextMonetizedType ?? null }
+    { monetized: enabling ? "true" : "no", monetization_type: nextMonetizedType ?? null }
   );
 
   return NextResponse.json({ success: true, monetized: normalizedVal });
@@ -158,10 +166,25 @@ export async function handleUpdateUserProfile(adminEmail: string, userId: string
     updates.lastName = cleanLast ? encryptSensitiveField(cleanLast) : null;
   }
   if (business_name !== undefined) updates.business_name = business_name?.trim() || null;
-  if (phone !== undefined) {
+  if (phone !== undefined && !isMaskedPhoneNumber(phone)) {
     const cleanPhone = typeof phone === "string" ? phone.trim() : "";
-    updates.phone = cleanPhone ? encryptSensitiveField(cleanPhone) : null;
-    updates.phone_hash = cleanPhone ? blindHashPII(cleanPhone) || null : null;
+    if (!cleanPhone) {
+      updates.phone = null;
+      updates.phone_hash = null;
+    } else {
+      const phoneCheck = validatePhoneNumberInput(cleanPhone, {
+        defaultCountry:
+          (typeof country === "string" && country.trim()) ||
+          previousUser.country ||
+          null,
+        required: true,
+      });
+      if (!phoneCheck.ok) {
+        return NextResponse.json({ error: phoneCheck.error }, { status: 400 });
+      }
+      updates.phone = encryptSensitiveField(phoneCheck.e164);
+      updates.phone_hash = blindHashPII(phoneCheck.e164.replace(/\D/g, "")) || null;
+    }
   }
   if (state !== undefined) updates.state = state?.trim() || null;
   if (country !== undefined) updates.country = country?.trim() || null;

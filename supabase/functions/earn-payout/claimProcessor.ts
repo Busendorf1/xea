@@ -2,6 +2,7 @@ import { AFFILIATE_EMAILS, jsonResponse } from "../_shared/cors.ts";
 import { evaluateKinematics } from "../_shared/kinematics.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
+import { computeCampaignBroadeningPlanEdge } from "../_shared/targetingRank.ts";
 import {
   archiveExhaustedAd,
   burnEdgeEarnTokensAndPace,
@@ -292,12 +293,12 @@ export async function handleEarnClaim(
     }
   }
 
-  // Enforce well-spaced 24h Earn+ retargeting cadence (`24h / X`) BEFORE reserving budget or calling atomic RPC
-  const edgeFreqCap = Math.max(1, Number(adRow.user_frequency_cap ?? adRow.frequency_cap ?? 1));
-  const edgeCampaignDays = Math.max(1, Number(adRow.campaign_days || 1));
-  const edgeDailyRetargetCap = Math.max(1, Math.ceil(edgeFreqCap / edgeCampaignDays));
+  // Enforce unified strict retargeting cadence (`24h / dailyUserCap`) matching Feed & SQL
+  const edgePlan = computeCampaignBroadeningPlanEdge(adRow);
+  const edgeDailyRetargetCap = Math.max(1, edgePlan.dailyUserCap);
+  const edgeSpacingMs = edgePlan.minSpacingMs;
   const edgeEarnCdKey = `ad:earn_cd:${cleanEmail}:${adId}`;
-  if (edgeDailyRetargetCap > 1) {
+  if (edgePlan.effectiveUserCap > 1) {
     const cdRes = await upstashPipeline([["GET", edgeEarnCdKey]]).catch(() => null);
     const cdVal = cdRes?.[0]?.result;
     if (cdVal) {
@@ -324,10 +325,9 @@ export async function handleEarnClaim(
           .maybeSingle();
         if (Number(cdImp?.view_count || 0) > 0 && cdImp?.last_viewed_at) {
           const lastMs = new Date(String(cdImp.last_viewed_at)).getTime();
-          const spacingMs = Math.floor(86_400_000 / edgeDailyRetargetCap);
           const elapsedMs = Date.now() - lastMs;
-          if (Number.isFinite(lastMs) && elapsedMs + 120_000 < spacingMs) {
-            const retryAfterSeconds = Math.max(1, Math.ceil((lastMs + spacingMs - Date.now()) / 1000));
+          if (Number.isFinite(lastMs) && elapsedMs + 120_000 < edgeSpacingMs) {
+            const retryAfterSeconds = Math.max(1, Math.ceil((lastMs + edgeSpacingMs - Date.now()) / 1000));
             return jsonResponse(
               {
                 success: false,
@@ -373,9 +373,9 @@ export async function handleEarnClaim(
     typeof body?.bonusSeconds === "number" && Number.isFinite(body.bonusSeconds)
       ? body.bonusSeconds
       : 0;
-  const serverMaxBonusSeconds = Math.max(0, Math.floor(viewDuration / 1000) - 16);
-  const bonusSeconds = Math.max(0, Math.min(16, clientBonusSeconds, serverMaxBonusSeconds));
-  const attentionSharePercent = 0.51 + (bonusSeconds / 16.0) * 0.34;
+  const serverMaxBonusSeconds = Math.max(0, Math.floor(viewDuration / 1000) - 20);
+  const bonusSeconds = Math.max(0, Math.min(20, clientBonusSeconds, serverMaxBonusSeconds));
+  const attentionSharePercent = 0.492 + (bonusSeconds / 20.0) * 0.328;
   const earnedRate = Math.round(rawCpi * attentionSharePercent * 100) / 100;
   const deviceId = String(body?.deviceId || "").trim() || null;
 
@@ -401,8 +401,12 @@ export async function handleEarnClaim(
       if (budgetSlot.reserved) await releaseEdgeAdBudgetSlot(adId);
       const code = String(rpcResult.code || "EARN_REJECTED");
       const status =
-        code === "ALREADY_EARNED" || code === "FREQUENCY_CAP_REACHED"
+        code === "ALREADY_EARNED" ||
+        code === "FREQUENCY_CAP_REACHED" ||
+        code === "SLOTS_RESERVED"
           ? 409
+          : code === "RETARGET_COOLDOWN"
+          ? 429
           : code === "MUTUAL_AD_NOT_EARNABLE"
           ? 400
           : code === "ACCOUNT_DEACTIVATED" ||
@@ -496,10 +500,13 @@ export async function handleEarnClaim(
     if (netCredited > 0) {
       postEarnCmds.push(["INCR", `statement:ver:${cleanEmail}`]);
     }
-    if (edgeDailyRetargetCap > 1) {
-      const spacingMs = Math.floor(86_400_000 / edgeDailyRetargetCap);
-      const spacingTtlSec = Math.max(60, Math.floor(spacingMs / 1000) - 120);
-      const nextAtMs = Date.now() + spacingMs - 120_000;
+    if (edgePlan.effectiveUserCap > 1) {
+      const resolvedSpacingMs = Math.max(
+        300_000,
+        Number(rpcResult.min_spacing_ms ?? edgeSpacingMs) || edgeSpacingMs,
+      );
+      const spacingTtlSec = Math.max(60, Math.floor(resolvedSpacingMs / 1000) - 120);
+      const nextAtMs = Date.now() + resolvedSpacingMs - 120_000;
       postEarnCmds.push(["SET", edgeEarnCdKey, String(nextAtMs), "EX", spacingTtlSec]);
     }
     upstashPipeline(postEarnCmds).catch(() => {});

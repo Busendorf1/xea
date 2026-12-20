@@ -25,6 +25,10 @@ import {
   UserImpressionInfo,
 } from "../../../lib/feed/feedRankerAndInterleaver";
 import { getPendingImpressionDeltas } from "@/lib/impressionBuffer";
+import {
+  evaluateFreshCohortEnrollment,
+  loadReservedSlotsByAdIds,
+} from "@/lib/ads/retargetCohort";
 
 let rpcGetFeedBrokenUntil = 0;
 
@@ -216,8 +220,11 @@ export async function resolveCachedFeedSlice(params: {
       .filter((id) => seenAdIdsSet.has(id) || blockedAdIdsSet.has(id)).length;
     const effectiveOffset = Math.max(0, offset - seenOrBlockedBeforeOffset);
 
+    // Allow cached candidates that are NOT blocked and either unseen OR have tracked impressions
+    // so frequency-capped retargets and rollover cap expansions are evaluated by the strict per-ad check below
+    // rather than permanently suppressed by a stale seen:ads / earned:ads set entry.
     const eligibleIds = uniqueCachedIds.filter(
-      (id) => !seenAdIdsSet.has(id) && !blockedAdIdsSet.has(id)
+      (id) => !blockedAdIdsSet.has(id) && (!seenAdIdsSet.has(id) || userImpressionMap.has(id))
     );
     const windowLen = Math.max(limit * 3, 45);
     const slicedIds = eligibleIds.slice(effectiveOffset, effectiveOffset + windowLen);
@@ -318,9 +325,20 @@ export async function resolveCachedFeedSlice(params: {
         }
       }
 
-      const [pendingImpDeltas, behaviorMatchedCachedAds] = await Promise.all([
+      const multiViewCandidateIds = Object.values(fetchedDetailsMap)
+        .filter((a) => !a?.is_admin_post && Number(a?.user_frequency_cap || 1) > 1)
+        .map((a) => String(a.id));
+
+      const [pendingImpDeltas, behaviorMatchedCachedAds, reservedSlotsByAdId] = await Promise.all([
         getPendingImpressionDeltas(slicedIds, { includeL1: true }).catch(() => ({} as Record<string, number>)),
         filterBehavioralAds(Object.values(fetchedDetailsMap)),
+        multiViewCandidateIds.length > 0
+          ? raceWithTimeout(
+              loadReservedSlotsByAdIds(multiViewCandidateIds, supabaseReadOnly),
+              1000,
+              () => ({} as Record<string, number>)
+            )
+          : Promise.resolve({} as Record<string, number>),
         verifyCandidateImpressionsFromDb(slicedIds),
       ]);
       const behaviorAllowedIds = new Set(behaviorMatchedCachedAds.map((a) => String(a.id)));
@@ -382,6 +400,19 @@ export async function resolveCachedFeedSlice(params: {
             if (!isNaN(lastViewedMs) && nowMs - lastViewedMs < plan.minSpacingMs) {
               continue;
             }
+          }
+        } else if (!isMutualTargetViewer && !ad.is_admin_post && plan.effectiveUserCap > 1) {
+          const reservedSlots = Number(reservedSlotsByAdId[ad.id] || 0);
+          if (reservedSlots > 0 || (impressionsTarget > 0 && impressionsTarget - impressionCount < plan.effectiveUserCap)) {
+            const cohortCheck = evaluateFreshCohortEnrollment({
+              impressionsTarget,
+              impressionCount,
+              effectiveUserCap: plan.effectiveUserCap,
+              broadeningStage: plan.broadeningStage,
+              reservedSlots,
+              isPlatformPost: plan.isPlatformPost,
+            });
+            if (!cohortCheck.allowed) continue;
           }
         }
 
@@ -517,7 +548,7 @@ export async function resolveColdFeedPool(params: {
         const seenIds = new Set(rawAds.map((a: any) => String(a?.id || "")));
         for (const mAd of mutualRes.data) {
           if (mAd?.id && !seenIds.has(String(mAd.id))) {
-            rawAds = [...rawAds, mAd];
+            rawAds.push(mAd);
             seenIds.add(String(mAd.id));
           }
         }
@@ -525,16 +556,29 @@ export async function resolveColdFeedPool(params: {
     } catch {}
   }
 
+  let reservedSlotsByAdId: Record<string, number> = {};
   if (rawAds.length > 0) {
     const coldCandidateIds = rawAds
       .map((a: any) => String(a?.id || ""))
       .filter(Boolean);
-    const [pendingColdImps] = await Promise.all([
+    const coldMultiViewIds = rawAds
+      .filter((a: any) => !a?.is_admin_post && Number(a?.user_frequency_cap || 1) > 1)
+      .map((a: any) => String(a.id))
+      .filter(Boolean);
+    const [pendingColdImps, loadedReserved] = await Promise.all([
       getPendingImpressionDeltas(coldCandidateIds, { includeL1: true }).catch(
         () => ({} as Record<string, number>)
       ),
+      coldMultiViewIds.length > 0
+        ? raceWithTimeout(
+            loadReservedSlotsByAdIds(coldMultiViewIds, supabaseReadOnly),
+            1200,
+            () => ({} as Record<string, number>)
+          )
+        : Promise.resolve({} as Record<string, number>),
       verifyCandidateImpressionsFromDb(coldCandidateIds),
     ]);
+    reservedSlotsByAdId = loadedReserved;
     if (Object.keys(pendingColdImps).length > 0) {
       rawAds = rawAds.map((a: any) => {
         const delta = a?.id ? Number(pendingColdImps[String(a.id)] || 0) : 0;
@@ -559,6 +603,7 @@ export async function resolveColdFeedPool(params: {
     todayPacingMap,
     todayDate,
     nowMs,
+    reservedSlotsByAdId,
   });
   const orderedCandidateAds = built.orderedCandidateAds;
   const completedOrCappedAdIds = built.completedOrCappedAdIds;

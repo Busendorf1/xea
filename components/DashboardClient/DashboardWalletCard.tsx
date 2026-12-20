@@ -6,6 +6,7 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import { Eye, EyeOff, Send, Lock } from "lucide-react";
 import RollingCounter from "@/components/ui/RollingCounter";
+import Button from "@/components/ui/Button";
 import { getUserCurrency, getCurrencyConfig, getMinWithdrawalAmount, NGN_PER_USD } from "@/lib/utils/currency";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { UserProfile } from "./types";
@@ -125,22 +126,35 @@ export default function DashboardWalletCard({
     };
   }, [pinMode]);
 
+  const onPinConfiguredRef = useRef(onPinConfigured);
+  const pinStatusCheckedRef = useRef(false);
+
+  useEffect(() => {
+    onPinConfiguredRef.current = onPinConfigured;
+  }, [onPinConfigured]);
+
   useEffect(() => {
     if (user.has_wallet_pin) {
       setHasPin(true);
+      pinStatusCheckedRef.current = true;
+      return;
     }
+    if (pinStatusCheckedRef.current) return;
+    pinStatusCheckedRef.current = true;
     fetch("/api/wallet/pin")
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d && typeof d.hasPin === "boolean") {
           setHasPin(d.hasPin);
           if (d.hasPin && !user.has_wallet_pin) {
-            onPinConfigured?.();
+            onPinConfiguredRef.current?.();
           }
         }
       })
-      .catch(() => {});
-  }, [user.has_wallet_pin, onPinConfigured]);
+      .catch(() => {
+        pinStatusCheckedRef.current = false;
+      });
+  }, [user.has_wallet_pin]);
 
   useEffect(() => {
     if (!showBalance) return;
@@ -534,8 +548,10 @@ export default function DashboardWalletCard({
       )}
 
       <div className={styles.walletBtnGroup}>
-        <motion.button
-          whileTap={{ scale: 0.97 }}
+        <Button
+          type="button"
+          variant="primary"
+          size="md"
           onClick={handleWithdrawClick}
           className={styles.withdrawBtn}
           disabled={!isMonetized || (user.balance ?? 0) < minWithdrawal.amountNgn}
@@ -545,18 +561,19 @@ export default function DashboardWalletCard({
             : (user.balance ?? 0) < minWithdrawal.amountNgn
             ? `Min. ${minWithdrawal.formatted} required to withdraw`
             : "Request Withdrawal"}
-        </motion.button>
+        </Button>
 
-        <motion.button
-          whileTap={{ scale: 0.97 }}
+        <Button
+          type="button"
+          variant="secondary"
+          size="md"
           onClick={handleSendMoneyClick}
           className={styles.sendMoneyBtn}
           title="Send Money to User Email"
-          type="button"
+          icon={<Send size={15} />}
         >
-          <Send size={15} />
-          <span>Send Money</span>
-        </motion.button>
+          Send Money
+        </Button>
       </div>
 
       <Link href="/logged-in" onClick={() => onSelectTab("statement")} className={styles.statementLink}>

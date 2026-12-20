@@ -11,6 +11,7 @@ import WalletPinField, {
   isWalletPinErrorResponse,
   formatWalletPinErrorMessage,
 } from "@/components/ui/WalletPinField";
+import Button from "@/components/ui/Button";
 import styles from "./PublishAdPaymentModal.module.css";
 
 interface PublishAdPaymentModalProps {
@@ -408,74 +409,75 @@ export default function PublishAdPaymentModal({
             <div className={styles.modalActionBtns}>
               {isFree ? (
                 <>
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="md"
                     className={styles.modalCancelBtn}
                     onClick={onClose}
                     disabled={isSubmitting}
                   >
                     Not now
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="md"
                     className={styles.modalPrimaryBtn}
                     onClick={handlePublish}
+                    loading={isSubmitting}
                     disabled={isSubmitting || !isWalletPinReady || isCapacityBlocked}
                   >
-                    {isSubmitting ? (
-                      <>
-                        <span className="btnSpinner" aria-hidden="true" />
-                        <span>Publishing...</span>
-                      </>
-                    ) : (
-                      "Publish to Feed"
-                    )}
-                  </button>
+                    Publish to Feed
+                  </Button>
                 </>
               ) : step === "options" ? (
                 <>
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="md"
                     className={styles.modalCancelBtn}
                     onClick={onClose}
                     disabled={isSubmitting}
                   >
                     Not now
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="md"
                     className={styles.modalPrimaryBtn}
                     onClick={handlePayClick}
+                    loading={isSubmitting}
                     disabled={isSubmitting || hasInsufficientWallet || isCapacityBlocked}
                   >
                     Pay
-                  </button>
+                  </Button>
                 </>
               ) : (
                 <>
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="md"
                     className={styles.modalCancelBtn}
                     onClick={() => !isSubmitting && setStep("options")}
                     disabled={isSubmitting}
                   >
                     Not now
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="md"
                     className={styles.modalPrimaryBtn}
                     onClick={handlePublish}
+                    loading={isSubmitting}
                     disabled={isSubmitting || !isWalletPinReady || isCapacityBlocked}
                   >
-                    {isSubmitting ? (
-                      <>
-                        <span className="btnSpinner" aria-hidden="true" />
-                        <span>Proceeding...</span>
-                      </>
-                    ) : (
-                      "Proceed"
-                    )}
-                  </button>
+                    Proceed
+                  </Button>
                 </>
               )}
             </div>

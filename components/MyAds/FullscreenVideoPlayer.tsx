@@ -21,6 +21,7 @@ interface FullscreenVideoPlayerProps {
   poster?: string;
   autoPlay?: boolean;
   initialTime?: number;
+  isMuteLocked?: boolean;
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -38,6 +39,7 @@ export default function FullscreenVideoPlayer({
   poster,
   autoPlay = true,
   initialTime = 0,
+  isMuteLocked = false,
 }: FullscreenVideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -138,6 +140,11 @@ export default function FullscreenVideoPlayer({
           })
           .catch((err) => {
             if (cancelled || err?.name === "AbortError") return;
+            if (isMuteLocked) {
+              setIsPlaying(false);
+              setIsBuffering(false);
+              return;
+            }
             vid.muted = true;
             setIsMuted(true);
             vid
@@ -199,7 +206,28 @@ export default function FullscreenVideoPlayer({
       vid.removeEventListener("canplay", onReady);
       vid.removeEventListener("loadeddata", onReady);
     };
-  }, [src, hlsSrc, autoPlay, applyInitialSeek]);
+  }, [src, hlsSrc, autoPlay, isMuteLocked, applyInitialSeek]);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || !isMuteLocked) return;
+    vid.muted = false;
+    if (vid.volume === 0) vid.volume = 1;
+    setIsMuted(false);
+    setVolume((prev) => (prev === 0 ? 1 : prev));
+    const enforceUnmuted = () => {
+      if (vid.muted || vid.volume === 0) {
+        vid.muted = false;
+        if (vid.volume === 0) vid.volume = 1;
+        setIsMuted(false);
+        setVolume((prev) => (prev === 0 ? 1 : prev));
+      }
+    };
+    vid.addEventListener("volumechange", enforceUnmuted);
+    return () => {
+      vid.removeEventListener("volumechange", enforceUnmuted);
+    };
+  }, [isMuteLocked]);
 
   // Video event handlers
   const handleTimeUpdate = () => {
@@ -257,7 +285,7 @@ export default function FullscreenVideoPlayer({
   };
 
   const toggleMute = () => {
-    if (!videoRef.current) return;
+    if (!videoRef.current || isMuteLocked) return;
     const nextMuted = !isMuted;
     videoRef.current.muted = nextMuted;
     setIsMuted(nextMuted);
@@ -265,6 +293,7 @@ export default function FullscreenVideoPlayer({
   };
 
   const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isMuteLocked) return;
     const newVol = parseFloat(e.target.value);
     setVolume(newVol);
     if (videoRef.current) {
@@ -444,21 +473,40 @@ export default function FullscreenVideoPlayer({
               <button
                 type="button"
                 className={styles.ctrlBtn}
+                disabled={isMuteLocked}
+                aria-disabled={isMuteLocked}
                 onClick={toggleMute}
-                title={isMuted ? "Unmute" : "Mute"}
-                aria-label={isMuted ? "Unmute" : "Mute"}
+                title={
+                  isMuteLocked
+                    ? "Audio cannot be muted during the countdown"
+                    : isMuted
+                    ? "Unmute"
+                    : "Mute"
+                }
+                aria-label={
+                  isMuteLocked
+                    ? "Audio locked on during countdown"
+                    : isMuted
+                    ? "Unmute"
+                    : "Mute"
+                }
               >
-                {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+                {!isMuteLocked && (isMuted || volume === 0) ? (
+                  <VolumeX size={18} />
+                ) : (
+                  <Volume2 size={18} />
+                )}
               </button>
               <input
                 type="range"
                 min="0"
                 max="1"
                 step="0.05"
-                value={isMuted ? 0 : volume}
+                disabled={isMuteLocked}
+                value={isMuteLocked ? Math.max(0.05, volume) : isMuted ? 0 : volume}
                 onChange={handleVolumeChange}
                 className={styles.volumeSlider}
-                title="Volume"
+                title={isMuteLocked ? "Audio locked on during countdown" : "Volume"}
                 aria-label="Volume"
               />
             </div>

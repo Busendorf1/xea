@@ -26,6 +26,7 @@ export interface HlsVideoPlayerProps
   autoPlay?: boolean;
   loop?: boolean;
   muted?: boolean;
+  isMuteLocked?: boolean;
   controls?: boolean;
   className?: string;
   poster?: string;
@@ -36,7 +37,8 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
   hlsSrc,
   autoPlay = false,
   loop = false,
-  muted = true,
+  muted = false,
+  isMuteLocked = false,
   controls = false,
   className = "",
   poster,
@@ -54,7 +56,9 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
   const targetSource = hlsSrc || (src && src.includes(".m3u8") ? src : null);
   const fallbackSource = src && !src.includes(".m3u8") ? src : undefined;
   const autoPlayRef = useRef(autoPlay);
-  const mutedRef = useRef(muted);
+  const effectiveMuted = isMuteLocked ? false : muted;
+  const mutedRef = useRef(effectiveMuted);
+  const isMuteLockedRef = useRef(isMuteLocked);
   const preloadRef = useRef(callerPreload);
   const posterRef = useRef(poster);
   const hlsStartedLoadRef = useRef(false);
@@ -69,8 +73,12 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
   }, [autoPlay]);
 
   useEffect(() => {
-    mutedRef.current = muted;
-  }, [muted]);
+    mutedRef.current = effectiveMuted;
+  }, [effectiveMuted]);
+
+  useEffect(() => {
+    isMuteLockedRef.current = isMuteLocked;
+  }, [isMuteLocked]);
 
   useEffect(() => {
     preloadRef.current = callerPreload;
@@ -105,7 +113,25 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
       playPromise.catch((err) => {
         if (err.name === "AbortError") return; // Handled: harmless race when switching or scrubbing
         if (err.name === "NotAllowedError") {
-          // Autoplay with sound prohibited: instantly enforce muted playback
+          if (isMuteLockedRef.current) {
+            // Keep audio unmuted when locked during countdown; retry unmuted playback on next user gesture.
+            const unlockGesture = () => {
+              if (internalVideoRef.current && autoPlayRef.current) {
+                internalVideoRef.current.muted = false;
+                internalVideoRef.current.defaultMuted = false;
+                if (internalVideoRef.current.volume === 0) internalVideoRef.current.volume = 1;
+                internalVideoRef.current.play().catch(() => {});
+              }
+              window.removeEventListener("pointerdown", unlockGesture);
+              window.removeEventListener("touchstart", unlockGesture);
+              window.removeEventListener("click", unlockGesture);
+            };
+            window.addEventListener("pointerdown", unlockGesture, { once: true, passive: true });
+            window.addEventListener("touchstart", unlockGesture, { once: true, passive: true });
+            window.addEventListener("click", unlockGesture, { once: true, passive: true });
+            return;
+          }
+          // Autoplay with sound prohibited: fallback to muted playback when audio is not locked.
           video.muted = true;
           video.defaultMuted = true;
           video.play().catch(() => {
@@ -133,13 +159,16 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
     const video = internalVideoRef.current;
     if (!video) return;
 
-    video.muted = !!muted;
-    video.defaultMuted = !!muted;
+    video.muted = !!effectiveMuted;
+    video.defaultMuted = !!effectiveMuted;
+    if (isMuteLocked && video.volume === 0) {
+      video.volume = 1;
+    }
     video.playsInline = true;
     video.setAttribute("playsinline", "true");
     video.setAttribute("webkit-playsinline", "true");
     video.setAttribute("x5-playsinline", "true");
-  }, [muted]);
+  }, [effectiveMuted, isMuteLocked]);
 
   const safePlayRef = useRef(safePlay);
   useEffect(() => {
@@ -320,7 +349,7 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
       src={targetSource ? undefined : hintedDirectSrc}
       autoPlay={autoPlay}
       loop={loop}
-      muted={muted}
+      muted={effectiveMuted}
       controls={false}
       playsInline
       preload={callerPreload || "metadata"}

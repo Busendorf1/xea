@@ -6,6 +6,7 @@ interface VideoControlBarProps {
   index: number;
   isPlaying: boolean;
   isMuted: boolean;
+  isMuteLocked?: boolean;
   isFullscreen: boolean;
   showControls?: boolean;
   videoDuration: number;
@@ -20,6 +21,7 @@ const VideoControlBar: React.FC<VideoControlBarProps> = ({
   index,
   isPlaying,
   isMuted,
+  isMuteLocked = false,
   isFullscreen,
   showControls = true,
   videoDuration,
@@ -61,15 +63,34 @@ const VideoControlBar: React.FC<VideoControlBarProps> = ({
         {/* Mute Button */}
         <button
           type="button"
-          className={styles.videoMuteBtn}
+          className={`${styles.videoMuteBtn} ${isMuteLocked ? styles.videoMuteBtnLocked : ""}`}
+          disabled={isMuteLocked}
+          aria-disabled={isMuteLocked}
           onClick={(e) => {
             e.stopPropagation();
+            if (isMuteLocked) return;
             onToggleMute();
           }}
-          title={isMuted ? "Unmute sound" : "Mute sound"}
-          aria-label={isMuted ? "Unmute sound" : "Mute sound"}
+          title={
+            isMuteLocked
+              ? "Audio cannot be muted during the countdown"
+              : isMuted
+              ? "Unmute sound"
+              : "Mute sound"
+          }
+          aria-label={
+            isMuteLocked
+              ? "Audio locked on during countdown"
+              : isMuted
+              ? "Unmute sound"
+              : "Mute sound"
+          }
         >
-          {isMuted ? <VolumeX size={15} color="#fff" /> : <Volume2 size={15} color="#fff" />}
+          {!isMuteLocked && isMuted ? (
+            <VolumeX size={15} color="#fff" />
+          ) : (
+            <Volume2 size={15} color="#fff" />
+          )}
         </button>
 
         {/* Fullscreen Button */}

@@ -197,6 +197,81 @@
   font-weight: 500;
 }
 
+/* Security Gate & 24h Timer Badges */
+.statusStack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.securityCell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.timerBadge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.timerBadgeActive {
+  background: var(--payout-pending-bg);
+  color: var(--payout-pending);
+  border: 1px solid var(--payout-pending-border);
+}
+
+.timerBadgeExpired {
+  background: var(--payout-negative-bg);
+  color: var(--payout-negative);
+  border: 1px solid var(--payout-negative-border);
+}
+
+.riskMeta {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.checkBtn {
+  background: var(--payout-info-bg);
+  color: var(--payout-info);
+  border: 1px solid var(--payout-info-border);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-family: var(--payout-font-sans);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: opacity 0.15s ease;
+}
+
+.checkBtn:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.checkBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.retryBtnDisabled {
+  background: var(--payout-secondary-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--card-border);
+}
+
 /* Row Actions */
 .rowActions {
   display: inline-flex;

@@ -82,7 +82,7 @@ export async function enforceEarnPollGate(params: {
             ),
             verifiedViewDurationMs,
             bonusSeconds: 0,
-            attentionSharePercent: 0.51,
+            attentionSharePercent: 0.492,
           },
         };
       }

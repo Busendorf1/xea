@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { CheckCircle2, AlertTriangle, AlertOctagon, Info, X } from "lucide-react";
+import Button from "./Button";
 import styles from "./AppleAlert.module.css";
 
 export type AppleAlertType = "success" | "error" | "warning" | "info";
@@ -270,14 +271,17 @@ export default function AppleAlertHUD() {
 
         {/* Footer with Branded "Got it" Button */}
         <div className={styles.modalFooter}>
-          <button
+          <Button
             type="button"
+            variant={currentAlert.type === "error" ? "danger" : "primary"}
+            size="lg"
             autoFocus
+            disabled={Boolean(currentAlert.isExiting)}
             className={getBtnClass()}
             onClick={dismiss}
           >
             Got it
-          </button>
+          </Button>
         </div>
       </div>
     </div>

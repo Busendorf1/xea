@@ -15,6 +15,109 @@
   font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
   transition: background-color 0.15s ease;
 }
+.focusContentBlurred {
+  filter: blur(2.5px);
+  transition: filter 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+  user-select: none;
+  pointer-events: none;
+}
+.focusOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  border: none;
+  margin: 0;
+  width: 100%;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.12) 100%
+  );
+  backdrop-filter: blur(3.5px) saturate(112%);
+  -webkit-backdrop-filter: blur(3.5px) saturate(112%);
+  cursor: pointer;
+  transition: opacity 0.22s ease, background-color 0.22s ease;
+}
+.focusOverlay:hover {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.2) 0%,
+    rgba(255, 255, 255, 0.14) 100%
+  );
+}
+.focusOverlayLocked {
+  cursor: not-allowed;
+}
+:global([data-theme='dark']) .focusOverlay {
+  background: linear-gradient(
+    135deg,
+    rgba(15, 23, 42, 0.2) 0%,
+    rgba(15, 23, 42, 0.14) 100%
+  );
+}
+:global([data-theme='dark']) .focusOverlay:hover {
+  background: linear-gradient(
+    135deg,
+    rgba(15, 23, 42, 0.24) 0%,
+    rgba(15, 23, 42, 0.16) 100%
+  );
+}
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .focusOverlay {
+    background: linear-gradient(
+      135deg,
+      rgba(15, 23, 42, 0.2) 0%,
+      rgba(15, 23, 42, 0.14) 100%
+    );
+  }
+}
+.focusOverlayPill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.55rem 1.05rem;
+  border-radius: 9999px;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--font-size-xs);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--foreground);
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.1);
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+.focusOverlay:hover .focusOverlayPill {
+  transform: scale(1.03);
+}
+.focusOverlay:active .focusOverlayPill {
+  transform: scale(0.97);
+}
+.focusOverlayLocked .focusOverlayPill {
+  color: var(--text-muted);
+  opacity: 0.92;
+}
+:global([data-theme='dark']) .focusOverlayPill {
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
+}
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .focusOverlayPill {
+    color: #f8fafc;
+    background: rgba(15, 23, 42, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
+  }
+}
 .cardMenuOpen {
   z-index: 99999 !important;
   contain: none !important;

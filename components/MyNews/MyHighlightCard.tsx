@@ -27,6 +27,7 @@ import {
   normalizeHighlightType,
 } from "@/lib/highlights/highlightLifecycle";
 import { HighlightItem, getHighlightScheduleInfo } from "./types";
+import Button from "@/components/ui/Button";
 import MultimediaCarousel from "../MyAds/MultimediaCarousel";
 import AiContentTag from "@/components/ui/AiContentTag";
 import cardStyles from "../MyAds/MyAdCard.module.css";
@@ -369,14 +370,18 @@ function MyHighlightCard({
           {status === "review" && (
             <>
               {isApproved && !isApprovedExpired && (
-                <button
+                <Button
                   type="button"
+                  variant="primary"
+                  size="sm"
+                  loading={actionLoading}
+                  disabled={actionLoading}
                   className={styles.publishPayBtn}
                   onClick={() => onPublish && onPublish(item)}
                   title={item.is_admin_post || totalCost <= 0 ? "Publish highlight live" : "Make payment and publish highlight live"}
                 >
                   {item.is_admin_post || totalCost <= 0 ? "Publish" : "Publish & Pay"}
-                </button>
+                </Button>
               )}
 
               {isRejected && (
@@ -405,36 +410,45 @@ function MyHighlightCard({
                 </a>
               )}
 
-              <button
+              <Button
                 type="button"
+                variant="danger"
+                size="sm"
+                loading={actionLoading}
+                disabled={actionLoading}
                 onClick={() => onDelete?.(item.id)}
                 className={`${styles.cancelBtn} ${styles.cancelBtnStyling}`}
                 title="Delete highlight draft"
               >
                 Delete
-              </button>
+              </Button>
             </>
           )}
 
           {status === "active" && !isExpired && (
             <>
-              <button
+              <Button
                 type="button"
+                variant={item.is_paused ? "primary" : "secondary"}
+                size="sm"
+                loading={actionLoading}
                 disabled={actionLoading}
                 onClick={() => onTogglePause(item)}
                 className={item.is_paused ? styles.resumeBtn : styles.pauseBtn}
               >
-                {actionLoading ? "Updating..." : item.is_paused ? "Resume" : "Pause"}
-              </button>
-              <button
+                {item.is_paused ? "Resume" : "Pause"}
+              </Button>
+              <Button
                 type="button"
+                variant="primary"
+                size="sm"
                 disabled={actionLoading || !!item.is_paused}
                 onClick={() => onOpenBooster?.(item)}
                 className={styles.boostBtn}
                 title={item.is_paused ? "Resume highlight to boost" : "Boost highlight priority bid and duration"}
               >
                 Boost
-              </button>
+              </Button>
             </>
           )}
 

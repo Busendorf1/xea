@@ -2,6 +2,7 @@
 
 import React from "react";
 import styles from "./adminStyles";
+import Button from "@/components/ui/Button";
 import { useAdminDialog } from "@/components/ui/AdminDialog";
 import { AdminUserSuiteDownlineCard } from "./AdminUserSuiteDownlineCard";
 import { AdminUserSuiteProfileTab } from "./AdminUserSuiteProfileTab";
@@ -15,6 +16,7 @@ import {
   downloadUserSuiteExport,
   getBanRemainingText,
 } from "./adminUserSuiteHelpers";
+import { validatePhoneNumber } from "@/lib/utils/phoneFormat";
 
 export interface AdminUserOperationsSuiteModalProps {
   selectedUser: any;
@@ -205,12 +207,24 @@ export function AdminUserOperationsSuiteModal({
 
   const handleSaveProfile = async () => {
     if (!handleUpdateUserProfile) return;
+    const payload = { ...profileFormData };
+    const rawPhone = typeof payload.phone === "string" ? payload.phone.trim() : "";
+    if (rawPhone) {
+      const check = validatePhoneNumber(rawPhone, payload.country || activeUser.country);
+      if (!check.ok) {
+        alertDialog(check.error, "Validation Error");
+        return;
+      }
+      payload.phone = check.normalized;
+    } else {
+      delete payload.phone;
+    }
     setSavingProfile(true);
-    const success = await handleUpdateUserProfile(activeUser, profileFormData);
+    const success = await handleUpdateUserProfile(activeUser, payload);
     setSavingProfile(false);
     if (success) {
       setIsEditingProfile(false);
-      setUserDetails((prev: any) => ({ ...prev, ...profileFormData }));
+      setUserDetails((prev: any) => ({ ...prev, ...payload }));
     }
   };
 
@@ -336,21 +350,25 @@ export function AdminUserOperationsSuiteModal({
           </div>
 
           <div className={styles.modalFooter}>
-            <button
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={activeActionId === `delete-user-${activeUser.id}`}
               disabled={userActionSubmitting}
               onClick={() => handleDeleteUser(activeUser)}
-              className={`${styles.btnAction} ${styles.btnDanger} ${styles.adminCls_166}`}
             >
-              {activeActionId === `delete-user-${activeUser.id}` && <span className={styles.btnSpinner} />}
-              {activeActionId === `delete-user-${activeUser.id}`
-                ? "Deleting Permanently..."
-                : userActionSubmitting
-                ? "Processing..."
-                : "Delete Account Permanently"}
-            </button>
-            <button onClick={() => setSelectedUser(null)} className={styles.btnAction}>
+              Delete Account Permanently
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={userActionSubmitting}
+              onClick={() => setSelectedUser(null)}
+            >
               Close Panel
-            </button>
+            </Button>
           </div>
         </div>
       </div>

@@ -79,11 +79,14 @@ export async function fetchMonetizationData(
   let wasReset = false;
   let dormantForfeited = false;
   let clicks = Math.max(0, Number(user.monetization_clicks || 0));
+  const isExplicitlyDisabledByAdmin =
+    String(user.monetized ?? "").trim().toLowerCase() === "no";
   const dbMonetizedFlag =
     user.monetized === true ||
     ["true", "yes", "1", "t"].includes(String(user.monetized || "").toLowerCase().trim());
   let isMonetized =
     !user.has_cancelled_monetization &&
+    !isExplicitlyDisabledByAdmin &&
     (isExempt || dbMonetizedFlag || clicks >= 500);
   let balance = Number(user.balance || 0);
   let score = Number(user.attention_worth_score ?? 0.1);
@@ -101,6 +104,7 @@ export async function fetchMonetizationData(
       wasReset = Boolean(rpcStatus.was_reset);
       isMonetized =
         !user.has_cancelled_monetization &&
+        !isExplicitlyDisabledByAdmin &&
         (Boolean(rpcStatus.is_monetized) || isExempt || (!wasReset && dbMonetizedFlag) || clicks >= 500);
       if (typeof rpcStatus.days_inactive === "number") {
         daysInactive = Math.max(daysInactive, Number(rpcStatus.days_inactive));
@@ -184,7 +188,7 @@ export async function fetchMonetizationData(
 
   const dbWasMonetized = ["true", "yes", "1", "t"].includes(String(user.monetized || "").toLowerCase());
   const prevLevel = parseNumericAtwLevel(user.atw_tier);
-  if (!wasReset && !user.has_cancelled_monetization && (isMonetized || atw.effectiveClicks >= 500)) {
+  if (!wasReset && !user.has_cancelled_monetization && !isExplicitlyDisabledByAdmin && (isMonetized || atw.effectiveClicks >= 500)) {
     const finalMonetized = isExempt || isMonetized || atw.effectiveClicks >= 500;
     if ((finalMonetized && !dbWasMonetized) || atw.tier !== user.atw_tier) {
       await supabase
@@ -237,6 +241,8 @@ export async function fetchMonetizationData(
     data: {
       monetized: isMonetized,
       isMonetized,
+      monetizationDisabled: isExplicitlyDisabledByAdmin,
+      monetization_disabled: isExplicitlyDisabledByAdmin,
       clicks,
       clicksCount: clicks,
       clicksRemaining,

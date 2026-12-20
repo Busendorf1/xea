@@ -16,7 +16,7 @@ import {
 } from "@/lib/highlights/highlightLifecycle";
 import { getCurrencyConfig } from "@/lib/utils/currency";
 import { NewsTargetingDurationCard } from "./NewsTargetingDurationCard";
-import { NewsTargetingBiddingPanel } from "./NewsTargetingBiddingPanel";
+import { NewsBiddingGuidanceNote, NewsTargetingBiddingPanel } from "./NewsTargetingBiddingPanel";
 
 export interface NewsStepTargetingProps {
   isAdmin: boolean;
@@ -365,6 +365,13 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
           </label>
         </div>
 
+        <NewsBiddingGuidanceNote
+          floorDaily={floorDaily}
+          effectiveHighestBid={effectiveHighestBid}
+          isUSD={currencyCfg.code === "USD"}
+          formatCurrency={formatCurrency}
+        />
+
         <AnimatePresence initial={false}>
           {isBiddingEnabled && (
             <motion.div
@@ -381,6 +388,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                 floorDaily={floorDaily}
                 effectiveHighestBid={effectiveHighestBid}
                 effectiveBidRate={effectiveBidRate}
+                isUSD={currencyCfg.code === "USD"}
                 setBidPrice={setBidPrice}
                 formatCurrency={formatCurrency}
               />

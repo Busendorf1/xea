@@ -6,6 +6,7 @@ import styles from "./adminStyles";
 import miscStyles from "./AdminMiscExtras.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
+import Button from "@/components/ui/Button";
 
 const formatCurrency = (amount: number | string, country?: string | null) =>
   globalFormatCurrency(amount, country);
@@ -144,7 +145,11 @@ export function AdminFollowersRegistryView({
                   </td>
                   <td className={styles.td}>
                     <div className={styles.actionsCell}>
-                      <button
+                      <Button
+                        type="button"
+                        variant="danger"
+                        size="sm"
+                        loading={activeActionId === `remove-follower-${row.follower_email}`}
                         disabled={userActionSubmitting}
                         onClick={async () => {
                           if (handleRemoveFollower) {
@@ -160,19 +165,16 @@ export function AdminFollowersRegistryView({
                             await fetchFollowersList(followersPage, followersSearch, followersAgentFilter);
                           }
                         }}
-                        className={`${styles.btnAction} ${styles.btnDanger}`}
                         title="Detach and remove this follower from the agent"
                       >
-                        {activeActionId === `remove-follower-${row.follower_email}` && (
-                          <span className={styles.btnSpinner} />
-                        )}
-                        {activeActionId === `remove-follower-${row.follower_email}`
-                          ? "Removing..."
-                          : "Remove Follower"}
-                      </button>
+                        Remove Follower
+                      </Button>
 
                       {row.follower_id && (
-                        <button
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
                           onClick={() =>
                             setSelectedUser({
                               id: row.follower_id,
@@ -180,11 +182,10 @@ export function AdminFollowersRegistryView({
                               username: row.follower_username,
                             })
                           }
-                          className={styles.btnAction}
                           title="Inspect follower account profile"
                         >
                           Inspect User
-                        </button>
+                        </Button>
                       )}
                     </div>
                   </td>
@@ -327,20 +328,26 @@ export function AdminAffiliatesRegistryView({
                   </td>
                   <td className={styles.td}>
                     <div className={styles.actionsCell} onClick={(e) => e.stopPropagation()}>
-                      <button
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
                         disabled={userActionSubmitting}
+                        icon={<User size={13} />}
                         onClick={(e) => {
                           e.stopPropagation();
                           setSelectedUser({ ...aff, initialTab: "profile" });
                         }}
-                        className={styles.btnAction}
                         title="Open affiliate profile, edit details & special roles"
                       >
-                        <User size={13} className={styles.iconSmallSpacing} />
                         Manage
-                      </button>
+                      </Button>
 
-                      <button
+                      <Button
+                        type="button"
+                        variant="danger"
+                        size="sm"
+                        loading={activeActionId === `special-roles-${aff.id}`}
                         disabled={userActionSubmitting}
                         onClick={async (e) => {
                           e.stopPropagation();
@@ -353,16 +360,10 @@ export function AdminAffiliatesRegistryView({
                             await fetchAffiliatesList(affiliatesPage, affiliatesSearch, true);
                           }
                         }}
-                        className={`${styles.btnAction} ${styles.btnDanger}`}
                         title="Revoke affiliate badge and partnership privileges"
                       >
-                        {activeActionId === `special-roles-${aff.id}` && (
-                          <span className={styles.btnSpinner} />
-                        )}
-                        {activeActionId === `special-roles-${aff.id}`
-                          ? "Updating..."
-                          : "Revoke Affiliate"}
-                      </button>
+                        Revoke Affiliate
+                      </Button>
                     </div>
                   </td>
                 </tr>

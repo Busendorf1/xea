@@ -167,7 +167,7 @@ function MyAdCard({
   const boostedAmount = Number((ad as any).boosted_amount || 0);
   const boostedAt = (ad as any).boosted_at as string | undefined;
   const isBoosted = Boolean((ad as any).is_boosted || boostedAmount > 0 || boostedAt);
-  const categoryFloorNgn = NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 15;
+  const categoryFloorNgn = NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 25;
   const isBiddedOrBoosted = isBoosted || !!ad.is_bidded || Number(ad.cost_per_impression || categoryFloorNgn) > categoryFloorNgn;
   const fraudInterceptedCount = Math.max(0, Number(ad.fraud_intercepted_count ?? 0));
 

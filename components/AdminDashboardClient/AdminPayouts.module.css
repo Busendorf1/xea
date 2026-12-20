@@ -3,6 +3,7 @@
 .container,
 .metricsGrid,
 .actionBar,
+.capPanel,
 .feedbackBanner,
 .filterSearchBar {
   --payout-font-sans: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -34,6 +35,7 @@
 :global([data-theme='dark']) .container,
 :global([data-theme='dark']) .metricsGrid,
 :global([data-theme='dark']) .actionBar,
+:global([data-theme='dark']) .capPanel,
 :global([data-theme='dark']) .feedbackBanner,
 :global([data-theme='dark']) .filterSearchBar {
   --payout-positive: #34d399;
@@ -58,6 +60,7 @@
   :global(:root:not([data-theme='white']):not([data-theme='light'])) .container,
   :global(:root:not([data-theme='white']):not([data-theme='light'])) .metricsGrid,
   :global(:root:not([data-theme='white']):not([data-theme='light'])) .actionBar,
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .capPanel,
   :global(:root:not([data-theme='white']):not([data-theme='light'])) .feedbackBanner,
   :global(:root:not([data-theme='white']):not([data-theme='light'])) .filterSearchBar {
     --payout-positive: #34d399;
@@ -173,6 +176,204 @@
 .metricCaption {
   font-size: var(--font-size-xs);
   color: var(--text-muted);
+}
+
+/* Circuit Breaker Cap Card & Inline Panel */
+.capCardHeaderRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.capPausedPill {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--payout-negative-bg);
+  color: var(--payout-negative);
+  border: 1px solid var(--payout-negative-border);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.capProgressTrack {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--payout-secondary-bg);
+  border: 1px solid var(--card-border);
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.capProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease, background-color 0.25s ease;
+}
+
+.capProgressOk {
+  background: var(--payout-positive);
+}
+
+.capProgressWarn {
+  background: var(--payout-warn);
+}
+
+.capProgressDanger {
+  background: var(--payout-negative);
+}
+
+.capAdjustBtn {
+  background: var(--payout-secondary-bg);
+  color: var(--foreground);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-family: var(--payout-font-sans);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 4px;
+  width: fit-content;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.capAdjustBtn:hover:not(:disabled) {
+  background: var(--payout-secondary-hover);
+  border-color: var(--card-border-hover);
+}
+
+.capAdjustBtnDanger {
+  background: var(--payout-negative-bg);
+  color: var(--payout-negative);
+  border-color: var(--payout-negative-border);
+}
+
+.capPanel {
+  background: var(--surface-elevated);
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.capPanelHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.capPanelTitle {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  color: var(--foreground);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.capPanelSubtitle {
+  margin: 3px 0 0;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.capFormGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.capField {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.capFieldLabel {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.capFieldInput {
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  color: var(--foreground);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-family: var(--payout-font-sans);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-sm);
+  outline: none;
+  width: 100%;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease;
+}
+
+.capFieldInput:focus {
+  border-color: var(--foreground);
+}
+
+.capFormFooter {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.capFormMeta {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.capFormError {
+  font-size: var(--font-size-xs);
+  color: var(--payout-negative);
+  font-weight: 500;
+}
+
+.capFormActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btnRestoreExpired {
+  background: var(--payout-info-bg);
+  color: var(--payout-info);
+  border: 1px solid var(--payout-info-border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-family: var(--payout-font-sans);
+  font-weight: 600;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.btnRestoreExpired:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.btnRestoreExpired:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 
 /* Action Bar */

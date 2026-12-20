@@ -15,6 +15,7 @@ export interface AdminUserManagementParams {
   handleRefresh: () => void;
   alertDialog: (message: string, title?: string) => Promise<boolean | void>;
   confirmDialog: (message: string, title?: string, isDestructive?: boolean) => Promise<boolean>;
+  promptDialog: (message: string, defaultValue?: string, title?: string) => Promise<string | null>;
 }
 
 export function useAdminUserManagementActions(params: AdminUserManagementParams) {
@@ -27,6 +28,7 @@ export function useAdminUserManagementActions(params: AdminUserManagementParams)
     handleRefresh,
     alertDialog,
     confirmDialog,
+    promptDialog,
   } = params;
 
   const handleToggleMonetization = async (user: any) => {
@@ -101,9 +103,10 @@ export function useAdminUserManagementActions(params: AdminUserManagementParams)
 
     let reasonInput = "";
     if (hours !== 0) {
-      const prompted = prompt(
+      const prompted = await promptDialog(
         `Optional reason for ${hours === -1 ? "permanently blocking" : "temporarily blocking"} ${userLabel} (shown to user in notice modal):`,
-        ""
+        "",
+        hours === -1 ? "Permanent Block Reason" : "Temporary Block Reason"
       );
       if (prompted === null) return;
       reasonInput = prompted.trim();
@@ -173,9 +176,10 @@ export function useAdminUserManagementActions(params: AdminUserManagementParams)
 
   const handleAdjustBalance = async (user: any, amount: number) => {
     if (isNaN(amount) || amount === 0 || userActionSubmitting) return;
-    const reason = prompt(
+    const reason = await promptDialog(
       `Reason for adjusting balance for @${user.username} by ${formatCurrency(amount)}:`,
-      "Administrative balance adjustment"
+      "Administrative balance adjustment",
+      "Adjust Wallet Balance"
     );
     if (reason === null) return;
 

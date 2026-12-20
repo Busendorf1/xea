@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Search, Reply, CheckCircle, Trash2 } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 
 export interface AdminHelpCenterTabProps {
@@ -89,29 +90,42 @@ export const AdminHelpCenterTab = React.memo(function AdminHelpCenterTab({
                     </div>
                   </div>
                   <div className={styles.adminCls_73}>
-                    <button
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={loading}
+                      icon={<Reply size={13} />}
                       onClick={() => {
                         setReplyingTicket(ticket);
                         setReplyText(ticket.admin_reply || "");
                       }}
-                      className={`${styles.btnAction} ${styles.adminCls_74}`}
                     >
-                      <Reply size={13} /> Reply
-                    </button>
+                      Reply
+                    </Button>
                     {ticket.status !== "resolved" && ticket.status !== "closed" && (
-                      <button
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={loading}
+                        icon={<CheckCircle size={13} />}
                         onClick={() => handleCloseTicket(ticket)}
-                        className={`${styles.btnAction} ${styles.adminCls_75}`}
                       >
-                        <CheckCircle size={13} /> Mark as Closed
-                      </button>
+                        Mark as Closed
+                      </Button>
                     )}
-                    <button
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="sm"
+                      disabled={loading}
+                      icon={<Trash2 size={13} />}
+                      aria-label="Delete ticket"
                       onClick={() => handleDeleteTicket(ticket.id)}
-                      className={`${styles.btnAction} ${styles.btnDanger} ${styles.adminCls_76}`}
                     >
-                      <Trash2 size={13} />
-                    </button>
+                      Delete
+                    </Button>
                   </div>
                 </div>
 

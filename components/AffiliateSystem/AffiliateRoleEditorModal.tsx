@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { X, Award } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./AffiliateSystem.module.css";
 import AffiliateBadgeDisplay from "./AffiliateBadgeDisplay";
 
@@ -87,7 +88,7 @@ export function AffiliateRoleEditorModal({
               onChange={(e) => setIsAffiliate(e.target.checked)}
             />
             <span>
-              <strong>Affiliate Badge</strong> (Yellow Star · 10% of 15% charge on value created · 1.5% booked spend)
+              <strong>Affiliate Badge</strong> (Yellow Star · 10% of 18% charge on value created · 1.8% booked spend)
             </span>
           </label>
 
@@ -111,21 +112,26 @@ export function AffiliateRoleEditorModal({
           )}
 
           <div className={styles.modalFooter}>
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="md"
               className={styles.btnSecondary}
               onClick={onClose}
               disabled={submitting}
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="primary"
+              size="md"
+              loading={submitting}
               className={styles.btnPrimary}
               disabled={submitting}
             >
-              {submitting ? "Saving..." : "Save Changes"}
-            </button>
+              Save Changes
+            </Button>
           </div>
         </form>
       </div>

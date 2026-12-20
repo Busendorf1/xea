@@ -270,7 +270,7 @@ export function useMyAdsDerivedAndRealtime({
     const sortFn = (a: Ad, b: Ad) => {
       if (sortBy === "views") return getAdTotalSeenCount(b) - getAdTotalSeenCount(a);
       if (sortBy === "clicks") return getTotalAdClicks(b) - getTotalAdClicks(a);
-      if (sortBy === "bid") return Number(b.cost_per_impression || 15) - Number(a.cost_per_impression || 15);
+      if (sortBy === "bid") return Number(b.cost_per_impression || 25) - Number(a.cost_per_impression || 25);
       return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
     };
 

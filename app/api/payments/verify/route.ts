@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { PayoutProvider } from "@/lib/payment/payoutProvider";
 import { KoraService } from "@/lib/payment/kora";
+import { extractKoraFee } from "@/lib/payment/koraTypesAndUtils";
 import { processSuccessfulPayment } from "@/lib/payment/processPayment";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
@@ -66,8 +67,10 @@ export async function GET(req: NextRequest) {
         payoutStatus = payoutData?.status || "processing";
 
         if (payoutStatus === "success") {
+          const actualFee = extractKoraFee(payoutData?.fee);
           await settleWithdrawalByReference(canonicalRef, "success", "Verified via Kora verifyPayout", {
             gateway_status: "success",
+            ...(actualFee !== undefined ? { kora_fee: actualFee, gateway_fee: actualFee } : {}),
           });
 
           return NextResponse.json({

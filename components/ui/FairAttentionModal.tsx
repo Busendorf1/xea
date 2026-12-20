@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { Check } from "lucide-react";
+import Button from "./Button";
 import styles from "./FairAttentionModal.module.css";
 
 const STORAGE_KEY = "paayh_fair_attention_pledge_v1";
@@ -115,20 +116,17 @@ export default function FairAttentionModal({ onAccept }: Props) {
                 </span>
               </motion.button>
 
-              <motion.button
+              <Button
                 type="button"
+                variant="primary"
+                size="md"
                 className={styles.verifyBtn}
                 disabled={!agreed}
                 onClick={handleConfirm}
-                whileHover={agreed ? { scale: 1.03, y: -1 } : undefined}
-                whileTap={agreed ? { scale: 0.96, y: 0 } : undefined}
-                transition={{ type: "spring", stiffness: 420, damping: 24 }}
+                icon={<Check size={13} strokeWidth={2.6} />}
               >
-                <span className={styles.btnContent}>
-                  <Check size={13} strokeWidth={2.6} />
-                  <span>Continue</span>
-                </span>
-              </motion.button>
+                Continue
+              </Button>
             </div>
 
             <div className={styles.footerRow}>

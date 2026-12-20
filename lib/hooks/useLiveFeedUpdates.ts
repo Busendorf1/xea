@@ -191,11 +191,15 @@ export function useLiveFeedUpdates({
         return [incomingAd as Ad, ...prev];
       });
 
-      if (incomingProfile && incomingProfile.email) {
-        const emailLower = incomingProfile.email.toLowerCase();
+      const pubKey = String(incomingAd?.publisher_key || "").trim();
+      const emailLower = String(incomingProfile?.email || incomingAd?.user_email || "")
+        .toLowerCase()
+        .trim();
+      if (incomingProfile && (pubKey || emailLower)) {
         setPendingProfiles((prev) => ({
           ...prev,
-          [emailLower]: incomingProfile,
+          ...(pubKey ? { [pubKey]: incomingProfile } : {}),
+          ...(emailLower ? { [emailLower]: incomingProfile } : {}),
         }));
       }
 
@@ -242,8 +246,12 @@ export function useLiveFeedUpdates({
         const profiles: Record<string, AdvertiserProfile> = data?.profiles || {};
 
         for (const ad of ads) {
+          const pubKey = String((ad as any)?.publisher_key || "").trim();
           const ownerEmail = String(ad?.user_email || "").toLowerCase().trim();
-          const profile = ownerEmail ? profiles[ownerEmail] || null : null;
+          const profile =
+            (pubKey && profiles[pubKey]) ||
+            (ownerEmail && profiles[ownerEmail]) ||
+            null;
           handleIncomingAdDrop(ad, profile);
         }
       } catch {

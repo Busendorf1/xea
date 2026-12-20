@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { Lock } from "lucide-react";
 import styles from "./AdCard.module.css";
 import HighlightCard from "./HighlightCard";
 import MediaCarousel, { isVideoUrl } from "./MediaCarousel";
@@ -31,6 +32,12 @@ import {
   useAdCardModalsAndCopy,
   type AdCardProps,
 } from "./ad-card/useAdCardModalsState";
+import { ATTEND_TIMER_SECONDS } from "./ad-card/useInteractionChallenges";
+import {
+  releaseAdFocus,
+  tryAcquireAdFocus,
+  useActiveFocusAdId,
+} from "./ad-card/useFeedFocusLock";
 import { computeEffectiveMonetizationStatus } from "@/lib/utils/monetizationStatus";
 
 export type Ad = AdCardBaseAd &
@@ -76,7 +83,7 @@ function AdCard({
   isBookmarkView = false,
   style,
 }: AdCardProps) {
-  const [isMuted, setIsMuted] = useState(true);
+  const [isMuted, setIsMuted] = useState(false);
   const [isCardVisible, setIsCardVisible] = useState(false);
   const [isPlatformViewable, setIsPlatformViewable] = useState(false);
   const [isPreloadWarm, setIsPreloadWarm] = useState(false);
@@ -84,7 +91,10 @@ function AdCard({
   const clickedChannelsSessionRef = useRef<Set<string>>(new Set());
   const autoSeenDispatchedRef = useRef(false);
   const wasViewableForAutoSeenRef = useRef(false);
-  const [interactionSecondsLeft, setInteractionSecondsLeft] = useState(16);
+  const wasVisibleWhileRevealedRef = useRef(false);
+  const [isFocusUnlocked, setIsFocusUnlocked] = useState(false);
+  const activeFocusAdId = useActiveFocusAdId();
+  const [interactionSecondsLeft, setInteractionSecondsLeft] = useState(ATTEND_TIMER_SECONDS);
   const [interactionStage, setInteractionStage] = useState<"countdown" | "challenge" | "unlocked">("countdown");
   const [activeAction, setActiveAction] = useState<"seen" | "earn" | "mutual" | null>(null);
   const [successAction, setSuccessAction] = useState<"seen" | "earn" | "mutual" | null>(null);
@@ -95,7 +105,15 @@ function AdCard({
     clickedChannelsSessionRef.current.clear();
     autoSeenDispatchedRef.current = false;
     wasViewableForAutoSeenRef.current = false;
+    wasVisibleWhileRevealedRef.current = false;
     setIsPlatformViewable(false);
+    setIsFocusUnlocked(false);
+    setInteractionSecondsLeft(ATTEND_TIMER_SECONDS);
+    setInteractionStage("countdown");
+    setIsMuted(false);
+    return () => {
+      releaseAdFocus(ad.id);
+    };
   }, [ad.id]);
 
   const {
@@ -153,7 +171,14 @@ function AdCard({
     }
   }, []);
 
+  const isAudioLockedRef = useRef(false);
+
   const handleToggleMute = useCallback(() => {
+    if (isAudioLockedRef.current) {
+      setIsMuted(false);
+      showToast("Audio stays on during the countdown timer.");
+      return;
+    }
     setIsMuted((prev) => {
       const next = !prev;
       if (!next && typeof window !== "undefined") {
@@ -161,7 +186,7 @@ function AdCard({
       }
       return next;
     });
-  }, [ad.id]);
+  }, [ad.id, showToast]);
 
   const handleAction = useCallback(
     async (type: "seen" | "earn" | "mutual", fn: () => Promise<boolean>) => {
@@ -282,6 +307,13 @@ function AdCard({
 
   const isMutualAd = Boolean(isMutualTarget || isAlreadyMutual);
 
+  const isCooldownActive = useMemo(() => {
+    if (viewerProfile?.cooldown_until) {
+      return new Date(viewerProfile.cooldown_until).getTime() > Date.now();
+    }
+    return isSuspended;
+  }, [viewerProfile?.cooldown_until, isSuspended]);
+
   const hasEarnButton = Boolean(
     !isPlatformPost && !isOwner && !isBookmarkView && isMonetizedViewer && !isMutualAd
   );
@@ -291,12 +323,95 @@ function AdCard({
   const effectiveInteractionStage: "countdown" | "challenge" | "unlocked" =
     isMutualAd || !isMonetizedViewer ? "unlocked" : interactionStage;
 
+  const requiresFocusReveal = Boolean(
+    hasEarnButton &&
+      !isAdSeen &&
+      !isPlainPost &&
+      !ad.is_highlight &&
+      !isCooldownActive &&
+      effectiveInteractionStage === "countdown"
+  );
+  const isFocusRevealed = !requiresFocusReveal || isFocusUnlocked;
+  const isOtherAdFocused = Boolean(activeFocusAdId && activeFocusAdId !== ad.id);
+  const isAudioLocked = Boolean(
+    hasEarnButton &&
+      isFocusRevealed &&
+      effectiveInteractionStage === "countdown" &&
+      interactionSecondsLeft > 0 &&
+      !isAdSeen &&
+      !isCooldownActive
+  );
+  isAudioLockedRef.current = isAudioLocked;
+
+  // Release focus lock cleanly when countdown finishes, ad completes, or user leaves the card.
+  useEffect(() => {
+    if (!isFocusUnlocked) return;
+    if (
+      isAdSeen ||
+      successAction !== null ||
+      effectiveInteractionStage !== "countdown" ||
+      isCooldownActive
+    ) {
+      releaseAdFocus(ad.id);
+    }
+  }, [ad.id, isFocusUnlocked, isAdSeen, successAction, effectiveInteractionStage, isCooldownActive]);
+
+  useEffect(() => {
+    if (!isFocusUnlocked || effectiveInteractionStage !== "countdown" || isAdSeen) {
+      wasVisibleWhileRevealedRef.current = false;
+      return;
+    }
+    if (isCardVisible || lightboxIndex !== null || isTextReaderOpen) {
+      wasVisibleWhileRevealedRef.current = true;
+      return;
+    }
+    if (wasVisibleWhileRevealedRef.current && !isCardVisible && lightboxIndex === null && !isTextReaderOpen) {
+      wasVisibleWhileRevealedRef.current = false;
+      setIsFocusUnlocked(false);
+      setInteractionSecondsLeft(ATTEND_TIMER_SECONDS);
+      releaseAdFocus(ad.id);
+    }
+  }, [ad.id, isFocusUnlocked, effectiveInteractionStage, isAdSeen, isCardVisible, lightboxIndex, isTextReaderOpen]);
+
+  const handleRevealAd = useCallback(
+    (e: React.MouseEvent | React.KeyboardEvent) => {
+      e.stopPropagation();
+      if (!tryAcquireAdFocus(ad.id)) {
+        showToast("Finish the active ad timer before opening another ad.");
+        return;
+      }
+      wasVisibleWhileRevealedRef.current = true;
+      setIsMuted(false);
+      setIsFocusUnlocked(true);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("xea:feed-video-unmute", { detail: { adId: ad.id } }));
+      }
+      // Attempt unmuted playback synchronously inside the tap user gesture so browser autoplay permits audio.
+      const videos = cardRef.current?.querySelectorAll("video");
+      if (videos && videos.length > 0) {
+        videos.forEach((video) => {
+          try {
+            video.muted = false;
+            video.defaultMuted = false;
+            video.volume = 1;
+            const playRes = video.play();
+            if (playRes && typeof playRes.catch === "function") {
+              playRes.catch(() => {});
+            }
+          } catch {}
+        });
+      }
+    },
+    [ad.id, showToast]
+  );
+
   useAdCardViewportObservers({
     cardRef,
     adId: ad.id,
     isPlatformPost,
     shouldObserveAutoSeen: shouldAutoRecordSeen,
     isAdSeen,
+    isAudioLocked,
     setIsPreloadWarm,
     setIsCardVisible,
     setIsPlatformViewable,
@@ -506,6 +621,7 @@ function AdCard({
     ad: guardedAd, userEmail, brandName, targetLink, actionButtons,
     isPlatformPost, isOwner, isBookmarkView, isMutualTarget, isAlreadyMutual,
     viewerProfile, isProcessing, isSuspended, seenAds, hasPoll, hasVotedPoll,
+    isFocusRevealed, isAudioLocked,
     activeAction, successAction, interactionSecondsLeft, setInteractionSecondsLeft,
     interactionStage: effectiveInteractionStage, setInteractionStage, handleAction, onMarkSeen, onAdEarn,
     onAdMutual, onShare, handleCtaClick, handleDismiss, showToast, getHref, getIcon,
@@ -535,7 +651,7 @@ function AdCard({
         />
       )}
 
-      <div className={styles.contentCol}>
+      <div className={`${styles.contentCol} ${!isFocusRevealed ? styles.focusContentBlurred : ""}`}>
         {!isPlainPost && (
           <AdCardHeaderRow
             ad={ad}
@@ -569,9 +685,10 @@ function AdCard({
         <MediaCarousel
           adMedia={ad.ad_media}
           hlsUrl={ad.hls_url}
-          isCardVisible={isCardVisible && lightboxIndex === null && !isTextReaderOpen}
+          isCardVisible={isCardVisible && isFocusRevealed && lightboxIndex === null && !isTextReaderOpen}
           isPreloadWarm={isPreloadWarm}
-          isMuted={isMuted}
+          isMuted={isAudioLocked ? false : isMuted}
+          isMuteLocked={isAudioLocked}
           onToggleMute={handleToggleMute}
           onMediaClick={openLightbox}
         />
@@ -596,11 +713,39 @@ function AdCard({
             {...sharedModalProps}
             isVerified={isVerified}
             earnedAds={earnedAds}
+            isFocusRevealed={isFocusRevealed}
             isTextReaderOpen={isTextReaderOpen}
             setIsTextReaderOpen={setIsTextReaderOpen}
           />
         )}
       </div>
+
+      {!isFocusRevealed && (
+        <button
+          type="button"
+          className={`${styles.focusOverlay} ${isOtherAdFocused ? styles.focusOverlayLocked : ""}`}
+          onClick={handleRevealAd}
+          aria-label={
+            isOtherAdFocused
+              ? "Another ad timer is active. Finish it before viewing this ad."
+              : "Tap to reveal ad and start timer"
+          }
+          aria-disabled={isOtherAdFocused}
+          data-focus-overlay="true"
+          data-focus-locked={isOtherAdFocused ? "true" : "false"}
+        >
+          <span className={styles.focusOverlayPill}>
+            {isOtherAdFocused ? (
+              <>
+                <Lock size={13} strokeWidth={2.2} aria-hidden="true" />
+                <span>Finish active ad timer first</span>
+              </>
+            ) : (
+              <span>Tap to reveal ad</span>
+            )}
+          </span>
+        </button>
+      )}
 
       {lightboxIndex !== null && mediaUrls[lightboxIndex] && (
         <AdMediaLightboxModal

@@ -105,26 +105,17 @@ export function computeCampaignBroadeningPlan(
       ? Math.max(baseDailyCap, Math.ceil(effectiveUserCap / Math.max(1, remainingDays)))
       : baseDailyCap;
 
+  // Unified strict spacing across Feed, SQL, Edge, and /api/earn:
+  // Always equals `24h / dailyUserCap` so a retargeted ad is NEVER shown before it can be earned.
   let minSpacingMs: number;
   if (effectiveUserCap <= 1) {
     minSpacingMs = durationMs * 2;
-  } else if (baseDailyCap > 12) {
-    minSpacingMs = 0;
-  } else if (broadeningStage === 2) {
-    minSpacingMs = Math.max(
-      90 * 60_000,
-      Math.min(4 * 3600_000, Math.floor(durationMs / (effectiveUserCap * 2)))
-    );
-  } else if (broadeningStage === 1) {
-    minSpacingMs = Math.max(
-      2 * 3600_000,
-      Math.min(6 * 3600_000, Math.floor(durationMs / (effectiveUserCap * 2)))
-    );
   } else {
-    minSpacingMs = Math.max(
-      2 * 3600_000,
-      Math.min(12 * 3600_000, Math.floor(durationMs / Math.max(2, effectiveUserCap * 2)))
-    );
+    const rawSpacingMs = Math.floor(86_400_000 / Math.max(1, dailyUserCap));
+    minSpacingMs =
+      dailyUserCap > 12
+        ? Math.max(5 * 60_000, rawSpacingMs)
+        : Math.max(2 * 3600_000, Math.min(86_400_000, rawSpacingMs));
   }
 
   const deliveryLag = Math.max(0, Math.min(1.5, durationRatio) - impressionRatio);

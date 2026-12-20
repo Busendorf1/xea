@@ -157,8 +157,8 @@ describe("Financial Risk Audit Hardening — Web, Edge, UI & SQL", () => {
 
   it("9. Phone numbers are masked for client profile responses and web deactivation blocks >= ₦10,000 balances", async () => {
     const { maskPhoneNumber } = await import("@/lib/security/piiCrypto");
-    expect(maskPhoneNumber("+2348012345678")).toBe("••••••••5678");
-    expect(maskPhoneNumber("08012345678")).toBe("•••••••5678");
+    expect(maskPhoneNumber("+2348012345678")).toBe("***********78");
+    expect(maskPhoneNumber("08012345678")).toBe("*********78");
     expect(maskPhoneNumber("")).toBe("");
 
     const profileRoute = readRepoFile("app/api/profile/route.ts");

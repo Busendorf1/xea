@@ -1322,8 +1322,8 @@ describe("5. Legal copy verification (Abuja arbitration, AI/SI 100% disclaimer, 
     expect(advGuidelinesNorm).toContain("immediate deletion");
     expect(advGuidelinesNorm).toContain("temporary suspension or permanent ban");
 
-    // 4. Effective dates updated to December 8, 2026
-    expect(termsPageSrc).toContain("December 8, 2026");
+    // 4. Effective dates updated (Terms updated December 20, 2026; Policy & Guidelines December 8, 2026)
+    expect(termsPageSrc).toContain("December 20, 2026");
     expect(policySrc).toContain("December 8, 2026");
     expect(advGuidelinesSrc).toContain("December 8, 2026");
   });

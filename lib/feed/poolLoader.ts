@@ -29,6 +29,19 @@ export function getEffectiveBidPrice(ad: any): number {
 }
 
 /**
+ * Tier-separated auction score for Redis country ZSET & pool sorting:
+ * ensures any bidded ad (e.g. Individual floor+1 = ₦26) ranks strictly above
+ * unbidded floor ads (even higher-tier Politics floor = ₦748) in ZSET eviction.
+ */
+export function getAuctionPoolScore(ad: any): number {
+  const bid = Number(ad?.bid_price || 0);
+  const cpi = Number(ad?.cost_per_impression || ad?.impression || 0);
+  const isBidded = Boolean(ad?.is_bidded) || (bid > 0 && bid > cpi);
+  const effectiveBid = getEffectiveBidPrice(ad);
+  return (isBidded ? 1_000_000_000 : 0) + Math.max(0, effectiveBid);
+}
+
+/**
  * Single-flight loader for active unpaused campaigns by country slice,
  * ordered strictly by `bid_price DESC` without full-table `deactivated_users` scans.
  */
@@ -60,7 +73,7 @@ export async function loadSharedActiveAdsForCountry(viewerCountryRaw: string): P
         typeof (redisConnection as any).mget === "function"
       ) {
         try {
-          const topIds: string[] = await (redisConnection as any).zrevrange(zsetKey, 0, 349);
+          const topIds: string[] = await (redisConnection as any).zrevrange(zsetKey, 0, 399);
           if (Array.isArray(topIds) && topIds.length > 0) {
             const detailKeys = topIds.map((id) => `ad:detail:${id}`);
             const rawDetails: Array<string | null> = await (redisConnection as any).mget(...detailKeys);
@@ -249,8 +262,8 @@ export async function loadSharedActiveAdsForCountry(viewerCountryRaw: string): P
         } catch {}
       }
 
-      // Ensure authoritative bid_price DESC sorting in memory
-      rows = [...rows].sort((a, b) => getEffectiveBidPrice(b) - getEffectiveBidPrice(a));
+      // Ensure authoritative tier-aware auction bid sorting in memory
+      rows = [...rows].sort((a, b) => getAuctionPoolScore(b) - getAuctionPoolScore(a));
 
       l1SharedCampaignsPool.set(poolKey, {
         ads: rows,
@@ -277,7 +290,7 @@ export async function loadSharedActiveAdsForCountry(viewerCountryRaw: string): P
             for (const ad of rows) {
               if (!ad?.id) continue;
               const idStr = String(ad.id);
-              zArgs.push(getEffectiveBidPrice(ad), idStr);
+              zArgs.push(getAuctionPoolScore(ad), idStr);
               zPipe.set(`ad:detail:${idStr}`, JSON.stringify(ad), "EX", AD_DETAIL_TTL_SECONDS);
             }
             if (zArgs.length > 0) {

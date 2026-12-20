@@ -58,7 +58,7 @@ export async function populatePaymentAndUserMetrics(
       },
       isSingleUser ? 5000 : 20000
     );
-    const ratio15 = 0.15 / 0.85;
+    const ratio15 = 0.18 / 0.82;
     for (const p of payRows) {
       if (isSingleUser && entityLower && !matchesEmail(p.user_email, entityLower)) continue;
       const st = String(p.status || "").toLowerCase();
@@ -216,7 +216,7 @@ export async function populateMarketRateMetrics(
     const floorRate =
       catSlug === "highlights"
         ? getCanonicalHighlightFloorRateNgn("Nigeria", "status")
-        : NGN_AD_RATES[catSlug] ?? 15;
+        : NGN_AD_RATES[catSlug] ?? 25;
     const bucketMaxRate = new Array<number>(spec.bucketCount).fill(0);
     let baselineRate = floorRate;
 

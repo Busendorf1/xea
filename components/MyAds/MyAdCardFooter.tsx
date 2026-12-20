@@ -13,6 +13,7 @@ import {
   Bookmark,
 } from "lucide-react";
 import { Ad } from "./types";
+import Button from "@/components/ui/Button";
 import { formatAdTimestamp, getActionHref, getBoostUnavailableReason } from "./adUtils";
 import styles from "./MyAdCardFooter.module.css";
 
@@ -147,8 +148,11 @@ export default function MyAdCardFooter({
         {status === "review" && (
           <>
             {isApproved && !isApprovedExpired && (
-              <button
+              <Button
                 type="button"
+                variant="primary"
+                size="sm"
+                loading={actionLoading}
                 disabled={actionLoading}
                 className={styles.publishPayBtn}
                 onClick={() => onPublish && onPublish(ad)}
@@ -159,7 +163,7 @@ export default function MyAdCardFooter({
                 }
               >
                 {Number(ad.total_cost || 0) <= 0 || ad.is_admin_post ? "Publish" : "Publish & Pay"}
-              </button>
+              </Button>
             )}
 
             {isRejected && (
@@ -190,28 +194,34 @@ export default function MyAdCardFooter({
               </a>
             )}
 
-            <button
+            <Button
               type="button"
+              variant="danger"
+              size="sm"
+              loading={actionLoading}
               disabled={actionLoading}
               onClick={() => onCancel(ad.id)}
               className={`${styles.cancelBtn} ${styles.cancelBtnStyling}`}
               title="Delete campaign draft"
             >
               Delete
-            </button>
+            </Button>
           </>
         )}
 
         {status === "active" && !isCompleted && (
           <>
-            <button
+            <Button
               type="button"
+              variant={ad.is_paused ? "primary" : "secondary"}
+              size="sm"
+              loading={actionLoading}
               disabled={actionLoading}
               onClick={() => onTogglePause(ad.id, !!ad.is_paused, ad.admin_statement)}
               className={ad.is_paused ? styles.resumeBtn : styles.pauseBtn}
             >
-              {actionLoading ? "Updating..." : ad.is_paused ? "Resume" : "Pause"}
-            </button>
+              {ad.is_paused ? "Resume" : "Pause"}
+            </Button>
             {(() => {
               const reason = getBoostUnavailableReason(ad, reportsCount);
               if (reason) {
@@ -237,14 +247,16 @@ export default function MyAdCardFooter({
                 );
               }
               return (
-                <button
+                <Button
                   type="button"
+                  variant="primary"
+                  size="sm"
                   disabled={actionLoading}
                   onClick={() => onOpenBooster(ad)}
                   className={styles.boostBtn}
                 >
                   Boost
-                </button>
+                </Button>
               );
             })()}
             <button
@@ -285,30 +297,36 @@ export default function MyAdCardFooter({
             >
               CSV
             </button>
-            <button
+            <Button
               type="button"
+              variant="danger"
+              size="sm"
+              loading={actionLoading}
               disabled={actionLoading}
               onClick={() => onCancel(ad.id)}
               className={`${styles.cancelBtn} ${styles.cancelBtnStyling}`}
               title="Stop and cancel campaign"
             >
               Cancel
-            </button>
+            </Button>
           </>
         )}
 
         {status === "active" && isCompleted && (
           <>
             {onContinue && (
-              <button
+              <Button
                 type="button"
+                variant="primary"
+                size="sm"
+                loading={actionLoading}
                 disabled={actionLoading}
                 onClick={() => onContinue(ad)}
                 className={styles.publishPayBtn}
                 title="Campaign already approved — make payment to continue and relaunch"
               >
                 {Number(ad.total_cost || 0) <= 0 || ad.is_admin_post ? "Continue" : "Continue & Pay"}
-              </button>
+              </Button>
             )}
             {isUnsuccessful && (
               <a
@@ -351,15 +369,18 @@ export default function MyAdCardFooter({
                 <Bookmark size={12} /> Remind ({Math.max(0, Number(ad.bookmark_count ?? 0))})
               </button>
             )}
-            <button
+            <Button
               type="button"
+              variant="danger"
+              size="sm"
+              loading={actionLoading}
               disabled={actionLoading}
               onClick={() => onCancel(ad.id)}
               className={`${styles.cancelBtn} ${styles.cancelBtnStyling}`}
               title="Delete completed campaign and clear its bookmarks"
             >
               Delete
-            </button>
+            </Button>
           </>
         )}
       </div>

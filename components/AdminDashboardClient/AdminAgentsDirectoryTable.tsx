@@ -5,6 +5,7 @@ import { Users, User } from "lucide-react";
 import styles from "./adminStyles";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
+import Button from "@/components/ui/Button";
 
 const formatCurrency = (amount: number | string, country?: string | null) =>
   globalFormatCurrency(amount, country);
@@ -99,18 +100,19 @@ export function AdminAgentsDirectoryTable({
                     )}
                   </td>
                   <td className={styles.td}>
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
+                      icon={<Users size={12} />}
                       onClick={(e) => {
                         e.stopPropagation();
                         handleSwitchToAgentFollowers(agent.email);
                       }}
-                      className={`${styles.btnAction} ${styles.adminCls_51} ${styles.btnCompact}`}
                       title="View all followers referred by this agent"
                     >
-                      <Users size={12} className={styles.iconSmallSpacing} />
                       {agent.followers_count || 0} Follower{agent.followers_count === 1 ? "" : "s"}
-                    </button>
+                    </Button>
                   </td>
                   <td className={styles.td}>
                     <div className={styles.fw800}>{formatCurrency(agent.total_earned || 0)}</div>
@@ -136,7 +138,11 @@ export function AdminAgentsDirectoryTable({
                   <td className={styles.td}>
                     <div className={styles.actionsCell} onClick={(e) => e.stopPropagation()}>
                       {agent.is_agent ? (
-                        <button
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          loading={activeActionId === `toggle-agent-${agent.id}`}
                           disabled={userActionSubmitting}
                           onClick={async (e) => {
                             e.stopPropagation();
@@ -145,16 +151,16 @@ export function AdminAgentsDirectoryTable({
                               await fetchAgentsList(agentsSearch, true);
                             }
                           }}
-                          className={`${styles.btnAction} ${styles.btnWarning}`}
                           title="Revoke official agent privileges"
                         >
-                          {activeActionId === `toggle-agent-${agent.id}` && (
-                            <span className={styles.btnSpinner} />
-                          )}
-                          {activeActionId === `toggle-agent-${agent.id}` ? "Revoking..." : "Revoke Agent"}
-                        </button>
+                          Revoke Agent
+                        </Button>
                       ) : !agent.is_agent_banned ? (
-                        <button
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          loading={activeActionId === `toggle-agent-${agent.id}`}
                           disabled={userActionSubmitting}
                           onClick={async (e) => {
                             e.stopPropagation();
@@ -163,18 +169,18 @@ export function AdminAgentsDirectoryTable({
                               await fetchAgentsList(agentsSearch, true);
                             }
                           }}
-                          className={`${styles.btnAction} ${styles.btnSuccess}`}
                           title="Make this user an official Agent"
                         >
-                          {activeActionId === `toggle-agent-${agent.id}` && (
-                            <span className={styles.btnSpinner} />
-                          )}
-                          {activeActionId === `toggle-agent-${agent.id}` ? "Activating..." : "+ Make Agent"}
-                        </button>
+                          + Make Agent
+                        </Button>
                       ) : null}
 
                       {agent.followers_count > 0 && (
-                        <button
+                        <Button
+                          type="button"
+                          variant="danger"
+                          size="sm"
+                          loading={activeActionId === `purge-followers-${agent.id}`}
                           disabled={userActionSubmitting}
                           onClick={async (e) => {
                             e.stopPropagation();
@@ -183,29 +189,25 @@ export function AdminAgentsDirectoryTable({
                               await fetchAgentsList(agentsSearch, true);
                             }
                           }}
-                          className={`${styles.btnAction} ${styles.btnDanger}`}
                           title="Purge / detach all followers from this agent"
                         >
-                          {activeActionId === `purge-followers-${agent.id}` && (
-                            <span className={styles.btnSpinner} />
-                          )}
-                          {activeActionId === `purge-followers-${agent.id}`
-                            ? "Purging..."
-                            : `Purge Followers (${agent.followers_count})`}
-                        </button>
+                          {`Purge Followers (${agent.followers_count})`}
+                        </Button>
                       )}
 
-                      <button
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        icon={<User size={13} />}
                         onClick={(e) => {
                           e.stopPropagation();
                           setSelectedUser({ ...agent, initialTab: "network" });
                         }}
-                        className={styles.btnAction}
                         title="Open full agent operations suite & network breakdown"
                       >
-                        <User size={13} className={styles.iconSmallSpacing} />
                         Manage
-                      </button>
+                      </Button>
                     </div>
                   </td>
                 </tr>

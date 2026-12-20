@@ -125,8 +125,15 @@ export function rankAndFilterTargetedAds<T extends TargetableAd>(
       allowRolloverPsychographics: false,
       broadeningStage: 0,
     });
-    const bidPrice = Number(ad.bid_price || ad.cost_per_impression || ad.impression || 25);
-    const bidBonus = Math.min(250, Math.max(0, bidPrice)) * plan.urgencyMultiplier;
+    const rawBid = Number(ad.bid_price || 0);
+    const rawCpi = Number(ad.cost_per_impression || ad.impression || 25);
+    const isBiddedAd = Boolean(ad.is_bidded) || (rawBid > 0 && rawBid > rawCpi);
+    const bidPrice = rawBid > 0 ? rawBid : rawCpi;
+    // Tier-aware bid bonus: prevents unbidded high-tier floor ads (e.g. Politics ₦748)
+    // from outranking bidded ads (e.g. Individual ₦26) and preserves relative bid differences above ₦250.
+    const bidBonus = isBiddedAd
+      ? (150 + Math.max(0, bidPrice)) * plan.urgencyMultiplier
+      : Math.min(100, Math.max(0, bidPrice) * 0.1) * plan.urgencyMultiplier;
     const createdAtMs = ad.created_at ? new Date(ad.created_at).getTime() || 0 : 0;
 
     if (strictEval.matches && strictEval.isStrictMatch) {

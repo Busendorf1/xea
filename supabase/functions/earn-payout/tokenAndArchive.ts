@@ -13,7 +13,7 @@ export async function tryBurnEdgeFeedProgress(token: string): Promise<boolean> {
   const tokenHash = await hashEdgeToken(token).catch(() => "");
   if (!tokenHash) return true;
   const res = await upstashPipeline([
-    ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 1800, "NX"],
+    ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 7500, "NX"],
   ]);
   if (!res) return true;
   return res[0]?.result === "OK";
@@ -61,9 +61,9 @@ export async function burnEdgeEarnTokensAndPace(
       (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
   );
   const res = await upstashPipeline([
-    ["SET", `used:feed_token:${tokenHash}`, cleanEmail, "EX", 1800, "NX"],
-    ["SET", `used:earn_token:${tokenHash}`, cleanEmail, "EX", 1800, "NX"],
-    ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 1800, "NX"],
+    ["SET", `used:feed_token:${tokenHash}`, cleanEmail, "EX", 7500, "NX"],
+    ["SET", `used:earn_token:${tokenHash}`, cleanEmail, "EX", 7500, "NX"],
+    ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 7500, "NX"],
     ["SET", `lock:attention_pace:${cleanEmail}`, "1", "EX", 12, "NX"],
   ]);
   // Fail closed when replay store is configured but unreachable (prevents replay drains during Redis blips)
@@ -196,9 +196,9 @@ export async function verifyFeedTokenMandatory(params: {
   const parsedSAt = Number.parseInt(String(servedAtRaw), 10);
   const nowMs = Date.now();
   const age = nowMs - parsedSAt;
-  if (!Number.isFinite(parsedSAt) || parsedSAt > nowMs + 60_000 || age > 1_800_000) {
+  if (!Number.isFinite(parsedSAt) || parsedSAt > nowMs + 60_000 || age > 7_200_000) {
     return jsonResponse(
-      { success: false, code: "TOKEN_EXPIRED", error: "Ad session expired (30-minute limit exceeded)." },
+      { success: false, code: "TOKEN_EXPIRED", error: "Ad session expired (2-hour limit exceeded)." },
       403,
     );
   }
@@ -272,11 +272,11 @@ export async function verifyEarnDwellAndTokens(params: {
   const parsedServedAt = Number.parseInt(String(servedAtRaw), 10);
   const nowMs = Date.now();
   const batchAge = nowMs - parsedServedAt;
-  if (!Number.isFinite(parsedServedAt) || batchAge > 1_800_000) {
+  if (!Number.isFinite(parsedServedAt) || batchAge > 7_200_000) {
     return {
       ok: false,
       response: jsonResponse(
-        { success: false, code: "TOKEN_EXPIRED", error: "Ad session expired (30-minute limit exceeded). Please refresh your feed." },
+        { success: false, code: "TOKEN_EXPIRED", error: "Ad session expired (2-hour limit exceeded). Please refresh your feed." },
         403,
       ),
     };
@@ -358,20 +358,20 @@ export async function verifyEarnDwellAndTokens(params: {
   }
 
   const viewDuration = nowMs - parsedViewStartedAt;
-  if (viewDuration < 14_000) {
+  if (viewDuration < 18_000) {
     return {
       ok: false,
       response: jsonResponse(
-        { success: false, code: "DWELL_TOO_SHORT", error: "Minimum attention duration not met (16s required). Please view ad completely." },
+        { success: false, code: "DWELL_TOO_SHORT", error: "Minimum attention duration not met (20s required). Please view ad completely." },
         400,
       ),
     };
   }
-  if (viewDuration > 1_800_000) {
+  if (viewDuration > 7_200_000) {
     return {
       ok: false,
       response: jsonResponse(
-        { success: false, code: "TOKEN_EXPIRED", error: "Ad session expired (30-minute limit exceeded). Please refresh your feed." },
+        { success: false, code: "TOKEN_EXPIRED", error: "Ad session expired (2-hour limit exceeded). Please refresh your feed." },
         403,
       ),
     };

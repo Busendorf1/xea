@@ -1,7 +1,7 @@
 // app/api/withdrawals/resolve/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
-import { checkRateLimit } from "@/lib/edgeRateLimit";
+import * as edgeRateLimitMod from "@/lib/edgeRateLimit";
 import { PayoutProvider } from "@/lib/payment/payoutProvider";
 import { decryptSensitiveField, isEncryptedFieldValue } from "@/lib/security/piiCrypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
@@ -41,6 +41,27 @@ function isTerminalResolveError(msg: string): boolean {
   );
 }
 
+function resolveTrustedIp(req: NextRequest): string {
+  try {
+    if (
+      "getTrustedClientIp" in edgeRateLimitMod &&
+      typeof edgeRateLimitMod.getTrustedClientIp === "function"
+    ) {
+      return edgeRateLimitMod.getTrustedClientIp(req);
+    }
+  } catch {}
+  const cf = req.headers.get("cf-connecting-ip");
+  if (cf) return cf.trim();
+  const realIp = req.headers.get("x-real-ip");
+  if (realIp) return realIp.trim();
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff) {
+    const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  return "127.0.0.1";
+}
+
 export async function POST(req: NextRequest) {
   try {
     const email = await getAuthenticatedEmail(req);
@@ -48,10 +69,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const rl = await checkRateLimit(req, {
-      limit: 20,
+    const emailClean = email.toLowerCase().trim();
+    const clientIp = resolveTrustedIp(req);
+    const ipRl = await edgeRateLimitMod.checkRateLimit(req, {
+      limit: 30,
       windowSeconds: 60,
-      identifier: email.toLowerCase().trim(),
+      identifier: clientIp,
+      identifierPrefix: "withdrawals_resolve_ip",
+    });
+    if (!ipRl.allowed && ipRl.response) {
+      return ipRl.response;
+    }
+
+    const rl = await edgeRateLimitMod.checkRateLimit(req, {
+      limit: 15,
+      windowSeconds: 60,
+      identifier: emailClean,
       identifierPrefix: "withdrawals_resolve",
     });
     if (!rl.allowed && rl.response) {

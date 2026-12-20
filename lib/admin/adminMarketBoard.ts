@@ -110,7 +110,7 @@ export function computeCategoryMarketBoard(input: {
 
     const rpcRate = rates[category] || rates[normalizeMarketCategorySlug(category)];
     const catAds = adStatsByCat.get(category) || { maxBid: 0, bidsCount: 0, boostSpend: 0 };
-    const defaultFloor = NGN_AD_RATES[category] ?? 15;
+    const defaultFloor = NGN_AD_RATES[category] ?? 25;
     const floorRate = round2(
       toPosNum(rpcRate?.floorPrice) > 0 ? toPosNum(rpcRate?.floorPrice) : defaultFloor
     );

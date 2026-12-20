@@ -1,6 +1,8 @@
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
+import { isAdminEmail } from "@/lib/adminHelper";
+import { invalidateAuthStatusCache } from "@/lib/authHelper";
 
 const REDIS_DEBITS_KEY = "audit:live:debits_kobo";
 const REDIS_CREDITS_KEY = "audit:live:credits_kobo";
@@ -155,23 +157,38 @@ export async function freezeUserAccount(
 ): Promise<{ success: boolean; message: string }> {
   const cleanEmail = email.toLowerCase().trim();
   if (!cleanEmail) return { success: false, message: "Email required" };
+  if (isAdminEmail(cleanEmail)) {
+    return { success: false, message: "Cannot automatically freeze an administrator account." };
+  }
 
   try {
-    const suspendedUntil = new Date(Date.now() + durationHours * 3600 * 1000).toISOString();
+    const safeHours = Math.max(1, Math.min(24 * 30, Number(durationHours) || 24));
+    const ttlSeconds = Math.round(safeHours * 3600);
+    const suspendedUntil = new Date(Date.now() + ttlSeconds * 1000).toISOString();
 
-    // 1. Fast Redis lock key (sub-millisecond gateway rejection)
+    // 1. Fast Redis lock + immediate session revocation (cuts off active hijacked tokens instantly)
     if (isRedisReady()) {
-      await redisConnection.set(`user:frozen:${cleanEmail}`, "true", "EX", durationHours * 3600);
+      await Promise.allSettled([
+        redisConnection.set(`user:frozen:${cleanEmail}`, "true", "EX", ttlSeconds),
+        redisConnection.set(`revoked_before:${cleanEmail}`, String(Date.now()), "EX", ttlSeconds),
+      ]);
     }
 
-    // 2. Update database suspended_until timestamp
+    // 2. Update database suspended_until + ad_account_status timestamp
     await supabaseAdmin
       .from("users")
-      .update({ suspended_until: suspendedUntil })
+      .update({
+        suspended_until: suspendedUntil,
+        ad_account_status: "temp_blocked",
+        ad_ban_reason: reason.slice(0, 500),
+      })
       .eq("email", cleanEmail);
 
-    // 3. Invalidate user profile cache & revoke sessions
-    await invalidateCachedProfile(cleanEmail);
+    // 3. Invalidate BOTH profile cache AND auth status L1/L2 cache immediately
+    await Promise.allSettled([
+      invalidateCachedProfile(cleanEmail),
+      invalidateAuthStatusCache(cleanEmail),
+    ]);
 
     // 4. Record audit log
     await supabaseAdmin.from("admin_audit_logs").insert([{
@@ -179,19 +196,19 @@ export async function freezeUserAccount(
       action: "auto_freeze_account",
       target_id: cleanEmail,
       target_type: "user",
-      reason: `Automated Security Hold (${durationHours}h): ${reason}`,
-      new_state: { suspended_until: suspendedUntil },
+      reason: `Automated Security Hold (${safeHours}h): ${reason}`,
+      new_state: { suspended_until: suspendedUntil, ad_account_status: "temp_blocked" },
     }]);
 
     // 5. Notify user
     await supabaseAdmin.from("notifications").insert([{
       user_email: cleanEmail,
       title: "Security Hold Applied",
-      message: `Your account has been temporarily placed on a security hold for ${durationHours} hours. Reason: ${reason}. Contact support if this is unexpected.`,
+      message: `Your account has been temporarily placed on a security hold for ${safeHours} hours. Reason: ${reason}. Contact support if this is unexpected.`,
     }]);
 
-    console.log(`🔒 Targeted Security Freeze applied to: ${cleanEmail} for ${durationHours}h (${reason})`);
-    return { success: true, message: `Account ${cleanEmail} placed on ${durationHours}h security hold.` };
+    console.log(`🔒 Targeted Security Freeze applied to: ${cleanEmail} for ${safeHours}h (${reason})`);
+    return { success: true, message: `Account ${cleanEmail} placed on ${safeHours}h security hold.` };
   } catch (err: any) {
     console.error(`❌ DiscrepancyAuditor: Failed to freeze account ${cleanEmail}:`, err?.message || err);
     return { success: false, message: err?.message || "Failed to freeze account" };

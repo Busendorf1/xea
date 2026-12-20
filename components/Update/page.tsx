@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import styles from "./updateStyles";
 import { ProfileSkeleton } from "@/components/ui/PageSkeletons";
+import Button from "@/components/ui/Button";
 import { CheckCircle2, AlertCircle, ShieldCheck, Clock } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import FormStepProgress from "@/components/ui/FormStepProgress";
@@ -116,9 +117,9 @@ export default function Update({ email }: Props) {
           <AlertCircle size={18} color="#ef4444" />
           <span>{status || "Profile not found."}</span>
         </div>
-        <button type="button" className={styles.nextBtn} onClick={fetchProfile}>
+        <Button type="button" variant="primary" size="md" className={styles.nextBtn} onClick={fetchProfile}>
           Retry
-        </button>
+        </Button>
       </div>
     );
   }
@@ -248,54 +249,43 @@ export default function Update({ email }: Props) {
 
       <div className={styles.stepNavigationRow}>
         {currentStep > 0 && (
-          <motion.button
-            whileTap={{ scale: 0.97 }}
-            whileHover={{ scale: 1.01 }}
-            transition={{ type: "spring", stiffness: 450, damping: 25 }}
+          <Button
             type="button"
+            variant="secondary"
+            size="md"
             className={styles.prevBtn}
             onClick={handlePrevStep}
             disabled={loading || isSaving}
           >
             Previous Step
-          </motion.button>
+          </Button>
         )}
 
         {currentStep < UPDATE_STEPS.length - 1 ? (
-          <motion.button
-            whileTap={{ scale: 0.97 }}
-            whileHover={{ scale: 1.01 }}
-            transition={{ type: "spring", stiffness: 450, damping: 25 }}
+          <Button
             type="button"
+            variant="primary"
+            size="md"
             className={styles.nextBtn}
             onClick={handleNextStep}
             disabled={isFormDisabled || isSaving}
           >
-            Continue to {UPDATE_STEPS[currentStep + 1]}
-          </motion.button>
+            {`Continue to ${UPDATE_STEPS[currentStep + 1]}`}
+          </Button>
         ) : (
-          <motion.button
-            whileTap={{ scale: 0.97 }}
-            whileHover={{ scale: 1.01 }}
-            transition={{ type: "spring", stiffness: 450, damping: 25 }}
+          <Button
             type="button"
+            variant="primary"
+            size="md"
+            loading={isSaving}
             className={`${styles.nextBtn} ${
               isFormDisabled ? styles.submitBtnDisabled : styles.submitBtnActive
             }`}
             onClick={handleUpdate}
             disabled={loading || isSaving || isFormDisabled}
           >
-            {isSaving ? (
-              <span className={styles.savingSpinnerWrap}>
-                <span className="btnSpinner" aria-hidden="true" />
-                <span>Saving Profile...</span>
-              </span>
-            ) : isFormDisabled ? (
-              "Locked (Cooldown)"
-            ) : (
-              "Save Profile"
-            )}
-          </motion.button>
+            {isFormDisabled ? "Locked (Cooldown)" : "Save Profile"}
+          </Button>
         )}
       </div>
 

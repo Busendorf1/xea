@@ -3,7 +3,8 @@ export function buildInitialProfileFormData(user: any): Record<string, any> {
     firstName: user?.firstName || "",
     lastName: user?.lastName || "",
     business_name: user?.business_name || "",
-    phone: user?.phone || "",
+    // Keep blank on edit so admins never accidentally overwrite a saved number with a masked value
+    phone: "",
     state: user?.state || "",
     country: user?.country || "",
     location: user?.location || "",

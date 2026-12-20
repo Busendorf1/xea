@@ -53,6 +53,7 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal(
     lightboxSwipeOffsetY,
     setLightboxSwipeOffsetY,
     initialVideoTime = 0,
+    isAudioLocked = false,
   } = props;
 
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -347,6 +348,7 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal(
                           hlsSrc={itemHlsSrc}
                           autoPlay={!isLightboxClosing}
                           initialTime={initialVideoTime}
+                          isMuteLocked={isAudioLocked}
                         />
                       ) : (
                         <button

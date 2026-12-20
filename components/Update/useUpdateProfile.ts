@@ -5,6 +5,10 @@ import { useRouter } from "next/navigation";
 import supabase from "@/lib/utils/db";
 import { MANUAL_LOCATION_PENDING_KEY } from "@/lib/utils/locationHelper";
 import { isAdminEmail } from "@/lib/adminHelper";
+import {
+  isMaskedPhoneNumber,
+  validatePhoneNumber,
+} from "@/lib/utils/phoneFormat";
 import { getProfileEditCooldownState } from "@/lib/utils/profileCooldown";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { ALL_TARGETING_OPTIONS, TargetingDimension } from "@/lib/categoryTargetingMap";
@@ -94,6 +98,16 @@ export function useUpdateProfile(email: string) {
           "Location is required. Please use 'Auto-detect location' to set your country, state, and city."
         );
         return false;
+      }
+      if (typeof formData.phone === "string" && formData.phone.trim()) {
+        const phoneCheck = validatePhoneNumber(formData.phone, resolvedCountry);
+        if (!phoneCheck.ok) {
+          setStatus(phoneCheck.error);
+          return false;
+        }
+        if (phoneCheck.normalized !== formData.phone) {
+          setFormData((prev) => ({ ...prev, phone: phoneCheck.normalized }));
+        }
       }
       return true;
     }
@@ -410,7 +424,20 @@ export function useUpdateProfile(email: string) {
         imageUrl = publicUrlData?.publicUrl || imageUrl;
       }
 
-      const payload = {
+      const resolvedCountry = formData.country ? formData.country : dbProfile.country;
+      const incomingPhone = typeof formData.phone === "string" ? formData.phone.trim() : "";
+      let phoneToSend: string | undefined;
+      if (incomingPhone && !isMaskedPhoneNumber(incomingPhone)) {
+        const phoneCheck = validatePhoneNumber(incomingPhone, resolvedCountry);
+        if (!phoneCheck.ok) {
+          setStatus(phoneCheck.error);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+        phoneToSend = phoneCheck.normalized;
+      }
+
+      const payload: Record<string, any> = {
         ...dbProfile,
         ...formData,
         username: formData.username?.trim() ? formData.username.trim() : dbProfile.username,
@@ -419,16 +446,22 @@ export function useUpdateProfile(email: string) {
         business_name: formData.business_name?.trim()
           ? formData.business_name.trim()
           : dbProfile.business_name,
-        phone: formData.phone?.trim() ? formData.phone.trim() : dbProfile.phone,
         email: formData.email?.trim() ? formData.email.trim() : dbProfile.email,
         dob: formData.dob || dbProfile.dob,
         bio: formData.bio !== undefined ? formData.bio.trim() : dbProfile.bio,
-        country: formData.country ? formData.country : dbProfile.country,
+        country: resolvedCountry,
         state: formData.state ? formData.state : dbProfile.state,
         location: formData.location ? formData.location : dbProfile.location,
         profileImage: imageUrl,
         has_updated_profile: true,
       };
+      // Never send masked asterisks or clear the saved DB phone when the user didn't change it
+      if (phoneToSend) {
+        payload.phone = phoneToSend;
+      } else {
+        delete payload.phone;
+      }
+      delete payload.phone_masked;
 
       if ("passphrase" in payload) {
         delete (payload as any).passphrase;

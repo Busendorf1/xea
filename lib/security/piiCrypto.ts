@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { promisify } from "util";
 import { env } from "../env";
+import { maskPhoneNumberUnified } from "../utils/phoneFormat";
 import {
   CNSA2_HKDF_INFO_BLIND_INDEX_V2,
   CNSA2_HKDF_INFO_PASSPHRASE_V2,
@@ -81,38 +82,67 @@ export function computeWalletPinProofKey(
 export { isEncryptedFieldValue, isWalletPinHashValue, isOneWayHashValue };
 
 /**
- * Resolves the raw platform master secret with fail-closed production enforcement.
+ * Resolves deduplicated, trimmed candidate master secrets in priority order.
+ * Primary secret (index 0) is ALWAYS used for new encryption & `pin:v2:` hashing.
+ * Additional configured secrets (previous rotated keys, `EARN_TOKEN_SECRET`, `AUTH0_SECRET`)
+ * are ONLY tried during PIN verification so PINs created before a secret was added/rotated
+ * continue to work and auto-upgrade transparently without false "wrong PIN" lockouts.
  */
-function getRawMasterSecret(): string {
-  const rawSecret =
-    process.env.PII_ENCRYPTION_KEY ||
-    process.env.EARN_TOKEN_SECRET ||
-    process.env.AUTH0_SECRET ||
-    env.AUTH0_SECRET;
+function parseCsvSecrets(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 16);
+}
 
+export function getCandidateMasterSecrets(): string[] {
   const isProduction =
     process.env.NODE_ENV === "production" ||
     process.env.VERCEL_ENV === "production" ||
     process.env.RENDER === "true";
 
-  if (!rawSecret || rawSecret === "xea-default-auth0-secret-key-32ch") {
+  const rawCandidates = [
+    process.env.PII_ENCRYPTION_KEY?.trim() || "",
+    ...parseCsvSecrets(process.env.PII_ENCRYPTION_KEY_PREVIOUS),
+    ...parseCsvSecrets(process.env.PII_ENCRYPTION_KEY_OLD),
+    process.env.EARN_TOKEN_SECRET?.trim() || "",
+    process.env.AUTH0_SECRET?.trim() || "",
+    env.AUTH0_SECRET?.trim() || "",
+    ...parseCsvSecrets(process.env.AUTH0_SECRET_PREVIOUS),
+  ].filter(Boolean);
+
+  const unique: string[] = [];
+  for (const s of rawCandidates) {
+    if (isProduction && s === "xea-default-auth0-secret-key-32ch") continue;
+    if (!unique.includes(s)) unique.push(s);
+  }
+
+  if (unique.length === 0) {
     if (isProduction) {
       throw new Error(
         "🚨 CRITICAL SECURITY ERROR: PII_ENCRYPTION_KEY, EARN_TOKEN_SECRET, or AUTH0_SECRET must be configured in production. Default fallback keys are strictly rejected."
       );
     }
-    return "xea-default-auth0-secret-key-32ch";
+    return ["xea-default-auth0-secret-key-32ch"];
   }
 
-  return rawSecret.trim();
+  return unique;
+}
+
+/**
+ * Resolves the primary platform master secret with fail-closed production enforcement.
+ */
+function getRawMasterSecret(): string {
+  return getCandidateMasterSecrets()[0];
 }
 
 /**
  * Legacy v1 deterministic 32-byte (256-bit) AES/HMAC key (preserved for 100% backward compatibility
  * with existing `enc:v1:`, `pin:v1:`, and `phone_hash` records).
  */
-function getLegacyMasterEncryptionKeyV1(): Buffer {
-  const rawSecret = getRawMasterSecret();
+function getLegacyMasterEncryptionKeyV1(secretOverride?: string): Buffer {
+  const rawSecret = secretOverride || getRawMasterSecret();
   return crypto.createHash("sha256").update(`xea-aes256gcm:${rawSecret}`).digest();
 }
 
@@ -267,27 +297,56 @@ export function verifyWalletPin(
   return verifyWalletPinAsync(pin, email, storedHash);
 }
 
+export interface WalletPinVerifyDetails {
+  valid: boolean;
+  needsUpgrade: boolean;
+  matchedPrimarySecret: boolean;
+  configError?: boolean;
+}
+
 /**
- * Non-blocking asynchronous PIN verification offloaded to libuv's C++ worker pool
- * with constant-time comparison (`crypto.timingSafeEqual`).
+ * Verifies a 4-digit Wallet PIN asynchronously using `pbkdf2Async` in constant time
+ * and reports whether the stored hash should be transparently upgraded to CNSA 2.0 `pin:v2:`
+ * with the current primary secret (e.g., matched via legacy `pin:v1:`, `hash:v1:`, or a
+ * configured fallback/previous master secret).
+ *
+ * Surfaces `configError: true` when no master secret is configured in production so callers
+ * return 503 instead of falsely charging a failed PIN attempt.
  */
-export async function verifyWalletPinAsync(
+export async function verifyWalletPinDetailedAsync(
   pin: string | null | undefined,
   email: string | null | undefined,
   storedHash: string | null | undefined
-): Promise<boolean> {
-  if (!pin || !email || !storedHash) return false;
+): Promise<WalletPinVerifyDetails> {
+  if (!pin || !email || !storedHash) {
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+  }
   const cleanPin = String(pin).trim();
-  if (!/^\d{4}$/.test(cleanPin)) return false;
+  if (!/^\d{4}$/.test(cleanPin)) {
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+  }
 
   const cleanEmail = String(email).trim().toLowerCase();
   const rawStored = String(storedHash).trim();
-  if (!rawStored) return false;
+  if (!rawStored) {
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+  }
+
+  let candidateSecrets: string[];
+  try {
+    candidateSecrets = getCandidateMasterSecrets();
+  } catch {
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false, configError: true };
+  }
 
   try {
     const proofKey = computeWalletPinProofKey(cleanEmail, cleanPin, rawStored);
     if (getL1PinProof(proofKey)) {
-      return true;
+      return {
+        valid: true,
+        needsUpgrade: !rawStored.startsWith(WALLET_PIN_PREFIX_V2),
+        matchedPrimarySecret: true,
+      };
     }
 
     let redisMod: { default?: any; isRedisReady?: () => boolean } | null = null;
@@ -304,62 +363,94 @@ export async function verifyWalletPinAsync(
         const cachedProof = await redisConnection.get(`pin:verified:v1:${proofKey}`);
         if (cachedProof === "1") {
           setL1PinProof(proofKey);
-          return true;
+          return {
+            valid: true,
+            needsUpgrade: !rawStored.startsWith(WALLET_PIN_PREFIX_V2),
+            matchedPrimarySecret: true,
+          };
         }
       } catch {}
     }
 
     let isMatch = false;
+    let matchedPrimarySecret = false;
+    let needsUpgrade = false;
 
     if (rawStored.startsWith(WALLET_PIN_PREFIX_V2)) {
       const parts = rawStored.slice(WALLET_PIN_PREFIX_V2.length).split(":");
-      if (parts.length !== 2) return false;
+      if (parts.length !== 2) {
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+      }
       const [saltHex, expectedHex] = parts;
       const randomSalt = Buffer.from(saltHex, "hex");
       const expectedBuf = Buffer.from(expectedHex, "hex");
-      if (randomSalt.length !== 16 || expectedBuf.length !== PBKDF2_V2_KEYLEN) return false;
+      if (randomSalt.length !== 16 || expectedBuf.length !== PBKDF2_V2_KEYLEN) {
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+      }
 
-      const rawSecret = getRawMasterSecret();
-      const pinSaltKey = hkdfSha384(rawSecret, randomSalt, CNSA2_HKDF_INFO_PIN_SALT_V2, 48);
-      const compositeSalt = crypto
-        .createHmac("sha384", pinSaltKey)
-        .update(`wallet-pin-salt-v2:${cleanEmail}:`)
-        .update(randomSalt)
-        .digest();
+      for (let i = 0; i < candidateSecrets.length; i++) {
+        const pinSaltKey = hkdfSha384(
+          candidateSecrets[i],
+          randomSalt,
+          CNSA2_HKDF_INFO_PIN_SALT_V2,
+          48
+        );
+        const compositeSalt = crypto
+          .createHmac("sha384", pinSaltKey)
+          .update(`wallet-pin-salt-v2:${cleanEmail}:`)
+          .update(randomSalt)
+          .digest();
 
-      const candidateBuf = await pbkdf2Async(
-        `pin:v2:${cleanEmail}:${cleanPin}`,
-        compositeSalt,
-        PBKDF2_V2_ITERATIONS,
-        PBKDF2_V2_KEYLEN,
-        "sha512"
-      );
+        const candidateBuf = await pbkdf2Async(
+          `pin:v2:${cleanEmail}:${cleanPin}`,
+          compositeSalt,
+          PBKDF2_V2_ITERATIONS,
+          PBKDF2_V2_KEYLEN,
+          "sha512"
+        );
 
-      isMatch = crypto.timingSafeEqual(candidateBuf, expectedBuf);
+        if (crypto.timingSafeEqual(candidateBuf, expectedBuf)) {
+          isMatch = true;
+          matchedPrimarySecret = i === 0;
+          needsUpgrade = i !== 0;
+          break;
+        }
+      }
     } else if (rawStored.startsWith(WALLET_PIN_PREFIX_V1)) {
       const parts = rawStored.slice(WALLET_PIN_PREFIX_V1.length).split(":");
-      if (parts.length !== 2) return false;
+      if (parts.length !== 2) {
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+      }
       const [saltHex, expectedHex] = parts;
       const randomSalt = Buffer.from(saltHex, "hex");
       const expectedBuf = Buffer.from(expectedHex, "hex");
-      if (randomSalt.length !== 16 || expectedBuf.length !== PBKDF2_V1_KEYLEN) return false;
+      if (randomSalt.length !== 16 || expectedBuf.length !== PBKDF2_V1_KEYLEN) {
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+      }
 
-      const masterKey = getLegacyMasterEncryptionKeyV1();
-      const compositeSalt = crypto
-        .createHmac("sha256", masterKey)
-        .update(`wallet-pin-salt:${cleanEmail}:`)
-        .update(randomSalt)
-        .digest();
+      for (let i = 0; i < candidateSecrets.length; i++) {
+        const masterKey = getLegacyMasterEncryptionKeyV1(candidateSecrets[i]);
+        const compositeSalt = crypto
+          .createHmac("sha256", masterKey)
+          .update(`wallet-pin-salt:${cleanEmail}:`)
+          .update(randomSalt)
+          .digest();
 
-      const candidateBuf = await pbkdf2Async(
-        `pin:${cleanEmail}:${cleanPin}`,
-        compositeSalt,
-        PBKDF2_V1_ITERATIONS,
-        PBKDF2_V1_KEYLEN,
-        "sha256"
-      );
+        const candidateBuf = await pbkdf2Async(
+          `pin:${cleanEmail}:${cleanPin}`,
+          compositeSalt,
+          PBKDF2_V1_ITERATIONS,
+          PBKDF2_V1_KEYLEN,
+          "sha256"
+        );
 
-      isMatch = crypto.timingSafeEqual(candidateBuf, expectedBuf);
+        if (crypto.timingSafeEqual(candidateBuf, expectedBuf)) {
+          isMatch = true;
+          matchedPrimarySecret = i === 0;
+          needsUpgrade = true;
+          break;
+        }
+      }
     } else if (rawStored.startsWith(ONE_WAY_HASH_PREFIX_V1)) {
       const expectedHex = rawStored.slice(ONE_WAY_HASH_PREFIX_V1.length);
       const candidateHex = crypto
@@ -368,11 +459,15 @@ export async function verifyWalletPinAsync(
         .digest("hex");
       const a = Buffer.from(candidateHex, "hex");
       const b = Buffer.from(expectedHex, "hex");
-      if (a.length !== b.length) return false;
+      if (a.length !== b.length) {
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+      }
       isMatch = crypto.timingSafeEqual(a, b);
+      matchedPrimarySecret = isMatch;
+      needsUpgrade = isMatch;
     }
 
-    if (isMatch) {
+    if (isMatch && matchedPrimarySecret) {
       setL1PinProof(proofKey);
       if (redisReady && typeof redisConnection?.set === "function") {
         redisConnection
@@ -381,10 +476,23 @@ export async function verifyWalletPinAsync(
       }
     }
 
-    return isMatch;
+    return { valid: isMatch, needsUpgrade, matchedPrimarySecret };
   } catch {
-    return false;
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
   }
+}
+
+/**
+ * Non-blocking asynchronous PIN verification offloaded to libuv's C++ worker pool
+ * with constant-time comparison (`crypto.timingSafeEqual`).
+ */
+export async function verifyWalletPinAsync(
+  pin: string | null | undefined,
+  email: string | null | undefined,
+  storedHash: string | null | undefined
+): Promise<boolean> {
+  const details = await verifyWalletPinDetailedAsync(pin, email, storedHash);
+  return details.valid;
 }
 
 /**
@@ -504,15 +612,11 @@ export function decryptProfilePII<T extends Record<string, any>>(user: T | null)
 /**
  * Masks a phone number for client-facing profile/SSR responses so browser DevTools
  * cannot extract the full registered phone number used for withdrawal verification.
- * Example: "+2348012345678" -> "••••••••5678"
+ * Uses leading asterisks (`*`) leaving only the last 2 digits visible.
+ * Example: "+2348012345678" -> "***********78"
  */
 export function maskPhoneNumber(phone: string | null | undefined): string {
-  if (!phone || typeof phone !== "string") return "";
-  const trimmed = phone.trim();
-  if (!trimmed) return "";
-  const digits = trimmed.replace(/\D/g, "");
-  if (digits.length <= 4) return "••••";
-  return `${"•".repeat(Math.min(8, digits.length - 4))}${digits.slice(-4)}`;
+  return maskPhoneNumberUnified(phone);
 }
 
 /**

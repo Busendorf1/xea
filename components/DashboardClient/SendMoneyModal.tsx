@@ -8,6 +8,7 @@ import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/cli
 import { UserProfile } from "./types";
 import { TransferSuccessData } from "@/components/ui/TransferSuccessModal";
 import Avatar from "@/components/ui/Avatar";
+import Button from "@/components/ui/Button";
 import type { TransferBeneficiary } from "@/lib/payments/beneficiariesHelper";
 import styles from "./DashboardModals.module.css";
 
@@ -647,13 +648,15 @@ export default function SendMoneyModal({
                         </span>
                       </div>
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      variant="primary"
+                      size="sm"
                       className={styles.historySendAgainBtn}
                       onClick={() => handleSelectBeneficiary(activeHistoryBeneficiary)}
                     >
                       Send Again
-                    </button>
+                    </Button>
                   </div>
 
                   <div className={styles.historyStatsGrid}>
@@ -921,8 +924,11 @@ export default function SendMoneyModal({
 
                 {sendMoneyError && <div className={styles.errorText}>{sendMoneyError}</div>}
 
-                <button
+                <Button
                   type="submit"
+                  variant="primary"
+                  size="md"
+                  loading={submittingSend}
                   disabled={
                     submittingSend ||
                     user.balance <= 0 ||
@@ -931,8 +937,8 @@ export default function SendMoneyModal({
                   }
                   className={styles.submitBtn}
                 >
-                  {submittingSend ? "Processing Transfer..." : "Send Funds Instantly"}
-                </button>
+                  Send Funds Instantly
+                </Button>
               </form>
             )}
           </motion.div>

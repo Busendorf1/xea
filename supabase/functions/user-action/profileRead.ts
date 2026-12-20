@@ -2,6 +2,7 @@ import { getVerifiedUserEmail } from "../_shared/auth.ts";
 import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
 import { errorResponse, isAdminEmail, jsonResponse } from "../_shared/cors.ts";
 import { decryptProfilePIIEdge } from "../_shared/crypto.ts";
+import { maskPhoneNumberUnifiedEdge } from "../_shared/phoneFormat.ts";
 
 const PROFILE_COOLDOWN_MS = 15 * 24 * 60 * 60 * 1000;
 const PERMANENT_BAN_REASONS = new Set(["admin_perm_banned", "perm_banned"]);
@@ -310,6 +311,8 @@ export async function fetchProfileData(
     rawUserRow: userRow,
     data: {
       ...decrypted,
+      phone: maskPhoneNumberUnifiedEdge(decrypted.phone),
+      phone_masked: maskPhoneNumberUnifiedEdge(decrypted.phone),
       is_admin: adminUser,
       cooldown_until: userRow.suspended_until || null,
       security_hold_until: userRow.security_hold_until || null,

@@ -144,9 +144,39 @@ export function toMinorUnit(amount: number): number {
 export const MIN_AD_ATTENTIONS = 100;
 export const MAX_AD_DURATION_DAYS = 90;
 
-export const MIN_WITHDRAWAL_NGN = 10;
+export const MIN_WITHDRAWAL_NGN = 165;
+export const KORA_MIN_PAYOUT_NGN = 100;
+export const KORA_MAX_PAYOUT_NGN = 2_000_000;
 export const MIN_WITHDRAWAL_USD = 1;
 export const MIN_WITHDRAWAL_USD_EQUIVALENT_NGN = NGN_PER_USD * MIN_WITHDRAWAL_USD;
+
+// Paayh Platform Fee charged per transaction: ₦10 (Nigeria) or $0.01 (Global / USD)
+export const PAAYH_PLATFORM_FEE_NGN = 10;
+export const PAAYH_PLATFORM_FEE_USD = 0.01;
+export const PAAYH_PLATFORM_FEE_USD_EQUIVALENT_NGN = NGN_PER_USD * PAAYH_PLATFORM_FEE_USD;
+
+export function getPaayhPlatformFee(country?: string | null): {
+  currency: PlatformCurrency;
+  amountLocal: number;
+  amountNgn: number;
+  formatted: string;
+} {
+  const isUSD = getUserCurrency(country) === "USD";
+  if (isUSD) {
+    return {
+      currency: "USD",
+      amountLocal: PAAYH_PLATFORM_FEE_USD,
+      amountNgn: PAAYH_PLATFORM_FEE_USD_EQUIVALENT_NGN,
+      formatted: `$${PAAYH_PLATFORM_FEE_USD.toFixed(2)}`,
+    };
+  }
+  return {
+    currency: "NGN",
+    amountLocal: PAAYH_PLATFORM_FEE_NGN,
+    amountNgn: PAAYH_PLATFORM_FEE_NGN,
+    formatted: `₦${PAAYH_PLATFORM_FEE_NGN.toFixed(2)}`,
+  };
+}
 
 export function getMinWithdrawalAmount(country?: string | null): {
   currency: PlatformCurrency;
@@ -173,31 +203,31 @@ export function getMinWithdrawalAmount(country?: string | null): {
 
 // Selectable floor rates in NGN (religion removed; creators_and_artist added)
 export const NGN_AD_RATES: Record<string, number> = {
-  individual: 15,
-  creators_and_artist: 25,
-  business: 37,
-  product_sales: 49,
-  government: 599,
-  politics: 675,
+  individual: 25,
+  creators_and_artist: 49,
+  business: 76,
+  product_sales: 89,
+  government: 635,
+  politics: 748,
 };
 
 // Selectable floor rates in USD with 4x value baseline (NGN / 1500 * 4)
 export const USD_AD_RATES: Record<string, number> = {
-  individual: 0.04,
-  creators_and_artist: 0.07,
-  business: 0.10,
-  product_sales: 0.13,
-  government: 1.60,
-  politics: 1.80,
+  individual: 0.07,
+  creators_and_artist: 0.13,
+  business: 0.20,
+  product_sales: 0.24,
+  government: 1.69,
+  politics: 1.99,
 };
 
 // Read-only fallback rates for legacy `religion` ads already persisted in DB
 export const LEGACY_NGN_AD_RATES: Record<string, number> = {
-  religion: 675,
+  religion: 748,
 };
 
 export const LEGACY_USD_AD_RATES: Record<string, number> = {
-  religion: 1.80,
+  religion: 1.99,
 };
 
 export const AD_CATEGORY_LABELS: Record<string, string> = {
@@ -261,9 +291,9 @@ export function getLocalizedAdFloorRate(category: string, country?: string | nul
   const isUSD = getUserCurrency(country) === "USD";
   const cat = category.trim().toLowerCase();
   if (isUSD) {
-    return USD_AD_RATES[cat] ?? LEGACY_USD_AD_RATES[cat] ?? 0.04;
+    return USD_AD_RATES[cat] ?? LEGACY_USD_AD_RATES[cat] ?? 0.07;
   }
-  return NGN_AD_RATES[cat] ?? LEGACY_NGN_AD_RATES[cat] ?? 15;
+  return NGN_AD_RATES[cat] ?? LEGACY_NGN_AD_RATES[cat] ?? 25;
 }
 
 /**

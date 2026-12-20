@@ -1,4 +1,5 @@
 import { isRedisReady } from "@/lib/redis";
+import { isMaskedPhoneNumber } from "@/lib/utils/phoneFormat";
 
 /**
  * Compares two numeric digit-only phone strings cleanly:
@@ -29,7 +30,7 @@ export function detectGenuinePhoneChange(params: {
 }): boolean {
   const { rawIncomingPhone, newPhoneDigits, newPhoneHashes, existingUser, decryptPhoneFn } = params;
   const rawStr = typeof rawIncomingPhone === "string" ? rawIncomingPhone.trim() : "";
-  if (!rawStr || rawStr.includes("*") || !newPhoneDigits || !existingUser) {
+  if (!rawStr || isMaskedPhoneNumber(rawStr) || !newPhoneDigits || !existingUser) {
     return false;
   }
 

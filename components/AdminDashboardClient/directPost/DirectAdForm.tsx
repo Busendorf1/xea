@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Megaphone, Sparkles } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "../adminStyles";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { BehavioralTargetingSection } from "./BehavioralTargetingSection";
@@ -391,13 +392,17 @@ export function DirectAdForm({
         }
       />
 
-      <button type="submit" disabled={uploading} className={styles.btnSubmit}>
-        {uploading
-          ? "Uploading assets & publishing..."
-          : isPlainAd
-            ? "Publish Plain Announcement (Free)"
-            : "Publish Branded Platform Ad (Free)"}
-      </button>
+      <Button
+        type="submit"
+        variant="primary"
+        size="lg"
+        loading={uploading}
+        disabled={uploading}
+      >
+        {isPlainAd
+          ? "Publish Plain Announcement (Free)"
+          : "Publish Branded Platform Ad (Free)"}
+      </Button>
     </form>
   );
 }

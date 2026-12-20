@@ -6,6 +6,7 @@ import styles from "./adminStyles";
 import miscStyles from "./AdminMiscExtras.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
+import Button from "@/components/ui/Button";
 import type { ChartLaunchRequest } from "@/lib/admin/adminTimeseriesDefs";
 import { GraphTriggerButton } from "./AdminMetricChartModal";
 
@@ -358,89 +359,93 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
                               }
                             />
                           )}
-                          <button
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
                             disabled={userActionSubmitting}
+                            icon={<User size={13} />}
                             onClick={(e) => {
                               e.stopPropagation();
                               setSelectedUser({ ...user, initialTab: "profile" });
                             }}
-                            className={styles.btnAction}
                             title="Open full profile, edit details, view wallet & export user data"
                           >
-                            <User size={13} className={styles.iconBtnSpacing} />
                             Manage Profile
-                          </button>
-                          <button
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
                             disabled={userActionSubmitting}
+                            icon={<FileText size={13} />}
                             onClick={(e) => {
                               e.stopPropagation();
                               setSelectedUser({ ...user, initialTab: "statement" });
                             }}
-                            className={styles.btnAction}
                             title="View and download this user's account statement"
                           >
-                            <FileText size={13} className={styles.iconBtnSpacing} />
                             Statement
-                          </button>
-                          <button
+                          </Button>
+                          <Button
+                            type="button"
+                            variant={isMonetized ? "danger" : "primary"}
+                            size="sm"
+                            loading={activeActionId === `toggle-monetize-${user.id}`}
                             disabled={userActionSubmitting}
                             onClick={(e) => {
                               e.stopPropagation();
                               handleToggleMonetization(user);
                             }}
-                            className={`${styles.btnAction} ${isMonetized ? styles.btnDanger : styles.btnSuccess}`}
                           >
-                            {activeActionId === `toggle-monetize-${user.id}` && (
-                              <span className={styles.btnSpinner} />
-                            )}
-                            {activeActionId === `toggle-monetize-${user.id}`
-                              ? isMonetized ? "Disabling..." : "Enabling..."
-                              : isMonetized ? "Disable Earn" : "Enable Earn"}
-                          </button>
+                            {isMonetized ? "Disable Earn" : "Enable Earn"}
+                          </Button>
                           {/* AGENT TOGGLE BUTTON */}
                           {user.is_agent ? (
-                            <button
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              loading={activeActionId === `toggle-agent-${user.id}`}
                               disabled={userActionSubmitting}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleToggleAgent && handleToggleAgent(user, false);
                               }}
-                              className={`${styles.btnAction} ${styles.btnWarning}`}
                               title="Revoke official agent status"
                             >
-                              {activeActionId === `toggle-agent-${user.id}` && (
-                                <span className={styles.btnSpinner} />
-                              )}
-                              {activeActionId === `toggle-agent-${user.id}` ? "Revoking..." : "Revoke Agent"}
-                            </button>
+                              Revoke Agent
+                            </Button>
                           ) : !user.is_agent_banned ? (
-                            <button
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              loading={activeActionId === `toggle-agent-${user.id}`}
                               disabled={userActionSubmitting}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleToggleAgent && handleToggleAgent(user, true);
                               }}
-                              className={`${styles.btnAction} ${styles.btnSuccess}`}
                               title="Make this user an official Agent"
                             >
-                              {activeActionId === `toggle-agent-${user.id}` && (
-                                <span className={styles.btnSpinner} />
-                              )}
-                              {activeActionId === `toggle-agent-${user.id}` ? "Activating..." : "+ Make Agent"}
-                            </button>
+                              + Make Agent
+                            </Button>
                           ) : null}
-                          <button
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
                             disabled={userActionSubmitting}
+                            icon={<Shield size={13} />}
                             onClick={(e) => {
                               e.stopPropagation();
                               setSelectedUser({ ...user, initialTab: "security" });
                             }}
-                            className={`${styles.btnAction} ${styles.adminCls_51}`}
                             title="Open security tab: temporary ban timer, ad restrict, monetization lock & deletion"
                           >
-                            <Shield size={13} className={styles.iconBtnSpacing} />
-                            Security & Bans
-                          </button>
+                            Security &amp; Bans
+                          </Button>
                         </div>
                       </td>
                     </tr>

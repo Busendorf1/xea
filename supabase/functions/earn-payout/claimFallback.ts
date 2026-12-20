@@ -2,6 +2,11 @@ import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
 import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
 import { archiveExhaustedAd } from "./tokenAndArchive.ts";
+import { computeCampaignBroadeningPlanEdge } from "../_shared/targetingRank.ts";
+import {
+  evaluateFreshCohortEnrollmentEdge,
+  loadReservedSlotsByAdIdsEdge,
+} from "../_shared/retargetCohort.ts";
 
 export interface FallbackEarningPaymentContext {
   adId: string;
@@ -128,18 +133,70 @@ export async function executeDirectDbEarnFallback(params: {
     .maybeSingle();
 
   const existingViews = Number(existingImp?.view_count || 0);
-  if (existingViews >= freqCap) {
+  const edgePlan = computeCampaignBroadeningPlanEdge(adRow);
+  const effCap = Math.max(freqCap, edgePlan.effectiveUserCap);
+  if (existingViews >= effCap) {
     return jsonResponse(
-      { success: false, code: "ALREADY_EARNED", error: "You have already earned from this campaign." },
-      409,
+      {
+        success: false,
+        code: "FREQUENCY_CAP_REACHED",
+        error: "Frequency cap reached for this campaign.",
+        views: existingViews,
+        cap: effCap,
+      },
+      400,
+    );
+  }
+
+  // Cohort lock-in: fresh viewers cannot consume slots reserved for enrolled retarget viewers
+  if (existingViews === 0 && effCap > 1) {
+    const reservedMap = await loadReservedSlotsByAdIdsEdge([adId], supabase);
+    const reservedSlots = Number(reservedMap[adId] || 0);
+    const cohortCheck = evaluateFreshCohortEnrollmentEdge({
+      impressionsTarget: targetImpressions,
+      impressionCount: currentImpCount,
+      effectiveUserCap: effCap,
+      broadeningStage: edgePlan.broadeningStage,
+      reservedSlots,
+      isPlatformPost: edgePlan.isUnpaidPlatform,
+    });
+    if (!cohortCheck.allowed) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "SLOTS_RESERVED",
+          error: "This campaign's remaining slots are currently reserved for enrolled viewers.",
+          reserved_slots: cohortCheck.reservedSlots,
+          unreserved_slots: cohortCheck.unreservedSlots,
+          cap: effCap,
+        },
+        409,
+      );
+    }
+  }
+
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const lastDate = existingImp?.last_viewed_at ? String(existingImp.last_viewed_at).slice(0, 10) : "";
+  const todayViews = lastDate === todayUtc ? Number(existingImp?.today_view_count || 0) : 0;
+  const dailyCap = Math.max(1, edgePlan.dailyUserCap);
+
+  if (existingViews > 0 && todayViews >= dailyCap) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "RETARGET_COOLDOWN",
+        error: "Daily retarget earn limit reached for this campaign. Please try again tomorrow.",
+        views: existingViews,
+        cap: effCap,
+        retryAfterSeconds: 3600,
+      },
+      429,
     );
   }
 
   if (existingViews > 0 && existingImp?.last_viewed_at) {
     const lastMs = new Date(String(existingImp.last_viewed_at)).getTime();
-    const days = Math.max(1, Number(adRow.campaign_days || 1));
-    const dailyCap = Math.max(1, Math.ceil(freqCap / days));
-    const spacingMs = Math.floor(86_400_000 / dailyCap);
+    const spacingMs = edgePlan.minSpacingMs;
     const elapsedMs = Date.now() - lastMs;
     if (Number.isFinite(lastMs) && elapsedMs + 120_000 < spacingMs) {
       const retryAfterSeconds = Math.max(1, Math.ceil((lastMs + spacingMs - Date.now()) / 1000));
@@ -171,7 +228,7 @@ export async function executeDirectDbEarnFallback(params: {
 
   if (adUpdErr || !updatedAd) {
     return jsonResponse(
-      { success: false, code: "ALREADY_EARNED", error: "Impression slot claimed concurrently. Please refresh." },
+      { success: false, code: "CONCURRENT_CLAIM", error: "Impression slot claimed concurrently. Please refresh." },
       409,
     );
   }

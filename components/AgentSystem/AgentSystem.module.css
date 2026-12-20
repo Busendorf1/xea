@@ -557,3 +557,32 @@
     overscroll-behavior-y: contain;
   }
 }
+
+/* Duo Book-Mode: keep Agent modal inside Right Screen 1 0 */
+@media (horizontal-viewport-segments: 2) {
+  .modalBackdrop {
+    padding-left: calc(env(viewport-segment-left 1 0, 50vw) + 14px);
+    padding-right: max(14px, var(--safe-right, env(safe-area-inset-right, 0px)));
+    box-sizing: border-box;
+  }
+
+  .modalCard {
+    max-width: min(420px, calc(env(viewport-segment-width 1 0, 50vw) - 28px));
+    max-height: calc(100dvh - 28px);
+  }
+}
+
+/* Duo Flex-Mode: keep Agent modal inside Top Screen 0 0 above fold */
+@media (vertical-viewport-segments: 2) {
+  .modalBackdrop {
+    padding-top: max(12px, var(--safe-top, env(safe-area-inset-top, 0px)));
+    padding-bottom: calc(100dvh - env(viewport-segment-bottom 0 0, 50dvh) + 12px);
+    box-sizing: border-box;
+  }
+
+  .modalCard {
+    max-height: calc(
+      env(viewport-segment-height 0 0, 50dvh) - 24px - var(--safe-top, env(safe-area-inset-top, 0px))
+    );
+  }
+}

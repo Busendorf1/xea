@@ -24,6 +24,13 @@ import {
 } from "@/lib/ads/ctaRestrictions";
 import baseStyles from "./page.module.css";
 import creativeStyles from "./Step3Creative.module.css";
+import {
+  formatPhoneInputLive,
+  normalizePhoneToE164,
+  PHONE_FORMAT_HINT,
+  PHONE_PLACEHOLDER,
+  validatePhoneNumber,
+} from "@/lib/utils/phoneFormat";
 
 const styles = { ...baseStyles, ...creativeStyles };
 
@@ -49,7 +56,7 @@ const BUTTON_META_MAP: Record<string, ButtonMeta> = {
     icon: <MessageCircle size={18} />,
     previewLabel: "WhatsApp",
     inputType: "tel",
-    placeholder: "e.g. +2348012345678 or +14155552671 (include country code)",
+    placeholder: PHONE_PLACEHOLDER,
   },
   phone: {
     title: "Direct Phone Call",
@@ -57,7 +64,7 @@ const BUTTON_META_MAP: Record<string, ButtonMeta> = {
     icon: <Phone size={18} />,
     previewLabel: "Call Now",
     inputType: "tel",
-    placeholder: "e.g. 234904567890",
+    placeholder: PHONE_PLACEHOLDER,
   },
   website: {
     title: "External Website",
@@ -244,6 +251,7 @@ export default function Step3ContactButtonsSection({
             };
 
             const isEmail = type === "email";
+            const isPhoneField = type === "phone" || type === "whatsapp";
             const value =
               type !== "read_more"
                 ? formSelections.actionDetails[
@@ -251,6 +259,11 @@ export default function Step3ContactButtonsSection({
                   ] || ""
                 : "";
             const isEmailInvalid = isEmail && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+            const phoneValidation =
+              isPhoneField && value
+                ? validatePhoneNumber(value, formSelections.country, { required: false })
+                : null;
+            const isPhoneInvalid = Boolean(phoneValidation && !phoneValidation.ok);
 
             const toggleButton = () => {
               if (isLimitReached) return;
@@ -327,23 +340,48 @@ export default function Step3ContactButtonsSection({
                       <div className={styles.actionInputContainer}>
                         <span className={styles.actionInputLeadingIcon}>{meta.icon}</span>
                         <input
-                          type={isEmail ? "email" : meta.inputType}
+                          type={isEmail ? "email" : isPhoneField ? "tel" : meta.inputType}
+                          inputMode={isPhoneField ? "tel" : undefined}
+                          autoComplete={isPhoneField ? "tel" : undefined}
+                          maxLength={isPhoneField ? 16 : undefined}
                           placeholder={meta.placeholder}
                           value={value}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const nextVal = isPhoneField
+                              ? formatPhoneInputLive(e.target.value)
+                              : e.target.value;
                             setFormSelections((prev) => ({
                               ...prev,
                               actionDetails: {
                                 ...prev.actionDetails,
-                                [type]: e.target.value,
+                                [type]: nextVal,
                               },
-                            }))
-                          }
+                            }));
+                          }}
+                          onBlur={() => {
+                            if (!isPhoneField || !value) return;
+                            const normalized = normalizePhoneToE164(value, formSelections.country);
+                            if (normalized && normalized !== value) {
+                              setFormSelections((prev) => ({
+                                ...prev,
+                                actionDetails: {
+                                  ...prev.actionDetails,
+                                  [type]: normalized,
+                                },
+                              }));
+                            }
+                          }}
                           className={`${styles.inputBox} ${styles.actionInputStyled} ${
-                            isEmailInvalid ? styles.inputError : ""
+                            isEmailInvalid || isPhoneInvalid ? styles.inputError : ""
                           }`}
                         />
                       </div>
+                    )}
+
+                    {isPhoneField && !isPhoneInvalid && (
+                      <p style={{ fontSize: "0.74rem", color: "var(--text-muted)", margin: "4px 0 0" }}>
+                        {PHONE_FORMAT_HINT}
+                      </p>
                     )}
 
                     <div className={styles.actionPreviewChip}>
@@ -356,6 +394,9 @@ export default function Step3ContactButtonsSection({
 
                     {isEmailInvalid && (
                       <p className={styles.error}>Please enter a valid email address.</p>
+                    )}
+                    {isPhoneInvalid && phoneValidation && !phoneValidation.ok && (
+                      <p className={styles.error}>{phoneValidation.error}</p>
                     )}
                   </div>
                 )}

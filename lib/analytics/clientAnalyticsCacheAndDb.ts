@@ -211,10 +211,10 @@ export async function queryImpressionsByAdIds(
 
 function getFallbackAverage16sNgn(): number {
   const floors = Object.values(NGN_AD_RATES).filter((v) => Number.isFinite(v) && v > 0);
-  if (floors.length === 0) return 37;
-  // Use typical balanced baseline across commercial & personal tiers (business=37)
+  if (floors.length === 0) return 76;
+  // Use typical balanced baseline across commercial & personal tiers (business=76)
   const sum = floors.reduce((acc, v) => acc + v, 0);
-  return round2(Math.min(sum / floors.length, NGN_AD_RATES.business || 37));
+  return round2(Math.min(sum / floors.length, NGN_AD_RATES.business || 76));
 }
 
 export async function getCachedWeightedAttention16sNgn(dbClient: any): Promise<number> {

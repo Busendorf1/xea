@@ -2,6 +2,7 @@
 
 import React from "react";
 import { ShieldAlert, XCircle } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import suiteStyles from "./AdminUserSuiteExtras.module.css";
 
@@ -153,15 +154,20 @@ export function AdminUserSuiteAgencyBanModal({
         </div>
 
         <div className={styles.modalFooter}>
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
+            disabled={userActionSubmitting}
             onClick={onClose}
-            className={styles.btnAction}
           >
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="danger"
+            size="sm"
+            loading={userActionSubmitting}
             disabled={userActionSubmitting || !agencyBanReason.trim()}
             onClick={async () => {
               if (!agencyBanReason.trim()) {
@@ -170,10 +176,9 @@ export function AdminUserSuiteAgencyBanModal({
               }
               onConfirmBan();
             }}
-            className={`${styles.btnAction} ${styles.btnDanger}`}
           >
-            {userActionSubmitting ? "Applying Ban..." : "Apply Agency Ban"}
-          </button>
+            Apply Agency Ban
+          </Button>
         </div>
       </div>
     </div>

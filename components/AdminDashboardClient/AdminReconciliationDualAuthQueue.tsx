@@ -2,6 +2,7 @@
 
 import React from "react";
 import { ShieldCheck, RefreshCw, Search, X } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 
 export interface AdminReconciliationDualAuthQueueProps {
@@ -267,22 +268,25 @@ export function AdminReconciliationDualAuthQueue({
 
                   {isPending && (
                     <div className={`${styles.cardFooter} ${styles.adminCls_125}`}>
-                      <button
+                      <Button
                         type="button"
+                        variant="primary"
+                        size="sm"
+                        loading={approvingRequestId === req.id}
+                        disabled={Boolean(approvingRequestId)}
                         onClick={() => handleApproveRequest(req.id)}
-                        disabled={approvingRequestId === req.id}
-                        className={`${styles.btnAction} ${styles.btnSuccess} ${styles.adminCls_126}`}
                       >
-                        {approvingRequestId === req.id ? "Approving..." : "Approve and Execute"}
-                      </button>
-                      <button
+                        Approve and Execute
+                      </Button>
+                      <Button
                         type="button"
+                        variant="danger"
+                        size="sm"
+                        disabled={Boolean(approvingRequestId)}
                         onClick={() => handleRejectRequest(req.id)}
-                        disabled={approvingRequestId === req.id}
-                        className={`${styles.btnAction} ${styles.btnDanger} ${styles.adminCls_126}`}
                       >
                         Reject
-                      </button>
+                      </Button>
                     </div>
                   )}
                 </div>

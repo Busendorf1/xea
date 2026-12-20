@@ -2,6 +2,7 @@
 
 import React from "react";
 import { ShieldCheck, Zap, UserCheck } from "lucide-react";
+import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import miscStyles from "./AdminMiscExtras.module.css";
 import {
@@ -187,17 +188,18 @@ export default function AdminSendNotificationsTab({
             </div>
           )}
 
-          <button
+          <Button
             type="submit"
+            variant="primary"
+            size="lg"
+            loading={notificationLoading}
             disabled={notificationLoading}
-            className={`${styles.btnSubmit} ${styles.adminCls_91}`}
+            className={styles.adminCls_91}
           >
-            {notificationLoading
-              ? "Dispatching notification..."
-              : !isSingleUser
-                ? "Broadcast Single-Row Announcement"
-                : "Send Direct User Notification"}
-          </button>
+            {!isSingleUser
+              ? "Broadcast Single-Row Announcement"
+              : "Send Direct User Notification"}
+          </Button>
         </form>
       </div>
     </>

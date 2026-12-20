@@ -69,7 +69,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p3_attention: {
     id: 'promoter_p3_attention',
     aiMessage:
-      'Yes, because your ad never interrupts uninterested scrollers. Listeners pick their own topics: fashion lovers see fashion, fitness fans see gym offers. Rewarding their focus retains calm attention for 16 to 32 seconds so your message truly lands.',
+      'Yes, because your ad never interrupts uninterested scrollers. Listeners pick their own topics: fashion lovers see fashion, fitness fans see gym offers. Rewarding their focus retains calm attention for 20 to 40 seconds so your message truly lands.',
     referralLink: {
       label: 'Read Creative Guidelines and Attention Insights',
       url: '/advertiser-guidelines',
@@ -279,7 +279,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p10_fairer: {
     id: 'promoter_p10_fairer',
     aiMessage:
-      'Instead of paying for skipped impressions and bot waste, you pay for guaranteed watch time in front of interested humans, while Listeners earn up to 85% of the impression rate and Paayh takes a 15% charge on the value created for you. Both sides win.',
+      'Instead of paying for skipped impressions and bot waste, you pay for guaranteed watch time in front of interested humans, while Listeners earn up to 82% of the impression rate and Paayh takes an 18% charge on the value created for you. Both sides win.',
     referralLink: {
       label: 'Read Platform Mission on About Page',
       url: '/about',
