@@ -8,6 +8,7 @@ import {
   mintWalletUnlockTokenEdge,
   PIN_LOCKOUT_MINUTES,
   PIN_MAX_FAILED_ATTEMPTS,
+  recordLocalWalletRevocationEdge,
   recordPinAttemptDb,
   resetWalletPinEdge,
 } from "../_shared/walletPin.ts";
@@ -223,8 +224,10 @@ export async function handleWalletPinAction(
   // Explicit server-side Wallet re-lock: immediately revokes any active 5-min walletUnlockToken
   // across both Web and Mobile Edge whenever the user hides balance, backgrounds the app, or signs out.
   if (pinAction === "lock") {
+    const revokedAtMs = Date.now();
+    recordLocalWalletRevocationEdge(cleanEmail, revokedAtMs);
     await upstashPipeline([
-      ["SET", `wallet_unlock_revoked_before:${cleanEmail}`, String(Date.now()), "EX", 600],
+      ["SET", `wallet_unlock_revoked_before:${cleanEmail}`, String(revokedAtMs), "EX", 600],
     ]).catch(() => null);
     return jsonResponse({ success: true, locked: true });
   }

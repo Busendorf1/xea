@@ -34,10 +34,14 @@ export class PayoutProvider {
     bankCode: string
   ): Promise<{ account_number: string; account_name: string }> {
     const cleanAccount = String(accountNumber || "").replace(/\D/g, "");
+    const cleanBankCode = String(bankCode || "").trim();
     if (cleanAccount.length !== 10) {
       throw new Error(
         cleanAccount.length < 10 ? "Account number is too short" : "Account number is too long"
       );
+    }
+    if (!cleanBankCode) {
+      throw new Error("Invalid bank code.");
     }
 
     const isProd = process.env.NODE_ENV === "production";
@@ -45,7 +49,7 @@ export class PayoutProvider {
       throw new Error("GATEWAY_RESOLVE_DEFERRED: No live Kora payout key configured for instant NUBAN lookup.");
     }
 
-    const res = await KoraService.resolveAccount(cleanAccount, bankCode);
+    const res = await KoraService.resolveAccount(cleanAccount, cleanBankCode);
     return {
       account_number: res.account_number,
       account_name: res.account_name,

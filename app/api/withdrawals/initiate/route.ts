@@ -792,6 +792,33 @@ export async function POST(req: NextRequest) {
     const encryptedAccountNumber = await encryptAccountNumberForLedger(accountNumber);
     const phoneLast4 = inputDigits.slice(-4);
 
+    // Compute chained server-side HMAC-SHA-256 ledger seal (secret lives only on Render/Edge);
+    // persist to append-only ledger_hmac_seals ONLY after payments.insert succeeds so no orphan seals exist.
+    let sealMeta: Record<string, any> = {};
+    let preparedLedgerSeal: any = null;
+    try {
+      const { computeChainedWithdrawalSeal } = await import("@/lib/security/ledgerSeal");
+      preparedLedgerSeal = await computeChainedWithdrawalSeal({
+        reference,
+        userEmail: emailLower,
+        opType: "withdrawal",
+        grossAmountNgn: withdrawAmount,
+        netAmountNgn: netDisbursementAmount,
+        totalFeeNgn: WITHDRAWAL_TRANSFER_FEE,
+        bankCode,
+        accountLast4,
+      });
+      if (preparedLedgerSeal) {
+        sealMeta = {
+          hmac_seal: preparedLedgerSeal.rowHash,
+          hmac_prev_hash: preparedLedgerSeal.prevHash,
+          hmac_seal_version: preparedLedgerSeal.sealVersion,
+        };
+      }
+    } catch {
+      // Never block withdrawal if seal helper fails in degraded dev/test mode
+    }
+
     // Record processing withdrawal in payments ledger
     const paymentMetadata: Record<string, any> = {
       bankCode,
@@ -810,6 +837,7 @@ export async function POST(req: NextRequest) {
       fee_bearer: "user",
       idempotency_key: suppliedIdempotencyKey || effectiveIdemToken,
       last_dispatch_reference: reference,
+      ...sealMeta,
       ...securityMeta,
     };
 
@@ -830,6 +858,15 @@ export async function POST(req: NextRequest) {
         { error: "Failed to queue withdrawal record due to network error. Balance restored." },
         { status: 500 }
       );
+    }
+
+    if (preparedLedgerSeal) {
+      try {
+        const { persistWithdrawalLedgerSeal } = await import("@/lib/security/ledgerSeal");
+        await persistWithdrawalLedgerSeal(preparedLedgerSeal);
+      } catch {
+        // Non-blocking if ledger_hmac_seals table is not yet migrated
+      }
     }
 
     return await dispatchImmediateOrQueuedWithdrawal({

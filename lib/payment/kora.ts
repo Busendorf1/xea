@@ -80,16 +80,19 @@ export class KoraService {
       if (response.ok && result.status && Array.isArray(result.data)) {
         const banks = result.data
           .map((b: any) => ({
-            name: b.name,
-            code: b.code,
-            slug: b.slug,
-            country: b.country,
+            name: String(b.name || "").trim(),
+            code: String(b.code || "").trim(),
+            slug: b.slug ? String(b.slug).trim() : undefined,
+            country: b.country ? String(b.country).trim() : undefined,
           }))
+          .filter((b: KoraBank) => Boolean(b.name && b.code))
           .sort((a: KoraBank, b: KoraBank) => String(a.name || "").localeCompare(String(b.name || "")));
-        try {
-          await redisConnection.set(banksCacheKey, JSON.stringify(banks), "EX", 86400); // 24 hours
-        } catch {}
-        return banks;
+        if (banks.length > 0) {
+          try {
+            await redisConnection.set(banksCacheKey, JSON.stringify(banks), "EX", 86400); // 24 hours
+          } catch {}
+          return banks;
+        }
       }
     } catch (err) {
       console.warn("⚠️ Kora: Using fallback bank list due to fetch error:", err);
@@ -105,66 +108,124 @@ export class KoraService {
     accountNumber: string,
     bankCode: string
   ): Promise<KoraResolveAccountResponse> {
+    const cleanAccount = String(accountNumber || "").replace(/\D/g, "");
+    const cleanBankCode = String(bankCode || "").trim();
+
     if (this.isMock()) {
       console.warn("⚠️ Using Mock Kora implementation for resolveAccount");
-      if (accountNumber.length !== 10) {
+      if (cleanAccount.length !== 10) {
         throw new Error(
-          accountNumber.length < 10 ? "Account number is too short" : "Account number is too long"
+          cleanAccount.length < 10 ? "Account number is too short" : "Account number is too long"
         );
       }
       return {
-        account_number: accountNumber,
+        account_number: cleanAccount,
         account_name: "JOHN DOE (KORA VERIFIED)",
-        bank_code: bankCode,
+        bank_code: cleanBankCode,
       };
     }
 
     // Check Redis cache to prevent duplicate external calls during withdrawal modal & submit
-    const resolveCacheKey = `bank:resolve:${bankCode}:${accountNumber}`;
+    const resolveCacheKey = `bank:resolve:${cleanBankCode}:${cleanAccount}`;
     try {
       const cached = await redisConnection.get(resolveCacheKey);
-      if (cached) return JSON.parse(cached);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        const cachedName = String(parsed?.account_name || "").trim();
+        if (cachedName && !/enc:v[12]:/i.test(cachedName)) {
+          return parsed;
+        }
+      }
     } catch {}
 
-    const response = await koraFetch(
-      `${this.getBaseUrl()}/misc/banks/resolve`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.getSecretKey()}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          bank: bankCode,
-          account: accountNumber,
-          currency: "NGN",
-        }),
-      },
-      8_000
-    );
+    const maxAttempts = 2;
+    let lastError: (Error & { status?: number }) | null = null;
 
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok || !result.status) {
-      const err: Error & { status?: number } = new Error(
-        result.message || "Could not resolve bank account details on Kora. Please check the details."
-      );
-      err.status = response.status;
-      throw err;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const response = await koraFetch(
+          `${this.getBaseUrl()}/misc/banks/resolve`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${this.getSecretKey()}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              bank: cleanBankCode,
+              account: cleanAccount,
+              currency: "NGN",
+            }),
+          },
+          10_000
+        );
+
+        const result = await response.json().catch(() => ({}));
+        const rawName = String(result?.data?.account_name || "").trim();
+        const isTransientStatus =
+          response.status === 408 ||
+          response.status === 429 ||
+          response.status >= 500;
+
+        if (!response.ok || !result?.status || !rawName) {
+          const err: Error & { status?: number } = new Error(
+            result?.message ||
+              (response.status === 401 || response.status === 403
+                ? "Bank verification gateway authorization failed."
+                : "Could not resolve bank account details on Kora. Please check the details.")
+          );
+          err.status = response.ok ? 502 : response.status;
+          lastError = err;
+
+          console.warn(
+            `⚠️ Kora resolveAccount failed (attempt ${attempt}/${maxAttempts}, status=${response.status}, bank=${cleanBankCode}): ${err.message}`
+          );
+
+          if (attempt < maxAttempts && isTransientStatus) {
+            await new Promise((r) => setTimeout(r, 450));
+            continue;
+          }
+          throw err;
+        }
+
+        const resolved = {
+          account_number: String(result.data.account_number || cleanAccount).trim(),
+          account_name: rawName,
+          bank_name: result.data.bank_name ? String(result.data.bank_name).trim() : undefined,
+          bank_code: String(result.data.bank_code || cleanBankCode).trim(),
+        };
+
+        // Cache only verified non-empty, non-encrypted account names for 24 hours
+        if (!/enc:v[12]:/i.test(resolved.account_name)) {
+          try {
+            await redisConnection.set(resolveCacheKey, JSON.stringify(resolved), "EX", 86400);
+          } catch {}
+        }
+
+        return resolved;
+      } catch (err: any) {
+        const status = Number(err?.status || 0);
+        const isExplicitNonRetryable =
+          status === 400 || status === 401 || status === 403 || status === 404;
+        const wrapped: Error & { status?: number } =
+          err instanceof Error ? err : new Error(String(err || "Bank resolution error"));
+        if (!wrapped.status) {
+          wrapped.status = 502;
+        }
+        lastError = wrapped;
+
+        if (!isExplicitNonRetryable && attempt < maxAttempts) {
+          console.warn(
+            `⚠️ Kora resolveAccount transient error (attempt ${attempt}/${maxAttempts}, bank=${cleanBankCode}): ${wrapped.message}`
+          );
+          await new Promise((r) => setTimeout(r, 450));
+          continue;
+        }
+        throw wrapped;
+      }
     }
 
-    const resolved = {
-      account_number: result.data.account_number || accountNumber,
-      account_name: result.data.account_name,
-      bank_name: result.data.bank_name,
-      bank_code: result.data.bank_code || bankCode,
-    };
-
-    // Cache resolved account for 24 hours
-    try {
-      await redisConnection.set(resolveCacheKey, JSON.stringify(resolved), "EX", 86400);
-    } catch {}
-
-    return resolved;
+    throw lastError || new Error("Could not resolve bank account details on Kora.");
   }
 
   /**

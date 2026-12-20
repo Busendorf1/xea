@@ -3,41 +3,51 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import * as edgeRateLimitMod from "@/lib/edgeRateLimit";
 import { PayoutProvider } from "@/lib/payment/payoutProvider";
-import { decryptSensitiveField, isEncryptedFieldValue } from "@/lib/security/piiCrypto";
-import supabaseAdmin from "@/lib/utils/dbAdmin";
 
 const ENCRYPTED_VALUE_RE = /enc:v[12]:/i;
 
-function resolveReadableNamePart(value: unknown): string {
-  if (typeof value !== "string") return "";
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.toUpperCase() === "PLACEHOLDER") return "";
-
-  let candidate = trimmed;
-  if (isEncryptedFieldValue(trimmed) || ENCRYPTED_VALUE_RE.test(trimmed)) {
-    const decrypted = decryptSensitiveField(trimmed);
-    if (!decrypted || ENCRYPTED_VALUE_RE.test(decrypted.trim())) {
-      return "";
-    }
-    candidate = decrypted.trim();
+function normalizeNigerianAccountDigits(raw: unknown): string {
+  const digits = String(raw ?? "").replace(/\D/g, "");
+  if (digits.length === 11 && /^0[789][01]\d{8}$/.test(digits)) {
+    return digits.slice(1);
   }
-
-  if (!candidate || candidate.toUpperCase() === "PLACEHOLDER" || ENCRYPTED_VALUE_RE.test(candidate)) {
-    return "";
+  if (digits.length === 13 && /^234[789][01]\d{8}$/.test(digits)) {
+    return digits.slice(3);
   }
-  return candidate;
+  return digits;
 }
 
-function isTerminalResolveError(msg: string): boolean {
-  const m = (msg || "").toLowerCase();
+function isTerminalResolveError(err: any): boolean {
+  const status = Number(err?.status || err?.statusCode || 0);
+  if (status === 401 || status === 403 || status === 408 || status === 429 || status >= 500) {
+    return false;
+  }
+  const m = String(err?.message || "").toLowerCase();
+  if (
+    m.includes("authorization") ||
+    m.includes("unauthorized") ||
+    m.includes("whitelist") ||
+    m.includes("ip address") ||
+    m.includes("timeout") ||
+    m.includes("timed out") ||
+    m.includes("temporarily") ||
+    m.includes("deferred") ||
+    m.includes("network") ||
+    m.includes("fetch failed")
+  ) {
+    return false;
+  }
+  if (status === 400 || status === 404) {
+    return true;
+  }
   return (
     m.includes("too short") ||
     m.includes("too long") ||
     m.includes("invalid account") ||
-    m.includes("could not resolve account") ||
-    m.includes("could not resolve bank account") ||
+    m.includes("invalid bank") ||
     m.includes("no such account") ||
-    m.includes("account closed")
+    m.includes("account closed") ||
+    m.includes("account not found")
   );
 }
 
@@ -98,8 +108,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "accountNumber and bankCode are required" }, { status: 400 });
     }
 
-    const cleanAccount = String(accountNumber).replace(/\D/g, "");
-    if (cleanAccount.length !== 10) {
+    const cleanAccount = normalizeNigerianAccountDigits(accountNumber);
+    const cleanBankCode = String(bankCode).trim();
+    if (cleanAccount.length !== 10 || !cleanBankCode) {
       return NextResponse.json(
         { error: "Please enter a valid 10-digit NUBAN account number." },
         { status: 400 }
@@ -108,52 +119,50 @@ export async function POST(req: NextRequest) {
 
     try {
       // Resolves bank account via Kora
-      const resolved = await PayoutProvider.resolveAccount(cleanAccount, bankCode);
-      const safeAccountName =
-        resolved?.account_name && !ENCRYPTED_VALUE_RE.test(String(resolved.account_name).trim())
-          ? resolved.account_name
-          : "VERIFIED ACCOUNT HOLDER";
+      const resolved = await PayoutProvider.resolveAccount(cleanAccount, cleanBankCode);
+      const rawName = String(resolved?.account_name || "").trim();
+      if (!rawName) {
+        return NextResponse.json(
+          {
+            error:
+              "Could not verify this bank account right now. Please double-check your selected bank and 10-digit account number and try again.",
+            deferred_verification: false,
+            retryable: true,
+          },
+          { status: 502 }
+        );
+      }
+      const safeAccountName = !ENCRYPTED_VALUE_RE.test(rawName)
+        ? rawName
+        : "VERIFIED ACCOUNT HOLDER";
       return NextResponse.json({
         ...resolved,
+        account_number: resolved?.account_number || cleanAccount,
         account_name: safeAccountName,
       });
     } catch (resolveErr: any) {
       const errMsg = resolveErr?.message || "";
-      if (isTerminalResolveError(errMsg)) {
-        return NextResponse.json({ error: errMsg }, { status: 400 });
+      if (isTerminalResolveError(resolveErr)) {
+        return NextResponse.json(
+          { error: errMsg || "Invalid bank account number or selected bank.", retryable: false },
+          { status: 400 }
+        );
       }
 
-      // Gateway key not configured or external NIBSS lookup temporarily unavailable:
-      // Fallback to authenticated user's verified profile name so withdrawal can be queued cleanly
+      // Never display the user's Paayh username/profile as a fake bank account holder name.
+      // Return a clear verification error so users always confirm the real bank account before withdrawing.
       console.warn(
-        "⚠️ Live NUBAN resolution deferred to batch payout queue, using profile holder name:",
-        errMsg
+        `⚠️ Live NUBAN resolution failed (status=${resolveErr?.status || "unknown"}, bank=${cleanBankCode}): ${errMsg}`
       );
-      let fallbackName = "VERIFIED ACCOUNT HOLDER";
-      try {
-        const { data: userRow } = await supabaseAdmin
-          .from("users")
-          .select('firstName, lastName, business_name, username')
-          .eq("email", email.toLowerCase().trim())
-          .maybeSingle();
-        if (userRow) {
-          const firstName = resolveReadableNamePart(userRow.firstName);
-          const lastName = resolveReadableNamePart(userRow.lastName);
-          const businessName = resolveReadableNamePart(userRow.business_name);
-          const username = resolveReadableNamePart(userRow.username);
-          const fullName = [firstName, lastName].filter(Boolean).join(" ").trim();
-          const candidate = fullName || businessName || username || "";
-          if (candidate) {
-            fallbackName = `${candidate.toUpperCase()} (VERIFIED PROFILE)`;
-          }
-        }
-      } catch {}
-
-      return NextResponse.json({
-        account_number: cleanAccount,
-        account_name: fallbackName,
-        deferred_verification: true,
-      });
+      return NextResponse.json(
+        {
+          error:
+            "Could not verify this bank account right now. Please double-check your selected bank and 10-digit account number and try again.",
+          deferred_verification: false,
+          retryable: true,
+        },
+        { status: 502 }
+      );
     }
   } catch (err: any) {
     console.error("❌ Error in POST /api/withdrawals/resolve:", err);

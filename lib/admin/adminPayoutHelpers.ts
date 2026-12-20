@@ -481,6 +481,46 @@ export async function runPreDispatchSecurityGateForPayment(
     }
   }
 
+  // 2b. Verify server-side tamper-evident HMAC ledger seal BEFORE evaluating or calling Kora
+  try {
+    const { verifyWithdrawalLedgerSeal } = await import("@/lib/security/ledgerSeal");
+    const sealCheck = await verifyWithdrawalLedgerSeal(payment);
+    if (!sealCheck.valid) {
+      const tamperReason =
+        sealCheck.reason ||
+        "Withdrawal failed tamper-evident HMAC ledger seal verification.";
+      await supabaseAdmin
+        .from("payments")
+        .update({
+          metadata: {
+            ...meta,
+            accountName: resolvedAccountName,
+            security_status: "ledger_mismatch",
+            security_reasons: [tamperReason],
+            security_code: "LEDGER_HMAC_TAMPER",
+            security_checked_at: new Date().toISOString(),
+            security_checked_by: actorEmail,
+          },
+        })
+        .eq("id", payment.id);
+
+      recordSecuritySignal("withdrawal_gate_blocked", {
+        email: userEmail,
+        detail: `ref=${payment.reference} code=LEDGER_HMAC_TAMPER source=${source}`,
+      }).catch(() => {});
+
+      return {
+        outcome: "blocked",
+        reason: tamperReason,
+        reasons: [tamperReason],
+        code: "LEDGER_HMAC_TAMPER",
+        riskScore: 100,
+      };
+    }
+  } catch {
+    // Gracefully proceed to SQL security gate if seal module fails to load in tests
+  }
+
   // 3. Evaluate central withdrawal security gate
   const gateRes = await evaluateWithdrawalSecurityGate({
     source,

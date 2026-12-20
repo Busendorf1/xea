@@ -25,6 +25,7 @@ import {
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
 import { checkEdgeFinancialSecurityGuards } from "../_shared/securityControls.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
+import { recordWithdrawalLedgerSealEdge } from "../_shared/ledgerSeal.ts";
 
 const MAX_PHONE_FAILURES = 5;
 const PHONE_LOCKOUT_SECONDS = 45 * 60;
@@ -267,7 +268,13 @@ serve(async (req: Request) => {
     }
 
     if (action === "resolve") {
-      const accountNumber = String(body?.accountNumber || body?.account_number || "").trim();
+      const rawAcctDigits = String(body?.accountNumber || body?.account_number || "").replace(/\D/g, "");
+      const accountNumber =
+        rawAcctDigits.length === 11 && /^0[789][01]\d{8}$/.test(rawAcctDigits)
+          ? rawAcctDigits.slice(1)
+          : rawAcctDigits.length === 13 && /^234[789][01]\d{8}$/.test(rawAcctDigits)
+          ? rawAcctDigits.slice(3)
+          : rawAcctDigits;
       const bankCode = String(body?.bankCode || body?.bank_code || "").trim();
       if (!/^\d{10}$/.test(accountNumber) || !bankCode) {
         return withCors(
@@ -277,25 +284,35 @@ serve(async (req: Request) => {
       }
       const res = await resolveBankAccountWithProvider(accountNumber, bankCode);
       if (!res.success) {
+        const status = res.statusCode === 400 ? 400 : 502;
         return withCors(
           errorResponse(
-            res.error || "Could not verify bank account. Please check the account number and bank.",
-            400,
+            status === 400
+              ? res.error || "Could not verify bank account. Please check the account number and bank."
+              : "Could not verify this bank account right now. Please double-check your selected bank and 10-digit account number and try again.",
+            status,
+            { retryable: res.retryable !== false, deferred_verification: false },
           ),
           req,
         );
       }
       const rawResolvedName = String(res.account_name || "").trim();
-      const safeResolvedName =
-        rawResolvedName && !/enc:v[12]:/i.test(rawResolvedName)
-          ? rawResolvedName
-          : "VERIFIED ACCOUNT HOLDER";
+      if (!rawResolvedName || /enc:v[12]:/i.test(rawResolvedName)) {
+        return withCors(
+          errorResponse(
+            "Could not verify this bank account right now. Please try again.",
+            502,
+            { retryable: true, deferred_verification: false },
+          ),
+          req,
+        );
+      }
       return withCors(
         jsonResponse({
           provider: res.provider,
-          account_number: res.account_number,
-          account_name: safeResolvedName,
-          accountName: safeResolvedName,
+          account_number: res.account_number || accountNumber,
+          account_name: rawResolvedName,
+          accountName: rawResolvedName,
         }),
         req,
       );
@@ -492,11 +509,13 @@ serve(async (req: Request) => {
       // 4. Server-side bank account resolution (never trust client-supplied accountName)
       const resolvedBank = await resolveBankAccountWithProvider(accountNumber, bankCode);
       if (!resolvedBank.success || !resolvedBank.account_name) {
+        const status = resolvedBank.statusCode === 400 ? 400 : 502;
         return withCors(
           errorResponse(
             resolvedBank.error ||
               "Could not verify bank account details. Please check your account number and bank.",
-            400,
+            status,
+            { retryable: resolvedBank.retryable !== false },
           ),
           req,
         );
@@ -809,6 +828,15 @@ serve(async (req: Request) => {
 
       const nowIso = new Date().toISOString();
       const paayhFeeCurrency = isUsdUser ? "USD" : "NGN";
+      const sealMeta = await recordWithdrawalLedgerSealEdge(supabase, {
+        reference,
+        userEmail: cleanEmail,
+        grossAmountNgn: amount,
+        netAmountNgn: netAmount,
+        totalFeeNgn: quotedFee,
+        bankCode,
+        accountLast4,
+      }).catch(() => null);
       const basePaymentMetadata: Record<string, unknown> = {
         provider: primaryProvider,
         fee: quotedFee,
@@ -829,6 +857,7 @@ serve(async (req: Request) => {
         risk_score: gateRiskScore,
         auto_restore_after_hours: gateAutoRestoreHours,
         is_new_bank_account: isNewBankAccount,
+        ...(sealMeta || {}),
         ...(isHoldReview
           ? {
               queued_at: nowIso,

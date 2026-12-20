@@ -19,20 +19,28 @@ function sanitizeProfileResponse(rawUser: Record<string, any> | null, emailLower
   if (!rawUser) return null;
   const decrypted = decryptProfilePII(rawUser);
   if (!decrypted) return null;
+  const cleanField = (val: unknown) =>
+    typeof val === "string" && /^enc:v[12]:/i.test(val.trim()) ? "" : val;
   const targetEmail = (emailLower || decrypted.email || "").toLowerCase().trim();
   const isAdminFlag =
     Boolean(decrypted.is_admin || decrypted.role === "admin") ||
     Boolean(targetEmail && typeof authHelper.isAdminEmail === "function" && authHelper.isAdminEmail(targetEmail));
   if (typeof decrypted.phone === "string" && decrypted.phone.trim() !== "") {
+    const masked = maskPhoneNumber(decrypted.phone);
     return {
       ...decrypted,
-      phone: maskPhoneNumber(decrypted.phone),
+      firstName: cleanField(decrypted.firstName),
+      lastName: cleanField(decrypted.lastName),
+      phone: masked,
+      phone_masked: masked,
       has_phone: true,
       is_admin: isAdminFlag,
     };
   }
   return {
     ...decrypted,
+    firstName: cleanField(decrypted.firstName),
+    lastName: cleanField(decrypted.lastName),
     is_admin: isAdminFlag,
   };
 }

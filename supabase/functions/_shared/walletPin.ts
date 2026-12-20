@@ -318,6 +318,20 @@ export async function recordPinAttemptDb(
   };
 }
 
+const localRevokedBefore = new Map<string, number>();
+
+export function recordLocalWalletRevocationEdge(cleanEmail: string, revokedAtMs: number = Date.now()): void {
+  const key = String(cleanEmail || "").toLowerCase().trim();
+  if (!key) return;
+  if (localRevokedBefore.size > 5000) {
+    const cutoff = Date.now() - WALLET_UNLOCK_TOKEN_TTL_MS - 60_000;
+    for (const [k, ts] of localRevokedBefore) {
+      if (ts < cutoff) localRevokedBefore.delete(k);
+    }
+  }
+  localRevokedBefore.set(key, revokedAtMs);
+}
+
 /**
  * Verifies the user's 4-digit wallet PIN against stored `wallet_pin_hash` with
  * fail-closed enforcement and DB/user-scoped 5-attempt -> 45-min lockout protection.
@@ -443,6 +457,11 @@ async function isWalletUnlockTokenRevokedEdge(
   if (!Number.isFinite(expMs)) return true;
   const issuedAtApproxMs = expMs - WALLET_UNLOCK_TOKEN_TTL_MS;
 
+  const localTs = localRevokedBefore.get(cleanEmail);
+  if (localTs && issuedAtApproxMs <= localTs) {
+    return true;
+  }
+
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim().replace(/\/+$/, "");
   const auth = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
   if (!url || !auth) return false;
@@ -458,6 +477,7 @@ async function isWalletUnlockTokenRevokedEdge(
     const data = await res.json().catch(() => null);
     const revokedMs = Number(data?.result);
     if (Number.isFinite(revokedMs) && revokedMs > 0 && issuedAtApproxMs <= revokedMs) {
+      localRevokedBefore.set(cleanEmail, revokedMs);
       return true;
     }
   } catch {
@@ -536,7 +556,7 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
     return {
       valid: false,
       statusCode: 429,
-      error: "A Wallet PIN check is already in progress. Please wait a moment and try again.",
+      error: "PIN check in progress. Try again.",
     };
   }
 

@@ -127,6 +127,8 @@ export default function WithdrawalModal({
   const [withdrawPhone, setWithdrawPhone] = useState("");
   const [resolvedAccountName, setResolvedAccountName] = useState("");
   const [resolvingAccount, setResolvingAccount] = useState(false);
+  const [resolveAttempt, setResolveAttempt] = useState(0);
+  const [resolveFailed, setResolveFailed] = useState(false);
   const [submittingWithdrawal, setSubmittingWithdrawal] = useState(false);
   const [withdrawalError, setWithdrawalError] = useState("");
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -330,24 +332,32 @@ export default function WithdrawalModal({
   }, [isOpen]);
 
   useEffect(() => {
-    if (accountNumber.length === 10 && selectedBank) {
-      const resolveAccount = async () => {
+    const cleanBank = String(selectedBank || "").trim();
+    const cleanAcct = String(accountNumber || "").replace(/\D/g, "");
+    if (cleanAcct.length === 10 && cleanBank) {
+      let active = true;
+      const timer = window.setTimeout(async () => {
+        if (!active) return;
         setResolvingAccount(true);
+        setResolveFailed(false);
         setWithdrawalError("");
         setResolvedAccountName("");
         try {
           const res = await fetch("/api/withdrawals/resolve", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ accountNumber, bankCode: selectedBank }),
+            body: JSON.stringify({ accountNumber: cleanAcct, bankCode: cleanBank }),
           });
           const data = await res.json().catch(() => null);
-          if (res.ok && data) {
+          if (!active) return;
+          if (res.ok && data?.account_name) {
             const rawName = String(data.account_name || "").trim();
             setResolvedAccountName(
               /enc:v[12]:/i.test(rawName) ? "VERIFIED ACCOUNT HOLDER" : rawName
             );
+            setResolveFailed(false);
           } else {
+            setResolveFailed(true);
             setWithdrawalError(
               formatWithdrawalErrorMsg(
                 toClientFriendlyApiError(res.status, data, "Could not resolve account details"),
@@ -356,16 +366,24 @@ export default function WithdrawalModal({
             );
           }
         } catch (e: any) {
+          if (!active) return;
+          setResolveFailed(true);
           setWithdrawalError(toClientFriendlyError(e, "Try again later"));
         } finally {
-          setResolvingAccount(false);
+          if (active) setResolvingAccount(false);
         }
+      }, 180);
+
+      return () => {
+        active = false;
+        window.clearTimeout(timer);
       };
-      resolveAccount();
     } else {
+      setResolvingAccount(false);
+      setResolveFailed(false);
       setResolvedAccountName("");
     }
-  }, [accountNumber, selectedBank]);
+  }, [accountNumber, selectedBank, resolveAttempt]);
 
   const handleWithdrawSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -608,10 +626,20 @@ export default function WithdrawalModal({
                 <label className={styles.formLabel}>Account Number</label>
                 <input
                   type="text"
-                  maxLength={10}
+                  inputMode="numeric"
+                  maxLength={14}
                   placeholder="10 digit Account Number"
                   value={accountNumber}
-                  onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ""))}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, "");
+                    const normalized =
+                      digits.length === 11 && /^0[789][01]\d{8}$/.test(digits)
+                        ? digits.slice(1)
+                        : digits.length === 13 && /^234[789][01]\d{8}$/.test(digits)
+                        ? digits.slice(3)
+                        : digits.slice(0, 10);
+                    setAccountNumber(normalized);
+                  }}
                   required
                   className={styles.formInput}
                 />
@@ -619,6 +647,28 @@ export default function WithdrawalModal({
 
               {resolvingAccount && (
                 <div className={styles.resolvingPill}>Verifying account details with bank...</div>
+              )}
+
+              {!resolvingAccount && resolveFailed && !resolvedAccountName && accountNumber.length === 10 && selectedBank && (
+                <button
+                  type="button"
+                  onClick={() => setResolveAttempt((prev) => prev + 1)}
+                  style={{
+                    alignSelf: "flex-start",
+                    background: "transparent",
+                    border: "1px solid currentColor",
+                    borderRadius: 999,
+                    padding: "4px 12px",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    opacity: 0.9,
+                    marginTop: -4,
+                    marginBottom: 8,
+                  }}
+                >
+                  Retry account verification
+                </button>
               )}
 
               {resolvedAccountName && (

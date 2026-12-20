@@ -104,7 +104,7 @@ describe("Withdrawal resolve encryption fix, Kora bank list & 24h PIN change/res
     mockUserRow.current = null;
   });
 
-  it("POST /api/withdrawals/resolve decrypts encrypted firstName/lastName on fallback and never leaks ENC:v1:", async () => {
+  it("POST /api/withdrawals/resolve returns 502 error instead of fake profile/username fallback when live lookup fails", async () => {
     const { encryptSensitiveField } = await import("@/lib/security/piiCrypto");
     const { POST } = await import("@/app/api/withdrawals/resolve/route");
 
@@ -118,17 +118,18 @@ describe("Withdrawal resolve encryption fix, Kora bank list & 24h PIN change/res
 
     const req = new NextRequest("http://localhost:3000/api/withdrawals/resolve", {
       method: "POST",
-      body: JSON.stringify({ accountNumber: "8012345678", bankCode: "999992" }),
+      body: JSON.stringify({ accountNumber: "8012345678", bankCode: "305" }),
       headers: { "content-type": "application/json" },
     });
     const res = await POST(req);
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(502);
     const body = await res.json();
-    expect(body.account_name).toBe("ADEOLA BELLO (VERIFIED PROFILE)");
-    expect(body.account_name).not.toMatch(/enc:v[12]:/i);
+    expect(body.deferred_verification).toBe(false);
+    expect(body.error).toMatch(/could not verify this bank account/i);
+    expect(body.account_name).toBeUndefined();
   });
 
-  it("POST /api/withdrawals/resolve never leaks undecryptable ENC:v1:DDA5F... ciphertext on fallback", async () => {
+  it("POST /api/withdrawals/resolve never leaks username or undecryptable ENC:v1: ciphertext when NIBSS fails", async () => {
     const { POST } = await import("@/app/api/withdrawals/resolve/route");
 
     mockResolveAccount.mockRejectedValueOnce(new Error("NIBSS temporarily unavailable"));
@@ -141,14 +142,14 @@ describe("Withdrawal resolve encryption fix, Kora bank list & 24h PIN change/res
 
     const req = new NextRequest("http://localhost:3000/api/withdrawals/resolve", {
       method: "POST",
-      body: JSON.stringify({ accountNumber: "8012345678", bankCode: "999992" }),
+      body: JSON.stringify({ accountNumber: "8012345678", bankCode: "305" }),
       headers: { "content-type": "application/json" },
     });
     const res = await POST(req);
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(502);
     const body = await res.json();
-    expect(body.account_name).toBe("OPAY_USER (VERIFIED PROFILE)");
-    expect(body.account_name).not.toMatch(/enc:v[12]:/i);
+    expect(JSON.stringify(body)).not.toMatch(/enc:v[12]:/i);
+    expect(JSON.stringify(body)).not.toMatch(/opay_user/i);
   });
 
   it("KORA_FALLBACK_NG_BANKS includes expanded Nigerian banks & fintechs including OPay, PalmPay, Kuda, Moniepoint", async () => {
@@ -318,5 +319,65 @@ describe("Withdrawal resolve encryption fix, Kora bank list & 24h PIN change/res
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.account_name).toBe("VERIFIED ACCOUNT HOLDER");
+  });
+
+  it("POST /api/withdrawals/resolve normalizes 11-digit Nigerian phone wallet accounts and trims bankCode", async () => {
+    const { POST } = await import("@/app/api/withdrawals/resolve/route");
+
+    mockResolveAccount.mockResolvedValueOnce({
+      account_number: "8012345678",
+      account_name: "ADEOLA BELLO",
+    });
+
+    const req = new NextRequest("http://localhost:3000/api/withdrawals/resolve", {
+      method: "POST",
+      body: JSON.stringify({ accountNumber: "08012345678", bankCode: " 305 " }),
+      headers: { "content-type": "application/json" },
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    expect(mockResolveAccount).toHaveBeenCalledWith("8012345678", "305");
+    const body = await res.json();
+    expect(body.account_name).toBe("ADEOLA BELLO");
+    expect(body.account_number).toBe("8012345678");
+  });
+
+  it("POST /api/withdrawals/resolve returns 502 retryable=true on Kora 401/503 even with generic message", async () => {
+    const { POST } = await import("@/app/api/withdrawals/resolve/route");
+
+    const authErr: Error & { status?: number } = new Error(
+      "Could not resolve bank account details on Kora. Please check the details."
+    );
+    authErr.status = 401;
+    mockResolveAccount.mockRejectedValueOnce(authErr);
+
+    const req = new NextRequest("http://localhost:3000/api/withdrawals/resolve", {
+      method: "POST",
+      body: JSON.stringify({ accountNumber: "8012345678", bankCode: "305" }),
+      headers: { "content-type": "application/json" },
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(502);
+    const body = await res.json();
+    expect(body.retryable).toBe(true);
+    expect(body.deferred_verification).toBe(false);
+  });
+
+  it("POST /api/withdrawals/resolve returns 400 retryable=false on explicit Kora 400 invalid account", async () => {
+    const { POST } = await import("@/app/api/withdrawals/resolve/route");
+
+    const badErr: Error & { status?: number } = new Error("Invalid account number");
+    badErr.status = 400;
+    mockResolveAccount.mockRejectedValueOnce(badErr);
+
+    const req = new NextRequest("http://localhost:3000/api/withdrawals/resolve", {
+      method: "POST",
+      body: JSON.stringify({ accountNumber: "1234567890", bankCode: "011" }),
+      headers: { "content-type": "application/json" },
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.retryable).toBe(false);
   });
 });

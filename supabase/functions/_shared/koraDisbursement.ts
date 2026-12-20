@@ -147,6 +147,13 @@ export async function listBanksWithProvider(): Promise<{
   }
 }
 
+const RESOLVE_CACHE_TTL_MS = 10 * 60 * 1000;
+const RESOLVE_CACHE_MAX_ENTRIES = 500;
+const resolveCache = new Map<
+  string,
+  { expiresAt: number; account_name: string; account_number: string }
+>();
+
 export async function resolveBankAccountWithProvider(
   accountNumber: string,
   bankCode: string,
@@ -155,41 +162,160 @@ export async function resolveBankAccountWithProvider(
   provider: GatewayName;
   account_name?: string;
   account_number?: string;
+  statusCode?: number;
+  retryable?: boolean;
   error?: string;
 }> {
   const koraKey = getKoraSecretKey();
   if (!koraKey) {
-    return { success: false, provider: "kora", error: "Payment gateway is not configured." };
+    return {
+      success: false,
+      provider: "kora",
+      statusCode: 502,
+      retryable: true,
+      error: "Payment gateway is not configured.",
+    };
   }
 
-  try {
+  const cleanDigits = String(accountNumber || "").replace(/\D/g, "");
+  const cleanAccount =
+    cleanDigits.length === 11 && /^0[789][01]\d{8}$/.test(cleanDigits)
+      ? cleanDigits.slice(1)
+      : cleanDigits.length === 13 && /^234[789][01]\d{8}$/.test(cleanDigits)
+      ? cleanDigits.slice(3)
+      : cleanDigits;
+  const cleanBankCode = String(bankCode || "").trim();
+
+  if (cleanAccount.length !== 10 || !cleanBankCode) {
+    return {
+      success: false,
+      provider: "kora",
+      statusCode: 400,
+      retryable: false,
+      error: "Valid 10-digit account number and bank code are required.",
+    };
+  }
+
+  const cacheKey = `${cleanBankCode}:${cleanAccount}`;
+  const cached = resolveCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      success: true,
+      provider: "kora",
+      account_name: cached.account_name,
+      account_number: cached.account_number,
+    };
+  }
+  if (cached) {
+    resolveCache.delete(cacheKey);
+  }
+
+  const maxAttempts = 2;
+  let lastError = "Could not verify bank account details.";
+  let lastStatusCode = 502;
+  let lastRetryable = true;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(
-      "https://api.korapay.com/merchant/api/v1/misc/banks/resolve",
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${koraKey}`, "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({ bank: bankCode, account: accountNumber, currency: "NGN" }),
-        ...getKoraProxyFetchOptions(koraKey),
-      },
-    );
-    clearTimeout(timeout);
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const res = await fetch(
+        "https://api.korapay.com/merchant/api/v1/misc/banks/resolve",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${koraKey}`,
+            "Content-Type": "application/json",
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            bank: cleanBankCode,
+            account: cleanAccount,
+            currency: "NGN",
+          }),
+          ...getKoraProxyFetchOptions(koraKey),
+        },
+      );
+      clearTimeout(timeout);
 
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data?.status && data?.data?.account_name) {
+      const data = await res.json().catch(() => ({}));
+      const rawName = String(data?.data?.account_name || "").trim();
+
+      if (res.ok && data?.status && rawName && !/enc:v[12]:/i.test(rawName)) {
+        const resolvedNum = String(data?.data?.account_number || cleanAccount).trim();
+        if (resolveCache.size >= RESOLVE_CACHE_MAX_ENTRIES) {
+          const oldestKey = resolveCache.keys().next().value;
+          if (oldestKey) resolveCache.delete(oldestKey);
+        }
+        resolveCache.set(cacheKey, {
+          expiresAt: Date.now() + RESOLVE_CACHE_TTL_MS,
+          account_name: rawName,
+          account_number: resolvedNum,
+        });
+        return {
+          success: true,
+          provider: "kora",
+          account_name: rawName,
+          account_number: resolvedNum,
+        };
+      }
+
+      const msg = String(
+        data?.message ||
+          (res.status === 401 || res.status === 403
+            ? "Bank verification gateway authorization failed."
+            : "Could not verify bank account details."),
+      ).trim();
+
+      const isTerminal =
+        (res.status === 400 || res.status === 404) &&
+        !/authorization|unauthorized|whitelist|ip address|timeout|temporarily/i.test(msg);
+      const isTransient =
+        res.status === 408 || res.status === 429 || res.status >= 500 || (res.ok && !rawName);
+
+      lastError = msg;
+      lastStatusCode = isTerminal ? 400 : 502;
+      lastRetryable = !isTerminal;
+
+      console.warn(
+        `⚠️ Edge Kora resolve failed (attempt ${attempt}/${maxAttempts}, status=${res.status}, bank=${cleanBankCode}): ${msg}`,
+      );
+
+      if (attempt < maxAttempts && isTransient) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+
       return {
-        success: true,
+        success: false,
         provider: "kora",
-        account_name: String(data.data.account_name),
-        account_number: String(data.data.account_number || accountNumber),
+        statusCode: lastStatusCode,
+        retryable: lastRetryable,
+        error: msg,
       };
+    } catch (err) {
+      clearTimeout(timeout);
+      const errMsg = err instanceof Error ? err.message : String(err || "Network error");
+      lastError = "Bank verification timed out or could not reach the bank. Please try again.";
+      lastStatusCode = 502;
+      lastRetryable = true;
+      console.warn(
+        `⚠️ Edge Kora resolve exception (attempt ${attempt}/${maxAttempts}, bank=${cleanBankCode}): ${errMsg}`,
+      );
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
     }
-    return { success: false, provider: "kora", error: data?.message || "Could not verify bank account details." };
-  } catch {
-    return { success: false, provider: "kora", error: "Could not verify bank account details." };
   }
+
+  return {
+    success: false,
+    provider: "kora",
+    statusCode: lastStatusCode,
+    retryable: lastRetryable,
+    error: lastError,
+  };
 }
 
 export async function initiatePayoutWithProvider(params: {

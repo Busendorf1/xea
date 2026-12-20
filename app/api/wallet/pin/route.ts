@@ -294,7 +294,7 @@ export async function POST(req: NextRequest) {
       const pinMutex = await acquirePinVerificationMutex(emailLower);
       if (!pinMutex.acquired) {
         return NextResponse.json(
-          { error: "A Wallet PIN check is already in progress. Please wait a moment and try again." },
+          { error: "PIN check in progress. Try again." },
           { status: 429 }
         );
       }
@@ -403,7 +403,7 @@ export async function POST(req: NextRequest) {
       const changeMutex = await acquirePinVerificationMutex(emailLower);
       if (!changeMutex.acquired) {
         return NextResponse.json(
-          { error: "A Wallet PIN check is already in progress. Please wait a moment and try again." },
+          { error: "PIN check in progress. Try again." },
           { status: 429 }
         );
       }
