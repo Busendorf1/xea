@@ -340,13 +340,20 @@ export default function AdInteractionHandler({
     void ensureViewStarted(0);
   }, [ad.id, adServedAt, isPlatformPost, isOwner, isMutualAd, isMonetizedUser, isFocusRevealed, inView, tabVisible, ensureViewStarted]);
 
+  const hasEarnButton = Boolean(!isPlatformPost && !isOwner && isMonetizedUser && !isMutualAd);
+  const hasEarnButtonRef = useRef(hasEarnButton);
+  hasEarnButtonRef.current = hasEarnButton;
+
   useEffect(() => {
     if (inView) {
       hasBeenInViewRef.current = true;
     }
+    // Never auto-mark monetized earnable ads (hasEarnButton === true) as Seen on scroll-away:
+    // doing so burns the feed token and frequency cap before the user can click Earn+.
     if (
       !isPlatformPost &&
       !isOwner &&
+      !hasEarnButton &&
       stage === "unlocked" &&
       hasBeenInViewRef.current &&
       !inView &&
@@ -359,7 +366,7 @@ export default function AdInteractionHandler({
       hasTakenAction.current = true;
       onMarkSeen(ad).catch((err) => console.warn("Auto seen on scroll away failed:", err));
     }
-  }, [stage, inView, activeAction, successAction, ad, onMarkSeen, isPlatformPost, isOwner]);
+  }, [stage, inView, activeAction, successAction, ad, onMarkSeen, isPlatformPost, isOwner, hasEarnButton]);
 
   const stageRef = useRef(stage);
   stageRef.current = stage;
@@ -379,9 +386,11 @@ export default function AdInteractionHandler({
   useEffect(() => {
     return () => {
       challenges.clearHoldTimer();
+      // Never auto-mark monetized earnable ads (hasEarnButton === true) as Seen on unmount/refresh/virtualizer recycle.
       if (
         !isPlatformPostRef.current &&
         !isOwnerRef.current &&
+        !hasEarnButtonRef.current &&
         stageRef.current === "unlocked" &&
         hasBeenInViewRef.current &&
         !activeActionRef.current &&
