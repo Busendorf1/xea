@@ -9,7 +9,7 @@ try {
 const nextConfig = {
   ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
   poweredByHeader: false,
-  serverExternalPackages: ["ioredis", "bullmq", "@clickhouse/client"],
+  serverExternalPackages: ["ioredis", "bullmq", "@clickhouse/client", "undici"],
   compress: true,
   images: {
     formats: ["image/avif", "image/webp"],

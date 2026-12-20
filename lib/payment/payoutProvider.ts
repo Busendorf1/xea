@@ -27,6 +27,21 @@ export class PayoutProvider {
   }
 
   /**
+   * Fetch Nigerian bank list from Kora with fallback status so callers avoid
+   * long-term CDN caching when the live Kora bank fetch failed.
+   */
+  static async listBanksWithSource(): Promise<{
+    banks: { name: string; code: string }[];
+    isFallback: boolean;
+  }> {
+    const { banks, isFallback } = await KoraService.listBanksWithSource();
+    return {
+      banks: (banks || []).map((b) => ({ name: b.name, code: b.code })),
+      isFallback,
+    };
+  }
+
+  /**
    * Resolve a bank account number to get verified account name via Kora.
    */
   static async resolveAccount(

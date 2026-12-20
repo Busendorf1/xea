@@ -245,7 +245,9 @@ export default function WithdrawalModal({
     (b: WithdrawalBeneficiary) => {
       setSelectedBank(b.bankCode);
       setAccountNumber(b.accountNumber);
-      setResolvedAccountName(b.accountName !== "Saved Bank Account" ? b.accountName : "");
+      // Always force fresh live verification instead of briefly flashing a cached name
+      // (prevents submitting before the debounced /api/withdrawals/resolve check completes).
+      setResolvedAccountName("");
       setResolveFailed(false);
       setWithdrawalError("");
       // Ensure bank exists in dropdown even if live list hasn't returned it
@@ -262,6 +264,7 @@ export default function WithdrawalModal({
     const cleanAcct = String(accountNumber || "").replace(/\D/g, "");
     if (cleanAcct.length === 10 && cleanBank) {
       let active = true;
+      const ctrl = new AbortController();
       const timer = window.setTimeout(async () => {
         if (!active) return;
         setResolvingAccount(true);
@@ -272,6 +275,8 @@ export default function WithdrawalModal({
           const res = await fetch("/api/withdrawals/resolve", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            cache: "no-store",
+            signal: ctrl.signal,
             body: JSON.stringify({ accountNumber: cleanAcct, bankCode: cleanBank }),
           });
           const data = await res.json().catch(() => null);
@@ -284,15 +289,18 @@ export default function WithdrawalModal({
             setResolveFailed(false);
           } else {
             setResolveFailed(true);
-            setWithdrawalError(
-              formatWithdrawalErrorMsg(
-                toClientFriendlyApiError(res.status, data, "Could not resolve account details"),
-                res.status
-              )
-            );
+            const fallbackResolveMsg = "Could not resolve account details";
+            const msg =
+              res.status === 502 &&
+              data?.retryable === true &&
+              typeof data?.error === "string" &&
+              data.error.trim()
+                ? toClientFriendlyError(data.error.trim(), fallbackResolveMsg)
+                : toClientFriendlyApiError(res.status, data, fallbackResolveMsg);
+            setWithdrawalError(formatWithdrawalErrorMsg(msg, res.status));
           }
         } catch (e: any) {
-          if (!active) return;
+          if (!active || e?.name === "AbortError") return;
           setResolveFailed(true);
           setWithdrawalError(toClientFriendlyError(e, "Try again later"));
         } finally {
@@ -302,6 +310,7 @@ export default function WithdrawalModal({
 
       return () => {
         active = false;
+        ctrl.abort();
         window.clearTimeout(timer);
       };
     } else {
