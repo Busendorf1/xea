@@ -13,6 +13,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: UV_THREADPOOL_SIZE
+        value: "16"
       - key: APP_BASE_URL
         sync: false
       - key: NEXT_PUBLIC_BASE_URL

@@ -37,7 +37,8 @@ function isQuotaError(msg: string): boolean {
   return (
     lower.includes("max requests limit exceeded") ||
     lower.includes("max daily request limit exceeded") ||
-    lower.includes("quota exceeded")
+    lower.includes("quota exceeded") ||
+    lower.includes("oom command not allowed")
   );
 }
 
@@ -75,6 +76,11 @@ function createRawRedisClient(): Redis {
 
   let lastWarnTime = 0;
   client.on("error", (err: any) => {
+    const errMsg = String(err?.message || err || "");
+    if (isQuotaError(errMsg)) {
+      markQuotaExceeded(errMsg);
+      return;
+    }
     // Only log actionable network errors, not transient expected closed states or DNS lookups during reconnect
     const isTransient =
       err?.code === "ECONNREFUSED" ||
@@ -352,6 +358,10 @@ export const redisConnection: Redis = createSafeRedisProxy(rawClient);
 
 export const isRedisReady = (): boolean => {
   return !!rawClient && rawClient.status === "ready" && Date.now() >= quotaExceededUntil;
+};
+
+export const isRedisQuotaExceeded = (): boolean => {
+  return Date.now() < quotaExceededUntil;
 };
 
 export const isRedisDegradedOrCooldown = (): boolean => {

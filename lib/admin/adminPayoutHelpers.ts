@@ -5,7 +5,7 @@ import { KoraService } from "@/lib/payment/kora";
 import { extractKoraFee } from "@/lib/payment/koraTypesAndUtils";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
-import { decryptSensitiveField } from "@/lib/security/piiCrypto";
+import { decryptSensitiveField, isEncryptedFieldValue } from "@/lib/security/piiCrypto";
 import {
   evaluateWithdrawalSecurityGate,
   type WithdrawalGateMode,
@@ -73,20 +73,145 @@ export function getNetDisburseAmount(payment: any): number {
   );
 }
 
+export type PaymentDestinationStatus =
+  | "ok"
+  | "missing_bank_code"
+  | "missing_account_number"
+  | "decrypt_failed";
+
+export interface PaymentDestinationDiagnostic {
+  ok: boolean;
+  status: PaymentDestinationStatus;
+  bankCode: string;
+  accountNumber: string;
+  accountField: "accountNumber" | "account_number_enc" | "account_number" | null;
+  diagnostic: string | null;
+}
+
+function describeEncryptedPayloadSafe(raw: string): { prefix: string; format: string } {
+  const trimmed = raw.trim();
+  const isHexEven = (s: string) => s.length % 2 === 0 && /^[0-9a-fA-F]*$/.test(s);
+  if (trimmed.startsWith("enc:v2:")) {
+    const parts = trimmed.slice("enc:v2:".length).split(":");
+    const valid =
+      parts.length === 4 &&
+      parts[0].length === 32 &&
+      parts[1].length === 24 &&
+      parts[2].length === 32 &&
+      parts.every(isHexEven);
+    return { prefix: "enc:v2:", format: valid ? "format=valid_hex" : "format=malformed" };
+  }
+  if (trimmed.startsWith("enc:v1:")) {
+    const parts = trimmed.slice("enc:v1:".length).split(":");
+    const valid =
+      parts.length === 3 &&
+      parts[0].length > 0 &&
+      parts[1].length === 32 &&
+      parts.every(isHexEven);
+    return { prefix: "enc:v1:", format: valid ? "format=valid_hex" : "format=malformed" };
+  }
+  return { prefix: "plain", format: "format=unprefixed" };
+}
+
+/**
+ * Inspects payment destination bank metadata and distinguishes:
+ *  - missing `bankCode` / `bank_code`
+ *  - missing `accountNumber` / `account_number_enc` / `account_number`
+ *  - decryption failure (reports only safe prefix, length, and format — never ciphertext or secrets)
+ */
+export function inspectPaymentDestinationDetails(payment: any): PaymentDestinationDiagnostic {
+  const meta = payment?.metadata || {};
+  const bankCode = String(meta.bankCode || meta.bank_code || "").trim();
+
+  const fieldCandidates: Array<"accountNumber" | "account_number_enc" | "account_number"> = [
+    "accountNumber",
+    "account_number_enc",
+    "account_number",
+  ];
+  let accountField: "accountNumber" | "account_number_enc" | "account_number" | null = null;
+  let rawAcct = "";
+  for (const field of fieldCandidates) {
+    const candidate = meta[field];
+    if (candidate !== undefined && candidate !== null && String(candidate).trim() !== "") {
+      accountField = field;
+      rawAcct = String(candidate).trim();
+      break;
+    }
+  }
+
+  if (!bankCode) {
+    return {
+      ok: false,
+      status: "missing_bank_code",
+      bankCode: "",
+      accountNumber: "",
+      accountField,
+      diagnostic: !rawAcct
+        ? "Missing bankCode/bank_code and destination accountNumber in payment metadata."
+        : "Missing bankCode/bank_code in payment metadata.",
+    };
+  }
+
+  if (!rawAcct || !accountField) {
+    return {
+      ok: false,
+      status: "missing_account_number",
+      bankCode,
+      accountNumber: "",
+      accountField: null,
+      diagnostic:
+        "Missing accountNumber (or account_number_enc/account_number) in payment metadata.",
+    };
+  }
+
+  const decrypted = decryptSensitiveField(rawAcct);
+  const cleanAccount = decrypted ? String(decrypted).trim() : "";
+  if (!cleanAccount || isEncryptedFieldValue(cleanAccount)) {
+    const { prefix, format } = describeEncryptedPayloadSafe(rawAcct);
+    return {
+      ok: false,
+      status: "decrypt_failed",
+      bankCode,
+      accountNumber: "",
+      accountField,
+      diagnostic: `Destination account (${accountField}, prefix=${prefix} len=${rawAcct.length}, ${format}) could not be decrypted with the current server master secret (likely key mismatch across Render/Edge/local). Add the originating key to PII_ENCRYPTION_KEY_PREVIOUS or align PII_ENCRYPTION_KEY across environments.`,
+    };
+  }
+
+  return {
+    ok: true,
+    status: "ok",
+    bankCode,
+    accountNumber: cleanAccount,
+    accountField,
+    diagnostic: null,
+  };
+}
+
 /**
  * Resolves the plaintext destination NUBAN from payment metadata.
  * Transparently decrypts `enc:v1:` / `enc:v2:` values while remaining
  * backwards compatible with legacy plaintext records.
  */
 export function resolveDecryptedAccountNumber(payment: any): string {
-  const raw =
-    payment?.metadata?.accountNumber ??
-    payment?.metadata?.account_number_enc ??
-    payment?.metadata?.account_number ??
-    "";
+  const meta = payment?.metadata || {};
+  const fieldCandidates: Array<"accountNumber" | "account_number_enc" | "account_number"> = [
+    "accountNumber",
+    "account_number_enc",
+    "account_number",
+  ];
+  let raw = "";
+  for (const field of fieldCandidates) {
+    const candidate = meta[field];
+    if (candidate !== undefined && candidate !== null && String(candidate).trim() !== "") {
+      raw = String(candidate).trim();
+      break;
+    }
+  }
   if (!raw) return "";
-  const decrypted = decryptSensitiveField(String(raw));
-  return decrypted ? String(decrypted).trim() : "";
+  const decrypted = decryptSensitiveField(raw);
+  const clean = decrypted ? String(decrypted).trim() : "";
+  return clean && !isEncryptedFieldValue(clean) ? clean : "";
 }
 
 export function getPaymentAccountLast4(payment: any): string {
@@ -388,8 +513,9 @@ export async function runPreDispatchSecurityGateForPayment(
   const userEmail = String(payment?.user_email || "").toLowerCase().trim();
   const grossAmount = Number(payment?.amount || 0);
   const netAmount = getNetDisburseAmount(payment);
-  const bankCode = String(meta.bankCode || meta.bank_code || "").trim();
-  const accountNumber = resolveDecryptedAccountNumber(payment);
+  const dest = inspectPaymentDestinationDetails(payment);
+  const bankCode = dest.bankCode;
+  const accountNumber = dest.accountNumber;
   const accountLast4 = accountNumber.length >= 4 ? accountNumber.slice(-4) : String(meta.account_last4 || "");
   let resolvedAccountName = String(meta.accountName || meta.account_name || "Paayh User").trim();
 
@@ -410,8 +536,8 @@ export async function runPreDispatchSecurityGateForPayment(
     }
   }
 
-  if (!bankCode || !accountNumber) {
-    const reason = "Missing or undecryptable destination bank details.";
+  if (!dest.ok) {
+    const reason = dest.diagnostic || "Missing or undecryptable destination bank details.";
     await supabaseAdmin
       .from("payments")
       .update({
@@ -427,7 +553,7 @@ export async function runPreDispatchSecurityGateForPayment(
       outcome: "blocked",
       reason,
       reasons: [reason],
-      code: "MISSING_BANK_DETAILS",
+      code: dest.status.toUpperCase(),
       riskScore: 100,
     };
   }

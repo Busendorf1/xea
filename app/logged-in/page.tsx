@@ -21,11 +21,19 @@ interface PageProps {
 }
 
 export default async function LoggedInPage({ searchParams }: PageProps) {
-  const [session, resolvedParams, cookieStore] = await Promise.all([
-    auth0.getSession(),
-    searchParams ? searchParams : Promise.resolve({} as Record<string, string | string[] | undefined>),
-    cookies(),
-  ]);
+  let session: Awaited<ReturnType<typeof auth0.getSession>> = null;
+  let resolvedParams: Record<string, string | string[] | undefined> = {};
+  let cookieStore: Awaited<ReturnType<typeof cookies>>;
+  try {
+    [session, resolvedParams, cookieStore] = await Promise.all([
+      auth0.getSession(),
+      searchParams ? searchParams : Promise.resolve({} as Record<string, string | string[] | undefined>),
+      cookies(),
+    ]);
+  } catch (sessionErr: any) {
+    console.error("❌ [LoggedInPage] Session read error:", sessionErr?.message || sessionErr);
+    redirect("/login?error=auth_unavailable");
+  }
 
   const urlParams = new URLSearchParams();
   for (const [k, v] of Object.entries(resolvedParams || {})) {
@@ -55,7 +63,6 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
   }
 
   const rawView = urlParams.get("view") || undefined;
-  const rawRetry = urlParams.get("retry") || undefined;
 
   if ((sharedAdId || isUnavailableStatus) && rawView !== "feed") {
     const forward = new URLSearchParams({ view: "feed" });
@@ -68,7 +75,9 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
   const loginAtRaw = (session.user as Record<string, unknown>)?.loginAt;
   const loginAtMs = typeof loginAtRaw === "number" && Number.isFinite(loginAtRaw) ? loginAtRaw : undefined;
   if (await isSessionRevokedByLogout(email, loginAtMs)) {
-    redirect("/");
+    // Route through CSRF-safe server-side revocation cleanup instead of redirecting to /,
+    // which would ping-pong infinitely with middleware when the stale session cookie remains.
+    redirect("/auth/clear-revoked");
   }
 
   const isAdmin = isAdminEmail(email);
@@ -84,14 +93,36 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
       profileResult = await getUserProfileForDashboard(session);
     } catch (retryErr: any) {
       console.error("❌ [LoggedInPage] Persistent profile fetch failure:", retryErr?.message || retryErr);
-      // Only retry once via redirect to avoid infinite reload loops on persistent DB outages
-      if (!rawRetry) {
-        const retryParams = new URLSearchParams({ view: "feed", retry: "1" });
-        if (sharedAdId) retryParams.set("sharedAdId", sharedAdId);
-        if (isUnavailableStatus) retryParams.set("adStatus", "unavailable");
-        redirect(`/logged-in?${retryParams.toString()}`);
-      }
-      redirect("/user/profile-setup");
+      // Render a static recoverable notice instead of redirecting to /logged-in?retry=1 or
+      // /user/profile-setup (which auto-redirects back to /logged-in for onboarded users).
+      return (
+        <main className="flex flex-col items-center justify-center min-h-[70vh] px-4 text-center">
+          <h1 className="text-xl font-semibold mb-2">Unable to load your dashboard</h1>
+          <p className="text-sm text-gray-500 mb-6 max-w-md">
+            We hit a temporary issue while loading your account details. Please try again in a moment.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <a
+              href="/logged-in?view=feed"
+              className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors text-sm font-medium"
+            >
+              Try again
+            </a>
+            <a
+              href="/"
+              className="px-4 py-2 border border-gray-300 rounded-md hover:bg-gray-100 transition-colors text-sm font-medium"
+            >
+              Back to Home
+            </a>
+            <a
+              href="/user/logout"
+              className="px-4 py-2 text-sm text-gray-500 hover:underline"
+            >
+              Sign out
+            </a>
+          </div>
+        </main>
+      );
     }
   }
 
@@ -100,11 +131,14 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
   }
 
   if (profileResult.redirectUrl) {
+    if (profileResult.redirectUrl === "/user/profile-setup") {
+      redirect("/user/profile-setup?from=logged-in");
+    }
     redirect(profileResult.redirectUrl);
   }
 
   if (!profileResult.user || !profileResult.parsedInterest || !profileResult.email) {
-    redirect("/user/profile-setup");
+    redirect("/user/profile-setup?from=logged-in");
   }
 
   const isSharedAdMode = Boolean(sharedAdId || isUnavailableStatus);

@@ -294,7 +294,7 @@ export async function POST(req: NextRequest) {
       const pinMutex = await acquirePinVerificationMutex(emailLower);
       if (!pinMutex.acquired) {
         return NextResponse.json(
-          { error: "PIN check in progress. Try again." },
+          { error: "PIN check in progress. Try again.", code: "PIN_CHECK_IN_PROGRESS" },
           { status: 429 }
         );
       }
@@ -317,7 +317,10 @@ export async function POST(req: NextRequest) {
         const verifyRes = await verifyWalletPinDetailedAsync(pin, emailLower, storedPinHash);
         if (verifyRes.configError) {
           return NextResponse.json(
-            { error: "Wallet security service is temporarily unavailable. Please try again shortly." },
+            {
+              error: "Wallet security service is temporarily unavailable. Please try again shortly.",
+              code: "PIN_CONFIG_ERROR",
+            },
             { status: 503 }
           );
         }
@@ -328,6 +331,7 @@ export async function POST(req: NextRequest) {
             return NextResponse.json(
               {
                 error: `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(failInfo.minsLeft)}.`,
+                code: "PIN_LOCKED",
                 retryAfter: failInfo.secondsLeft,
                 retryAfterMinutes: failInfo.minsLeft,
               },
@@ -339,6 +343,7 @@ export async function POST(req: NextRequest) {
               error: `Incorrect 4-digit Wallet PIN (${failInfo.attemptsRemaining} attempt${
                 failInfo.attemptsRemaining === 1 ? "" : "s"
               } left before 45-min lockout).`,
+              code: "INVALID_PIN",
               attemptsRemaining: failInfo.attemptsRemaining,
             },
             { status: 401 }
@@ -347,23 +352,32 @@ export async function POST(req: NextRequest) {
 
         // Transparently upgrade legacy (`hash:v1:`, `pin:v1:`) or fallback-secret PINs
         // to CNSA 2.0 PBKDF2-SHA-512 `pin:v2:` using the current primary secret (no 24h hold).
-        if (verifyRes.needsUpgrade) {
+        // Compare-and-swap on the verified hash so concurrent PIN changes/resets are never overwritten.
+        const directPinHash =
+          typeof user.wallet_pin_hash === "string" ? user.wallet_pin_hash.trim() : "";
+        let upgradedSuccessfully = false;
+        if (verifyRes.needsUpgrade && (directPinHash || usePassphraseFallback)) {
           try {
             const upgradedHash = await hashWalletPinAsync(pin, emailLower);
-            const { error: upgErr } = await saveUserPinHash(
+            const expectedHash = usePassphraseFallback ? storedPinHash : directPinHash;
+            const { error: upgErr, updated: upgUpdated } = await saveUserPinHash(
               user.id,
               upgradedHash,
-              usePassphraseFallback
+              usePassphraseFallback,
+              expectedHash
             );
-            if (!upgErr) {
+            if (!upgErr && upgUpdated !== false) {
               activeHashForToken = upgradedHash;
-              await invalidateCachedProfile(emailLower).catch(() => {});
+              upgradedSuccessfully = true;
             }
           } catch {}
         }
 
-        if (hasPendingPinFailures) {
-          await clearFailedPinAttempts(pinAttemptBucket);
+        if (upgradedSuccessfully || hasPendingPinFailures) {
+          await Promise.all([
+            upgradedSuccessfully ? invalidateCachedProfile(emailLower).catch(() => {}) : Promise.resolve(),
+            hasPendingPinFailures ? clearFailedPinAttempts(pinAttemptBucket) : Promise.resolve(),
+          ]);
         }
       } finally {
         await pinMutex.release();
@@ -403,7 +417,7 @@ export async function POST(req: NextRequest) {
       const changeMutex = await acquirePinVerificationMutex(emailLower);
       if (!changeMutex.acquired) {
         return NextResponse.json(
-          { error: "PIN check in progress. Try again." },
+          { error: "PIN check in progress. Try again.", code: "PIN_CHECK_IN_PROGRESS" },
           { status: 429 }
         );
       }
@@ -424,7 +438,10 @@ export async function POST(req: NextRequest) {
         const currentVerify = await verifyWalletPinDetailedAsync(currentPin, emailLower, storedPinHash);
         if (currentVerify.configError) {
           return NextResponse.json(
-            { error: "Wallet security service is temporarily unavailable. Please try again shortly." },
+            {
+              error: "Wallet security service is temporarily unavailable. Please try again shortly.",
+              code: "PIN_CONFIG_ERROR",
+            },
             { status: 503 }
           );
         }
@@ -434,6 +451,7 @@ export async function POST(req: NextRequest) {
             return NextResponse.json(
               {
                 error: `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(failInfo.minsLeft)}.`,
+                code: "PIN_LOCKED",
                 retryAfter: failInfo.secondsLeft,
                 retryAfterMinutes: failInfo.minsLeft,
               },
@@ -445,6 +463,8 @@ export async function POST(req: NextRequest) {
               error: `Current Wallet PIN is incorrect (${failInfo.attemptsRemaining} attempt${
                 failInfo.attemptsRemaining === 1 ? "" : "s"
               } left before 45-min lockout).`,
+              code: "INVALID_PIN",
+              attemptsRemaining: failInfo.attemptsRemaining,
             },
             { status: 401 }
           );

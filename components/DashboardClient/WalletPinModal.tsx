@@ -117,16 +117,25 @@ export default function WalletPinModal({
     }
 
     if (clean.length >= 3 || (clean.length > 1 && !digits[index])) {
-      const chars = clean.slice(0, 4).split("");
-      const updated = ["", "", "", ""];
-      chars.forEach((ch, idx) => {
-        updated[idx] = ch;
+      const hasPriorDigits = index > 0 && digits.slice(0, index).some(Boolean);
+      const startIdx = clean.length >= 4 || !hasPriorDigits ? 0 : index;
+      const updated = startIdx === 0 ? ["", "", "", ""] : [...digits];
+      const chars = clean.slice(0, 4 - startIdx).split("");
+      chars.forEach((ch, offset) => {
+        updated[startIdx + offset] = ch;
       });
       setDigits(updated);
-      const focusIdx = Math.min(3, chars.length - 1);
-      refs.current[focusIdx]?.focus();
-      if (autoSubmitOnFourth && chars.length === 4) {
-        onSubmitVerify(updated.join(""));
+      onSetPinError("");
+      const nextIdx = startIdx + chars.length;
+      if (nextIdx < 4) {
+        refs.current[nextIdx]?.focus();
+      } else if (nextGroupFirstRef) {
+        nextGroupFirstRef.focus();
+      } else {
+        refs.current[3]?.focus();
+        if (autoSubmitOnFourth && updated.every((d) => d.length === 1)) {
+          onSubmitVerify(updated.join(""));
+        }
       }
       return;
     }

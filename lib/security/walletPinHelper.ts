@@ -47,7 +47,7 @@ export async function isWalletUnlockTokenRevoked(
   const issuedAtApproxMs = expMs - WALLET_UNLOCK_TOKEN_TTL_MS;
 
   const localRevokedMs = localUnlockRevokedBefore.get(cleanEmail);
-  if (localRevokedMs && issuedAtApproxMs <= localRevokedMs) {
+  if (localRevokedMs && issuedAtApproxMs < localRevokedMs) {
     return true;
   }
 
@@ -63,7 +63,7 @@ export async function isWalletUnlockTokenRevoked(
       .catch(() => null);
     if (rawRevoked) {
       const revokedMs = Number(rawRevoked);
-      if (Number.isFinite(revokedMs) && issuedAtApproxMs <= revokedMs) {
+      if (Number.isFinite(revokedMs) && issuedAtApproxMs < revokedMs) {
         localUnlockRevokedBefore.set(cleanEmail, revokedMs);
         return true;
       }
@@ -108,13 +108,64 @@ export async function acquirePinVerificationMutex(
   };
 }
 
+function normalizeSecretValue(raw: string | undefined): string {
+  let s = String(raw || "").trim();
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function parseCsvUnlockSecrets(raw: string | undefined): string[] {
+  if (!raw) return [];
+  let text = String(raw).trim();
+  if (text.length >= 2) {
+    const q = text[0];
+    if ((q === '"' || q === "'") && text[text.length - 1] === q) {
+      const inner = text.slice(1, -1);
+      if (!new RegExp(`${q}\\s*,\\s*${q}`).test(inner)) {
+        text = inner.trim();
+      }
+    }
+  }
+  return text
+    .split(",")
+    .map((item) => normalizeSecretValue(item))
+    .filter((s) => s.length >= 16);
+}
+
+function getWalletUnlockCandidateSecrets(): string[] {
+  const isProduction =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.RENDER === "true";
+
+  const rawCandidates = [
+    normalizeSecretValue(process.env.PII_ENCRYPTION_KEY),
+    ...parseCsvUnlockSecrets(process.env.PII_ENCRYPTION_KEY_PREVIOUS),
+    ...parseCsvUnlockSecrets(process.env.PII_ENCRYPTION_KEY_OLD),
+    normalizeSecretValue(process.env.EARN_TOKEN_SECRET),
+    normalizeSecretValue(process.env.AUTH0_SECRET),
+    ...parseCsvUnlockSecrets(process.env.AUTH0_SECRET_PREVIOUS),
+  ].filter(Boolean);
+
+  const unique: string[] = [];
+  for (const s of rawCandidates) {
+    if (isProduction && s === "xea-default-auth0-secret-key-32ch") continue;
+    if (!unique.includes(s)) unique.push(s);
+  }
+
+  if (unique.length === 0 && !isProduction) {
+    return ["xea-dev-fallback-secret-key"];
+  }
+  return unique;
+}
+
 function getWalletUnlockSecret(): string {
-  const s =
-    process.env.PII_ENCRYPTION_KEY?.trim() ||
-    process.env.EARN_TOKEN_SECRET?.trim() ||
-    process.env.AUTH0_SECRET?.trim() ||
-    (process.env.NODE_ENV !== "production" ? "xea-dev-fallback-secret-key" : "");
-  return String(s || "").trim();
+  return getWalletUnlockCandidateSecrets()[0] || "";
 }
 
 function pinHashFingerprint(storedPinHash: string): string {
@@ -154,8 +205,8 @@ export function verifyWalletUnlockToken(
   const raw = String(token || "").trim();
   const cleanEmail = String(email || "").toLowerCase().trim();
   const cleanHash = String(storedPinHash || "").trim();
-  const secret = getWalletUnlockSecret();
-  if (!raw.startsWith(WALLET_UNLOCK_TOKEN_PREFIX) || !cleanEmail || !cleanHash || !secret) {
+  const candidates = getWalletUnlockCandidateSecrets();
+  if (!raw.startsWith(WALLET_UNLOCK_TOKEN_PREFIX) || !cleanEmail || !cleanHash || candidates.length === 0) {
     return false;
   }
   const rest = raw.slice(WALLET_UNLOCK_TOKEN_PREFIX.length);
@@ -168,11 +219,16 @@ export function verifyWalletUnlockToken(
   }
   const fp = pinHashFingerprint(cleanHash);
   const payload = `${WALLET_UNLOCK_TOKEN_PREFIX}${cleanEmail}:${expMs}:${fp}`;
-  const expectedHex = crypto.createHmac("sha384", secret).update(payload).digest("hex");
   try {
-    const a = Buffer.from(sigHex, "hex");
-    const b = Buffer.from(expectedHex, "hex");
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
+    const provided = Buffer.from(sigHex, "hex");
+    if (provided.length !== 48) return false;
+    for (const secret of candidates) {
+      const expected = crypto.createHmac("sha384", secret).update(payload).digest();
+      if (provided.length === expected.length && crypto.timingSafeEqual(provided, expected)) {
+        return true;
+      }
+    }
+    return false;
   } catch {
     return false;
   }
@@ -661,9 +717,18 @@ export async function verifyTransactionPin({
   }
 
   const bucketKey = getPinAttemptBucket(cleanEmail);
+  const cleanToken = typeof walletUnlockToken === "string" ? walletUnlockToken.trim() : "";
+  const hasRawPin = typeof pin === "string" && /^\d{4}$/.test(pin.trim());
+  const tokenSignatureValid = cleanToken
+    ? verifyWalletUnlockToken(cleanToken, cleanEmail, storedPinHash)
+    : false;
 
-  // Check lockout first (even when presenting an unlock token)
-  const lockout = await getPinLockoutStatus(bucketKey);
+  // Run lockout check and token revocation check in parallel when a cryptographically valid token is supplied
+  const [lockout, tokenRevoked] = await Promise.all([
+    getPinLockoutStatus(bucketKey),
+    tokenSignatureValid ? isWalletUnlockTokenRevoked(cleanEmail, cleanToken) : Promise.resolve(true),
+  ]);
+
   if (lockout.locked) {
     return {
       valid: false,
@@ -675,16 +740,10 @@ export async function verifyTransactionPin({
     };
   }
 
-  const cleanToken = typeof walletUnlockToken === "string" ? walletUnlockToken.trim() : "";
-  const hasRawPin = typeof pin === "string" && /^\d{4}$/.test(pin.trim());
-
   // Zero-PIN-in-RAM path: accept a valid short-lived CNSA 2.0 walletUnlockToken bound to
   // (email, expMs, sha384(storedPinHash)) and NOT revoked by wallet re-lock or logout.
   if (cleanToken) {
-    if (
-      verifyWalletUnlockToken(cleanToken, cleanEmail, storedPinHash) &&
-      !(await isWalletUnlockTokenRevoked(cleanEmail, cleanToken))
-    ) {
+    if (tokenSignatureValid && !tokenRevoked) {
       return { valid: true };
     }
     if (!hasRawPin) {
@@ -737,6 +796,7 @@ export async function verifyTransactionPin({
         valid: false,
         error: "Wallet security service is temporarily unavailable. Please try again shortly.",
         statusCode: 503,
+        code: "PIN_CONFIG_ERROR",
       };
     }
     if (!verifyRes.valid) {
@@ -746,6 +806,7 @@ export async function verifyTransactionPin({
           valid: false,
           error: `Too many wrong PIN attempts. Wallet locked for 45 minutes.`,
           statusCode: 429,
+          code: "PIN_LOCKED",
           retryAfter: failInfo.secondsLeft,
         };
       }
@@ -755,20 +816,27 @@ export async function verifyTransactionPin({
           failInfo.attemptsRemaining === 1 ? "" : "s"
         } remaining).`,
         statusCode: 401,
+        code: "INVALID_PIN",
         attemptsRemaining: failInfo.attemptsRemaining,
       };
     }
 
-    // Best-effort transparent upgrade to current-secret CNSA 2.0 `pin:v2:` (no 24h hold)
+    // Best-effort transparent upgrade to current-secret CNSA 2.0 `pin:v2:` (no 24h hold).
+    // Compare-and-swap on `wallet_pin_hash` so a concurrent PIN change/reset is never clobbered.
     if (verifyRes.needsUpgrade) {
       try {
         const upgradedHash = await hashWalletPinAsync(pin.trim(), cleanEmail);
         const { default: supabaseAdmin } = await import("../utils/dbAdmin");
         if (typeof supabaseAdmin?.from === "function") {
-          await supabaseAdmin
+          const baseQ = supabaseAdmin
             .from("users")
             .update({ wallet_pin_hash: upgradedHash })
             .eq("email", cleanEmail);
+          if (typeof (baseQ as any)?.eq === "function") {
+            await (baseQ as any).eq("wallet_pin_hash", storedPinHash.trim());
+          } else {
+            await baseQ;
+          }
         }
       } catch {}
     }

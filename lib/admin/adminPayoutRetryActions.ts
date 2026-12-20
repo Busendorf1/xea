@@ -17,6 +17,7 @@ import {
   classifyPayoutDispatchError,
   getNetDisburseAmount,
   handleDisbursementFailure,
+  inspectPaymentDestinationDetails,
   invalidatePayoutCaches,
   releasePayoutLock,
   resolveDecryptedAccountNumber,
@@ -237,11 +238,20 @@ export async function handleRetrySinglePayout(params: {
         );
       }
     }
-    const bankCode = String(payment.metadata?.bankCode || payment.metadata?.bank_code || "").trim();
-    const decryptedAccountNumber = resolveDecryptedAccountNumber(payment);
-    if (!bankCode || !decryptedAccountNumber) {
-      return NextResponse.json({ error: "Missing or undecryptable destination bank details in payment record." }, { status: 400 });
+    const dest = inspectPaymentDestinationDetails(payment);
+    if (!dest.ok) {
+      return NextResponse.json(
+        {
+          error:
+            dest.diagnostic ||
+            "Missing or undecryptable destination bank details in payment record.",
+          code: dest.status.toUpperCase(),
+        },
+        { status: 400 }
+      );
     }
+    const bankCode = dest.bankCode;
+    const decryptedAccountNumber = dest.accountNumber;
 
     // 2. Security gate BEFORE pre-verify / wallet deduction (for 'failed' rows, checks standing/bans/holds/caps BEFORE deducting!)
     const gateRes = await runPreDispatchSecurityGateForPayment(

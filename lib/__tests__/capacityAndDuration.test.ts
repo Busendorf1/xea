@@ -396,8 +396,8 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
             impressions: 1_000_000,
             campaignDays: 7,
             userFrequencyCap: 5,
-            costPerImpression: 45,
-            totalCost: 45_000_000,
+            costPerImpression: 76,
+            totalCost: 76_000_000,
             adMediaType: "text",
             adContent: "Enterprise campaign launch",
           },
@@ -572,8 +572,8 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     const approvedRow = {
       ad_type: "business",
       impressions: 1_000_000,
-      cost_per_impression: 45,
-      total_cost: 45_000_000,
+      cost_per_impression: 76,
+      total_cost: 76_000_000,
       product_cta_link: null,
       product_cta_type: "Comment",
       is_bidded: false,
@@ -622,12 +622,12 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           type: "ad",
-          amount: 45_000_000,
+          amount: 76_000_000,
           metadata: {
             adData: {
               adType: "business",
               impressions: 1_000_000,
-              costPerImpression: 45,
+              costPerImpression: 76,
               campaignDays: 7,
               userFrequencyCap: 5,
               targetingAll: true,
@@ -648,7 +648,7 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           type: "publish_ad",
-          amount: 45_000_000,
+          amount: 76_000_000,
           metadata: { adId: "approved-ad-1" },
         }),
       })
@@ -664,8 +664,8 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
       id: "approved-ad-wallet-1",
       ad_type: "business",
       impressions: 1_000_000,
-      cost_per_impression: 45,
-      total_cost: 45_000_000,
+      cost_per_impression: 76,
+      total_cost: 76_000_000,
       product_cta_link: null,
       product_cta_type: "Comment",
       is_bidded: false,
@@ -723,13 +723,13 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           type: "ad",
-          amount: 45_000_000,
+          amount: 76_000_000,
           pin: "1234",
           metadata: {
             adData: {
               adType: "business",
               impressions: 1_000_000,
-              costPerImpression: 45,
+              costPerImpression: 76,
               campaignDays: 7,
               userFrequencyCap: 5,
               targetingAll: true,
@@ -750,7 +750,7 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           type: "publish_ad",
-          amount: 45_000_000,
+          amount: 76_000_000,
           pin: "1234",
           metadata: { adId: "approved-ad-wallet-1" },
         }),
@@ -855,8 +855,8 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
           impressions: 1_000_000,
           campaignDays: 7,
           userFrequencyCap: 5,
-          costPerImpression: 45,
-          totalCost: 45_000_000,
+          costPerImpression: 76,
+          totalCost: 76_000_000,
           adContent: "Legacy route over-cap test",
         }),
       })
@@ -1827,7 +1827,7 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
           body: JSON.stringify({
             adId: "ad-boost-zero-add",
             additionalImpressions: 0,
-            newCostPerImpression: 50,
+            newCostPerImpression: 76,
             userFrequencyCap: 1,
             country: "Nigeria",
             paymentMethod: "wallet",

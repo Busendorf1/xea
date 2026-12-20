@@ -35,6 +35,14 @@ export {
 };
 
 export class KoraService {
+  private static readonly L1_RESOLVE_TTL_MS = 10 * 60 * 1000;
+  private static readonly L1_RESOLVE_MAX = 2000;
+  private static readonly L1_BANKS_TTL_MS = 60 * 60 * 1000;
+  private static readonly L1_FLOAT_TTL_MS = 15 * 1000;
+  private static l1ResolveCache = new Map<string, { expiresAt: number; value: KoraResolveAccountResponse }>();
+  private static l1BanksCache: { expiresAt: number; value: KoraBank[] } | null = null;
+  private static l1FloatCache: { expiresAt: number; value: number } | null = null;
+
   static hasLiveKey(): boolean {
     return hasLiveKoraKey();
   }
@@ -59,10 +67,20 @@ export class KoraService {
       return KORA_FALLBACK_NG_BANKS;
     }
 
+    if (this.l1BanksCache && this.l1BanksCache.expiresAt > Date.now() && this.l1BanksCache.value.length > 0) {
+      return this.l1BanksCache.value;
+    }
+
     const banksCacheKey = "payouts:banks:ng";
     try {
       const cached = await redisConnection.get(banksCacheKey);
-      if (cached) return JSON.parse(cached);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          this.l1BanksCache = { expiresAt: Date.now() + this.L1_BANKS_TTL_MS, value: parsed };
+          return parsed;
+        }
+      }
     } catch {}
 
     try {
@@ -88,6 +106,7 @@ export class KoraService {
           .filter((b: KoraBank) => Boolean(b.name && b.code))
           .sort((a: KoraBank, b: KoraBank) => String(a.name || "").localeCompare(String(b.name || "")));
         if (banks.length > 0) {
+          this.l1BanksCache = { expiresAt: Date.now() + this.L1_BANKS_TTL_MS, value: banks };
           try {
             await redisConnection.set(banksCacheKey, JSON.stringify(banks), "EX", 86400); // 24 hours
           } catch {}
@@ -125,14 +144,28 @@ export class KoraService {
       };
     }
 
-    // Check Redis cache to prevent duplicate external calls during withdrawal modal & submit
+    // Check bounded L1 in-process cache first (matches Edge; eliminates duplicate Kora/Fixie round-trips
+    // between modal resolve and withdrawal submit even when Redis is degraded or over quota)
     const resolveCacheKey = `bank:resolve:${cleanBankCode}:${cleanAccount}`;
+    const l1Hit = this.l1ResolveCache.get(resolveCacheKey);
+    if (l1Hit && l1Hit.expiresAt > Date.now()) {
+      const cachedName = String(l1Hit.value?.account_name || "").trim();
+      if (cachedName && !/enc:v[12]:/i.test(cachedName)) {
+        return l1Hit.value;
+      }
+      this.l1ResolveCache.delete(resolveCacheKey);
+    } else if (l1Hit) {
+      this.l1ResolveCache.delete(resolveCacheKey);
+    }
+
+    // Check Redis cache to prevent duplicate external calls across instances
     try {
       const cached = await redisConnection.get(resolveCacheKey);
       if (cached) {
         const parsed = JSON.parse(cached);
         const cachedName = String(parsed?.account_name || "").trim();
         if (cachedName && !/enc:v[12]:/i.test(cachedName)) {
+          this.setL1ResolveCache(resolveCacheKey, parsed);
           return parsed;
         }
       }
@@ -195,8 +228,9 @@ export class KoraService {
           bank_code: String(result.data.bank_code || cleanBankCode).trim(),
         };
 
-        // Cache only verified non-empty, non-encrypted account names for 24 hours
+        // Cache only verified non-empty, non-encrypted account names (L1 10m + Redis 24h)
         if (!/enc:v[12]:/i.test(resolved.account_name)) {
+          this.setL1ResolveCache(resolveCacheKey, resolved);
           try {
             await redisConnection.set(resolveCacheKey, JSON.stringify(resolved), "EX", 86400);
           } catch {}
@@ -274,24 +308,49 @@ export class KoraService {
 
   static readonly FLOAT_CACHE_KEY = "payouts:float_balance:kora";
 
+  private static setL1ResolveCache(key: string, value: KoraResolveAccountResponse): void {
+    const now = Date.now();
+    if (this.l1ResolveCache.has(key)) {
+      this.l1ResolveCache.delete(key);
+    } else if (this.l1ResolveCache.size >= this.L1_RESOLVE_MAX) {
+      let scanned = 0;
+      for (const [k, entry] of this.l1ResolveCache.entries()) {
+        if (entry.expiresAt <= now) this.l1ResolveCache.delete(k);
+        scanned += 1;
+        if (this.l1ResolveCache.size < this.L1_RESOLVE_MAX || scanned >= 4) break;
+      }
+      if (this.l1ResolveCache.size >= this.L1_RESOLVE_MAX) {
+        const oldest = this.l1ResolveCache.keys().next().value;
+        if (oldest) this.l1ResolveCache.delete(oldest);
+      }
+    }
+    this.l1ResolveCache.set(key, { expiresAt: now + this.L1_RESOLVE_TTL_MS, value });
+  }
+
   /**
    * Helper to invalidate float balance cache (e.g. after payouts or on manual refresh)
    */
   static async invalidateBalanceCache(): Promise<void> {
+    this.l1FloatCache = null;
     try {
       await redisConnection.del(this.FLOAT_CACHE_KEY);
     } catch {}
   }
 
   /**
-   * Helper to get NGN available balance specifically (Cached in Redis for 30s)
+   * Helper to get NGN available balance specifically (L1 15s + Redis 30s)
    */
   static async getNairaBalance(bypassCache = false): Promise<number> {
     if (!bypassCache) {
+      if (this.l1FloatCache && this.l1FloatCache.expiresAt > Date.now()) {
+        return this.l1FloatCache.value;
+      }
       try {
         const cached = await redisConnection.get(this.FLOAT_CACHE_KEY);
         if (cached !== null && !isNaN(parseFloat(cached))) {
-          return parseFloat(cached);
+          const parsed = parseFloat(cached);
+          this.l1FloatCache = { expiresAt: Date.now() + this.L1_FLOAT_TTL_MS, value: parsed };
+          return parsed;
         }
       } catch {}
     }
@@ -300,7 +359,8 @@ export class KoraService {
     const ngn = balances.find((b) => b.currency?.toUpperCase() === "NGN");
     const balance = ngn ? ngn.available_balance : 0;
 
-    // Cache for 30 seconds to prevent hammering external Kora API
+    // Cache briefly (L1 15s, Redis 30s) to avoid hammering external Kora API on every withdrawal
+    this.l1FloatCache = { expiresAt: Date.now() + this.L1_FLOAT_TTL_MS, value: balance };
     try {
       await redisConnection.set(this.FLOAT_CACHE_KEY, balance.toString(), "EX", 30);
     } catch {}

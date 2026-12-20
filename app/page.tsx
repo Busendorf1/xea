@@ -1,5 +1,6 @@
 import { auth0 } from "@/lib/auth0";
 import { redirect } from "next/navigation";
+import { isSessionRevokedByLogout } from "@/lib/authHelper";
 import ModalLandingPage from "@/components/ModalLanding/page";
 import PublicSharedAdView from "@/app/ad/[id]/PublicSharedAdView";
 import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
@@ -28,12 +29,27 @@ export default async function Home({
   const sharedAdId = extractSharedAdIdFromSearchParams(urlParams);
   const isUnavailableStatus = urlParams.get("adStatus") === "unavailable";
 
-  // If user is authenticated, redirect directly to home feed while preserving shared ad state
+  // If user is authenticated with a verified, non-revoked session, redirect directly to home feed.
+  // Checking email_verified and revocation matches app/logged-in/page.tsx to prevent / <-> /logged-in loops.
   if (session?.user?.email) {
-    const forward = new URLSearchParams({ view: "feed" });
-    if (sharedAdId) forward.set("sharedAdId", sharedAdId);
-    if (isUnavailableStatus) forward.set("adStatus", "unavailable");
-    redirect(`/logged-in?${forward.toString()}`);
+    const sub = String((session.user as Record<string, unknown>)?.sub || "").trim();
+    const emailLower = session.user.email.toLowerCase().trim();
+    const isGenuineAppleRelay =
+      sub.startsWith("apple|") && emailLower.endsWith("@privaterelay.appleid.com");
+    const isVerifiedSession =
+      (session.user as Record<string, unknown>)?.email_verified === true || isGenuineAppleRelay;
+    if (isVerifiedSession) {
+      const loginAtRaw = (session.user as Record<string, unknown>)?.loginAt;
+      const loginAtMs =
+        typeof loginAtRaw === "number" && Number.isFinite(loginAtRaw) ? loginAtRaw : undefined;
+      const isRevoked = await isSessionRevokedByLogout(emailLower, loginAtMs);
+      if (!isRevoked) {
+        const forward = new URLSearchParams({ view: "feed" });
+        if (sharedAdId) forward.set("sharedAdId", sharedAdId);
+        if (isUnavailableStatus) forward.set("adStatus", "unavailable");
+        redirect(`/logged-in?${forward.toString()}`);
+      }
+    }
   }
 
   // Unauthenticated shared ad links must render ONLY the shared ad (not the landing modal)

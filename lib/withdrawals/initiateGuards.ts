@@ -1,9 +1,32 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import * as redisMod from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
+
+export function isRedisQuotaFallbackActive(): boolean {
+  try {
+    return (
+      typeof (redisMod as any).isRedisQuotaExceeded === "function" &&
+      Boolean((redisMod as any).isRedisQuotaExceeded())
+    );
+  } catch {
+    return false;
+  }
+}
+
+let lastQuotaFallbackWarnMs = 0;
+function logQuotaFallbackOnce(context: string): void {
+  const now = Date.now();
+  if (now - lastQuotaFallbackWarnMs > 60_000) {
+    lastQuotaFallbackWarnMs = now;
+    console.warn(
+      `⚠️ Redis quota exceeded during ${context} — using L1 mutex + Postgres deduct_wallet_atomic lock/idempotency fallback until Redis recovers.`
+    );
+  }
+}
 
 const l1WithdrawalMutex = new Map<string, number>();
 const l1WithdrawalIdempotency = new Map<string, number>();
@@ -84,90 +107,115 @@ export async function invalidateWithdrawalSyncCaches(emailLower: string): Promis
 export async function checkWithdrawalSecurityGuards(
   emailClean: string
 ): Promise<NextResponse | null> {
-  // 1. Fail-closed emergency circuit breaker (checks Redis + durable Postgres system_controls / admin_audit_logs)
-  try {
+  // Run independent fail-closed security guards in parallel (emergency pause, Redis 24h hold, per-user fraud freeze)
+  const pausePromise = (async () => {
     const { checkEmergencyPause } = await import("@/lib/security/rateLimiter");
-    const pauseStatus = await checkEmergencyPause();
-    if (!pauseStatus.allowed) {
-      return NextResponse.json(
-        {
-          error:
-            pauseStatus.reason ||
-            "Withdrawals are temporarily paused for security reconciliation.",
-        },
-        { status: pauseStatus.statusCode || 503 }
-      );
+    return await checkEmergencyPause();
+  })()
+    .then((pauseStatus) => ({ ok: true as const, pauseStatus }))
+    .catch((err) => ({ ok: false as const, err }));
+
+  const holdPromise = (async () => {
+    if (!isRedisReady() || typeof (redisConnection as any).get !== "function") {
+      return null;
     }
-  } catch (pauseErr) {
-    console.error("❌ Withdrawal emergency pause check failed (fail-closed):", pauseErr);
+    return await redisConnection.get(`security:hold:${emailClean}`).catch(() => null);
+  })();
+
+  const freezePromise = (async () => {
+    const auditorMod = await import("@/lib/security/discrepancyAuditor").catch(() => null);
+    if (auditorMod && typeof auditorMod.isUserAccountFrozen === "function") {
+      return await auditorMod.isUserAccountFrozen(emailClean);
+    }
+    return null;
+  })()
+    .then((frozen) => ({ ok: true as const, frozen }))
+    .catch((err) => ({ ok: false as const, err }));
+
+  const [pauseRes, securityHold, freezeRes] = await Promise.all([
+    pausePromise,
+    holdPromise,
+    freezePromise,
+  ]);
+
+  // 1. Fail-closed emergency circuit breaker (checks Redis + durable Postgres system_controls / admin_audit_logs)
+  if (!pauseRes.ok) {
+    console.error("❌ Withdrawal emergency pause check failed (fail-closed):", pauseRes.err);
     return NextResponse.json(
       { error: "Withdrawals are temporarily paused while security controls recover." },
       { status: 503 }
     );
   }
+  if (!pauseRes.pauseStatus.allowed) {
+    return NextResponse.json(
+      {
+        error:
+          pauseRes.pauseStatus.reason ||
+          "Withdrawals are temporarily paused for security reconciliation.",
+      },
+      { status: pauseRes.pauseStatus.statusCode || 503 }
+    );
+  }
 
   // 2. Check 24h security hold & per-user fraud freeze
   try {
-    if (isRedisReady()) {
+    if (securityHold) {
       const { formatSecurityHoldRemaining } = await import("@/lib/security/securityHoldHelper");
-      const securityHold =
-        typeof (redisConnection as any).get === "function"
-          ? await redisConnection.get(`security:hold:${emailClean}`).catch(() => null)
-          : null;
-      if (securityHold) {
-        const holdMs = Date.parse(String(securityHold));
-        if (Number.isFinite(holdMs) && holdMs <= Date.now()) {
-          if (typeof (redisConnection as any).del === "function") {
-            await redisConnection.del(`security:hold:${emailClean}`).catch(() => {});
-          }
-        } else {
-          // Cross-check authoritative Postgres users.security_hold_until so manually clearing
-          // the hold in Supabase immediately sync-purges any stale Redis key.
-          let dbCleared = false;
-          try {
-            const { data: holdRow, error: holdErr } = await supabaseAdmin
-              .from("users")
-              .select("security_hold_until")
-              .eq("email", emailClean)
-              .maybeSingle();
-            if (!holdErr && holdRow && "security_hold_until" in holdRow) {
-              const dbMs = holdRow.security_hold_until
-                ? Date.parse(String(holdRow.security_hold_until))
-                : NaN;
-              if (!holdRow.security_hold_until || (Number.isFinite(dbMs) && dbMs <= Date.now())) {
-                dbCleared = true;
-                if (typeof (redisConnection as any).del === "function") {
-                  await redisConnection.del(`security:hold:${emailClean}`).catch(() => {});
-                }
+      const holdMs = Date.parse(String(securityHold));
+      if (Number.isFinite(holdMs) && holdMs <= Date.now()) {
+        if (typeof (redisConnection as any).del === "function") {
+          await redisConnection.del(`security:hold:${emailClean}`).catch(() => {});
+        }
+      } else {
+        // Cross-check authoritative Postgres users.security_hold_until so manually clearing
+        // the hold in Supabase immediately sync-purges any stale Redis key.
+        let dbCleared = false;
+        try {
+          const { data: holdRow, error: holdErr } = await supabaseAdmin
+            .from("users")
+            .select("security_hold_until")
+            .eq("email", emailClean)
+            .maybeSingle();
+          if (!holdErr && holdRow && "security_hold_until" in holdRow) {
+            const dbMs = holdRow.security_hold_until
+              ? Date.parse(String(holdRow.security_hold_until))
+              : NaN;
+            if (!holdRow.security_hold_until || (Number.isFinite(dbMs) && dbMs <= Date.now())) {
+              dbCleared = true;
+              if (typeof (redisConnection as any).del === "function") {
+                await redisConnection.del(`security:hold:${emailClean}`).catch(() => {});
               }
             }
-          } catch {
-            // Fail closed on DB lookup error
           }
-          if (!dbCleared) {
-            const remaining = Number.isFinite(holdMs)
-              ? formatSecurityHoldRemaining(holdMs)
-              : "";
-            return NextResponse.json(
-              {
-                error: `Account on a 24-hour security hold after a PIN or phone change. Withdrawals resume${remaining ? ` in ${remaining}` : " soon"}.`,
-                ...(Number.isFinite(holdMs) ? { securityHoldUntil: new Date(holdMs).toISOString() } : {}),
-              },
-              { status: 403 }
-            );
-          }
+        } catch {
+          // Fail closed on DB lookup error
+        }
+        if (!dbCleared) {
+          const remaining = Number.isFinite(holdMs)
+            ? formatSecurityHoldRemaining(holdMs)
+            : "";
+          return NextResponse.json(
+            {
+              error: `Account on a 24-hour security hold after a PIN or phone change. Withdrawals resume${remaining ? ` in ${remaining}` : " soon"}.`,
+              ...(Number.isFinite(holdMs) ? { securityHoldUntil: new Date(holdMs).toISOString() } : {}),
+            },
+            { status: 403 }
+          );
         }
       }
     }
-    const auditorMod = await import("@/lib/security/discrepancyAuditor").catch(() => null);
-    if (auditorMod && typeof auditorMod.isUserAccountFrozen === "function") {
-      const frozen = await auditorMod.isUserAccountFrozen(emailClean);
-      if (frozen?.frozen) {
-        return NextResponse.json(
-          { error: frozen.reason || "Your account is temporarily restricted from withdrawals." },
-          { status: 403 }
-        );
-      }
+    if (!freezeRes.ok) {
+      console.error("❌ Withdrawal account freeze guard failed (fail-closed):", freezeRes.err);
+      return NextResponse.json(
+        { error: "Security verification temporarily unavailable. Please try again shortly." },
+        { status: 503 }
+      );
+    }
+    if (freezeRes.frozen?.frozen) {
+      return NextResponse.json(
+        { error: freezeRes.frozen.reason || "Your account is temporarily restricted from withdrawals." },
+        { status: 403 }
+      );
     }
   } catch (guardErr) {
     console.error("❌ Withdrawal account freeze guard failed (fail-closed):", guardErr);
@@ -277,6 +325,13 @@ export async function acquireWithdrawalMutex(
   let redisMutexKey = "";
   let redisMutexToken = "";
   if (!isRedisReady()) {
+    if (isRedisQuotaFallbackActive()) {
+      // Explicit Upstash quota exhaustion: proceed under L1 mutex + durable Postgres
+      // deduct_wallet_atomic (`wallet_atomic_ops` unique key + `users FOR UPDATE` row lock).
+      // Automatically resumes distributed Redis locking once quota resets/upgrades.
+      logQuotaFallbackOnce("withdrawal_mutex");
+      return { l1Acquired: true, redisMutexKey: "", redisMutexToken: "" };
+    }
     if (isProdFailClosed) {
       l1WithdrawalMutex.delete(emailClean);
       return {
@@ -300,6 +355,11 @@ export async function acquireWithdrawalMutex(
         "NX"
       );
       if (!res) {
+        if (isRedisQuotaFallbackActive()) {
+          // Command itself tripped the quota circuit-breaker -> fall back cleanly to L1 + Postgres
+          logQuotaFallbackOnce("withdrawal_mutex_midflight");
+          return { l1Acquired: true, redisMutexKey: "", redisMutexToken: "" };
+        }
         return {
           l1Acquired: true,
           redisMutexKey: "",
@@ -316,6 +376,10 @@ export async function acquireWithdrawalMutex(
       redisMutexToken = ownerToken;
     } catch (lockErr) {
       console.error("❌ Failed to acquire Redis withdrawal mutex:", lockErr);
+      if (isRedisQuotaFallbackActive()) {
+        logQuotaFallbackOnce("withdrawal_mutex_error");
+        return { l1Acquired: true, redisMutexKey: "", redisMutexToken: "" };
+      }
       if (isProdFailClosed) {
         l1WithdrawalMutex.delete(emailClean);
         return {
@@ -427,6 +491,16 @@ export async function acquireWithdrawalIdempotency(params: {
   const isProdFailClosed = process.env.NODE_ENV === "production" && !process.env.VITEST;
   let redisIdempotencyKey = "";
   if (!isRedisReady()) {
+    if (isRedisQuotaFallbackActive()) {
+      // Explicit Upstash quota exhaustion: L1 + Postgres wallet_atomic_ops enforces durable idempotency
+      logQuotaFallbackOnce("withdrawal_idempotency");
+      return {
+        suppliedIdempotencyKey,
+        effectiveIdemToken,
+        l1IdempotencyKey,
+        redisIdempotencyKey: "",
+      };
+    }
     if (isProdFailClosed) {
       l1WithdrawalIdempotency.delete(l1IdempotencyKey);
       return {
@@ -447,6 +521,15 @@ export async function acquireWithdrawalIdempotency(params: {
     try {
       const acquiredIdem = await redisConnection.set(idemKey, "LOCKED", "EX", idemTtlSeconds, "NX");
       if (!acquiredIdem) {
+        if (isRedisQuotaFallbackActive()) {
+          logQuotaFallbackOnce("withdrawal_idempotency_midflight");
+          return {
+            suppliedIdempotencyKey,
+            effectiveIdemToken,
+            l1IdempotencyKey,
+            redisIdempotencyKey: "",
+          };
+        }
         return {
           suppliedIdempotencyKey,
           effectiveIdemToken,
@@ -464,6 +547,15 @@ export async function acquireWithdrawalIdempotency(params: {
       redisIdempotencyKey = idemKey;
     } catch (idemErr) {
       console.error("❌ Redis withdrawal idempotency check failed:", idemErr);
+      if (isRedisQuotaFallbackActive()) {
+        logQuotaFallbackOnce("withdrawal_idempotency_error");
+        return {
+          suppliedIdempotencyKey,
+          effectiveIdemToken,
+          l1IdempotencyKey,
+          redisIdempotencyKey: "",
+        };
+      }
       if (isProdFailClosed) {
         l1WithdrawalIdempotency.delete(l1IdempotencyKey);
         return {

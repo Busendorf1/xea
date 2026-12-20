@@ -20,6 +20,7 @@ import {
   checkWithdrawalSecurityGuards,
   fetchAndFlushWithdrawalUser,
   invalidateWithdrawalSyncCaches,
+  isRedisQuotaFallbackActive,
   isTerminalBankAccountError,
   releaseWithdrawalIdempotency,
   releaseWithdrawalMutex,
@@ -109,13 +110,19 @@ async function detectIsNewBankAccount(
     }
     for (const row of priorRows) {
       const meta = (row?.metadata || {}) as Record<string, any>;
-      if (String(meta.bankCode || "") !== bankCode) continue;
+      const priorBankCode = String(meta.bankCode || meta.bank_code || "").trim();
+      if (priorBankCode !== bankCode) continue;
       if (meta.account_last4 && String(meta.account_last4) === accountLast4) {
         return false;
       }
-      if (meta.accountNumber) {
-        const decrypted = decryptSensitiveField(String(meta.accountNumber));
-        if (decrypted === plainAccountNumber) return false;
+      const rawPriorAcct = [
+        meta.accountNumber,
+        meta.account_number_enc,
+        meta.account_number,
+      ].find((v) => v !== undefined && v !== null && String(v).trim() !== "");
+      if (rawPriorAcct) {
+        const decrypted = decryptSensitiveField(String(rawPriorAcct));
+        if (decrypted && decrypted.trim() === plainAccountNumber) return false;
       }
     }
     return true;
@@ -163,24 +170,25 @@ export async function POST(req: NextRequest) {
     const emailClean = email.toLowerCase().trim();
     const clientIp = resolveTrustedIp(req);
 
-    // 0. IP-based burst rate limit (15/min, block 15m on burst) + Per-user rate limit (5/min)
-    const ipRl = await edgeRateLimitMod.checkRateLimit(req, {
-      limit: 15,
-      windowSeconds: 60,
-      blockDurationSeconds: 900,
-      identifier: clientIp,
-      identifierPrefix: "withdrawals_initiate_ip",
-    });
+    // 0. IP-based burst rate limit (15/min, block 15m on burst) + Per-user rate limit (5/min) in parallel
+    const [ipRl, rl] = await Promise.all([
+      edgeRateLimitMod.checkRateLimit(req, {
+        limit: 15,
+        windowSeconds: 60,
+        blockDurationSeconds: 900,
+        identifier: clientIp,
+        identifierPrefix: "withdrawals_initiate_ip",
+      }),
+      edgeRateLimitMod.checkRateLimit(req, {
+        limit: 5,
+        windowSeconds: 60,
+        identifier: emailClean,
+        identifierPrefix: "withdrawals_initiate",
+      }),
+    ]);
     if (!ipRl.allowed && ipRl.response) {
       return ipRl.response;
     }
-
-    const rl = await edgeRateLimitMod.checkRateLimit(req, {
-      limit: 5,
-      windowSeconds: 60,
-      identifier: emailClean,
-      identifierPrefix: "withdrawals_initiate",
-    });
     if (!rl.allowed && rl.response) {
       return rl.response;
     }
@@ -541,22 +549,43 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (gateMod && typeof gateMod.clearFailedPhoneAttempts === "function") {
-      await gateMod.clearFailedPhoneAttempts(emailLower).catch(() => {});
-    }
+    // Run phone-attempt cleanup, new-bank history lookup, and bank resolution in parallel
+    // (saves 2 sequential network RTTs on the hot path while preserving fail-closed error handling)
+    const shouldCheckSecurityGate = Boolean(
+      gateMod && typeof gateMod.evaluateWithdrawalSecurityGate === "function"
+    );
+    const isNewBankPromise = shouldCheckSecurityGate
+      ? detectIsNewBankAccount(emailLower, bankCode, accountLast4, accountNumber)
+      : Promise.resolve(false);
+    const clearPhonePromise =
+      gateMod && typeof gateMod.clearFailedPhoneAttempts === "function"
+        ? gateMod.clearFailedPhoneAttempts(emailLower).catch(() => {})
+        : Promise.resolve();
 
     // Attempt Bank Resolution with High-Volume Queue Fallback
     let accountName = "Verified Account";
     let shouldQueue = false;
     let queueReason = "";
+    let isNewBankAccount = false;
 
-    try {
-      console.log(`🏦 Resolving bank account ${bankCode}/••••${accountLast4}`);
-      const resolvedAccount = await PayoutProvider.resolveAccount(accountNumber, bankCode);
-      if (resolvedAccount && resolvedAccount.account_name) {
-        accountName = resolvedAccount.account_name;
+    const [resolvedOutcome, prefetchedIsNewBank] = await Promise.all([
+      (async () => {
+        console.log(`🏦 Resolving bank account ${bankCode}/••••${accountLast4}`);
+        return await PayoutProvider.resolveAccount(accountNumber, bankCode);
+      })()
+        .then((resolved) => ({ ok: true as const, resolved }))
+        .catch((err) => ({ ok: false as const, err })),
+      isNewBankPromise,
+      clearPhonePromise,
+    ]);
+    isNewBankAccount = prefetchedIsNewBank;
+
+    if (resolvedOutcome.ok) {
+      if (resolvedOutcome.resolved && resolvedOutcome.resolved.account_name) {
+        accountName = resolvedOutcome.resolved.account_name;
       }
-    } catch (netErr: any) {
+    } else {
+      const netErr: any = resolvedOutcome.err;
       const errMsg = netErr?.message || "";
       if (isTerminalBankAccountError(errMsg)) {
         await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
@@ -611,9 +640,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Deterministic unique transaction reference from per-submission idempotency key
+    // Deterministic unique transaction reference from per-submission idempotency key.
+    // When Redis is in quota fallback, also hash `effectiveIdemToken` (15s deterministic window)
+    // so Postgres `wallet_atomic_ops` catches duplicate clicks even if the client omitted a key.
+    const useDeterministicAutoRef =
+      !suppliedIdempotencyKey &&
+      typeof isRedisQuotaFallbackActive === "function" &&
+      isRedisQuotaFallbackActive();
     reference = suppliedIdempotencyKey
       ? `trsf_${crypto.createHash("sha256").update(`${emailLower}:${suppliedIdempotencyKey}`).digest("hex").slice(0, 24)}`
+      : useDeterministicAutoRef
+      ? `trsf_auto_${crypto.createHash("sha256").update(`${emailLower}:${effectiveIdemToken}`).digest("hex").slice(0, 24)}`
       : `trsf_${Date.now()}_${crypto.randomUUID().replace(/-/g, "").substring(0, 12)}`;
 
     // 2b. Authoritative Pre-Debit Security Gate (BEFORE deduct_wallet_atomic)
@@ -625,13 +662,6 @@ export async function POST(req: NextRequest) {
     };
 
     if (gateMod && typeof gateMod.evaluateWithdrawalSecurityGate === "function") {
-      const isNewBankAccount = await detectIsNewBankAccount(
-        emailLower,
-        bankCode,
-        accountLast4,
-        accountNumber
-      );
-
       const gateResult = await gateMod.evaluateWithdrawalSecurityGate({
         source: "web_initiate",
         mode: "initiate",

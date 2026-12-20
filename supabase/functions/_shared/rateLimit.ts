@@ -3,6 +3,32 @@
 
 const MAX_LOCAL_BUCKETS = 5000;
 const localBuckets = new Map<string, { count: number; resetAt: number }>();
+const UPSTASH_QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+let upstashQuotaCooldownUntil = 0;
+
+export function isUpstashQuotaCircuitOpen(): boolean {
+  return Date.now() < upstashQuotaCooldownUntil;
+}
+
+export function isUpstashQuotaErrorMessage(message: unknown): boolean {
+  const m = String(message || "").toLowerCase();
+  return (
+    m.includes("max requests limit exceeded") ||
+    m.includes("max daily request limit") ||
+    m.includes("quota exceeded") ||
+    m.includes("oom command not allowed")
+  );
+}
+
+export function tripUpstashQuotaCircuit(reason?: unknown): void {
+  const wasOpen = isUpstashQuotaCircuitOpen();
+  upstashQuotaCooldownUntil = Date.now() + UPSTASH_QUOTA_COOLDOWN_MS;
+  if (!wasOpen) {
+    console.warn(
+      `⚠️ Edge Upstash quota circuit-breaker active for 5m (${String(reason || "quota exceeded").slice(0, 140)}). Falling back cleanly.`,
+    );
+  }
+}
 
 export interface EdgeRateLimitResult {
   allowed: boolean;
@@ -51,7 +77,7 @@ export async function checkEdgeRateLimit(
 ): Promise<EdgeRateLimitResult> {
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
   const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !token) {
+  if (!url || !token || isUpstashQuotaCircuitOpen()) {
     return checkLocalRateLimit(key, limit, windowSeconds);
   }
 
@@ -74,9 +100,25 @@ export async function checkEdgeRateLimit(
     clearTimeout(timeout);
 
     if (!res.ok) {
+      if (res.status === 402 || res.status === 429 || res.status === 400) {
+        const errText = await res.text().catch(() => "");
+        if (res.status === 402 || isUpstashQuotaErrorMessage(errText)) {
+          tripUpstashQuotaCircuit(errText || `HTTP ${res.status}`);
+        }
+      }
       return checkLocalRateLimit(key, limit, windowSeconds);
     }
     const results = await res.json().catch(() => null);
+    if (!Array.isArray(results)) {
+      return checkLocalRateLimit(key, limit, windowSeconds);
+    }
+    const pipelineErr = results[0]?.error || results[1]?.error;
+    if (pipelineErr) {
+      if (isUpstashQuotaErrorMessage(pipelineErr)) {
+        tripUpstashQuotaCircuit(pipelineErr);
+      }
+      return checkLocalRateLimit(key, limit, windowSeconds);
+    }
     const count = Number(results?.[0]?.result ?? 0);
     let ttl = Number(results?.[1]?.result ?? -1);
 
@@ -116,7 +158,7 @@ export async function upstashPipeline(
   if (!Array.isArray(commands) || commands.length === 0) return [];
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
   const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !token) return null;
+  if (!url || !token || isUpstashQuotaCircuitOpen()) return null;
 
   try {
     const controller = new AbortController();
@@ -131,9 +173,23 @@ export async function upstashPipeline(
       body: JSON.stringify(commands),
     });
     clearTimeout(timeout);
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (res.status === 402 || res.status === 429 || res.status === 400) {
+        const errText = await res.text().catch(() => "");
+        if (res.status === 402 || isUpstashQuotaErrorMessage(errText)) {
+          tripUpstashQuotaCircuit(errText || `HTTP ${res.status}`);
+        }
+      }
+      return null;
+    }
     const data = await res.json().catch(() => null);
-    return Array.isArray(data) ? data : null;
+    if (!Array.isArray(data)) return null;
+    const quotaErr = data.find((item) => item?.error && isUpstashQuotaErrorMessage(item.error));
+    if (quotaErr) {
+      tripUpstashQuotaCircuit(quotaErr.error);
+      return null;
+    }
+    return data;
   } catch {
     return null;
   }

@@ -4,6 +4,7 @@ import {
   ENCRYPTION_PREFIX_V1,
   ENCRYPTION_PREFIX_V2,
   hkdfSha384Edge,
+  hmacSha384HexEdge,
   isEncryptedFieldValueEdge,
   isWalletPinHashValueEdge,
   ONE_WAY_HASH_PREFIX_V1,
@@ -16,6 +17,50 @@ const PBKDF2_V1_ITERATIONS = 100_000;
 const PBKDF2_V1_KEYLEN_BYTES = 32;
 const PBKDF2_V2_ITERATIONS = 210_000;
 const PBKDF2_V2_KEYLEN_BYTES = 48; // 384-bit CNSA 2.0 derived key
+const PIN_PROOF_L1_MAX_EDGE = 2_000;
+const PIN_PROOF_TTL_MS_EDGE = 5 * 60 * 1000;
+const l1PinProofCacheEdge = new Map<string, number>();
+
+function getL1PinProofEdge(proofKey: string): boolean {
+  const expiresAt = l1PinProofCacheEdge.get(proofKey);
+  if (!expiresAt) return false;
+  if (expiresAt <= Date.now()) {
+    l1PinProofCacheEdge.delete(proofKey);
+    return false;
+  }
+  return true;
+}
+
+function setL1PinProofEdge(proofKey: string): void {
+  const now = Date.now();
+  if (l1PinProofCacheEdge.has(proofKey)) {
+    l1PinProofCacheEdge.delete(proofKey);
+  } else if (l1PinProofCacheEdge.size >= PIN_PROOF_L1_MAX_EDGE) {
+    let scanned = 0;
+    for (const [k, exp] of l1PinProofCacheEdge.entries()) {
+      if (exp <= now) l1PinProofCacheEdge.delete(k);
+      scanned += 1;
+      if (l1PinProofCacheEdge.size < PIN_PROOF_L1_MAX_EDGE || scanned >= 4) break;
+    }
+    if (l1PinProofCacheEdge.size >= PIN_PROOF_L1_MAX_EDGE) {
+      const oldest = l1PinProofCacheEdge.keys().next().value;
+      if (oldest) l1PinProofCacheEdge.delete(oldest);
+    }
+  }
+  l1PinProofCacheEdge.set(proofKey, now + PIN_PROOF_TTL_MS_EDGE);
+}
+
+async function computeWalletPinProofKeyEdge(
+  cleanEmail: string,
+  cleanPin: string,
+  rawStored: string,
+  primarySecret: string,
+): Promise<string> {
+  return await hmacSha384HexEdge(
+    primarySecret,
+    `pin-verified-v1:${cleanEmail}:${cleanPin}:${rawStored}`,
+  );
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -29,9 +74,14 @@ function bytesToHex(bytes: Uint8Array): string {
     .join("");
 }
 
+function isEvenHexEdge(hex: string): boolean {
+  const clean = hex.trim();
+  return clean.length % 2 === 0 && /^[0-9a-fA-F]*$/.test(clean);
+}
+
 function hexToBytes(hex: string): Uint8Array {
   const clean = hex.trim();
-  if (clean.length % 2 !== 0) return new Uint8Array(0);
+  if (!isEvenHexEdge(clean)) return new Uint8Array(0);
   const out = new Uint8Array(clean.length / 2);
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
@@ -48,11 +98,34 @@ function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
+function normalizeMasterSecretEdge(raw: string | undefined): string {
+  if (!raw) return "";
+  let s = raw.trim();
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 function parseCsvSecretsEdge(raw: string | undefined): string[] {
   if (!raw) return [];
-  return raw
+  let body = raw.trim();
+  if (!body) return [];
+  const first = body[0];
+  if (
+    body.length >= 2 &&
+    (first === '"' || first === "'") &&
+    body.endsWith(first) &&
+    !body.slice(1, -1).includes(first)
+  ) {
+    body = body.slice(1, -1).trim();
+  }
+  return body
     .split(",")
-    .map((s) => s.trim())
+    .map((s) => normalizeMasterSecretEdge(s))
     .filter((s) => s.length >= 16);
 }
 
@@ -65,11 +138,11 @@ function parseCsvSecretsEdge(raw: string | undefined): string[] {
  */
 export function getCandidateMasterSecretsEdge(): string[] {
   const rawCandidates = [
-    Deno.env.get("PII_ENCRYPTION_KEY")?.trim() || "",
+    normalizeMasterSecretEdge(Deno.env.get("PII_ENCRYPTION_KEY")),
     ...parseCsvSecretsEdge(Deno.env.get("PII_ENCRYPTION_KEY_PREVIOUS")),
     ...parseCsvSecretsEdge(Deno.env.get("PII_ENCRYPTION_KEY_OLD")),
-    Deno.env.get("EARN_TOKEN_SECRET")?.trim() || "",
-    Deno.env.get("AUTH0_SECRET")?.trim() || "",
+    normalizeMasterSecretEdge(Deno.env.get("EARN_TOKEN_SECRET")),
+    normalizeMasterSecretEdge(Deno.env.get("AUTH0_SECRET")),
     ...parseCsvSecretsEdge(Deno.env.get("AUTH0_SECRET_PREVIOUS")),
   ].filter((s) => s.length >= 16 && s !== "xea-default-auth0-secret-key-32ch");
 
@@ -155,13 +228,21 @@ export async function decryptSensitiveFieldEdge(
   value: string | null | undefined
 ): Promise<string | null> {
   if (value === null || value === undefined) return null;
-  const raw = String(value);
+  const raw = String(value).trim();
 
   if (raw.startsWith(ENCRYPTION_PREFIX_V2)) {
     try {
       const parts = raw.slice(ENCRYPTION_PREFIX_V2.length).split(":");
       if (parts.length !== 4) return null;
       const [saltHex, ivHex, authTagHex, cipherHex] = parts;
+      if (
+        !isEvenHexEdge(saltHex) ||
+        !isEvenHexEdge(ivHex) ||
+        !isEvenHexEdge(authTagHex) ||
+        !isEvenHexEdge(cipherHex)
+      ) {
+        return null;
+      }
       const salt = hexToBytes(saltHex);
       const iv = hexToBytes(ivHex);
       const authTag = hexToBytes(authTagHex);
@@ -205,9 +286,13 @@ export async function decryptSensitiveFieldEdge(
       const parts = raw.slice(ENCRYPTION_PREFIX_V1.length).split(":");
       if (parts.length !== 3) return null;
       const [ivHex, authTagHex, cipherHex] = parts;
+      if (!isEvenHexEdge(ivHex) || !isEvenHexEdge(authTagHex) || !isEvenHexEdge(cipherHex)) {
+        return null;
+      }
       const iv = hexToBytes(ivHex);
       const authTag = hexToBytes(authTagHex);
       const cipherBytes = hexToBytes(cipherHex);
+      if (iv.length === 0 || authTag.length !== 16) return null;
 
       const combined = new Uint8Array(cipherBytes.length + authTag.length);
       combined.set(cipherBytes, 0);
@@ -416,6 +501,25 @@ export async function verifyWalletPinDetailedEdge(
   }
 
   try {
+    // Bounded L1 HMAC-SHA-384 verified-proof cache (matches Node `piiCrypto.ts`).
+    // Any PIN change/reset changes `rawStored`, automatically invalidating the proof key.
+    let proofKey = "";
+    if (candidateSecrets.length > 0) {
+      proofKey = await computeWalletPinProofKeyEdge(
+        cleanEmail,
+        cleanPin,
+        rawStored,
+        candidateSecrets[0],
+      );
+      if (getL1PinProofEdge(proofKey)) {
+        return {
+          valid: true,
+          needsUpgrade: !rawStored.startsWith(WALLET_PIN_PREFIX_V2),
+          matchedPrimarySecret: true,
+        };
+      }
+    }
+
     if (rawStored.startsWith(WALLET_PIN_PREFIX_V2)) {
       const parts = rawStored.slice(WALLET_PIN_PREFIX_V2.length).split(":");
       if (parts.length !== 2) {
@@ -453,6 +557,7 @@ export async function verifyWalletPinDetailedEdge(
         );
 
         if (timingSafeEqualBytes(new Uint8Array(derivedBits), expectedBytes)) {
+          if (i === 0 && proofKey) setL1PinProofEdge(proofKey);
           return {
             valid: true,
             needsUpgrade: i !== 0,
@@ -500,6 +605,7 @@ export async function verifyWalletPinDetailedEdge(
         );
 
         if (timingSafeEqualBytes(new Uint8Array(derivedBits), expectedBytes)) {
+          if (i === 0 && proofKey) setL1PinProofEdge(proofKey);
           return {
             valid: true,
             needsUpgrade: true,
@@ -518,6 +624,7 @@ export async function verifyWalletPinDetailedEdge(
         encoder.encode(`xea-wallet-pin-v1:${cleanEmail}:${cleanPin}`)
       );
       const matched = timingSafeEqualBytes(new Uint8Array(digest), expectedBytes);
+      if (matched && proofKey) setL1PinProofEdge(proofKey);
       return {
         valid: matched,
         needsUpgrade: matched,
@@ -527,7 +634,7 @@ export async function verifyWalletPinDetailedEdge(
 
     return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
   } catch {
-    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false, configError: true };
   }
 }
 

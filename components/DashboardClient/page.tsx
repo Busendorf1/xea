@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, Suspense } from "react";
+import React, { useState, useEffect, useRef, useCallback, Suspense } from "react";
 import { Settings, ChevronDown, X } from "lucide-react";
 import { useTheme } from "../ThemeProvider";
 import { useFoldableViewport } from "@/lib/hooks/useFoldableViewport";
@@ -89,13 +89,13 @@ export default function DashboardClient({
     } catch {}
   }, []);
 
-  const toggleShowBalance = (nextState?: boolean) => {
+  const toggleShowBalance = useCallback((nextState?: boolean) => {
     setShowBalance((prev) => {
       const next = typeof nextState === "boolean" ? nextState : !prev;
       if (!next) setWalletUnlockToken("");
       return next;
     });
-  };
+  }, []);
 
   // Escape key closes open modals
   useEffect(() => {

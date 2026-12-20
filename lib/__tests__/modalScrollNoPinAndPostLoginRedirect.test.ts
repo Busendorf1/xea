@@ -124,7 +124,9 @@ describe("Web Wallet Modal Scroll, PIN Removal (walletUnlockToken), and Post-Log
   });
 
   it("6. middleware redirects authenticated / and /login requests to /logged-in?view=feed without touching unauthenticated visitors", async () => {
-    const getSessionSpy = vi.fn(async () => ({ user: { email: "user@paayh.com" } }));
+    const getSessionSpy = vi.fn(async () => ({
+      user: { email: "user@paayh.com", email_verified: true },
+    }));
     const auth0MiddlewareSpy = vi.fn(async () => new Response(null, { status: 200 }));
 
     vi.doMock("../../lib/auth0", () => ({

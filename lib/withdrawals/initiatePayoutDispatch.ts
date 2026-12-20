@@ -110,36 +110,45 @@ async function enqueueWithdrawalPayout(params: {
   const shouldSkipQueuePush =
     skipRedisQueue || securityStatus === "blocked" || securityStatus === "hold_review";
 
+  const postUpdateJobs: Promise<unknown>[] = [
+    Promise.resolve(
+      supabaseAdmin.from("notifications").insert({
+        user_email: emailLower,
+        title: notificationTitle,
+        message: notificationMessage,
+      })
+    ),
+    invalidateWithdrawalSyncCaches(emailLower),
+  ];
+
   if (!shouldSkipQueuePush) {
-    try {
-      await redisConnection.rpush(
-        "queue:payouts",
-        JSON.stringify({
-          reference,
-          amount: netDisbursementAmount,
-          grossAmount: withdrawAmount,
-          fee: transferFee,
-          email: emailLower,
-          bankCode,
-          bankName,
-          accountNumber: paymentMetadata?.accountNumber || accountNumber,
-          account_last4: accountLast4,
-          accountName,
-          queuedAt: anchoredQueuedAt,
-        })
-      );
-    } catch (redisErr) {
-      console.warn("⚠️ Failed to push withdrawal to Redis payout queue:", redisErr);
-    }
+    postUpdateJobs.push(
+      (async () => {
+        try {
+          await redisConnection.rpush(
+            "queue:payouts",
+            JSON.stringify({
+              reference,
+              amount: netDisbursementAmount,
+              grossAmount: withdrawAmount,
+              fee: transferFee,
+              email: emailLower,
+              bankCode,
+              bankName,
+              accountNumber: paymentMetadata?.accountNumber || accountNumber,
+              account_last4: accountLast4,
+              accountName,
+              queuedAt: anchoredQueuedAt,
+            })
+          );
+        } catch (redisErr) {
+          console.warn("⚠️ Failed to push withdrawal to Redis payout queue:", redisErr);
+        }
+      })()
+    );
   }
 
-  await supabaseAdmin.from("notifications").insert({
-    user_email: emailLower,
-    title: notificationTitle,
-    message: notificationMessage,
-  });
-
-  await invalidateWithdrawalSyncCaches(emailLower);
+  await Promise.all(postUpdateJobs);
   onDebitSettled();
 
   return NextResponse.json(
@@ -451,13 +460,14 @@ export async function dispatchImmediateOrQueuedWithdrawal(
       })
       .eq("reference", reference);
 
-    await supabaseAdmin.from("notifications").insert({
-      user_email: emailLower,
-      title: "Withdrawal Pending Verification",
-      message: `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} was submitted and is pending confirmation with our payment partner.`,
-    });
-
-    await invalidateWithdrawalSyncCaches(emailLower);
+    await Promise.all([
+      supabaseAdmin.from("notifications").insert({
+        user_email: emailLower,
+        title: "Withdrawal Pending Verification",
+        message: `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} was submitted and is pending confirmation with our payment partner.`,
+      }),
+      invalidateWithdrawalSyncCaches(emailLower),
+    ]);
     onDebitSettled();
     return NextResponse.json({
       success: true,
@@ -474,17 +484,18 @@ export async function dispatchImmediateOrQueuedWithdrawal(
 
   onDebitSettled();
 
-  // Send user notification & immediately bump caches so notification + statement update live
-  await supabaseAdmin.from("notifications").insert({
-    user_email: emailLower,
-    title: payoutStatus === "success" ? "Withdrawal Completed" : "Withdrawal Processing",
-    message:
-      payoutStatus === "success"
-        ? `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${bankName} (••••${accountLast4}) has completed.`
-        : `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${bankName} (••••${accountLast4}) has been sent to the bank and is processing.`,
-  });
-
-  await invalidateWithdrawalSyncCaches(emailLower);
+  // Send user notification & immediately bump caches in parallel so notification + statement update live
+  await Promise.all([
+    supabaseAdmin.from("notifications").insert({
+      user_email: emailLower,
+      title: payoutStatus === "success" ? "Withdrawal Completed" : "Withdrawal Processing",
+      message:
+        payoutStatus === "success"
+          ? `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${bankName} (••••${accountLast4}) has completed.`
+          : `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${bankName} (••••${accountLast4}) has been sent to the bank and is processing.`,
+    }),
+    invalidateWithdrawalSyncCaches(emailLower),
+  ]);
 
   return NextResponse.json({
     success: true,

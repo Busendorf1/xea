@@ -88,11 +88,38 @@ export { isEncryptedFieldValue, isWalletPinHashValue, isOneWayHashValue };
  * are ONLY tried during PIN verification so PINs created before a secret was added/rotated
  * continue to work and auto-upgrade transparently without false "wrong PIN" lockouts.
  */
+function normalizeMasterSecret(raw: string | undefined): string {
+  if (!raw) return "";
+  let s = raw.trim();
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function isEvenHex(value: string): boolean {
+  return value.length % 2 === 0 && /^[0-9a-fA-F]*$/.test(value);
+}
+
 function parseCsvSecrets(raw: string | undefined): string[] {
   if (!raw) return [];
-  return raw
+  let body = raw.trim();
+  if (!body) return [];
+  const first = body[0];
+  if (
+    body.length >= 2 &&
+    (first === '"' || first === "'") &&
+    body.endsWith(first) &&
+    !body.slice(1, -1).includes(first)
+  ) {
+    body = body.slice(1, -1).trim();
+  }
+  return body
     .split(",")
-    .map((s) => s.trim())
+    .map((s) => normalizeMasterSecret(s))
     .filter((s) => s.length >= 16);
 }
 
@@ -103,12 +130,12 @@ export function getCandidateMasterSecrets(): string[] {
     process.env.RENDER === "true";
 
   const rawCandidates = [
-    process.env.PII_ENCRYPTION_KEY?.trim() || "",
+    normalizeMasterSecret(process.env.PII_ENCRYPTION_KEY),
     ...parseCsvSecrets(process.env.PII_ENCRYPTION_KEY_PREVIOUS),
     ...parseCsvSecrets(process.env.PII_ENCRYPTION_KEY_OLD),
-    process.env.EARN_TOKEN_SECRET?.trim() || "",
-    process.env.AUTH0_SECRET?.trim() || "",
-    env.AUTH0_SECRET?.trim() || "",
+    normalizeMasterSecret(process.env.EARN_TOKEN_SECRET),
+    normalizeMasterSecret(process.env.AUTH0_SECRET),
+    normalizeMasterSecret(env.AUTH0_SECRET),
     ...parseCsvSecrets(process.env.AUTH0_SECRET_PREVIOUS),
   ].filter(Boolean);
 
@@ -179,7 +206,7 @@ export function encryptSensitiveField(plaintext: string | null | undefined): str
  */
 export function decryptSensitiveField(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
-  const raw = String(value);
+  const raw = String(value).trim();
 
   if (raw.startsWith(ENCRYPTION_PREFIX_V2)) {
     try {
@@ -187,6 +214,14 @@ export function decryptSensitiveField(value: string | null | undefined): string 
       if (parts.length !== 4) return null;
 
       const [saltHex, ivHex, authTagHex, cipherHex] = parts;
+      if (
+        !isEvenHex(saltHex) ||
+        !isEvenHex(ivHex) ||
+        !isEvenHex(authTagHex) ||
+        !isEvenHex(cipherHex)
+      ) {
+        return null;
+      }
       const salt = Buffer.from(saltHex, "hex");
       const iv = Buffer.from(ivHex, "hex");
       const authTag = Buffer.from(authTagHex, "hex");
@@ -218,6 +253,9 @@ export function decryptSensitiveField(value: string | null | undefined): string 
       if (parts.length !== 3) return null;
 
       const [ivHex, authTagHex, cipherHex] = parts;
+      if (!isEvenHex(ivHex) || !isEvenHex(authTagHex) || !isEvenHex(cipherHex)) {
+        return null;
+      }
       const iv = Buffer.from(ivHex, "hex");
       const authTag = Buffer.from(authTagHex, "hex");
       const encrypted = Buffer.from(cipherHex, "hex");
@@ -493,7 +531,7 @@ export async function verifyWalletPinDetailedAsync(
 
     return { valid: isMatch, needsUpgrade, matchedPrimarySecret };
   } catch {
-    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+    return { valid: false, needsUpgrade: false, matchedPrimarySecret: false, configError: true };
   }
 }
 

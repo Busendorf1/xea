@@ -79,29 +79,53 @@ export async function fetchUserForPin(emailLower: string): Promise<{
 export async function saveUserPinHash(
   userId: string,
   hashedPin: string,
-  usePassphraseFallback: boolean
-): Promise<{ error: any }> {
+  usePassphraseFallback: boolean,
+  expectedCurrentHash?: string
+): Promise<{ error: any; updated?: boolean }> {
   if (!usePassphraseFallback) {
-    const { error } = await supabaseAdmin
+    const baseQ = supabaseAdmin
       .from("users")
       .update({ wallet_pin_hash: hashedPin })
       .eq("id", userId);
+    const guardedQ =
+      expectedCurrentHash && typeof (baseQ as any)?.eq === "function"
+        ? (baseQ as any).eq("wallet_pin_hash", expectedCurrentHash)
+        : baseQ;
+    const res =
+      expectedCurrentHash && typeof (guardedQ as any)?.select === "function"
+        ? await (guardedQ as any).select("id")
+        : await guardedQ;
+    const { error, data } = res || {};
 
-    if (!error) return { error: null };
+    if (!error) {
+      const updated = expectedCurrentHash ? !Array.isArray(data) || data.length > 0 : true;
+      return { error: null, updated };
+    }
 
     if (error.code === "42703" || String(error.message || "").includes("wallet_pin_hash")) {
       walletPinColumnMissingUntil = Date.now() + 10 * 60 * 1000;
     } else {
-      return { error };
+      return { error, updated: false };
     }
   }
 
-  const { error: fbErr } = await supabaseAdmin
+  const baseFbQ = supabaseAdmin
     .from("users")
     .update({ passphrase: hashedPin })
     .eq("id", userId);
+  const guardedFbQ =
+    expectedCurrentHash && usePassphraseFallback && typeof (baseFbQ as any)?.eq === "function"
+      ? (baseFbQ as any).eq("passphrase", expectedCurrentHash)
+      : baseFbQ;
+  const fbRes =
+    expectedCurrentHash && usePassphraseFallback && typeof (guardedFbQ as any)?.select === "function"
+      ? await (guardedFbQ as any).select("id")
+      : await guardedFbQ;
+  const { error: fbErr, data: fbData } = fbRes || {};
+  const fbUpdated =
+    !fbErr && (expectedCurrentHash && usePassphraseFallback ? !Array.isArray(fbData) || fbData.length > 0 : true);
 
-  return { error: fbErr };
+  return { error: fbErr, updated: fbUpdated };
 }
 
 export async function saveUserPinHashWithSecurityHold(params: {

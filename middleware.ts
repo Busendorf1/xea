@@ -79,6 +79,11 @@ export async function middleware(request: NextRequest) {
   }
 
   if (pathname === "/" || pathname === "/login") {
+    // Never auto-redirect error states on /login back into /logged-in (prevents redirect loops)
+    if (pathname === "/login" && request.nextUrl.searchParams.has("error")) {
+      return hideServerFingerprintHeaders(NextResponse.next());
+    }
+
     const hasSessionCookie = hasAuthSessionCookie(request);
 
     if (hasSessionCookie && typeof (auth0 as any).getSession === "function") {
@@ -88,7 +93,9 @@ export async function middleware(request: NextRequest) {
           const sub = String((session.user as Record<string, unknown>)?.sub || "").trim();
           const emailLower = String(session.user.email).toLowerCase().trim();
           const isAppleRelay = sub.startsWith("apple|") && emailLower.endsWith("@privaterelay.appleid.com");
-          if ((session.user as Record<string, unknown>)?.email_verified === false && !isAppleRelay) {
+          // Strictly match app/logged-in/page.tsx (email_verified === true or genuine Apple Relay)
+          // so undefined/false email_verified sessions never ping-pong between / and /logged-in.
+          if ((session.user as Record<string, unknown>)?.email_verified !== true && !isAppleRelay) {
             return hideServerFingerprintHeaders(NextResponse.next());
           }
           const forward = new URLSearchParams({ view: "feed" });
@@ -247,6 +254,12 @@ export async function middleware(request: NextRequest) {
     return hideServerFingerprintHeaders(clearSessionCookies(NextResponse.next(), request));
   }
 
+  // Bypass auth0.middleware on /auth/clear-revoked so the Node route handler can verify revocation
+  // server-side via Redis before clearing stale cookies (never clears active sessions, no discovery hang).
+  if (pathname === "/auth/clear-revoked") {
+    return hideServerFingerprintHeaders(NextResponse.next());
+  }
+
   try {
     const res = await auth0.middleware(request);
     if (pathname.includes("/logout") && res instanceof NextResponse) {
@@ -291,7 +304,10 @@ export async function middleware(request: NextRequest) {
     );
 
     if (isProtectedUiRoute) {
-      return hideServerFingerprintHeaders(NextResponse.redirect(new URL("/login", request.url)));
+      // Pass ?error=auth_unavailable so /login does not bounce back to /logged-in in a 307 loop
+      return hideServerFingerprintHeaders(
+        NextResponse.redirect(new URL("/login?error=auth_unavailable", request.url))
+      );
     }
 
     return hideServerFingerprintHeaders(NextResponse.next());

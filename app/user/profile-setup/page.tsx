@@ -176,6 +176,24 @@ export default function ProfileSetup() {
                 data.location !== "PLACEHOLDER"));
 
           if (isAlreadyOnboarded) {
+            // Prevent /logged-in <-> /user/profile-setup ping-pong loops on cache/replica skew
+            let skipAutoRedirect = false;
+            try {
+              const fromLoggedIn =
+                new URLSearchParams(window.location.search).get("from") === "logged-in";
+              const lastBounce = Number(sessionStorage.getItem("paayh_setup_redirect_ts") || "0");
+              if (fromLoggedIn || (lastBounce > 0 && Date.now() - lastBounce < 15000)) {
+                skipAutoRedirect = true;
+              } else {
+                sessionStorage.setItem("paayh_setup_redirect_ts", String(Date.now()));
+              }
+            } catch {}
+            if (skipAutoRedirect) {
+              setErrorMessage(
+                "Your profile appears to be set up already. Please wait a moment and try returning to the dashboard, or sign out and back in."
+              );
+              return;
+            }
             console.log("✅ User already onboarded in database. Bypassing profile setup.");
             try {
               localStorage.removeItem("paayh_draft_profile_setup_v1");

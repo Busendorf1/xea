@@ -258,7 +258,7 @@ export async function handleWalletPinAction(
       return errorResponse(
         "PIN check in progress. Try again.",
         429,
-        { retryAfter: 2 },
+        { code: "PIN_CHECK_IN_PROGRESS", retryAfter: 2 },
       );
     }
     acquiredLock = { token: pinLock.token, lockKey: pinLock.lockKey };
@@ -353,7 +353,9 @@ export async function handleWalletPinAction(
     }
     const verifyRes = await verifyWalletPinDetailedEdge(pin, cleanEmail, existingPinHash);
     if (verifyRes.configError) {
-      return errorResponse("Something went wrong, please try again.", 503);
+      return errorResponse("Something went wrong, please try again.", 503, {
+        code: "PIN_CONFIG_ERROR",
+      });
     }
     if (!verifyRes.valid) {
       const nextLock = await recordPinAttemptDb(supabase, cleanEmail, false);
@@ -361,7 +363,7 @@ export async function handleWalletPinAction(
         return errorResponse(
           `Too many wrong PIN attempts. Wallet temporarily locked for ${PIN_LOCKOUT_MINUTES} minutes.`,
           429,
-          { retryAfter: nextLock.secondsLeft },
+          { code: "PIN_LOCKED", retryAfter: nextLock.secondsLeft },
         );
       }
       return errorResponse(
@@ -369,21 +371,31 @@ export async function handleWalletPinAction(
           nextLock.remainingAttempts === 1 ? "" : "s"
         } left before 45-min lockout).`,
         401,
-        { attemptsLeft: nextLock.remainingAttempts },
+        { code: "INVALID_PIN", attemptsLeft: nextLock.remainingAttempts },
       );
     }
     if (lock.hasPendingFailures) {
       await recordPinAttemptDb(supabase, cleanEmail, true);
     }
     let effectiveHashForToken = existingPinHash;
-    if (verifyRes.needsUpgrade && hasMasterSecretConfiguredEdge()) {
+    const directPinHash =
+      typeof user.wallet_pin_hash === "string" ? user.wallet_pin_hash.trim() : "";
+    if (verifyRes.needsUpgrade && hasMasterSecretConfiguredEdge() && directPinHash) {
       try {
         const upgradedHash = await hashAndFormatPin(pin, cleanEmail);
-        const { error: upgradeErr } = await supabase
+        const baseQ = supabase
           .from("users")
           .update({ wallet_pin_hash: upgradedHash })
           .eq("id", user.id);
-        if (!upgradeErr) {
+        const guardedQ =
+          typeof baseQ?.eq === "function"
+            ? baseQ.eq("wallet_pin_hash", directPinHash)
+            : baseQ;
+        const { data: upgradedRows, error: upgradeErr } =
+          typeof guardedQ?.select === "function"
+            ? await guardedQ.select("id")
+            : await guardedQ;
+        if (!upgradeErr && (!Array.isArray(upgradedRows) || upgradedRows.length > 0)) {
           effectiveHashForToken = upgradedHash;
         }
       } catch {
@@ -425,7 +437,9 @@ export async function handleWalletPinAction(
     }
     const currentVerify = await verifyWalletPinDetailedEdge(currentPin, cleanEmail, existingPinHash);
     if (currentVerify.configError) {
-      return errorResponse("Something went wrong, please try again.", 503);
+      return errorResponse("Something went wrong, please try again.", 503, {
+        code: "PIN_CONFIG_ERROR",
+      });
     }
     if (!currentVerify.valid) {
       const nextLock = await recordPinAttemptDb(supabase, cleanEmail, false);
@@ -433,13 +447,13 @@ export async function handleWalletPinAction(
         return errorResponse(
           `Too many wrong PIN attempts. Wallet locked for ${PIN_LOCKOUT_MINUTES} minutes.`,
           429,
-          { retryAfter: nextLock.secondsLeft },
+          { code: "PIN_LOCKED", retryAfter: nextLock.secondsLeft },
         );
       }
       return errorResponse(
         `Current Wallet PIN is incorrect (${nextLock.remainingAttempts} attempts left).`,
         401,
-        { attemptsLeft: nextLock.remainingAttempts },
+        { code: "INVALID_PIN", attemptsLeft: nextLock.remainingAttempts },
       );
     }
 

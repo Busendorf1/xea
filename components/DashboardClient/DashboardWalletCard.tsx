@@ -85,6 +85,7 @@ export default function DashboardWalletCard({
   const pinRefs = useRef<Array<HTMLInputElement | null>>([null, null, null, null]);
   const confirmRefs = useRef<Array<HTMLInputElement | null>>([null, null, null, null]);
   const currentPinRefs = useRef<Array<HTMLInputElement | null>>([null, null, null, null]);
+  const pinSubmittingRef = useRef(false);
 
   useEffect(() => {
     setIsClientMounted(true);
@@ -271,11 +272,12 @@ export default function DashboardWalletCard({
   };
 
   const submitVerifyPin = async (fourDigitPin: string) => {
-    if (pinLoading) return;
+    if (pinLoading || pinSubmittingRef.current) return;
     if (!/^\d{4}$/.test(fourDigitPin)) {
       setPinError("Please enter all 4 digits.");
       return;
     }
+    pinSubmittingRef.current = true;
     setPinLoading(true);
     setPinError("");
     try {
@@ -287,18 +289,36 @@ export default function DashboardWalletCard({
       const data = await res.json().catch(() => null);
       if (res.ok && data?.verified) {
         completeUnlock(false, String(data.walletUnlockToken || ""));
-      } else if (data?.error === "PIN_NOT_SET") {
+      } else if (data?.error === "PIN_NOT_SET" || data?.code === "PIN_NOT_SET") {
         setHasPin(false);
         resetPinInputs();
         setPinMode("setup");
       } else {
-        setPinError(toClientFriendlyApiError(res.status, data, "Incorrect 4-digit PIN."));
-        setPinDigits(["", "", "", ""]);
-        setTimeout(() => pinRefs.current[0]?.focus(), 40);
+        const rawErr = String(data?.error || data?.message || "").trim();
+        const isWrongPin =
+          res.status === 401 &&
+          data?.code !== "PIN_UNLOCK_EXPIRED" &&
+          !/session expired|sign in again|unauthorized|unauthenticated|wallet unlock expired/i.test(rawErr) &&
+          (data?.code === "INVALID_PIN" ||
+            typeof data?.attemptsRemaining === "number" ||
+            typeof data?.attemptsLeft === "number" ||
+            /incorrect|wrong.*pin|invalid.*pin/i.test(rawErr));
+        setPinError(
+          toClientFriendlyApiError(
+            res.status,
+            data,
+            isWrongPin ? "Incorrect 4-digit PIN." : "Could not verify PIN right now. Please try again."
+          )
+        );
+        if (isWrongPin) {
+          setPinDigits(["", "", "", ""]);
+          setTimeout(() => pinRefs.current[0]?.focus(), 40);
+        }
       }
     } catch (err) {
       setPinError(toClientFriendlyError(err, "Try again later"));
     } finally {
+      pinSubmittingRef.current = false;
       setPinLoading(false);
     }
   };

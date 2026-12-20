@@ -22,7 +22,7 @@ import {
   listBanksWithProvider,
   resolveBankAccountWithProvider,
 } from "../_shared/payoutProvider.ts";
-import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+import { checkEdgeRateLimit, isUpstashQuotaCircuitOpen, upstashPipeline } from "../_shared/rateLimit.ts";
 import { checkEdgeFinancialSecurityGuards } from "../_shared/securityControls.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
 import { recordWithdrawalLedgerSealEdge } from "../_shared/ledgerSeal.ts";
@@ -31,6 +31,8 @@ const MAX_PHONE_FAILURES = 5;
 const PHONE_LOCKOUT_SECONDS = 45 * 60;
 const MAX_LOCAL_PHONE_BUCKETS = 2000;
 const localPhoneFailBuckets = new Map<string, { count: number; resetAt: number }>();
+const MAX_LOCAL_WD_LOCKS = 2000;
+const localWithdrawalLocks = new Map<string, { owner: string; expiresAt: number }>();
 
 function normalizeLast10Digits(phone: string): string {
   const digits = phone.replace(/\D/g, "");
@@ -219,27 +221,7 @@ serve(async (req: Request) => {
       return withCors(errorResponse("Authentication required.", 401), req);
     }
 
-    if (verifiedEmail !== "service_role") {
-      const blockStatus = await checkAccountBlockedEdge(supabase, cleanEmail);
-      if (blockStatus.blocked) {
-        return withCors(
-          errorResponse(
-            blockStatus.message || "Your account is currently blocked from accessing Paayh.",
-            403,
-            {
-              code: "ACCOUNT_BLOCKED",
-              blocked: true,
-              blockType: blockStatus.blockType || "permanent",
-              blockedUntil: blockStatus.blockedUntil ?? null,
-              reason: blockStatus.reason ?? null,
-            },
-          ),
-          req,
-        );
-      }
-    }
-
-    // Per-user rate limiting across all withdrawal actions
+    // Per-user rate limiting + account block check in parallel (saves 1 RTT)
     const rateLimits: Record<string, { limit: number; windowSec: number }> = {
       banks: { limit: 30, windowSec: 60 },
       beneficiaries: { limit: 30, windowSec: 60 },
@@ -247,11 +229,32 @@ serve(async (req: Request) => {
       initiate: { limit: 5, windowSec: 60 },
     };
     const rlCfg = rateLimits[rlActionKey] || { limit: 20, windowSec: 60 };
-    const rl = await checkEdgeRateLimit(
-      `withdrawals:${rlActionKey}:${cleanEmail}`,
-      rlCfg.limit,
-      rlCfg.windowSec,
-    );
+    const [blockStatus, rl] = await Promise.all([
+      verifiedEmail !== "service_role"
+        ? checkAccountBlockedEdge(supabase, cleanEmail)
+        : Promise.resolve({ blocked: false as const }),
+      checkEdgeRateLimit(
+        `withdrawals:${rlActionKey}:${cleanEmail}`,
+        rlCfg.limit,
+        rlCfg.windowSec,
+      ),
+    ]);
+    if (blockStatus.blocked) {
+      return withCors(
+        errorResponse(
+          blockStatus.message || "Your account is currently blocked from accessing Paayh.",
+          403,
+          {
+            code: "ACCOUNT_BLOCKED",
+            blocked: true,
+            blockType: blockStatus.blockType || "permanent",
+            blockedUntil: blockStatus.blockedUntil ?? null,
+            reason: blockStatus.reason ?? null,
+          },
+        ),
+        req,
+      );
+    }
     if (!rl.allowed) {
       return withCors(
         errorResponse("Too many requests. Please wait a moment and try again.", 429, {
@@ -498,8 +501,43 @@ serve(async (req: Request) => {
         );
       }
 
-      // 0. Enforce emergency circuit breaker & per-user fraud freeze
-      const guard = await checkEdgeFinancialSecurityGuards(supabase, cleanEmail, "withdrawal");
+      // 0. Fetch security guards, deactivation tombstone, and single unified user row in parallel
+      // (eliminates duplicate `users` SELECT and saves 2 full network RTTs on every withdrawal)
+      const fetchUnifiedUser = async () => {
+        const primary = await supabase
+          .from("users")
+          .select(
+            "email, country, balance, withdrawal, phone, phone_hash, ad_account_status, suspended_until, security_hold_until, firstName, lastName, username, is_agent, agent_invites_count, is_affiliate, is_career, wallet_pin_hash, passphrase, wallet_pin_failed_attempts, wallet_pin_locked_until",
+          )
+          .eq("email", cleanEmail)
+          .maybeSingle();
+        if (
+          !primary.error ||
+          (!String(primary.error.message || "").includes("wallet_pin_") &&
+            primary.error.code !== "42703")
+        ) {
+          return { data: primary.data, error: primary.error, hasLockCols: !primary.error };
+        }
+        const fb = await supabase
+          .from("users")
+          .select(
+            "email, country, balance, withdrawal, phone, phone_hash, ad_account_status, suspended_until, security_hold_until, firstName, lastName, username, is_agent, agent_invites_count, is_affiliate, is_career, passphrase",
+          )
+          .eq("email", cleanEmail)
+          .maybeSingle();
+        return { data: fb.data, error: fb.error, hasLockCols: false };
+      };
+
+      const [guard, tombRes, unifiedUserRes] = await Promise.all([
+        checkEdgeFinancialSecurityGuards(supabase, cleanEmail, "withdrawal"),
+        supabase
+          .from("deactivated_users")
+          .select("email")
+          .eq("email", cleanEmail)
+          .maybeSingle(),
+        fetchUnifiedUser(),
+      ]);
+
       if (!guard.allowed) {
         return withCors(
           errorResponse(guard.error || "Withdrawals are temporarily restricted.", guard.statusCode),
@@ -507,8 +545,23 @@ serve(async (req: Request) => {
         );
       }
 
-      // 1. Enforce mandatory Wallet PIN + DB brute-force lockout
-      const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
+      if (tombRes.data) {
+        return withCors(errorResponse("This account has been deactivated.", 403), req);
+      }
+
+      const { data: user, error: userErr, hasLockCols } = unifiedUserRes;
+      if (userErr || !user) {
+        return withCors(errorResponse("User profile not found.", 404), req);
+      }
+
+      // 1. Enforce mandatory Wallet PIN + DB brute-force lockout (reusing pre-fetched user row)
+      const pinCheck = await verifyTransactionPinEdge(
+        supabase,
+        cleanEmail,
+        pin,
+        walletUnlockToken,
+        { preFetchedUser: user as Record<string, unknown>, hasLockCols },
+      );
       if (!pinCheck.valid) {
         return withCors(
           errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
@@ -517,28 +570,6 @@ serve(async (req: Request) => {
           }),
           req,
         );
-      }
-
-      // 2. Reject deactivated / banned / suspended / security-held accounts
-      const { data: tomb } = await supabase
-        .from("deactivated_users")
-        .select("email")
-        .eq("email", cleanEmail)
-        .maybeSingle();
-      if (tomb) {
-        return withCors(errorResponse("This account has been deactivated.", 403), req);
-      }
-
-      const { data: user, error: userErr } = await supabase
-        .from("users")
-        .select(
-          "email, country, balance, withdrawal, phone, phone_hash, ad_account_status, suspended_until, security_hold_until, firstName, lastName, username, is_agent, agent_invites_count, is_affiliate, is_career",
-        )
-        .eq("email", cleanEmail)
-        .maybeSingle();
-
-      if (userErr || !user) {
-        return withCors(errorResponse("User profile not found.", 404), req);
       }
 
       const isUsdUser = getUserCurrencyEdge(user.country) === "USD";
@@ -643,11 +674,14 @@ serve(async (req: Request) => {
           req,
         );
       }
-      await clearFailedPhoneAttemptsEdge(cleanEmail);
       const phoneLast4 = inputDigits.slice(-4);
 
-      // 4. Server-side bank account resolution (never trust client-supplied accountName)
-      const resolvedBank = await resolveBankAccountWithProvider(accountNumber, bankCode);
+      // 4. Clear failed phone attempts and resolve bank account server-side in parallel
+      // (never trust client-supplied accountName)
+      const [, resolvedBank] = await Promise.all([
+        clearFailedPhoneAttemptsEdge(cleanEmail),
+        resolveBankAccountWithProvider(accountNumber, bankCode),
+      ]);
       if (!resolvedBank.success || !resolvedBank.account_name) {
         const status = resolvedBank.statusCode === 400 ? 400 : 502;
         return withCors(
@@ -779,11 +813,43 @@ serve(async (req: Request) => {
 
       const wdLockKey = `lock:wallet:${cleanEmail}`;
       const wdLockOwner = crypto.randomUUID();
+      const wdLockNow = Date.now();
+      const existingLocalWdLock = localWithdrawalLocks.get(wdLockKey);
+      if (existingLocalWdLock && existingLocalWdLock.expiresAt > wdLockNow) {
+        return withCors(
+          errorResponse(
+            "Another wallet transaction is currently in progress. Please wait a few seconds and retry.",
+            409,
+          ),
+          req,
+        );
+      }
+      if (localWithdrawalLocks.size >= MAX_LOCAL_WD_LOCKS) {
+        for (const [k, v] of localWithdrawalLocks.entries()) {
+          if (v.expiresAt <= wdLockNow) localWithdrawalLocks.delete(k);
+        }
+        if (localWithdrawalLocks.size >= MAX_LOCAL_WD_LOCKS) {
+          const oldest = localWithdrawalLocks.keys().next().value;
+          if (oldest) localWithdrawalLocks.delete(oldest);
+        }
+      }
+      localWithdrawalLocks.set(wdLockKey, { owner: wdLockOwner, expiresAt: wdLockNow + 90_000 });
+
       const wdLockRes = await upstashPipeline([["SET", wdLockKey, wdLockOwner, "NX", "EX", 90]]).catch(
         () => null,
       );
       if (!wdLockRes) {
-        if (isProductionEdge()) {
+        if (isUpstashQuotaCircuitOpen()) {
+          // Explicit Upstash quota exhaustion: proceed under L1 per-isolate mutex + durable Postgres
+          // deduct_wallet_atomic (`wallet_atomic_ops` unique key + `users FOR UPDATE` row lock).
+          // Automatically resumes distributed Redis locking once Upstash quota resets/upgrades.
+          console.warn(
+            "withdrawals-action: Upstash quota exceeded; using L1 mutex + Postgres deduct_wallet_atomic lock/idempotency.",
+          );
+        } else if (isProductionEdge()) {
+          if (localWithdrawalLocks.get(wdLockKey)?.owner === wdLockOwner) {
+            localWithdrawalLocks.delete(wdLockKey);
+          }
           return withCors(
             errorResponse(
               "Withdrawal service is temporarily unavailable. Please try again in a moment.",
@@ -791,9 +857,13 @@ serve(async (req: Request) => {
             ),
             req,
           );
+        } else {
+          console.warn("withdrawals-action: Upstash unavailable in non-production; continuing without distributed lock.");
         }
-        console.warn("withdrawals-action: Upstash unavailable in non-production; continuing without distributed lock.");
       } else if (wdLockRes[0]?.result !== "OK") {
+        if (localWithdrawalLocks.get(wdLockKey)?.owner === wdLockOwner) {
+          localWithdrawalLocks.delete(wdLockKey);
+        }
         return withCors(
           errorResponse(
             "Another wallet transaction is currently in progress. Please wait a few seconds and retry.",
@@ -987,9 +1057,12 @@ serve(async (req: Request) => {
         net_amount: netAmount,
         fee_bearer: "user",
         bank_code: bankCode,
+        bankCode,
         bank_name: bankName,
+        bankName,
         account_last4: accountLast4,
         account_name: verifiedAccountName,
+        accountName: verifiedAccountName,
         accountNumber: encryptedAccountNumber,
         phone_verified: true,
         phone_last4: phoneLast4,
@@ -1079,14 +1152,12 @@ serve(async (req: Request) => {
         reasons: gateReasons,
       });
 
-      const rawFirst = user.firstName
-        ? (await decryptSensitiveFieldEdge(String(user.firstName))) || ""
-        : "";
-      const rawLast = user.lastName
-        ? (await decryptSensitiveFieldEdge(String(user.lastName))) || ""
-        : "";
-      const safeFirst = /^enc:v[12]:/i.test(rawFirst.trim()) || rawFirst.trim() === "PLACEHOLDER" ? "" : rawFirst.trim();
-      const safeLast = /^enc:v[12]:/i.test(rawLast.trim()) || rawLast.trim() === "PLACEHOLDER" ? "" : rawLast.trim();
+      const [rawFirst, rawLast] = await Promise.all([
+        user.firstName ? decryptSensitiveFieldEdge(String(user.firstName)) : Promise.resolve(""),
+        user.lastName ? decryptSensitiveFieldEdge(String(user.lastName)) : Promise.resolve(""),
+      ]);
+      const safeFirst = /^enc:v[12]:/i.test((rawFirst || "").trim()) || (rawFirst || "").trim() === "PLACEHOLDER" ? "" : (rawFirst || "").trim();
+      const safeLast = /^enc:v[12]:/i.test((rawLast || "").trim()) || (rawLast || "").trim() === "PLACEHOLDER" ? "" : (rawLast || "").trim();
       const customerName =
         `${safeFirst} ${safeLast}`.trim() ||
         user.username ||
@@ -1238,6 +1309,9 @@ serve(async (req: Request) => {
         req,
       );
       } finally {
+        if (localWithdrawalLocks.get(wdLockKey)?.owner === wdLockOwner) {
+          localWithdrawalLocks.delete(wdLockKey);
+        }
         if (wdLockRes) {
           await upstashPipeline([
             [

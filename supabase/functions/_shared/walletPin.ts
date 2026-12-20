@@ -1,16 +1,58 @@
 import { hasMasterSecretConfiguredEdge, hashWalletPinEdge, verifyWalletPinDetailedEdge } from "./crypto.ts";
 import { hmacSha384HexEdge } from "./cnsa2Crypto.ts";
+import { isUpstashQuotaCircuitOpen, isUpstashQuotaErrorMessage, tripUpstashQuotaCircuit } from "./rateLimit.ts";
 
 export const WALLET_UNLOCK_TOKEN_PREFIX = "wut:v1:";
 export const WALLET_UNLOCK_TOKEN_TTL_MS = 5 * 60 * 1000;
 
+function normalizeSecretValueEdge(raw: string | undefined): string {
+  let s = String(raw || "").trim();
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function parseCsvUnlockSecretsEdge(raw: string | undefined): string[] {
+  if (!raw) return [];
+  let text = String(raw).trim();
+  if (text.length >= 2) {
+    const q = text[0];
+    if ((q === '"' || q === "'") && text[text.length - 1] === q) {
+      const inner = text.slice(1, -1);
+      if (!new RegExp(`${q}\\s*,\\s*${q}`).test(inner)) {
+        text = inner.trim();
+      }
+    }
+  }
+  return text
+    .split(",")
+    .map((item) => normalizeSecretValueEdge(item))
+    .filter((s) => s.length >= 16);
+}
+
+function getWalletUnlockCandidateSecretsEdge(): string[] {
+  const rawCandidates = [
+    normalizeSecretValueEdge(Deno.env.get("PII_ENCRYPTION_KEY")),
+    ...parseCsvUnlockSecretsEdge(Deno.env.get("PII_ENCRYPTION_KEY_PREVIOUS")),
+    ...parseCsvUnlockSecretsEdge(Deno.env.get("PII_ENCRYPTION_KEY_OLD")),
+    normalizeSecretValueEdge(Deno.env.get("EARN_TOKEN_SECRET")),
+    normalizeSecretValueEdge(Deno.env.get("AUTH0_SECRET")),
+    ...parseCsvUnlockSecretsEdge(Deno.env.get("AUTH0_SECRET_PREVIOUS")),
+  ].filter((s) => s.length >= 16 && s !== "xea-default-auth0-secret-key-32ch");
+
+  const unique: string[] = [];
+  for (const s of rawCandidates) {
+    if (!unique.includes(s)) unique.push(s);
+  }
+  return unique;
+}
+
 function getWalletUnlockSecretEdge(): string {
-  const s =
-    Deno.env.get("PII_ENCRYPTION_KEY")?.trim() ||
-    Deno.env.get("EARN_TOKEN_SECRET")?.trim() ||
-    Deno.env.get("AUTH0_SECRET")?.trim() ||
-    "";
-  return s.trim();
+  return getWalletUnlockCandidateSecretsEdge()[0] || "";
 }
 
 async function pinHashFingerprintEdge(storedPinHash: string): Promise<string> {
@@ -55,27 +97,30 @@ export async function verifyWalletUnlockTokenEdge(
   const raw = String(token || "").trim();
   const cleanEmail = String(email || "").toLowerCase().trim();
   const cleanHash = String(storedPinHash || "").trim();
-  const secret = getWalletUnlockSecretEdge();
-  if (!raw.startsWith(WALLET_UNLOCK_TOKEN_PREFIX) || !cleanEmail || !cleanHash || !secret) {
+  const candidates = getWalletUnlockCandidateSecretsEdge();
+  if (!raw.startsWith(WALLET_UNLOCK_TOKEN_PREFIX) || !cleanEmail || !cleanHash || candidates.length === 0) {
     return false;
   }
   const rest = raw.slice(WALLET_UNLOCK_TOKEN_PREFIX.length);
   const colonIdx = rest.indexOf(":");
   if (colonIdx <= 0) return false;
   const expMs = Number(rest.slice(0, colonIdx));
-  const sigHex = rest.slice(colonIdx + 1);
+  const sigHex = rest.slice(colonIdx + 1).toLowerCase();
   if (!Number.isFinite(expMs) || expMs <= Date.now() || sigHex.length !== 96) {
     return false;
   }
   const fp = await pinHashFingerprintEdge(cleanHash);
   const payload = `${WALLET_UNLOCK_TOKEN_PREFIX}${cleanEmail}:${expMs}:${fp}`;
-  const expectedHex = await hmacSha384HexEdge(secret, payload);
-  if (sigHex.length !== expectedHex.length) return false;
-  let diff = 0;
-  for (let i = 0; i < sigHex.length; i++) {
-    diff |= sigHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
+  for (const secret of candidates) {
+    const expectedHex = await hmacSha384HexEdge(secret, payload);
+    if (sigHex.length !== expectedHex.length) continue;
+    let diff = 0;
+    for (let i = 0; i < sigHex.length; i++) {
+      diff |= sigHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
+    }
+    if (diff === 0) return true;
   }
-  return diff === 0;
+  return false;
 }
 
 export const PIN_MAX_FAILED_ATTEMPTS = 5;
@@ -95,6 +140,7 @@ export interface PinVerifyResult {
   valid: boolean;
   statusCode: number;
   error?: string;
+  code?: string;
   attemptsLeft?: number;
   retryAfter?: number;
 }
@@ -342,6 +388,11 @@ export async function verifyTransactionPinEdge(
   email: string,
   pin: unknown,
   walletUnlockToken?: unknown,
+  options?: {
+    // Optional pre-fetched user row to avoid duplicate `users` SELECT in hot paths
+    preFetchedUser?: Record<string, unknown> | null;
+    hasLockCols?: boolean;
+  },
 ): Promise<PinVerifyResult> {
   const cleanEmail = email.toLowerCase().trim();
 
@@ -357,36 +408,45 @@ export async function verifyTransactionPinEdge(
     };
   }
 
-  // Single DB query fetches PIN hash + lockout columns together (eliminates separate lockout RTT)
-  let hasLockCols = true;
-  let { data: user, error: userErr } = await supabaseAdmin
-    .from("users")
-    .select("wallet_pin_hash, passphrase, wallet_pin_failed_attempts, wallet_pin_locked_until")
-    .eq("email", cleanEmail)
-    .maybeSingle();
+  // Single DB query fetches PIN hash + lockout columns together (or reuse caller's pre-fetched row)
+  let hasLockCols = options?.hasLockCols !== false;
+  // deno-lint-ignore no-explicit-any
+  let user: any = options?.preFetchedUser ?? null;
+  // deno-lint-ignore no-explicit-any
+  let userErr: any = null;
 
-  if (
-    userErr &&
-    (userErr.code === "42703" ||
-      String(userErr.message || "").includes("wallet_pin_"))
-  ) {
-    hasLockCols = false;
-    const fb = await supabaseAdmin
+  if (!user) {
+    const primaryRes = await supabaseAdmin
       .from("users")
-      .select("wallet_pin_hash, passphrase")
+      .select("wallet_pin_hash, passphrase, wallet_pin_failed_attempts, wallet_pin_locked_until")
       .eq("email", cleanEmail)
       .maybeSingle();
-    if (fb.error && (fb.error.code === "42703" || String(fb.error.message || "").includes("wallet_pin_hash"))) {
-      const fbPass = await supabaseAdmin
+    user = primaryRes.data;
+    userErr = primaryRes.error;
+
+    if (
+      userErr &&
+      (userErr.code === "42703" ||
+        String(userErr.message || "").includes("wallet_pin_"))
+    ) {
+      hasLockCols = false;
+      const fb = await supabaseAdmin
         .from("users")
-        .select("passphrase")
+        .select("wallet_pin_hash, passphrase")
         .eq("email", cleanEmail)
         .maybeSingle();
-      user = fbPass.data;
-      userErr = fbPass.error;
-    } else {
-      user = fb.data;
-      userErr = fb.error;
+      if (fb.error && (fb.error.code === "42703" || String(fb.error.message || "").includes("wallet_pin_hash"))) {
+        const fbPass = await supabaseAdmin
+          .from("users")
+          .select("passphrase")
+          .eq("email", cleanEmail)
+          .maybeSingle();
+        user = fbPass.data;
+        userErr = fbPass.error;
+      } else {
+        user = fb.data;
+        userErr = fb.error;
+      }
     }
   }
 
@@ -442,6 +502,7 @@ export async function verifyTransactionPinEdge(
     return {
       valid: false,
       statusCode: 403,
+      code: "PIN_NOT_SET",
       error: "Please set up your 4-digit Wallet PIN in Wallet Settings before transacting.",
     };
   }
@@ -458,13 +519,13 @@ async function isWalletUnlockTokenRevokedEdge(
   const issuedAtApproxMs = expMs - WALLET_UNLOCK_TOKEN_TTL_MS;
 
   const localTs = localRevokedBefore.get(cleanEmail);
-  if (localTs && issuedAtApproxMs <= localTs) {
+  if (localTs && issuedAtApproxMs < localTs) {
     return true;
   }
 
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim().replace(/\/+$/, "");
   const auth = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !auth) return false;
+  if (!url || !auth || isUpstashQuotaCircuitOpen()) return false;
   try {
     const res = await fetch(
       `${url}/get/${encodeURIComponent(`wallet_unlock_revoked_before:${cleanEmail}`)}`,
@@ -473,10 +534,22 @@ async function isWalletUnlockTokenRevokedEdge(
         signal: AbortSignal.timeout(1500),
       },
     );
-    if (!res.ok) return false;
+    if (!res.ok) {
+      if (res.status === 402 || res.status === 429 || res.status === 400) {
+        const errText = await res.text().catch(() => "");
+        if (res.status === 402 || isUpstashQuotaErrorMessage(errText)) {
+          tripUpstashQuotaCircuit(errText || `HTTP ${res.status}`);
+        }
+      }
+      return false;
+    }
     const data = await res.json().catch(() => null);
+    if (data?.error && isUpstashQuotaErrorMessage(data.error)) {
+      tripUpstashQuotaCircuit(data.error);
+      return false;
+    }
     const revokedMs = Number(data?.result);
-    if (Number.isFinite(revokedMs) && revokedMs > 0 && issuedAtApproxMs <= revokedMs) {
+    if (Number.isFinite(revokedMs) && revokedMs > 0 && issuedAtApproxMs < revokedMs) {
       localRevokedBefore.set(cleanEmail, revokedMs);
       return true;
     }
@@ -489,7 +562,7 @@ async function isWalletUnlockTokenRevokedEdge(
 async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired: boolean; release: () => Promise<void> }> {
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim().replace(/\/+$/, "");
   const auth = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !auth) return { acquired: true, release: async () => {} };
+  if (!url || !auth || isUpstashQuotaCircuitOpen()) return { acquired: true, release: async () => {} };
   const lockKey = `lock:pin_verify:${cleanEmail}`;
   try {
     const res = await fetch(
@@ -500,8 +573,20 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
         signal: AbortSignal.timeout(1500),
       },
     );
-    if (!res.ok) return { acquired: true, release: async () => {} };
+    if (!res.ok) {
+      if (res.status === 402 || res.status === 429 || res.status === 400) {
+        const errText = await res.text().catch(() => "");
+        if (res.status === 402 || isUpstashQuotaErrorMessage(errText)) {
+          tripUpstashQuotaCircuit(errText || `HTTP ${res.status}`);
+        }
+      }
+      return { acquired: true, release: async () => {} };
+    }
     const data = await res.json().catch(() => null);
+    if (data?.error && isUpstashQuotaErrorMessage(data.error)) {
+      tripUpstashQuotaCircuit(data.error);
+      return { acquired: true, release: async () => {} };
+    }
     if (data?.result !== "OK") {
       return { acquired: false, release: async () => {} };
     }
@@ -533,6 +618,7 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
       return {
         valid: false,
         statusCode: 401,
+        code: "PIN_UNLOCK_EXPIRED",
         error: "Wallet unlock expired. Please enter your 4-digit Wallet PIN.",
       };
     }
@@ -546,6 +632,7 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
     return {
       valid: false,
       statusCode: 503,
+      code: "PIN_CONFIG_ERROR",
       error: "Something went wrong, please try again.",
     };
   }
@@ -556,6 +643,7 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
     return {
       valid: false,
       statusCode: 429,
+      code: "PIN_CHECK_IN_PROGRESS",
       error: "PIN check in progress. Try again.",
     };
   }
@@ -566,6 +654,7 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
       return {
         valid: false,
         statusCode: 503,
+        code: "PIN_CONFIG_ERROR",
         error: "Something went wrong, please try again.",
       };
     }
@@ -576,6 +665,7 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
         return {
           valid: false,
           statusCode: 429,
+          code: "PIN_LOCKED",
           error: msg.error,
           retryAfter: msg.secondsLeft,
         };
@@ -583,6 +673,7 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
       return {
         valid: false,
         statusCode: 401,
+        code: "INVALID_PIN",
         error: `Incorrect Wallet PIN (${afterFail.remainingAttempts} attempt${
           afterFail.remainingAttempts === 1 ? "" : "s"
         } left before 45-min lockout).`,
@@ -590,13 +681,19 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
       };
     }
 
-    if (verifyRes.needsUpgrade && hasMasterSecretConfiguredEdge()) {
+    // Compare-and-swap on `wallet_pin_hash` so concurrent PIN changes/resets are never clobbered
+    if (verifyRes.needsUpgrade && hasMasterSecretConfiguredEdge() && directPinHash) {
       try {
         const upgradedHash = await hashWalletPinEdge(pinStr, cleanEmail);
-        await supabaseAdmin
+        const baseQ = supabaseAdmin
           .from("users")
           .update({ wallet_pin_hash: upgradedHash })
           .eq("email", cleanEmail);
+        if (typeof baseQ?.eq === "function") {
+          await baseQ.eq("wallet_pin_hash", directPinHash);
+        } else {
+          await baseQ;
+        }
       } catch {
         // Non-blocking transparent upgrade to primary pin:v2:
       }

@@ -566,7 +566,11 @@ export default function SendMoneyModal({
         onRefreshProfile();
         onFetchNotifications();
       } else {
-        if (res.status === 401 && data?.code === "PIN_UNLOCK_EXPIRED") {
+        if (
+          res.status === 401 &&
+          (data?.code === "PIN_UNLOCK_EXPIRED" ||
+            /wallet unlock expired/i.test(String(data?.error || data?.message || "")))
+        ) {
           onUnlockExpired?.();
           return;
         }

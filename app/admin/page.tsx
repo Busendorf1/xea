@@ -71,7 +71,7 @@ export default async function AdminDashboardPage() {
   const loginAtRaw = (session.user as Record<string, unknown>)?.loginAt;
   const loginAtMs = typeof loginAtRaw === "number" && Number.isFinite(loginAtRaw) ? loginAtRaw : undefined;
   if (await isSessionRevokedByLogout(email, loginAtMs)) {
-    redirect("/");
+    redirect("/auth/clear-revoked");
   }
 
   const accessStatus = await getAccountAccessStatus(email);
