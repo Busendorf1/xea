@@ -2,7 +2,7 @@ import { Worker } from "bullmq";
 import supabaseAdmin from "../utils/dbAdmin";
 import { invalidateAllHighlights } from "../utils/cache";
 import { isAdminEmail } from "../adminHelper";
-import { CampaignJobData, HlsJobData, connectionOptions } from "./config";
+import { BULLMQ_IDLE_POLL_OPTIONS, CampaignJobData, HlsJobData, attachWorkerQuotaBackoff, connectionOptions } from "./config";
 
 export const campaignsWorker = new Worker<CampaignJobData>(
   "campaigns-events",
@@ -36,8 +36,11 @@ export const campaignsWorker = new Worker<CampaignJobData>(
   {
     connection: connectionOptions,
     concurrency: 2,
+    ...BULLMQ_IDLE_POLL_OPTIONS,
   }
 );
+
+attachWorkerQuotaBackoff("campaigns", campaignsWorker);
 
 campaignsWorker.on("completed", (job) => {
   console.log(`✅ Campaigns Worker: Job [${job.name}] successfully completed.`);
@@ -71,8 +74,11 @@ export const hlsWorker = new Worker<HlsJobData>(
   {
     connection: connectionOptions,
     concurrency: 1,
+    ...BULLMQ_IDLE_POLL_OPTIONS,
   }
 );
+
+attachWorkerQuotaBackoff("hls", hlsWorker);
 
 hlsWorker.on("completed", (job) => {
   console.log(`✅ HLS Worker: Job [${job.name}] finished transcoding.`);

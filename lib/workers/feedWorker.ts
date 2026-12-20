@@ -2,7 +2,7 @@ import { Worker, Job } from "bullmq";
 import supabaseAdmin from "../utils/dbAdmin";
 import { invalidateCachedProfile } from "../utils/cache";
 import { streamImpressionsToClickHouse } from "../clickhouse";
-import { connectionOptions, FeedJobData } from "./config";
+import { BULLMQ_IDLE_POLL_OPTIONS, attachWorkerQuotaBackoff, connectionOptions, FeedJobData } from "./config";
 
 interface JobItem {
   job: Job<FeedJobData>;
@@ -330,8 +330,11 @@ export const feedWorker = new Worker<FeedJobData>(
   {
     connection: connectionOptions,
     concurrency: 50,
+    ...BULLMQ_IDLE_POLL_OPTIONS,
   }
 );
+
+attachWorkerQuotaBackoff("feed", feedWorker);
 
 feedWorker.on("completed", (job) => {
   console.log(`✅ Feed Worker: Job [${job.name}] successfully completed.`);

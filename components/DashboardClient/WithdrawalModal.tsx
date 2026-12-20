@@ -712,14 +712,12 @@ export default function WithdrawalModal({
                             type="button"
                             className={styles.beneficiaryChipSelectBtn}
                             onClick={() => handleSelectBeneficiary(b)}
-                            title={`${b.accountName} · ${b.bankName} ••••${b.accountLast4}`}
+                            title={`******${b.accountLast4}`}
+                            aria-label={`Select saved account ending in ${b.accountLast4}`}
                           >
                             <CreditCard size={14} strokeWidth={2} />
                             <span className={styles.beneficiaryName}>
-                              {b.accountName.split(/\s+/)[0] || b.bankName}
-                            </span>
-                            <span className={styles.beneficiaryMeta}>
-                              {`${b.bankName.split(/\s+/)[0]} · ••${b.accountLast4}`}
+                              {`******${b.accountLast4}`}
                             </span>
                           </button>
                         </div>

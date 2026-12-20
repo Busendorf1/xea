@@ -1,7 +1,7 @@
 import { Worker } from "bullmq";
 import supabaseAdmin from "../utils/dbAdmin";
 import { invalidateCachedProfile } from "../utils/cache";
-import { AdRatingJobData, PaymentJobData, connectionOptions } from "./config";
+import { AdRatingJobData, BULLMQ_IDLE_POLL_OPTIONS, PaymentJobData, attachWorkerQuotaBackoff, connectionOptions } from "./config";
 import {
   syncSqlAtwUpgradeNotifications,
   snapshotUserLevelsByEmails,
@@ -141,8 +141,11 @@ export const paymentWorker = new Worker<PaymentJobData>(
   {
     connection: connectionOptions,
     concurrency: 5,
+    ...BULLMQ_IDLE_POLL_OPTIONS,
   }
 );
+
+attachWorkerQuotaBackoff("payment", paymentWorker);
 
 paymentWorker.on("completed", (job) => {
   console.log(`✅ Payment Worker: Job [${job.name}] successfully completed.`);
@@ -282,8 +285,11 @@ export const adRatingWorker = new Worker<AdRatingJobData>(
   {
     connection: connectionOptions,
     concurrency: 5,
+    ...BULLMQ_IDLE_POLL_OPTIONS,
   }
 );
+
+attachWorkerQuotaBackoff("adRating", adRatingWorker);
 
 adRatingWorker.on("completed", (job) => {
   console.log(`✅ Ad Rating Worker: Job [${job.name}] successfully completed.`);

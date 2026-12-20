@@ -252,6 +252,13 @@ async function stopExcludedWorker(name: string, worker: CloseableWorker | null |
 export async function startWorkers(roleOverride?: string | null): Promise<StartWorkersResult> {
   const role = resolveWorkerRole(roleOverride);
   activeRole = role;
+
+  if (String(process.env.ENABLE_BULLMQ_WORKERS || "").trim().toLowerCase() === "false") {
+    stopCorePeriodicTimers();
+    console.log("⏸️ BullMQ workers disabled via ENABLE_BULLMQ_WORKERS=false.");
+    return { role, enabledWorkers: [], timersActive: false };
+  }
+
   hasStartedWorkers = true;
   loadedWorkers.clear();
   loadedFlushBatch = null;
@@ -295,7 +302,11 @@ export async function startWorkers(roleOverride?: string | null): Promise<StartW
   };
 }
 
-if (process.env.NODE_ENV !== "test" && resolveWorkerRole() !== "hls") {
+if (
+  process.env.NODE_ENV !== "test" &&
+  String(process.env.ENABLE_BULLMQ_WORKERS || "").trim().toLowerCase() !== "false" &&
+  resolveWorkerRole() !== "hls"
+) {
   startCorePeriodicTimers();
 }
 
