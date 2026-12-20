@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
 
@@ -62,12 +63,12 @@ export default async function LoginPage({
           >
             {copy.primaryLabel}
           </a>
-          <a
+          <Link
             href="/"
             className="px-4 py-2 border border-gray-300 rounded-md hover:bg-gray-100 transition-colors text-sm font-medium"
           >
             Back to Home
-          </a>
+          </Link>
         </div>
       </main>
     );

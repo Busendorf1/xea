@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { auth0 } from "@/lib/auth0";
 import { redirect } from "next/navigation";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
@@ -108,18 +109,18 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
             >
               Try again
             </a>
-            <a
+            <Link
               href="/"
               className="px-4 py-2 border border-gray-300 rounded-md hover:bg-gray-100 transition-colors text-sm font-medium"
             >
               Back to Home
-            </a>
-            <a
+            </Link>
+            <Link
               href="/user/logout"
               className="px-4 py-2 text-sm text-gray-500 hover:underline"
             >
               Sign out
-            </a>
+            </Link>
           </div>
         </main>
       );
