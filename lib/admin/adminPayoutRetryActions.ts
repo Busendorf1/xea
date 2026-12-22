@@ -200,6 +200,7 @@ export async function handleRetrySinglePayout(params: {
     const userEmail = payment.user_email.toLowerCase().trim();
 
     // Enforce real NGN admin velocity cap & Maker-Checker dual approval for >= instantMaxNgn (default ₦50,000)
+    let singleApprovalRequestId: string | undefined;
     if (!isTestMode) {
       const { getWithdrawalCapConfig } = await import("@/lib/security/withdrawalSecurityGate");
       const { resolveAdminRole } = await import("@/lib/security/adminRbac");
@@ -230,6 +231,7 @@ export async function handleRetrySinglePayout(params: {
           { status: approvalRes.httpStatus || 202 }
         );
       }
+      singleApprovalRequestId = approvalRes.requestId;
       const amtVelocity = await checkAdminVelocityLimit(adminEmail, withdrawAmount);
       if (!amtVelocity.allowed) {
         return NextResponse.json(
@@ -491,6 +493,11 @@ export async function handleRetrySinglePayout(params: {
           .eq("reference", reference);
       }
 
+      if (singleApprovalRequestId) {
+        const { markPayoutApprovalExecuted } = await import("@/lib/security/payoutApprovals");
+        await markPayoutApprovalExecuted(singleApprovalRequestId, adminEmail);
+      }
+
       await invalidatePayoutCaches();
       await recordAdminAuditTrail({
         adminEmail,
@@ -625,8 +632,23 @@ export async function handleRetryBulkPayouts(params: {
     let successCount = 0;
     let queuedCount = 0;
     let skippedCount = 0;
+    let approvalBlockedCount = 0;
     let needsReconciliationCount = 0;
     const rejectionReasons: string[] = [];
+
+    let bulkCapCfg: { instantMaxNgn?: number } | null = null;
+    let bulkRoleAccess: { role: any } | null = null;
+    if (!isTestMode) {
+      const { getWithdrawalCapConfig } = await import("@/lib/security/withdrawalSecurityGate");
+      const { resolveAdminRole } = await import("@/lib/security/adminRbac");
+      [bulkCapCfg, bulkRoleAccess] = await Promise.all([
+        getWithdrawalCapConfig(),
+        resolveAdminRole(adminEmail),
+      ]);
+    }
+    const { checkOrCreatePayoutApproval, markPayoutApprovalExecuted } = await import(
+      "@/lib/security/payoutApprovals"
+    );
 
     for (const t of targets) {
       const st = String(t.status || "").toLowerCase();
@@ -648,6 +670,27 @@ export async function handleRetryBulkPayouts(params: {
       }
 
       try {
+        // Enforce Maker-Checker dual approval on bulk retry payouts before dispatch
+        let bulkApprovalRequestId: string | undefined;
+        if (!isTestMode && bulkRoleAccess) {
+          const approvalRes = await checkOrCreatePayoutApproval({
+            reference: t.reference,
+            requestType: "bulk_payout",
+            grossAmount: Number(t.amount || 0),
+            netAmount: netDisburseAmount,
+            instantMaxNgn: Number(bulkCapCfg?.instantMaxNgn || 50_000),
+            riskScore: Number(t.metadata?.risk_score || 0),
+            makerEmail: adminEmail,
+            makerRole: bulkRoleAccess.role,
+            reason: `Admin bulk retry payout [${t.reference}]`,
+          });
+          if (!approvalRes.readyToExecute) {
+            approvalBlockedCount++;
+            continue;
+          }
+          bulkApprovalRequestId = approvalRes.requestId;
+        }
+
         // 24h auto-restore & security gate check on every row
         const gateRes = await runPreDispatchSecurityGateForPayment(
           t,
@@ -809,6 +852,10 @@ export async function handleRetryBulkPayouts(params: {
               metadata: { ...(t.metadata || {}), ...bulkMeta },
             })
             .eq("id", t.id);
+        }
+
+        if (bulkApprovalRequestId) {
+          await markPayoutApprovalExecuted(bulkApprovalRequestId, adminEmail);
         }
 
         successCount++;

@@ -440,11 +440,6 @@
 }
 
 @media screen and (max-width: 480px) {
-  .loginCard {
-    padding: 1.1rem 1rem;
-    border-radius: 14px;
-  }
-
   .rightSection {
     margin-bottom: 2.5vh;
   }

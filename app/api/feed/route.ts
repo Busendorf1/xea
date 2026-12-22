@@ -97,12 +97,6 @@ export async function GET(req: NextRequest) {
     } else {
       email = await getAuthenticatedEmail(req, { allowMobileHeader: true });
     }
-    if (!email && process.env.NODE_ENV !== "production") {
-      const devHeader = req.headers.get("x-user-email");
-      if (devHeader && devHeader.includes("@")) {
-        email = devHeader.toLowerCase().trim();
-      }
-    }
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

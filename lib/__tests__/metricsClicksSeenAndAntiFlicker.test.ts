@@ -370,9 +370,13 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
     mockGetCachedProfile.mockResolvedValue(null);
     mockSupabaseAdmin.rpc.mockResolvedValue({ data: null, error: null });
     mockSupabaseReadOnly.rpc.mockResolvedValue({ data: null, error: null });
+    mockSupabaseAdmin.from.mockImplementation(() => makeQueryBuilder({ data: null }));
+    mockSupabaseReadOnly.from.mockImplementation(() => makeQueryBuilder({ data: null }));
+    vi.stubEnv("ADMIN_EMAIL", "admin@paayh.com");
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (originalEarnSecret === undefined) delete process.env.EARN_TOKEN_SECRET;
     else process.env.EARN_TOKEN_SECRET = originalEarnSecret;
     if (originalAuth0Secret === undefined) delete process.env.AUTH0_SECRET;
@@ -1103,14 +1107,16 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       expect(campJson.data[0].fraud_intercepted_count).toBe(5);
 
       // 3) /api/admin/ad-details overlays live metrics for inspector modal
-      mockSupabaseAdmin.from.mockImplementation((table: string) => {
+      const adDetailsFromImpl = (table: string) => {
         if (table === "addsactive") {
           return makeQueryBuilder({
             data: { id: adId, impressions: 100, impression_count: 15, clicks_phone: 1, fraud_intercepted_count: 2 },
           });
         }
         return makeQueryBuilder({ data: null });
-      });
+      };
+      mockSupabaseAdmin.from.mockImplementation(adDetailsFromImpl);
+      mockSupabaseReadOnly.from.mockImplementation(adDetailsFromImpl);
       const inspectRes = await getAdminAdDetails(
         new NextRequest(`http://localhost:3000/api/admin/ad-details?id=${adId}`)
       );

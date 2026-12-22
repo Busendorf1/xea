@@ -6,6 +6,7 @@ import { RefreshCw } from "lucide-react";
 import styles from "./adminStyles";
 import localStyles from "./AdminMetricChartModal.module.css";
 import AdminStockChart from "./AdminStockChart";
+import ErrorBoundary from "@/components/ui/ErrorBoundary";
 import {
   GRANULARITY_OPTIONS,
   PLATFORM_METRICS_CATALOG,
@@ -246,12 +247,23 @@ export default function AdminMetricChartModal({
     }
   };
 
+  const escapeCsvCell = (val: unknown): string => {
+    const str = String(val ?? "");
+    const trimmedStart = str.replace(/^[\s\u00A0]+/, "");
+    const neutralized = /^[=+\-@\t\r]/.test(trimmedStart) ? `'${str}` : str;
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  };
+
   const handleDownloadCsv = () => {
     if (!data?.points?.length) return;
     const lines = [
-      ["Timestamp", "Bucket Label", "Value", "Count", "Metric", "Granularity"].join(","),
+      ["Timestamp", "Bucket Label", "Value", "Count", "Metric", "Granularity"]
+        .map(escapeCsvCell)
+        .join(","),
       ...data.points.map((p) =>
-        [p.ts, `"${p.label}"`, p.value, p.count ?? 0, data.metric, data.granularity].join(",")
+        [p.ts, p.label, p.value, p.count ?? 0, data.metric, data.granularity]
+          .map(escapeCsvCell)
+          .join(",")
       ),
     ];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -377,16 +389,18 @@ export default function AdminMetricChartModal({
                     </button>
                   </div>
                 ) : (
-                  <AdminStockChart
-                    data={data}
-                    metric={activeMetric}
-                    loading={loading}
-                    height={isFocusedView ? 264 : 236}
-                    formatCurrency={formatCurrency}
-                    showAdminBalance={showAdminBalance}
-                    granularity={granularity}
-                    onSelectGranularity={handleSelectGranularity}
-                  />
+                  <ErrorBoundary label="Chart">
+                    <AdminStockChart
+                      data={data}
+                      metric={activeMetric}
+                      loading={loading}
+                      height={isFocusedView ? 264 : 236}
+                      formatCurrency={formatCurrency}
+                      showAdminBalance={showAdminBalance}
+                      granularity={granularity}
+                      onSelectGranularity={handleSelectGranularity}
+                    />
+                  </ErrorBoundary>
                 )}
               </div>
 

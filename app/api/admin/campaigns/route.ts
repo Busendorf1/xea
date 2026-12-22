@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { decryptSensitiveField } from "@/lib/security/piiCrypto";
@@ -50,15 +49,15 @@ const HIGHLIGHT_ACTIONS = new Set([
   "direct_post_highlight",
 ]);
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 /**
  * GET /api/admin/campaigns?tab=active-ads&page=0&limit=10&search=
  */
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const { searchParams } = new URL(req.url);
     const tab = searchParams.get("tab") || "active-ads";
@@ -115,7 +114,7 @@ export async function GET(req: NextRequest) {
     }
 
     const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
-    let query = dbClient.from(targetTable).select("*", { count: "exact" });
+    let query = dbClient.from(targetTable).select("*", { count: "estimated" });
 
     if (search) {
       const s = search.trim();
@@ -255,10 +254,9 @@ export async function GET(req: NextRequest) {
  */
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "campaigns:manage");
+    if (gate.response) return gate.response;
+    const admin = gate.admin;
 
     const rawBody = await req.json();
     const parseResult = adminCampaignActionSchema.safeParse(rawBody);

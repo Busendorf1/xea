@@ -60,6 +60,21 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
+    const rawIdemKey = String(req.headers.get("x-idempotency-key") || body?.idempotencyKey || "").trim();
+    if (rawIdemKey.length >= 8) {
+      const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
+      if (isRedisReady()) {
+        const acquired = await redisConnection
+          .set(`idempotency:campaign_submit:${emailLower}:${rawIdemKey}`, "1", "EX", 300, "NX")
+          .catch(() => "OUTAGE");
+        if (!acquired && isRedisReady()) {
+          return NextResponse.json(
+            { error: "Duplicate campaign submission detected. Please wait a moment." },
+            { status: 409 }
+          );
+        }
+      }
+    }
     const adData = body?.adData || body;
     const editingId = body?.editingId || body?.editing_id || adData?.editingId || adData?.editing_id || null;
 
@@ -484,6 +499,7 @@ export async function POST(req: NextRequest) {
       const { allow_bookmark: _omitAllowBookmark, ...safeBaseAdRow } = baseAdRow;
       const { error: fallbackErr } = await supabaseAdmin.from("adds").upsert({
         ...safeBaseAdRow,
+        is_ai_content: !!(adData.isAiContent ?? adData.is_ai_content),
         ...(pollValidation.hasPoll ? pollDbFields : {}),
         ...(wasCompleted
           ? {
@@ -558,6 +574,14 @@ export async function POST(req: NextRequest) {
     await Promise.all(postWriteOps);
     const { dispatchNotificationWebhook } = await import("@/lib/webhookDispatcher");
     dispatchNotificationWebhook(notifRow).catch(() => {});
+    const { recordUserConsent } = await import("@/lib/security/consentLog");
+    void recordUserConsent({
+      email: emailLower,
+      policyType: "advertiser_guidelines",
+      source: "campaign_submit",
+      req,
+      metadata: { adId: String(adId), isEdit: Boolean(editingId) },
+    });
 
     return NextResponse.json({
       success: true,

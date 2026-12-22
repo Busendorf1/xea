@@ -1,12 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import {
-  hasAdminPermission,
-  isAdminIpAllowed,
   monitorCompromisedAdminAction,
-  resolveAdminRole,
+  requireAdminAccess,
 } from "@/lib/security/adminRbac";
 import { decidePayoutApprovalRequest } from "@/lib/security/payoutApprovals";
 
@@ -22,27 +19,9 @@ const decisionSchema = z.object({
 
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Unauthorized access: Admin privilege required." },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
-
-    const access = await resolveAdminRole(admin.email);
-    if (!access.isActive || !hasAdminPermission(access.role, "payouts:read")) {
-      return NextResponse.json(
-        { error: "Forbidden: Insufficient RBAC role to view payout approvals." },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
-    if (!isAdminIpAllowed(access, req)) {
-      return NextResponse.json(
-        { error: "Forbidden: Request IP is not in this admin role's allowlist." },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
+    const gate = await requireAdminAccess(req, "payouts:read");
+    if (gate.response) return gate.response;
+    const access = gate.access;
 
     const { searchParams } = new URL(req.url);
     const statusFilter = (searchParams.get("status") || "pending").toLowerCase().trim();
@@ -100,27 +79,10 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Unauthorized access: Admin privilege required." },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
-
-    const access = await resolveAdminRole(admin.email);
-    if (!access.isActive) {
-      return NextResponse.json(
-        { error: "Forbidden: Admin role is inactive or denied." },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
-    if (!isAdminIpAllowed(access, req)) {
-      return NextResponse.json(
-        { error: "Forbidden: Request IP is not in this admin role's allowlist." },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
+    const gate = await requireAdminAccess(req, "payouts:approve_l3");
+    if (gate.response) return gate.response;
+    const admin = gate.admin;
+    const access = gate.access;
 
     const body = await req.json().catch(() => null);
     const parsed = decisionSchema.safeParse(body);

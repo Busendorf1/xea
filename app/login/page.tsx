@@ -1,8 +1,24 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
+import styles from "./page.module.css";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Sign In | Paayh",
+  robots: { index: false, follow: false },
+};
+
+function sanitizeReturnTo(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== "string") return "/logged-in?view=feed";
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
+    return "/logged-in?view=feed";
+  }
+  return trimmed;
+}
 
 const LOGIN_ERROR_COPY: Record<
   string,
@@ -43,6 +59,7 @@ export default async function LoginPage({
     else if (Array.isArray(v) && v.length > 0 && typeof v[0] === "string") urlParams.set(k, v[0]);
   }
 
+  const returnTo = sanitizeReturnTo(urlParams.get("returnTo"));
   const errorCode = urlParams.get("error")?.trim();
   if (errorCode) {
     const copy = LOGIN_ERROR_COPY[errorCode] ?? {
@@ -52,23 +69,24 @@ export default async function LoginPage({
       primaryLabel: "Sign in again",
     };
 
+    const primaryHref =
+      errorCode === "auth_unavailable"
+        ? returnTo
+        : `/user/logout?returnTo=${encodeURIComponent(returnTo)}`;
+
     return (
-      <main className="flex flex-col items-center justify-center min-h-[70vh] px-4 text-center">
-        <h1 className="text-xl font-semibold mb-2">{copy.title}</h1>
-        <p className="text-sm text-gray-500 mb-6 max-w-md">{copy.message}</p>
-        <div className="flex flex-wrap items-center justify-center gap-3">
-          <a
-            href={copy.primaryHref}
-            className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors text-sm font-medium"
-          >
-            {copy.primaryLabel}
-          </a>
-          <Link
-            href="/"
-            className="px-4 py-2 border border-gray-300 rounded-md hover:bg-gray-100 transition-colors text-sm font-medium"
-          >
-            Back to Home
-          </Link>
+      <main className={styles.container}>
+        <div className={styles.card}>
+          <h1 className={styles.title}>{copy.title}</h1>
+          <p className={styles.message}>{copy.message}</p>
+          <div className={styles.actions}>
+            <a href={primaryHref} className={styles.primaryLink}>
+              {copy.primaryLabel}
+            </a>
+            <Link href="/" className={styles.secondaryLink}>
+              Back to Home
+            </Link>
+          </div>
         </div>
       </main>
     );
@@ -81,6 +99,10 @@ export default async function LoginPage({
 
   if (urlParams.get("adStatus") === "unavailable") {
     redirect("/?adStatus=unavailable");
+  }
+
+  if (urlParams.has("returnTo")) {
+    redirect(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
   }
 
   redirect("/");

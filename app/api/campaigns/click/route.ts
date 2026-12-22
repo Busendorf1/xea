@@ -358,49 +358,46 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 4b. Enforce 8-hour anti-farming cap STRICTLY on Bookmark actions per (user, ad, CTA channel):
+    // 4b. Enforce 8-hour anti-farming cap on ALL clicks (feed & bookmark) per (user, ad, CTA channel):
     //     default X = 1 -> max 2 clicks per channel per 8h; if retargeted Xx/day -> max 2 * X per channel per 8h.
-    //     Normal feed clicks proceed without the 8h rule.
-    if (isBookmarkSource) {
-      const dailyRetargetMultiplier = resolveDailyRetargetMultiplier(activeAd as Record<string, any>);
-      const clickWindowQuota = await consumeEightHourWindowQuota({
-        adId,
-        userEmail: emailLower,
-        channel: canonicalClickType,
-        dailyRetargetMultiplier,
-        supabaseAdmin,
-      });
+    const dailyRetargetMultiplier = resolveDailyRetargetMultiplier(activeAd as Record<string, any>);
+    const clickWindowQuota = await consumeEightHourWindowQuota({
+      adId,
+      userEmail: emailLower,
+      channel: canonicalClickType,
+      dailyRetargetMultiplier,
+      supabaseAdmin,
+    });
 
-      if (!clickWindowQuota.allowed) {
-        if (acquiredBmRedisLock || acquiredBmDbLock) {
-          l1BookmarkUniqueClicks.delete(bmUniqueKey);
-          if (acquiredBmRedisLock && isRedisReady() && typeof redisConnection.del === "function") {
-            await redisConnection.del(bmUniqueKey).catch(() => {});
-          }
-          if (acquiredBmDbLock) {
-            try {
-              await supabaseAdmin
-                .from("ad_8h_engagement_windows")
-                .delete()
-                .eq("user_email", emailLower)
-                .eq("ad_id", adId)
-                .eq("channel", `bm:${canonicalClickType}`);
-            } catch {}
-          }
+    if (!clickWindowQuota.allowed) {
+      if (isBookmarkSource && (acquiredBmRedisLock || acquiredBmDbLock)) {
+        l1BookmarkUniqueClicks.delete(bmUniqueKey);
+        if (acquiredBmRedisLock && isRedisReady() && typeof redisConnection.del === "function") {
+          await redisConnection.del(bmUniqueKey).catch(() => {});
         }
-        return NextResponse.json(
-          {
-            success: true,
-            duplicate: true,
-            windowCapped: true,
-            clickType: canonicalClickType,
-            windowCap: clickWindowQuota.limit,
-            windowCount: clickWindowQuota.count,
-            resetInSeconds: clickWindowQuota.resetInSeconds,
-          },
-          { headers: { "Cache-Control": "no-store, max-age=0" } }
-        );
+        if (acquiredBmDbLock) {
+          try {
+            await supabaseAdmin
+              .from("ad_8h_engagement_windows")
+              .delete()
+              .eq("user_email", emailLower)
+              .eq("ad_id", adId)
+              .eq("channel", `bm:${canonicalClickType}`);
+          } catch {}
+        }
       }
+      return NextResponse.json(
+        {
+          success: true,
+          duplicate: true,
+          windowCapped: true,
+          clickType: canonicalClickType,
+          windowCap: clickWindowQuota.limit,
+          windowCount: clickWindowQuota.count,
+          resetInSeconds: clickWindowQuota.resetInSeconds,
+        },
+        { headers: { "Cache-Control": "no-store, max-age=0" } }
+      );
     }
 
     // 5. Burn unified `used:feed_progress:<tokenHash>` so at most ONE progression/seen credit

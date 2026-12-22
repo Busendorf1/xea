@@ -3,8 +3,8 @@
  *
  * Security & product constraints:
  * - Maximum 180 characters
- * - Plain words with normal fullstop (.), comma (,), and question mark (?) ONLY
- * - Zero links/URLs, zero CTA payloads, zero HTML/script tags, zero SQL syntax/quotes, zero emojis
+ * - Plain sales copy punctuation/currency: letters, numbers, spaces, . , ? ! ' ’ - : / ( ) % $ ₦
+ * - Zero links/URLs, zero CTA payloads, zero HTML/script tags, zero SQL comments/statements, zero emojis
  */
 
 export const MAX_BOOKMARK_MESSAGE_LENGTH = 180;
@@ -13,11 +13,11 @@ export const BOOKMARK_EXPLANATION_TEXT = "users that saved to take action later"
 export const DEFAULT_BOOKMARK_REMINDER_MESSAGE =
   "Reminder on the offer you saved earlier. You can reach us via the button on this ad if you are ready to take action.";
 
-const SAFE_CHAR_WHITELIST_REGEX = /^[A-Za-z0-9\s.,?]+$/;
+const SAFE_CHAR_WHITELIST_REGEX = /^[A-Za-z0-9\s.,?!'\u2019\-:/()%$\u20A6]+$/;
 const URL_OR_DOMAIN_REGEX =
-  /\b(?:https?|ftp|www|wa\.me|t\.me|bit\.ly|tinyurl|goo\.gl|youtu\.be|linktr\.ee)\b|\b[a-z0-9-]{2,}\.[a-z]{2,}\b/i;
+  /\/\/|\b(?:https?|ftp|www|wa\.me|t\.me|bit\.ly|tinyurl|goo\.gl|youtu\.be|linktr\.ee)\b|\b[a-z0-9-]{2,}\.[a-z]{2,}\b/i;
 const SCRIPT_OR_SQL_PATTERN_REGEX =
-  /(?:<\s*script|javascript\s*:|onerror\s*=|onload\s*=|union\s+select|drop\s+table|insert\s+into|delete\s+from|alter\s+table|truncate\s+table|select\s+\*\s+from)/i;
+  /(?:<\s*script|javascript\s*:|vbscript\s*:|data\s*:\s*(?:text|image|application|video|audio|xml|multipart)(?:\s*[\/;,]|$)|onerror\s*=|onload\s*=|--|\/\*|\*\/|union\s+select|drop\s+table|insert\s+into|delete\s+from|alter\s+table|truncate\s+table|select\s+\*\s+from)/i;
 
 export interface BookmarkMessageValidationResult {
   valid: boolean;
@@ -48,7 +48,7 @@ export function validateBookmarkSalesMessage(rawInput: unknown): BookmarkMessage
     return {
       valid: false,
       sanitized: normalized,
-      error: "Only plain letters, numbers, spaces, fullstops, commas, and question marks are allowed. Links, symbols, scripts, and emojis are blocked.",
+      error: "Only letters, numbers, spaces, and basic sales punctuation (. , ? ! ' - : / ( ) % $ ₦) are allowed. Links, scripts, and emojis are blocked.",
     };
   }
 

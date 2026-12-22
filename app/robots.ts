@@ -1,57 +1,54 @@
-import { MetadataRoute } from 'next'
- 
+import { MetadataRoute } from "next";
+
 export default function robots(): MetadataRoute.Robots {
+  const allow = [
+    "/",
+    "/about",
+    "/advert",
+    "/advertiser-guidelines",
+    "/business-update",
+    "/careers",
+    "/cookies",
+    "/faq",
+    "/help",
+    "/privacy",
+    "/terms",
+  ];
+
+  const disallow = [
+    "/api/",
+    "/admin/",
+    "/user/",
+    "/logged-in",
+    "/market-value",
+    "/join",
+    "/login",
+    "/logout",
+    "/modal",
+    "/ubiai",
+    "/ad",
+    "/share",
+  ];
+
   return {
     rules: [
       {
-        userAgent: '*',
-        allow: [
-          '/',
-          '/privacy',
-        ],
-        disallow: [
-          '/api/',
-          '/admin/',
-          '/user/',
-          '/logged-in',
-          '/about',
-          '/faq',
-          '/careers',
-          '/help',
-          '/advert',
-          '/business-update',
-          '/market-value',
-          '/join',
-          '/login',
-        ],
+        userAgent: "*",
+        allow,
+        disallow,
       },
       {
         userAgent: [
-          'GPTBot',
-          'ClaudeBot',
-          'PerplexityBot',
-          'CCBot',
-          'Google-Extended',
+          "GPTBot",
+          "ClaudeBot",
+          "PerplexityBot",
+          "CCBot",
+          "Google-Extended",
         ],
-        allow: [
-          '/',
-          '/privacy',
-        ],
-        disallow: [
-          '/api/',
-          '/admin/',
-          '/user/',
-          '/logged-in',
-          '/about',
-          '/faq',
-          '/careers',
-          '/help',
-          '/advert',
-          '/business-update',
-          '/market-value',
-        ],
+        allow,
+        disallow,
       },
     ],
-    sitemap: 'https://paayh.com/sitemap.xml',
-  }
+    sitemap: "https://paayh.com/sitemap.xml",
+  };
 }

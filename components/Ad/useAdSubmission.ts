@@ -1,7 +1,6 @@
 "use client";
 
-import { useState } from "react";
-import { v4 as uuidv4 } from "uuid";
+import { useState, useRef, useEffect } from "react";
 import supabase from "@/lib/utils/db";
 import { resizeImageToMax1080p, compressVideoIfHeavy } from "@/lib/utils/mediaOptimizer";
 import { clearUserCampaignsCache } from "@/lib/campaignsClient";
@@ -69,9 +68,21 @@ export function useAdSubmission({
   const [stepError, setStepError] = useState("");
   const [noticeModal, setNoticeModal] = useState<NoticeModalData | null>(null);
   const [pendingLimitReached, setPendingLimitReached] = useState(false);
+  const inFlightRef = useRef(false);
+  const idempotencyRef = useRef<{ sig: string; key: string } | null>(null);
+  const redirectTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+        redirectTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleInitiateSubmit = () => {
-    if (isSubmitting) return;
+    if (isSubmitting || inFlightRef.current) return;
     setStepError("");
     if (!session || !session.user?.email) {
       setStepError("User not authenticated. Please log in.");
@@ -112,7 +123,7 @@ export function useAdSubmission({
   };
 
   const submitAd = async () => {
-    if (isSubmitting) return;
+    if (isSubmitting || inFlightRef.current) return;
     setStepError("");
     if (!session || !session.user?.email) {
       setStepError("User not authenticated. Please log in.");
@@ -129,7 +140,7 @@ export function useAdSubmission({
       return;
     }
 
-    const adId = editingId || uuidv4();
+    const adId = editingId || crypto.randomUUID();
     const costPerImpression = calculateTotalCostPerImpression();
     const totalCost = calculateTotalCost();
 
@@ -140,7 +151,13 @@ export function useAdSubmission({
       return;
     }
 
+    inFlightRef.current = true;
     setIsSubmitting(true);
+    const intentSig = `${editingId || "new"}|${adType}|${totalCost}|${(formSelections.adContent || "").slice(0, 64)}`;
+    if (!idempotencyRef.current || idempotencyRef.current.sig !== intentSig) {
+      idempotencyRef.current = { sig: intentSig, key: `ad_sub_${crypto.randomUUID()}` };
+    }
+    const idempotencyKey = idempotencyRef.current.key;
     try {
       let mediaUrlString: string | null = formSelections.existingMedia || null;
 
@@ -302,9 +319,13 @@ export function useAdSubmission({
 
       const submitResponse = await fetch("/api/campaigns/submit", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-idempotency-key": idempotencyKey,
+        },
         body: JSON.stringify({
           editingId,
+          idempotencyKey,
           adData: {
             id: adId,
             adType,
@@ -373,6 +394,7 @@ export function useAdSubmission({
 
       const submitData = await submitResponse.json().catch(() => ({}));
       if (!submitResponse.ok || submitData.error) {
+        inFlightRef.current = false;
         setIsSubmitting(false);
         const { toClientFriendlyApiError } = await import("@/lib/utils/clientError");
         const errMsg = toClientFriendlyApiError(
@@ -404,12 +426,15 @@ export function useAdSubmission({
         } catch {}
       }
 
-      sessionStorage.setItem("paayh_active_tab", "myads");
-      sessionStorage.setItem("paayh_publications_subtab", "ads");
-      if (editingId) {
-        sessionStorage.setItem("paayh_myads_filter_tab", "review");
-      }
-      document.cookie = "paayh_active_tab=myads; path=/; max-age=604800; SameSite=Lax";
+      idempotencyRef.current = null;
+      try {
+        sessionStorage.setItem("paayh_active_tab", "myads");
+        sessionStorage.setItem("paayh_publications_subtab", "ads");
+        if (editingId) {
+          sessionStorage.setItem("paayh_myads_filter_tab", "review");
+        }
+        document.cookie = "paayh_active_tab=myads; path=/; max-age=604800; SameSite=Lax";
+      } catch {}
       window.dispatchEvent(
         new CustomEvent("paayh_campaign_resubmitted", {
           detail: { id: adId, type: "ad", wasEditing: !!editingId },
@@ -424,14 +449,19 @@ export function useAdSubmission({
         "success"
       );
 
-      setTimeout(() => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+      redirectTimerRef.current = window.setTimeout(() => {
         window.location.href = "/logged-in?view=myads";
       }, 900);
+      inFlightRef.current = false;
       setIsSubmitting(false);
     } catch (err: any) {
       console.error("Submit error details:", err);
       const { toClientFriendlyError } = await import("@/lib/utils/clientError");
       showAppleAlert(toClientFriendlyError(err), "error");
+      inFlightRef.current = false;
       setIsSubmitting(false);
     }
   };

@@ -61,6 +61,8 @@ export async function buildBoostPlan(
 
     const userCountry = await resolveUserPricingCountryEdge(supabase, cleanEmail);
     const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
+    const explicitCurrency = String(body?.currency ?? "").trim().toUpperCase();
+    const isExplicitUsdInput = explicitCurrency === "USD";
     const adCategory = String(item.ad_type || "individual").trim().toLowerCase();
     const floorLocal = getLocalizedAdFloorRateEdge(adCategory, userCountry);
     const adFloorRate = isUsdUser ? convertUsdToNgnEdge(floorLocal) : floorLocal;
@@ -71,7 +73,7 @@ export async function buildBoostPlan(
     const rawRequestedCpi = Number(
       body?.newCostPerImpression ?? body?.newBidPrice ?? body?.new_cpi ?? body?.bidPrice ?? currentCpi,
     );
-    const requestedNewCpi = isUsdUser && rawRequestedCpi > 0 && rawRequestedCpi < 50
+    const requestedNewCpi = isExplicitUsdInput && rawRequestedCpi > 0
       ? convertUsdToNgnEdge(rawRequestedCpi)
       : rawRequestedCpi;
     const eps = 0.01;
@@ -183,7 +185,8 @@ export async function buildBoostPlan(
   const userCountry = await resolveUserPricingCountryEdge(supabase, cleanEmail);
   const hlType = String(item.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
   const hlFloorNgn = getCanonicalHighlightFloorRateNgnEdge(userCountry, hlType);
-  const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
+  const explicitCurrency = String(body?.currency ?? "").trim().toUpperCase();
+  const isExplicitUsdInput = explicitCurrency === "USD";
   const rawAddDaysHl = Number(
     body?.additionalDays ?? body?.additional_days ?? body?.addDays ?? body?.add_days ?? 0,
   );
@@ -205,19 +208,18 @@ export async function buildBoostPlan(
   const currentDaily = item.is_bidded && Number(item.bid_price || 0) >= prevTierDaily
     ? Number(item.bid_price)
     : prevTierDaily;
-  const usdThreshold = hlType === "feed" ? 2000 : 500;
   const rawCustomPriority = Number(body?.customPriorityBid ?? body?.custom_priority_bid ?? 0);
   if (!Number.isFinite(rawCustomPriority) || rawCustomPriority < 0) {
     return { ok: false, response: errorResponse("Invalid priority bid amount.", 400) };
   }
   const customPriorityNgn = rawCustomPriority > 0
-    ? (isUsdUser && rawCustomPriority < 2000 ? convertUsdToNgnEdge(rawCustomPriority) : rawCustomPriority)
+    ? (isExplicitUsdInput ? convertUsdToNgnEdge(rawCustomPriority) : rawCustomPriority)
     : 0;
   const rawRequestedDaily = Number(body?.newBidPrice ?? body?.newCostPerImpression ?? currentDaily);
   if (!Number.isFinite(rawRequestedDaily) || rawRequestedDaily < 0) {
     return { ok: false, response: errorResponse("Invalid highlight daily bid rate.", 400) };
   }
-  const requestedDaily = isUsdUser && rawRequestedDaily > 0 && rawRequestedDaily < usdThreshold
+  const requestedDaily = isExplicitUsdInput && rawRequestedDaily > 0
     ? convertUsdToNgnEdge(rawRequestedDaily)
     : rawRequestedDaily;
   const explicitIncrease = Number(body?.bidIncrease ?? body?.amount ?? 0);
@@ -245,7 +247,7 @@ export async function buildBoostPlan(
     : effectiveDaily > currentDaily
     ? (effectiveDaily - currentDaily) * currentDays
     : explicitIncrease > 0
-    ? (isUsdUser && explicitIncrease < usdThreshold ? convertUsdToNgnEdge(explicitIncrease) : explicitIncrease)
+    ? (isExplicitUsdInput ? convertUsdToNgnEdge(explicitIncrease) : explicitIncrease)
     : 0;
   const totalUpgradeCost = customPriorityNgn > 0
     ? retargetUpgradeCost + rateUpgradeCost

@@ -1,5 +1,10 @@
 import React from "react";
+import Link from "next/link";
+import { MIN_WITHDRAWAL_NGN } from "@/lib/utils/currency";
 import styles from "./page.module.css";
+
+const MIN_WALLET_RESERVE_NGN = 100;
+const MIN_BALANCE_TO_WITHDRAW_NGN = MIN_WITHDRAWAL_NGN + MIN_WALLET_RESERVE_NGN;
 
 export default function TermsSafetyAndLegalSections() {
   return (
@@ -30,25 +35,37 @@ export default function TermsSafetyAndLegalSections() {
         </p>
       </section>
 
-      <section id="inactivity">
-        <h2 className={styles.heading}>Section 7. Inactivity, Account Deletion, and Balance Forfeiture</h2>
+      <section id="inactivity" className={styles.inactivitySection}>
+        <h2 id="inactivity-guidelines" className={styles.heading}>
+          Section 7. Inactivity, Account Deletion, and Balance Forfeiture
+        </h2>
         <p>
           <strong>7.1 Thirty Day Inactivity Reset:</strong> If an account remains inactive for 30 consecutive days,
           its monetization status and verified interaction progress toward the 500 interaction threshold automatically
           reset to zero. Existing wallet balances and profile settings remain intact during this period.
         </p>
         <p>
-          <strong>7.2 Sixty Day Dormant Deactivation:</strong> If an account remains inactive for 60 consecutive days,
-          the account is automatically deactivated regardless of balance, and any remaining unredeemed wallet balance
-          is permanently forfeited to Paayh under the Paayh Platform Payment Rail and Maintenance Fee.
+          <strong>7.2 Sixty Day Dormant Deactivation:</strong> If an account remains inactive for 60 consecutive days
+          with no pending withdrawal, the account is automatically and permanently deactivated regardless of balance,
+          with no recovery trash or 30-day restore window, and any remaining unredeemed wallet balance is permanently
+          forfeited to Paayh under the Paayh Platform Payment Rail and Maintenance Fee.
         </p>
         <p>
-          <strong>7.3 Voluntary Account Deletion and Permanent Bans:</strong> You may permanently delete your account
-          at any time through account settings or our Help Center. Accounts with pending bank withdrawals must wait
-          until settlement completes before deletion. Upon voluntary deletion, dormant deactivation, or permanent ban
-          for fraud or policy violation, any remaining unredeemed wallet balance is permanently forfeited to Paayh
-          under the Paayh Platform Payment Rail and Maintenance Fee, and active profile data is permanently erased
-          with no recovery of prior history or balances.
+          <strong>7.3 Voluntary Account Deletion, Admin Deletion, and Permanent Bans:</strong> You may permanently
+          delete your account at any time through account settings or our{" "}
+          <Link href="/help" className={styles.link}>
+            Help Center
+          </Link>
+          . Accounts with pending bank withdrawals must wait until settlement completes before deletion, and accounts
+          with a wallet balance of ₦10,000 or more cannot complete self-service deletion with forfeiture and must
+          withdraw eligible funds first (NGN withdrawals start at ₦{MIN_BALANCE_TO_WITHDRAW_NGN} available balance: ₦
+          {MIN_WITHDRAWAL_NGN} minimum withdrawal plus the ₦{MIN_WALLET_RESERVE_NGN} unwithdrawable reserve). ALL
+          deactivation and deletion—whether voluntary self-deletion, 60-day dormant deactivation, administrator
+          deletion, or permanent ban for fraud or policy violation—is immediate and permanent with NO recovery trash and
+          NO 30-day restore window: active profile data, uploaded media, and social connections are permanently erased,
+          and any remaining unredeemed wallet balance is permanently forfeited to Paayh under the Paayh Platform Payment
+          Rail and Maintenance Fee. Statutory financial settlement ledgers are retained solely in pseudonymised form
+          using keyed HMAC-SHA-256 for five years strictly for Nigerian AML audit compliance.
         </p>
       </section>
 
@@ -129,7 +146,11 @@ export default function TermsSafetyAndLegalSections() {
         </p>
         <p>
           <strong>11.2 Informal Resolution First:</strong> Before initiating formal proceedings, you agree to contact
-          Paayh Support in writing at support@paayh.com and allow 30 days for good faith informal resolution.
+          Paayh Support in writing at{" "}
+          <a href="mailto:support@paayh.com" className={styles.link}>
+            support@paayh.com
+          </a>{" "}
+          and allow 30 days for good faith informal resolution.
         </p>
         <p>
           <strong>11.3 Mandatory Individual Arbitration:</strong> Any unresolved dispute shall be settled by final and
@@ -153,7 +174,15 @@ export default function TermsSafetyAndLegalSections() {
         </p>
         <p>
           <strong>12.3 Contact Details:</strong> Questions or legal notices regarding these Terms may be directed to
-          East Sixties Limited at support@paayh.com or privacy@paayh.com.
+          East Sixties Limited at{" "}
+          <a href="mailto:support@paayh.com" className={styles.link}>
+            support@paayh.com
+          </a>{" "}
+          or{" "}
+          <a href="mailto:privacy@paayh.com" className={styles.link}>
+            privacy@paayh.com
+          </a>
+          .
         </p>
         <div className={`${styles.noticeBox} ${styles.noticeBoxMargin}`}>
           <strong>Summary Notice:</strong> Paayh is a strictly voluntary service. By using Paayh, you confirm that you

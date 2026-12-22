@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
-import { verifyAdminUser } from "@/lib/authHelper";
 import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 import {
   purgeExpiredRecoveryTrash,
@@ -49,16 +48,13 @@ function parseSafeInt(raw: string | null, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 // GET /api/admin/recovery
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Forbidden: Admin access required" },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const { searchParams } = new URL(req.url);
     const mode = searchParams.get("mode");
@@ -174,13 +170,9 @@ export async function GET(req: NextRequest) {
 // POST /api/admin/recovery
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Forbidden: Admin access required" },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
+    const gate = await requireAdminAccess(req, "recovery:manage");
+    if (gate.response) return gate.response;
+    const admin = gate.admin;
 
     const adminEmail = String(admin.email || "").toLowerCase().trim();
     const body = await req.json().catch(() => ({}));

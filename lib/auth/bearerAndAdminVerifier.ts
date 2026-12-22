@@ -124,6 +124,13 @@ export async function resolveAuthenticatedEmailCore(
               const boundedExp = parsedRecord.expMs
                 ? Math.min(Date.now() + 900_000, parsedRecord.expMs)
                 : Date.now() + 300_000;
+              if (tokenCache.size >= MAX_CACHE_SIZE) {
+                cleanExpiredTokens();
+                if (tokenCache.size >= MAX_CACHE_SIZE) {
+                  const firstKey = tokenCache.keys().next().value;
+                  if (firstKey) tokenCache.delete(firstKey);
+                }
+              }
               tokenCache.set(token, {
                 email: parsedRecord.email,
                 expiresAt: boundedExp,
@@ -341,16 +348,14 @@ function isValidAdminMutationOrigin(req: NextRequest): boolean {
     return true;
   }
 
+  const secFetchSite = (req.headers.get("sec-fetch-site") || "").toLowerCase().trim();
+  if (secFetchSite === "cross-site") {
+    return false;
+  }
+
   const allowedOrigins = new Set<string>(["https://paayh.com", "https://www.paayh.com"]);
   if (req.nextUrl?.origin) {
     allowedOrigins.add(req.nextUrl.origin);
-  }
-  const host = req.headers.get("host");
-  if (host) {
-    allowedOrigins.add(`https://${host}`);
-    if (process.env.NODE_ENV !== "production") {
-      allowedOrigins.add(`http://${host}`);
-    }
   }
   for (const envUrl of [process.env.APP_BASE_URL, process.env.AUTH0_BASE_URL, process.env.NEXT_PUBLIC_BASE_URL]) {
     if (envUrl) {

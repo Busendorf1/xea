@@ -1,9 +1,10 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import { v4 as uuidv4 } from "uuid";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import redisConnection from "@/lib/redis";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 import {
   spendWalletBalanceAtomic,
   refundWalletDeductionAtomic,
@@ -20,9 +21,19 @@ import {
   isApprovalValidWithin72Hours,
 } from "@/lib/payment/walletPayActivations";
 
+const RELEASE_OWNED_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
 export async function POST(req: NextRequest) {
   let walletLockKey: string | null = null;
+  let walletLockToken = "";
   let lockAcquired = false;
+  let idempotencyKeyRedis: string | null = null;
+  let idempotencyPayloadHash = "";
   let walletDeducted = false;
   let deductionCompleted = false;
   let emailLowerRef = "";
@@ -38,6 +49,16 @@ export async function POST(req: NextRequest) {
 
     const emailLower = email.toLowerCase().trim();
     emailLowerRef = emailLower;
+
+    const rl = await checkRateLimit(req, {
+      limit: 20,
+      windowSeconds: 60,
+      identifier: emailLower,
+      identifierPrefix: "payments_wallet_pay",
+    });
+    if (!rl.allowed && rl.response) {
+      return rl.response;
+    }
     const body = await req.json();
     const { type, amount, metadata } = body;
     deductionType = String(type || "");
@@ -125,18 +146,20 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 1. Acquire per-user wallet mutex BEFORE reading drafts to close TOCTOU double-activation/double-charge races
+    // 1. Acquire per-user wallet mutex (60s TTL, UUID owner token) BEFORE reading drafts
     walletLockKey = `lock:wallet:${emailLower}`;
     const redisMod = await import("@/lib/redis");
     const redisAvailable = typeof redisMod.isRedisReady === "function" ? redisMod.isRedisReady() : true;
     if (redisAvailable) {
-      const acquired = await redisConnection.set(walletLockKey, "1", "EX", 15, "NX").catch(() => null);
+      const ownerToken = crypto.randomUUID();
+      const acquired = await redisConnection.set(walletLockKey, ownerToken, "EX", 60, "NX").catch(() => null);
       if (!acquired) {
         return NextResponse.json(
           { error: "Another wallet transaction is currently in progress. Please wait a moment." },
           { status: 429 }
         );
       }
+      walletLockToken = ownerToken;
       lockAcquired = true;
     } else if (process.env.NODE_ENV === "production" && !process.env.VITEST && !isFreeAdminPublish) {
       return NextResponse.json(
@@ -434,7 +457,32 @@ export async function POST(req: NextRequest) {
       rawClientIdem.length >= 8 && rawClientIdem.length <= 128 && /^[a-zA-Z0-9._:-]+$/.test(rawClientIdem)
         ? rawClientIdem
         : "";
-    const reference = safeClientIdem ? `wallet_${safeClientIdem}` : `wallet_${uuidv4()}`;
+    if (safeClientIdem && redisAvailable) {
+      idempotencyKeyRedis = `idempotency:wallet_pay:${emailLower}:${safeClientIdem}`;
+      idempotencyPayloadHash = crypto
+        .createHash("sha256")
+        .update(`${emailLower}|${type}|${Math.round(amountNum * 100)}`)
+        .digest("hex");
+      const idemOk = await redisConnection
+        .set(idempotencyKeyRedis, idempotencyPayloadHash, "EX", 86400, "NX")
+        .catch(() => "OUTAGE");
+      if (!idemOk) {
+        const existingHash = await redisConnection.get(idempotencyKeyRedis).catch(() => null);
+        return NextResponse.json(
+          {
+            error:
+              existingHash && existingHash !== idempotencyPayloadHash
+                ? "Idempotency key reuse detected with different payment parameters."
+                : "Duplicate payment request detected. This operation has already been submitted.",
+          },
+          { status: 409 }
+        );
+      }
+      if (idemOk === "OUTAGE") {
+        idempotencyKeyRedis = null;
+      }
+    }
+    const reference = safeClientIdem ? `wallet_${safeClientIdem}` : `wallet_${crypto.randomUUID()}`;
     referenceRef = reference;
 
     const rollbackWallet = async (reason: string) => {
@@ -454,6 +502,9 @@ export async function POST(req: NextRequest) {
         reference
       );
       if (!spendRes.success) {
+        if (idempotencyKeyRedis && typeof (redisConnection as any).eval === "function") {
+          await (redisConnection as any).eval(RELEASE_OWNED_LOCK_LUA, 1, idempotencyKeyRedis, idempotencyPayloadHash).catch(() => {});
+        }
         return NextResponse.json(
           { error: spendRes.error || "Insufficient wallet balance" },
           { status: 400 }
@@ -482,6 +533,19 @@ export async function POST(req: NextRequest) {
 
     if (insertPaymentError) {
       console.error("❌ Error logging wallet payment record:", insertPaymentError);
+      if (walletDeducted && amountNum > 0) {
+        await refundWalletDeductionAtomic(emailLower, amountNum, "wallet_pay_ledger_insert_failed", reference).catch((refundErr) => {
+          console.error("🚨 CRITICAL: Failed wallet refund after payment insert error:", reference, refundErr);
+        });
+        walletDeducted = false;
+      }
+      if (idempotencyKeyRedis && typeof (redisConnection as any).eval === "function") {
+        await (redisConnection as any).eval(RELEASE_OWNED_LOCK_LUA, 1, idempotencyKeyRedis, idempotencyPayloadHash).catch(() => {});
+      }
+      return NextResponse.json(
+        { error: "Failed to record wallet payment. Your balance has been restored." },
+        { status: 500 }
+      );
     }
 
     // 6. Perform business logic (with automatic balance rollback if DB write fails)
@@ -532,8 +596,17 @@ export async function POST(req: NextRequest) {
     }
     return NextResponse.json({ error: "Try again later" }, { status: 500 });
   } finally {
-    if (lockAcquired && walletLockKey) {
-      await Promise.resolve(redisConnection.del(walletLockKey)).catch(() => {});
+    if (lockAcquired && walletLockKey && walletLockToken) {
+      if (typeof (redisConnection as any).eval === "function") {
+        await (redisConnection as any)
+          .eval(RELEASE_OWNED_LOCK_LUA, 1, walletLockKey, walletLockToken)
+          .catch(() => {});
+      } else if (typeof (redisConnection as any).get === "function") {
+        const cur = await Promise.resolve(redisConnection.get(walletLockKey)).catch(() => null);
+        if (cur === walletLockToken) {
+          await Promise.resolve(redisConnection.del(walletLockKey)).catch(() => {});
+        }
+      }
     }
   }
 }

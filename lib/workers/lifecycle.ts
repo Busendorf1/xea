@@ -1,5 +1,6 @@
 import crypto from "crypto";
-import { getClickHouseClient } from "../clickhouse";
+import { flushClickHouseQueue, getClickHouseClient } from "../clickhouse";
+import { closeAllQueues } from "../queue";
 import { flushAtwScoreBufferToDB } from "../atwBuffer";
 import { flushImpressionBuffersToDB } from "../impressionBuffer";
 import {
@@ -75,10 +76,22 @@ else
 end
 `;
 
+const RENEW_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[2]))
+end
+return 0
+`;
+
+const FLUSH_LOCK_TTL_MS = 30_000;
+const FLUSH_LOCK_RENEW_MS = 10_000;
+const inFlightFlushJobs = new Set<string>();
+
 async function runWithDistributedFlushLock(
   jobName: string,
   fn: () => Promise<unknown>
 ): Promise<void> {
+  if (inFlightFlushJobs.has(jobName)) return;
   const lockKey = `lock:flush:${jobName}`;
   const lockOwner = crypto.randomUUID();
   const isProdRuntime = process.env.NODE_ENV === "production" && !process.env.VITEST;
@@ -86,7 +99,7 @@ async function runWithDistributedFlushLock(
 
   if (isRedisReady()) {
     try {
-      const res = await redisConnection.set(lockKey, lockOwner, "PX", 8000, "NX");
+      const res = await redisConnection.set(lockKey, lockOwner, "PX", FLUSH_LOCK_TTL_MS, "NX");
       acquired = Boolean(res);
     } catch {
       // Fail closed in production so concurrent replicas do not double-flush when Redis drops
@@ -95,10 +108,27 @@ async function runWithDistributedFlushLock(
   }
 
   if (!acquired) return;
+  inFlightFlushJobs.add(jobName);
+
+  const renewTimer =
+    isRedisReady() && typeof (redisConnection as any).eval === "function"
+      ? setInterval(() => {
+          if (isRedisReady()) {
+            (redisConnection as any)
+              .eval(RENEW_LOCK_LUA, 1, lockKey, lockOwner, FLUSH_LOCK_TTL_MS)
+              .catch(() => {});
+          }
+        }, FLUSH_LOCK_RENEW_MS)
+      : null;
+  if (renewTimer && typeof renewTimer.unref === "function") {
+    renewTimer.unref();
+  }
 
   try {
     await fn();
   } finally {
+    if (renewTimer) clearInterval(renewTimer);
+    inFlightFlushJobs.delete(jobName);
     if (isRedisReady()) {
       await redisConnection.eval(RELEASE_LOCK_LUA, 1, lockKey, lockOwner).catch(() => {});
     }
@@ -196,6 +226,20 @@ function startCorePeriodicTimers(): void {
       console.warn("⚠️ [Write-Behind] Bookmark state flush interval warning:", err?.message || err);
     });
   }, BOOKMARK_STATE_FLUSH_INTERVAL_MS);
+
+  for (const t of [
+    clickhouseWarmupTimer,
+    clickhouseHeartbeatTimer,
+    atwFlushTimer,
+    impressionFlushTimer,
+    shardFlushTimer,
+    bookmarkMsgFlushTimer,
+    bookmarkStateFlushTimer,
+  ]) {
+    if (t && typeof t.unref === "function") {
+      t.unref();
+    }
+  }
 }
 
 function stopCorePeriodicTimers(): void {
@@ -322,6 +366,7 @@ export async function shutdownWorkers(): Promise<void> {
       flushPendingCommissionAndYieldShards().catch(() => {}),
       flushBookmarkMessageQueueToDB().catch(() => {}),
       flushBookmarkStateBuffersToDB().catch(() => {}),
+      flushClickHouseQueue().catch(() => {}),
     ]);
   }
 
@@ -358,6 +403,7 @@ export async function shutdownWorkers(): Promise<void> {
       }
       await Promise.all(workersToClose.map((worker) => worker.close()));
     }
+    await closeAllQueues().catch(() => {});
     console.log(`✅ All BullMQ workers closed gracefully (role=${role}).`);
   } catch (err) {
     console.error("❌ Error during worker shutdown:", err);

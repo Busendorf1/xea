@@ -6,7 +6,8 @@ import { PayoutProvider } from "@/lib/payment/payoutProvider";
 import { bridgeMobilePaymentCallbackUrl } from "../../../../lib/payment/paymentLookup";
 import { sanitizeRedirectUrl } from "@/lib/security/redirectHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import redisConnection from "@/lib/redis";
+import redisConnection, { isRedisQuotaExceeded, isRedisReady } from "@/lib/redis";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { validateAndComputeAdPricing } from "../../../../lib/ads/pricingEnforcement";
 import { assessAdDeliveryCapacity } from "../../../../lib/ads/capacityEstimator";
 import {
@@ -22,8 +23,48 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const emailInitLower = email.toLowerCase().trim();
+    const rl = await checkRateLimit(req, {
+      limit: 20,
+      windowSeconds: 60,
+      identifier: emailInitLower,
+      identifierPrefix: "payments_initialize",
+    });
+    if (!rl.allowed && rl.response) {
+      return rl.response;
+    }
+
     const body = await req.json();
     const { type, amount, metadata, callbackUrl, channels } = body;
+
+    // Optional x-idempotency-key payload-hash binding (enforced whenever supplied)
+    const rawIdemKey = String(req.headers.get("x-idempotency-key") || body?.idempotencyKey || "").trim();
+    if (rawIdemKey && rawIdemKey.length < 8) {
+      return NextResponse.json(
+        { error: "Invalid 'x-idempotency-key'. Minimum 8 characters required." },
+        { status: 400 }
+      );
+    }
+    if (rawIdemKey && isRedisReady() && !isRedisQuotaExceeded()) {
+      const idemKey = `idempotency:pay_init:${emailInitLower}:${rawIdemKey}`;
+      const payloadHash = crypto
+        .createHash("sha256")
+        .update(`${emailInitLower}|${type}|${String(amount ?? "")}`)
+        .digest("hex");
+      const acquired = await redisConnection.set(idemKey, payloadHash, "EX", 3600, "NX").catch(() => "OUTAGE");
+      if (!acquired && isRedisReady() && !isRedisQuotaExceeded()) {
+        const existingHash = await redisConnection.get(idemKey).catch(() => null);
+        return NextResponse.json(
+          {
+            error:
+              existingHash && existingHash !== payloadHash
+                ? "Idempotency key reuse detected with different payment parameters."
+                : "Duplicate payment initialization detected.",
+          },
+          { status: 409 }
+        );
+      }
+    }
 
     // Closed-loop non-refundable payment policy:
     // Depositing money into wallet is strictly prohibited. Only direct payments for ads & highlights are allowed here.

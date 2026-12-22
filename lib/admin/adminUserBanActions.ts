@@ -123,6 +123,7 @@ export async function handleSuspendUser(adminEmail: string, userId: string, payl
         : normalizedUntil,
       ad_account_status: nextStatus,
       ad_ban_reason: isUnblock ? null : cleanReason,
+      ...(isUnblock ? {} : { sessions_revoked_at: new Date().toISOString() }),
       ...(isPermanentBlock ? { balance: 0 } : {}),
     })
     .eq("id", userId);
@@ -310,6 +311,7 @@ export async function handleAdAccountAction(adminEmail: string, userId: string, 
         ? { suspended_until: null }
         : {}),
       ad_ban_reason: adStatus === "active" ? null : banReason || null,
+      ...(adStatus === "active" ? {} : { sessions_revoked_at: new Date().toISOString() }),
       ...(adStatus === "perm_banned" ? { balance: 0 } : {}),
     })
     .eq("id", userId)
@@ -443,6 +445,7 @@ export async function handleDeactivateAccount(adminEmail: string, userId: string
     .update({
       ad_account_status: adStatus,
       ad_ban_reason: banReason,
+      ...(isDeactivated ? { sessions_revoked_at: new Date().toISOString() } : {}),
     })
     .eq("id", userId);
 

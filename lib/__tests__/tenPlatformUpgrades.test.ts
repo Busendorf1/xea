@@ -487,7 +487,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
   // 4. LOWER WITHDRAWAL MINIMUMS (₦120 NGN / $1 USD) & SECURITY-FIRST API
   // =========================================================================
   describe("4. Lower Withdrawal Minimums (₦120 NGN / $1 = ₦1,500 USD) & Security Guards", () => {
-    it("computes localized ₦120 / $1 withdrawal minimums accurately", () => {
+    it("computes localized ₦165 (+₦100 reserve = ₦265 min balance) / $1 withdrawal minimums accurately", () => {
       expect(MIN_WITHDRAWAL_NGN).toBe(165);
       expect(MIN_WITHDRAWAL_USD).toBe(1);
       expect(MIN_WITHDRAWAL_USD_EQUIVALENT_NGN).toBe(1500);
@@ -512,7 +512,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       });
     });
 
-    it("enforces ₦120 (NG) and ₦1,500 ($1 USD) minimums and strict idempotency on POST /api/withdrawals/initiate", async () => {
+    it("enforces ₦165 (NG, ₦265 min balance w/ ₦100 reserve) and ₦1,500 ($1 USD) minimums and strict idempotency on POST /api/withdrawals/initiate", async () => {
       let mockUserCountry = "Nigeria";
       const makeBuilder = (table: string) => {
         const b: any = {
@@ -574,6 +574,26 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       vi.doMock("@/lib/security/walletPinHelper", () => ({
         verifyTransactionPin: vi.fn(async () => ({ valid: true })),
         resolveStoredWalletPinHash: vi.fn(() => "hashed-pin"),
+      }));
+      vi.doMock("@/lib/security/withdrawalSecurityGate", () => ({
+        checkPhoneAttemptLockout: vi.fn(async () => ({ locked: false })),
+        recordFailedPhoneAttempt: vi.fn(async () => ({ locked: false, remainingAttempts: 4 })),
+        clearFailedPhoneAttempts: vi.fn(async () => {}),
+        evaluateWithdrawalSecurityGate: vi.fn(async () => ({
+          decision: "allow",
+          reasons: [],
+          riskScore: 0,
+          clearanceTicket: "mock-ticket-001",
+        })),
+        consumeWithdrawalClearanceTicket: vi.fn(async () => ({ valid: true })),
+      }));
+      vi.doMock("@/lib/payment/payoutProvider", () => ({
+        PayoutProvider: {
+          getActiveGateway: () => "kora",
+          calculateTransferFee: () => 55,
+          resolveAccount: vi.fn(async () => ({ account_name: "JANE DOE" })),
+          initiatePayout: vi.fn(async () => ({ status: "processing", reference: "mock-ref-001" })),
+        },
       }));
       vi.doMock("@/lib/utils/cache", () => ({ invalidateCachedProfile: vi.fn(async () => {}) }));
       vi.doMock("@/lib/notifications/notificationCache", () => ({
@@ -641,7 +661,25 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       const usdBody = await usdTooLow.json();
       expect(String(usdBody.error)).toContain("$1.00");
 
-      // Duplicate idempotency key -> 409 Conflict
+      // First valid withdrawal holds idempotency key; duplicate submission with same key -> 409 Conflict
+      mockUserCountry = "Nigeria";
+      const firstValid = await POST(
+        makeJsonReq(
+          "http://localhost/api/withdrawals/initiate",
+          "POST",
+          {
+            bankCode: "058",
+            bankName: "GTBank",
+            accountNumber: "0123456789",
+            amount: 500,
+            phone: "+2348012345678",
+            pin: "1234",
+          },
+          { "x-idempotency-key": "wd_valid_dup_test_001" }
+        )
+      );
+      expect(firstValid.status).toBe(200);
+
       const dupRes = await POST(
         makeJsonReq(
           "http://localhost/api/withdrawals/initiate",
@@ -650,11 +688,11 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
             bankCode: "058",
             bankName: "GTBank",
             accountNumber: "0123456789",
-            amount: 2000,
+            amount: 500,
             phone: "+2348012345678",
             pin: "1234",
           },
-          { "x-idempotency-key": "wd_us_below_min_001" }
+          { "x-idempotency-key": "wd_valid_dup_test_001" }
         )
       );
       expect(dupRes.status).toBe(409);
@@ -990,6 +1028,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
         checkRecipientRateLimit: vi.fn(async () => ({ allowed: true })),
         reserveSenderBalance: vi.fn(async () => ({ success: true, currentBalance: 10000 })),
         acquireWalletLock: vi.fn(async () => true),
+        acquireWalletLockWithToken: vi.fn(async () => "mock-lock-token"),
         releaseWalletLock: vi.fn(async () => {}),
       }));
       vi.doMock("@/lib/security/discrepancyAuditor", () => ({

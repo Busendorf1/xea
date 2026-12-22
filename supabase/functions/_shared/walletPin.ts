@@ -269,6 +269,7 @@ export async function recordPinAttemptDb(
         body: JSON.stringify([
           ["DEL", `wallet_pin_fail:${cleanEmail}`, `wallet_pin_reset_fail:${cleanEmail}`],
         ]),
+        signal: AbortSignal.timeout(1500),
       }).catch(() => {});
     }
   }
@@ -525,7 +526,8 @@ async function isWalletUnlockTokenRevokedEdge(
 
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim().replace(/\/+$/, "");
   const auth = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !auth || isUpstashQuotaCircuitOpen()) return false;
+  if (!url || !auth) return false;
+  if (isUpstashQuotaCircuitOpen()) return true;
   try {
     const res = await fetch(
       `${url}/get/${encodeURIComponent(`wallet_unlock_revoked_before:${cleanEmail}`)}`,
@@ -541,12 +543,14 @@ async function isWalletUnlockTokenRevokedEdge(
           tripUpstashQuotaCircuit(errText || `HTTP ${res.status}`);
         }
       }
-      return false;
+      return true;
     }
     const data = await res.json().catch(() => null);
-    if (data?.error && isUpstashQuotaErrorMessage(data.error)) {
-      tripUpstashQuotaCircuit(data.error);
-      return false;
+    if (data?.error) {
+      if (isUpstashQuotaErrorMessage(data.error)) {
+        tripUpstashQuotaCircuit(data.error);
+      }
+      return true;
     }
     const revokedMs = Number(data?.result);
     if (Number.isFinite(revokedMs) && revokedMs > 0 && issuedAtApproxMs < revokedMs) {
@@ -554,25 +558,36 @@ async function isWalletUnlockTokenRevokedEdge(
       return true;
     }
   } catch {
-    // Non-blocking fallback
+    // Fail closed when revocation store is configured but unreachable
+    return true;
   }
   return false;
 }
 
-async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired: boolean; release: () => Promise<void> }> {
+const PIN_LOCK_RELEASE_LUA =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+async function acquirePinVerifyLockEdge(
+  cleanEmail: string,
+): Promise<{ acquired: boolean; unavailable?: boolean; release: () => Promise<void> }> {
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim().replace(/\/+$/, "");
   const auth = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !auth || isUpstashQuotaCircuitOpen()) return { acquired: true, release: async () => {} };
+  if (!url || !auth) return { acquired: true, release: async () => {} };
+  if (isUpstashQuotaCircuitOpen()) {
+    return { acquired: false, unavailable: true, release: async () => {} };
+  }
   const lockKey = `lock:pin_verify:${cleanEmail}`;
+  const lockOwner = crypto.randomUUID();
   try {
-    const res = await fetch(
-      `${url}/set/${encodeURIComponent(lockKey)}/1/EX/5/NX`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${auth}` },
-        signal: AbortSignal.timeout(1500),
+    const res = await fetch(`${url}/pipeline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${auth}`,
+        "Content-Type": "application/json",
       },
-    );
+      body: JSON.stringify([["SET", lockKey, lockOwner, "EX", 15, "NX"]]),
+      signal: AbortSignal.timeout(1500),
+    });
     if (!res.ok) {
       if (res.status === 402 || res.status === 429 || res.status === 400) {
         const errText = await res.text().catch(() => "");
@@ -580,28 +595,35 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
           tripUpstashQuotaCircuit(errText || `HTTP ${res.status}`);
         }
       }
-      return { acquired: true, release: async () => {} };
+      return { acquired: false, unavailable: true, release: async () => {} };
     }
     const data = await res.json().catch(() => null);
-    if (data?.error && isUpstashQuotaErrorMessage(data.error)) {
-      tripUpstashQuotaCircuit(data.error);
-      return { acquired: true, release: async () => {} };
+    const entry = Array.isArray(data) ? data[0] : null;
+    if (!entry || entry.error) {
+      if (entry?.error && isUpstashQuotaErrorMessage(entry.error)) {
+        tripUpstashQuotaCircuit(entry.error);
+      }
+      return { acquired: false, unavailable: true, release: async () => {} };
     }
-    if (data?.result !== "OK") {
+    if (entry.result !== "OK") {
       return { acquired: false, release: async () => {} };
     }
     return {
       acquired: true,
       release: async () => {
-        await fetch(`${url}/del/${encodeURIComponent(lockKey)}`, {
+        await fetch(`${url}/pipeline`, {
           method: "POST",
-          headers: { Authorization: `Bearer ${auth}` },
+          headers: {
+            Authorization: `Bearer ${auth}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify([["EVAL", PIN_LOCK_RELEASE_LUA, 1, lockKey, lockOwner]]),
           signal: AbortSignal.timeout(1500),
         }).catch(() => {});
       },
     };
   } catch {
-    return { acquired: true, release: async () => {} };
+    return { acquired: false, unavailable: true, release: async () => {} };
   }
 }
 
@@ -640,6 +662,14 @@ async function acquirePinVerifyLockEdge(cleanEmail: string): Promise<{ acquired:
   // Serialize per-user PIN verification to block parallel 4-digit PBKDF2 brute-force bursts
   const pinLock = await acquirePinVerifyLockEdge(cleanEmail);
   if (!pinLock.acquired) {
+    if (pinLock.unavailable) {
+      return {
+        valid: false,
+        statusCode: 503,
+        code: "PIN_SERVICE_UNAVAILABLE",
+        error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+      };
+    }
     return {
       valid: false,
       statusCode: 429,

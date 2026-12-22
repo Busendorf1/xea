@@ -1,5 +1,32 @@
+import crypto from "crypto";
 import redisConnection, { isRedisReady } from "../redis";
 import supabaseAdmin from "../utils/dbAdmin";
+
+const ATOMIC_INCR_EXPIRE_LUA = `
+local current = redis.call("INCR", KEYS[1])
+local ttlSecs = tonumber(ARGV[1])
+if current == 1 then
+  redis.call("EXPIRE", KEYS[1], ttlSecs)
+else
+  local ttl = redis.call("TTL", KEYS[1])
+  if ttl < 0 then
+    redis.call("EXPIRE", KEYS[1], ttlSecs)
+  end
+end
+return current
+`;
+
+const RELEASE_WALLET_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+else
+  return 0
+end
+`;
+
+const walletLockTokens = new Map<string, { token: string; expiresAt: number }>();
+const MAX_WALLET_LOCK_TOKENS = 10_000;
+export const DEFAULT_WALLET_LOCK_TTL_SECONDS = 60;
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -110,11 +137,15 @@ export async function checkSenderRateLimit(senderEmail: string, recipientEmail: 
   const recipientSetKey = `ratelimit:send_money_recipients:${cleanSender}`;
 
   try {
-    // 1. Velocity check (10 requests / 60 seconds)
-    const currentVelocity = await redisConnection.incr(velocityKey);
-    if (currentVelocity === 1) {
-      await redisConnection.expire(velocityKey, 60);
-    }
+    // 1. Velocity check (10 requests / 60 seconds, atomic INCR + EXPIRE)
+    const currentVelocity =
+      typeof (redisConnection as any)?.eval === "function"
+        ? Number(await (redisConnection as any).eval(ATOMIC_INCR_EXPIRE_LUA, 1, velocityKey, "60"))
+        : await (async () => {
+            const c = await redisConnection.incr(velocityKey);
+            if (c === 1) await redisConnection.expire(velocityKey, 60);
+            return c;
+          })();
 
     if (currentVelocity > 10) {
       import("./securitySignals")
@@ -169,10 +200,14 @@ export async function checkRecipientRateLimit(recipientEmail: string): Promise<R
   const inboundKey = `ratelimit:inbound_velocity:${cleanRecipient}`;
 
   try {
-    const inboundCount = await redisConnection.incr(inboundKey);
-    if (inboundCount === 1) {
-      await redisConnection.expire(inboundKey, 60);
-    }
+    const inboundCount =
+      typeof (redisConnection as any)?.eval === "function"
+        ? Number(await (redisConnection as any).eval(ATOMIC_INCR_EXPIRE_LUA, 1, inboundKey, "60"))
+        : await (async () => {
+            const c = await redisConnection.incr(inboundKey);
+            if (c === 1) await redisConnection.expire(inboundKey, 60);
+            return c;
+          })();
 
     if (inboundCount > 1000) {
       return {
@@ -189,30 +224,76 @@ export async function checkRecipientRateLimit(recipientEmail: string): Promise<R
 }
 
 /**
- * Distributed Mutex Lock for Wallet Operations.
- * Prevents concurrent double-spending race conditions.
+ * Distributed Mutex Lock for Wallet Operations (shared `lock:wallet:<email>` namespace).
+ * Uses a CSPRNG UUID owner token and Lua compare-and-delete release so one request
+ * can never delete another request's lock after TTL expiry.
  */
-export async function acquireWalletLock(senderEmail: string, ttlSeconds = 15): Promise<boolean> {
+export async function acquireWalletLockWithToken(
+  senderEmail: string,
+  ttlSeconds = DEFAULT_WALLET_LOCK_TTL_SECONDS
+): Promise<string | null> {
+  const safeTtl = Math.max(DEFAULT_WALLET_LOCK_TTL_SECONDS, Math.floor(ttlSeconds || DEFAULT_WALLET_LOCK_TTL_SECONDS));
+  const ownerToken = crypto.randomUUID();
   const isProdRuntime = process.env.NODE_ENV === "production" && !process.env.VITEST;
   if (!isRedisReady()) {
-    return !isProdRuntime;
+    return isProdRuntime ? null : ownerToken;
   }
   const cleanSender = senderEmail.toLowerCase().trim();
   const lockKey = `lock:wallet:${cleanSender}`;
   try {
-    const acquired = await redisConnection.set(lockKey, "LOCKED", "EX", ttlSeconds, "NX");
-    return !!acquired;
+    const acquired = await redisConnection.set(lockKey, ownerToken, "EX", safeTtl, "NX");
+    return acquired ? ownerToken : null;
   } catch (err) {
     console.warn("⚠️ Wallet lock acquisition error:", err);
-    return !isProdRuntime; // Fail closed in production; degrade gracefully in local/test
+    return isProdRuntime ? null : ownerToken; // Fail closed in production; degrade gracefully in local/test
   }
 }
 
-export async function releaseWalletLock(senderEmail: string): Promise<void> {
+export async function acquireWalletLock(
+  senderEmail: string,
+  ttlSeconds = DEFAULT_WALLET_LOCK_TTL_SECONDS
+): Promise<boolean> {
   const cleanSender = senderEmail.toLowerCase().trim();
+  const token = await acquireWalletLockWithToken(cleanSender, ttlSeconds);
+  if (!token) return false;
+  if (walletLockTokens.size >= MAX_WALLET_LOCK_TOKENS) {
+    const now = Date.now();
+    for (const [k, v] of walletLockTokens) {
+      if (v.expiresAt <= now) walletLockTokens.delete(k);
+    }
+    if (walletLockTokens.size >= MAX_WALLET_LOCK_TOKENS) {
+      const oldest = walletLockTokens.keys().next().value;
+      if (oldest) walletLockTokens.delete(oldest);
+    }
+  }
+  const safeTtl = Math.max(DEFAULT_WALLET_LOCK_TTL_SECONDS, Math.floor(ttlSeconds || DEFAULT_WALLET_LOCK_TTL_SECONDS));
+  walletLockTokens.set(cleanSender, { token, expiresAt: Date.now() + safeTtl * 1000 });
+  return true;
+}
+
+export async function releaseWalletLock(
+  senderEmail: string,
+  ownerToken?: string | null
+): Promise<void> {
+  const cleanSender = senderEmail.toLowerCase().trim();
+  const stored = walletLockTokens.get(cleanSender);
+  const effectiveToken = ownerToken ?? stored?.token ?? null;
+  if (!ownerToken || stored?.token === ownerToken) {
+    walletLockTokens.delete(cleanSender);
+  }
+  if (!effectiveToken || !isRedisReady()) {
+    return;
+  }
   const lockKey = `lock:wallet:${cleanSender}`;
   try {
-    await redisConnection.del(lockKey);
+    if (typeof (redisConnection as any)?.eval === "function") {
+      await (redisConnection as any).eval(RELEASE_WALLET_LOCK_LUA, 1, lockKey, effectiveToken);
+    } else {
+      const cur = await redisConnection.get(lockKey).catch(() => null);
+      if (cur === effectiveToken) {
+        await redisConnection.del(lockKey);
+      }
+    }
   } catch (err) {
     console.warn("⚠️ Wallet lock release error:", err);
   }

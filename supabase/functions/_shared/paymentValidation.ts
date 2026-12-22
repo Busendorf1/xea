@@ -463,15 +463,17 @@ export async function validatePayableResource(
     if (!isAdmin && currentDays + addDays > 90) {
       return fail(400, "Highlights cannot exceed 90 total days.");
     }
+    const explicitCurrency = String(meta.currency ?? "").trim().toUpperCase();
+    const isExplicitUsdInput = explicitCurrency === "USD";
     const currentDaily = activeHl.is_bidded && Number(activeHl.bid_price || 0) >= prevTierDaily
       ? Number(activeHl.bid_price)
       : prevTierDaily;
     const rawCustomPriority = Number(meta.customPriorityBid ?? meta.custom_priority_bid ?? 0);
     const customPriorityNgn = Number.isFinite(rawCustomPriority) && rawCustomPriority > 0
-      ? (isUsdUser && rawCustomPriority < 2000 ? convertUsdToNgnEdge(rawCustomPriority) : rawCustomPriority)
+      ? (isExplicitUsdInput ? convertUsdToNgnEdge(rawCustomPriority) : rawCustomPriority)
       : 0;
     const rawNewDaily = Number(meta.newBidPrice ?? meta.new_bid_price ?? meta.cost_per_impression ?? currentDaily);
-    const normalizedNewDaily = isUsdUser && rawNewDaily > 0 && rawNewDaily < 2000
+    const normalizedNewDaily = isExplicitUsdInput && rawNewDaily > 0
       ? convertUsdToNgnEdge(rawNewDaily)
       : rawNewDaily;
     if (!isAdmin && customPriorityNgn <= 0 && (!Number.isFinite(normalizedNewDaily) || normalizedNewDaily < currentDaily - 0.01)) {

@@ -5,6 +5,7 @@ import { isAdminEmail } from "@/lib/adminHelper";
 import redisConnection, { scanDeletePattern } from "@/lib/redis";
 import { evictAdFromL1FeedCaches, invalidateCachedProfile } from "@/lib/utils/cache";
 import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
+import { requireAdminAccess } from "@/lib/security/adminRbac";
 
 export const dynamic = "force-dynamic";
 
@@ -20,10 +21,8 @@ function sanitizePostgrestSearch(raw: string): string {
 // GET /api/admin/reports?page=0
 export async function GET(req: NextRequest) {
   try {
-    const admin = await authHelper.verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const { searchParams } = new URL(req.url);
     const page = Math.max(0, parseSafeInt(searchParams.get("page"), 0));
@@ -52,7 +51,10 @@ export async function GET(req: NextRequest) {
     const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
     let query = dbClient
       .from("ad_reports")
-      .select("*", { count: !search ? "planned" : "exact" });
+      .select(
+        "id, ad_id, reporter_email, advertiser_email, reason, details, status, created_at, updated_at, sla_due_at",
+        { count: "estimated" }
+      );
 
     if (search) {
       const lower = search.toLowerCase();
@@ -83,7 +85,23 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Failed to fetch ad reports" }, { status: 500 });
     }
 
-    const payload = { reports: data || [], count: count || 0 };
+    const SLA_MS = 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const enrichedReports = (data || []).map((row: any) => {
+      const createdMs = row?.created_at ? Date.parse(String(row.created_at)) : NaN;
+      const slaDueIso =
+        row?.sla_due_at ||
+        (Number.isFinite(createdMs) ? new Date(createdMs + SLA_MS).toISOString() : null);
+      const isPending = String(row?.status || "pending").toLowerCase() === "pending";
+      const slaBreached = Boolean(isPending && slaDueIso && Date.parse(slaDueIso) < nowMs);
+      return {
+        ...row,
+        sla_due_at: slaDueIso,
+        sla_breached: slaBreached,
+      };
+    });
+
+    const payload = { reports: enrichedReports, count: count || 0 };
 
     try {
       await redisConnection.set(cacheKey, JSON.stringify(payload), "EX", 30);
@@ -103,10 +121,9 @@ export async function GET(req: NextRequest) {
 // POST /api/admin/reports
 export async function POST(req: NextRequest) {
   try {
-    const admin = await authHelper.verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "reports:manage");
+    if (gate.response) return gate.response;
+    const admin = gate.admin;
 
     const body = await req.json();
     const { action, reportId, adId, advertiserEmail, statement } = body;
@@ -201,28 +218,19 @@ export async function POST(req: NextRequest) {
         .limit(500);
 
       try {
-        const [{ data: targetUserRows }, { data: preUserBids }] = await Promise.all([
-          supabaseAdmin
-            .from("users")
-            .select("id, email, ad_account_status, ad_ban_until, ad_ban_reason")
-            .eq("email", targetEmail)
-            .limit(1),
-          supabaseAdmin.from("bidded_ads").select("*").eq("user_email", targetEmail).limit(500),
-        ]);
-        const targetUserPre = Array.isArray(targetUserRows) ? targetUserRows[0] : null;
-        if (targetUserPre) {
+        const { data: preUserBids } = await supabaseAdmin
+          .from("bidded_ads")
+          .select("id, ad_id, user_email, bid_amount, created_at")
+          .eq("user_email", targetEmail)
+          .limit(500);
+        if (Array.isArray(preUserBids) && preUserBids.length > 0) {
           const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
           await archiveRowsToRecoveryTrash({
-            actionType: "report_ban_advertiser",
-            sourceTable: "users",
-            rows: [targetUserPre],
-            restoreMode: "update_fields",
+            actionType: "report_deactivate_ad",
+            sourceTable: "bidded_ads",
+            rows: preUserBids,
             deletedBy: `admin:${adminEmail}`,
             reason: adminStatement,
-            relatedRowsBySourceId:
-              Array.isArray(preUserBids) && preUserBids.length > 0
-                ? { [String(targetUserPre.id)]: [{ table: "bidded_ads", rows: preUserBids }] }
-                : undefined,
           });
         }
       } catch {}
@@ -230,6 +238,8 @@ export async function POST(req: NextRequest) {
       await Promise.all([
         supabaseAdmin.from("addsactive").update(updateData).eq("user_email", targetEmail),
         supabaseAdmin.from("adds").update(updateData).eq("user_email", targetEmail),
+        supabaseAdmin.from("newsactive").update({ is_paused: true }).eq("user_email", targetEmail),
+        supabaseAdmin.from("news").update({ is_paused: true }).eq("user_email", targetEmail),
         supabaseAdmin.from("bidded_ads").delete().eq("user_email", targetEmail),
         supabaseAdmin.from("users").update({
           ad_account_status: "perm_banned",

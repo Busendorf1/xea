@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { auth0 } from "@/lib/auth0";
 import { redirect } from "next/navigation";
 import { isSessionRevokedByLogout } from "@/lib/authHelper";
@@ -6,6 +7,34 @@ import PublicSharedAdView from "@/app/ad/[id]/PublicSharedAdView";
 import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Paayh — Monetize Your Attention",
+  description:
+    "Connect Promoters seeking guaranteed 20 to 40 second human watch time with Listeners who choose the topics they care about and earn attention rewards.",
+  alternates: {
+    canonical: "/",
+  },
+};
+
+const LANDING_JSON_LD = JSON.stringify({
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      name: "Paayh",
+      legalName: "East Sixties Limited",
+      url: "https://paayh.com",
+    },
+    {
+      "@type": "WebSite",
+      name: "Paayh",
+      url: "https://paayh.com",
+      description:
+        "Social Attention Network connecting Promoters and Listeners with verified human watch time.",
+    },
+  ],
+}).replace(/</g, "\\u003c");
 
 export default async function Home({
   searchParams,
@@ -62,5 +91,13 @@ export default async function Home({
   }
 
   // Guest users visiting https://paayh.com see the dialogue concierge landing experience
-  return <ModalLandingPage />;
+  return (
+    <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: LANDING_JSON_LD }}
+      />
+      <ModalLandingPage />
+    </>
+  );
 }

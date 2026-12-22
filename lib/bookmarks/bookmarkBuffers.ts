@@ -14,12 +14,14 @@ export const MAX_BOOKMARK_MSG_QUEUE_DEPTH = 1_600_000;
 export const BOOKMARK_MSG_FLUSH_BATCH_SIZE = 1000;
 export const BOOKMARK_MSG_MAX_BATCHES_PER_TICK = 10;
 export const BOOKMARK_MSG_BUCKET_MS = 10_000;
+export const BOOKMARK_MSG_PENDING_BUCKET_COUNT = 18; // 3m read-your-writes overlay across worker stalls
 
 const BOOKMARK_LAST_VIEWED_CACHE_PREFIX = "bookmark:last_viewed:";
 const BOOKMARK_MSG_PENDING_PREFIX = "bookmark:msg_pending:";
 const BOOKMARK_MSG_COOLDOWN_PREFIX = "bookmark:msg_cd:";
 const BOOKMARK_LAST_VIEWED_CACHE_TTL_SEC = 300;
-const BOOKMARK_MSG_PENDING_TTL_SEC = 30;
+const BOOKMARK_MSG_PENDING_TTL_SEC =
+  (BOOKMARK_MSG_BUCKET_MS / 1000) * BOOKMARK_MSG_PENDING_BUCKET_COUNT + 10; // 190s
 const BOOKMARK_MSG_FLUSH_TIME_BUDGET_MS = 4500;
 const DELETED_AD_CLEANUP_BATCH_LIMIT = 5000;
 const DELETED_AD_CLEANUP_MAX_CHUNKS_PER_RUN = 5;
@@ -158,7 +160,7 @@ export const LUA_ATOMIC_ENQUEUE_BOOKMARK_MSG = `
   redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]) or 86400)
   local newDepth = redis.call('RPUSH', KEYS[2], ARGV[4])
   redis.call('HSET', KEYS[3], ARGV[5], ARGV[6])
-  redis.call('EXPIRE', KEYS[3], tonumber(ARGV[7]) or 30)
+  redis.call('EXPIRE', KEYS[3], tonumber(ARGV[7]) or 190)
   redis.call('DEL', KEYS[4], KEYS[5])
   return {'OK', tostring(newDepth)}
 `;
@@ -596,11 +598,10 @@ export async function getPendingBookmarkMessagesByAdIds(
   }
 
   const currentBucket = Math.floor(Date.now() / BOOKMARK_MSG_BUCKET_MS);
-  const bucketKeys = [
-    `pending:bm_msg:${currentBucket}`,
-    `pending:bm_msg:${currentBucket - 1}`,
-    `pending:bm_msg:${currentBucket - 2}`,
-  ];
+  const bucketKeys = Array.from(
+    { length: BOOKMARK_MSG_PENDING_BUCKET_COUNT },
+    (_, i) => `pending:bm_msg:${currentBucket - i}`
+  );
 
   try {
     let bucketRows: Array<Array<string | null> | null> = [];

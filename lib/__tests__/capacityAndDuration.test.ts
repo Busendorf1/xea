@@ -1497,8 +1497,9 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     expect(webMigration21).toContain("DROP FUNCTION IF EXISTS public.get_ad_capacity_counts");
 
     if (fs.existsSync(mobileRoot)) {
-      // Duplicate mobile supabase/ directory must be deleted; canonical Edge lives in c:\Users\USER\xea\supabase
-      expect(fs.existsSync(path.join(mobileRoot, "supabase"))).toBe(false);
+      // Duplicate mobile supabase functions/migrations must not exist; canonical Edge lives in c:\Users\USER\xea\supabase (allow CLI .temp cache)
+      expect(fs.existsSync(path.join(mobileRoot, "supabase/functions"))).toBe(false);
+      expect(fs.existsSync(path.join(mobileRoot, "supabase/migrations"))).toBe(false);
 
       const mobileFreqSlider = fs.readFileSync(
         path.join(mobileRoot, "components/campaigns/FrequencySlider.tsx"),
@@ -1573,7 +1574,14 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     };
 
     const prevDeno = (globalThis as any).Deno;
-    (globalThis as any).Deno = { env: { get: () => "web-edge-test-secret" } };
+    (globalThis as any).Deno = {
+      env: {
+        get: (key: string) =>
+          key === "UPSTASH_REDIS_REST_URL" || key === "UPSTASH_REDIS_REST_TOKEN"
+            ? ""
+            : "web-edge-test-secret",
+      },
+    };
     try {
       const adCapacityMod = loadTs(adCapacityPath);
       const adPricingStub = {

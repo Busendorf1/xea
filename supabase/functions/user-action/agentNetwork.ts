@@ -1,4 +1,4 @@
-import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
+import { decryptSensitiveFieldEdge, encryptSensitiveFieldEdge } from "../_shared/crypto.ts";
 
 function resolveOptOutFromRow(row: Record<string, unknown>): string {
   const status = String(row.status || "active").toLowerCase().trim();
@@ -195,7 +195,11 @@ export async function buildAgentNetworkResponse(
       (profRows || []).map(async (r: Record<string, unknown>) => {
         const e = String(r.email || "").toLowerCase().trim();
         if (!e || deactivatedSet.has(e)) return;
-        const handle = String(r.username || e).split("@")[0].replace(/^@/, "").trim();
+        const rawUname =
+          typeof r.username === "string"
+            ? r.username.trim().replace(/^@+/, "")
+            : "";
+        const handle = rawUname && !rawUname.includes("@") ? rawUname : "";
         const [firstNameRaw, lastNameRaw] = await Promise.all([
           typeof r.firstName === "string" ? decryptSensitiveFieldEdge(r.firstName) : Promise.resolve(""),
           typeof r.lastName === "string" ? decryptSensitiveFieldEdge(r.lastName) : Promise.resolve(""),
@@ -205,7 +209,7 @@ export async function buildAgentNetworkResponse(
         const fullName =
           r.business_name && String(r.business_name).trim()
             ? String(r.business_name).trim()
-            : `${firstName} ${lastName}`.trim() || handle;
+            : `${firstName} ${lastName}`.trim() || (handle ? `@${handle}` : "Member");
         const isMonetized =
           r.monetized === true ||
           ["true", "yes", "1", "t"].includes(String(r.monetized || "").toLowerCase()) ||
@@ -237,31 +241,52 @@ export async function buildAgentNetworkResponse(
   let totalAgentEarned = 0;
   let pendingOptOutRequestsCount = 0;
 
-  const invites = activeDownlineRows
-    .filter((row) => {
+  const invites = await Promise.all(
+    activeDownlineRows.map(async (row: Record<string, unknown>, idx: number) => {
       const refEmail = String(row.referee_email || "").toLowerCase().trim();
-      if (!refEmail || deactivatedSet.has(refEmail)) return false;
-      if (dbLookupSucceeded && !profileMap[refEmail]) return false;
-      return true;
-    })
-    .map((row: Record<string, unknown>) => {
-      const refEmail = String(row.referee_email || "").toLowerCase().trim();
+      const isRefDeactivated =
+        deactivatedSet.has(refEmail) || (dbLookupSucceeded && !profileMap[refEmail]);
+      const earned = Math.round((Number(row.total_commission_earned) || 0) * 100) / 100;
+      totalAgentEarned = Math.round((totalAgentEarned + earned) * 100) / 100;
+
+      if (isRefDeactivated) {
+        return {
+          id: `deactivated_${String(row.id || idx)}`,
+          refereeKey: "",
+          username: "",
+          displayName: "Deactivated Member",
+          profileImage: null,
+          profile: { username: "", displayName: "Deactivated Member" },
+          isDeactivated: true,
+          isAgent: false,
+          commissionRatePct: Number(row.commission_rate || 0) >= 0.02 ? 2 : 1,
+          earnedFromUser: earned,
+          optOutStatus: "opted_out",
+          optOutRequestedAt: row.opt_out_requested_at || null,
+          joinedAt: row.created_at || new Date().toISOString(),
+        };
+      }
+
       const prof = profileMap[refEmail] || {
-        username: refEmail.split("@")[0],
-        displayName: refEmail.split("@")[0],
+        username: "",
+        displayName: "Member",
         profileImage: null,
         isAgent: false,
-        profile: { username: refEmail.split("@")[0] },
+        profile: { username: "" },
       };
       const optOut = resolveOptOutFromRow(row);
       if (optOut === "requested") pendingOptOutRequestsCount += 1;
-      const earned = Math.round((Number(row.total_commission_earned) || 0) * 100) / 100;
-      totalAgentEarned = Math.round((totalAgentEarned + earned) * 100) / 100;
       const isRefAgent = Boolean(prof.isAgent) || Number(row.commission_rate || 0) >= 0.02;
+      let encryptedRefereeKey = "";
+      try {
+        encryptedRefereeKey = (await encryptSensitiveFieldEdge(refEmail)) || "";
+      } catch {
+        encryptedRefereeKey = "";
+      }
 
       return {
-        id: prof.username,
-        refereeKey: refEmail,
+        id: prof.username || `member_${String(row.id || idx)}`,
+        refereeKey: encryptedRefereeKey,
         username: prof.username,
         displayName: prof.displayName,
         profileImage: prof.profileImage,
@@ -273,7 +298,8 @@ export async function buildAgentNetworkResponse(
         optOutRequestedAt: row.opt_out_requested_at || null,
         joinedAt: row.created_at || new Date().toISOString(),
       };
-    });
+    }),
+  );
 
   let uplineAgent: Record<string, unknown> | null = null;
   if (hasActiveUp && upRow.referrer_email) {
@@ -281,11 +307,11 @@ export async function buildAgentNetworkResponse(
     const isUpDeleted = deactivatedSet.has(upEmail) || (dbLookupSucceeded && !profileMap[upEmail]);
     if (!isUpDeleted) {
       const upProf = profileMap[upEmail] || {
-        username: upEmail.split("@")[0],
-        displayName: upEmail.split("@")[0],
+        username: "",
+        displayName: "Member",
         profileImage: null,
         isAgent: true,
-        profile: { username: upEmail.split("@")[0] },
+        profile: { username: "" },
       };
       if (upOpt === "agent_requested") pendingOptOutRequestsCount += 1;
       uplineAgent = {
@@ -310,15 +336,15 @@ export async function buildAgentNetworkResponse(
     return true;
   });
 
-  const mutuals = liveMutuals.map((mEmail) => {
+  const mutuals = liveMutuals.map((mEmail, idx) => {
     const mProf = profileMap[mEmail] || {
-      username: mEmail.split("@")[0],
-      displayName: mEmail.split("@")[0],
+      username: "",
+      displayName: "Member",
       profileImage: null,
-      profile: { username: mEmail.split("@")[0] },
+      profile: { username: "" },
     };
     return {
-      id: mProf.username,
+      id: mProf.username || `mutual_${idx}`,
       username: mProf.username,
       displayName: mProf.displayName,
       profileImage: mProf.profileImage,

@@ -345,8 +345,10 @@ export default function DashboardHeader({
               onToggleProfileTablet();
             } else {
               if (typeof window !== "undefined") {
-                sessionStorage.setItem("paayh_active_tab", "feed");
-                document.cookie = "paayh_active_tab=feed; path=/; max-age=604800; SameSite=Lax";
+                try {
+                  sessionStorage.setItem("paayh_active_tab", "feed");
+                  document.cookie = "paayh_active_tab=feed; path=/; max-age=604800; SameSite=Lax";
+                } catch {}
                 window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "feed" } }));
               }
             }
@@ -438,8 +440,10 @@ export default function DashboardHeader({
                 onClick={(e) => {
                   if (typeof window !== "undefined") {
                     if (onSelectCenterView) e.preventDefault();
-                    sessionStorage.setItem("paayh_active_tab", "feed");
-                    document.cookie = "paayh_active_tab=feed; path=/; max-age=604800; SameSite=Lax";
+                    try {
+                      sessionStorage.setItem("paayh_active_tab", "feed");
+                      document.cookie = "paayh_active_tab=feed; path=/; max-age=604800; SameSite=Lax";
+                    } catch {}
                     onSelectCenterView?.("feed");
                     window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "feed" } }));
                   }
@@ -453,8 +457,10 @@ export default function DashboardHeader({
                   if (typeof window !== "undefined") {
                     const nextView = centerView === "bookmarks" ? "feed" : "bookmarks";
                     if (onSelectCenterView) e.preventDefault();
-                    sessionStorage.setItem("paayh_active_tab", nextView);
-                    document.cookie = `paayh_active_tab=${nextView}; path=/; max-age=604800; SameSite=Lax`;
+                    try {
+                      sessionStorage.setItem("paayh_active_tab", nextView);
+                      document.cookie = `paayh_active_tab=${nextView}; path=/; max-age=604800; SameSite=Lax`;
+                    } catch {}
                     onSelectCenterView?.(nextView);
                     window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: nextView } }));
                   }

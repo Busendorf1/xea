@@ -449,11 +449,14 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
       AUTH0_DOMAIN: "auth.paayh.com",
       UPSTASH_REDIS_REST_URL: "https://mock-upstash.upstash.io",
       UPSTASH_REDIS_REST_TOKEN: "mock-token",
+      SUPABASE_URL: "https://mock-supa.supabase.co",
+      SUPABASE_SERVICE_ROLE_KEY: "mock-service-role-key",
     };
     vi.stubGlobal("Deno", { env: { get: (k: string) => envMap[k] || "" } });
 
-    // Case A: Upstash returns 400 ERR max requests limit exceeded on Step 3 GET -> trips cooldown immediately (0 /pipeline calls)
+    // Case A: Upstash returns 400 ERR max requests limit exceeded on Step 3 GET -> trips cooldown immediately (0 /pipeline calls) and falls back to Postgres sessions_revoked_at
     let upstashHits = 0;
+    let pgFallbackHits = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
@@ -462,6 +465,13 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
             JSON.stringify({ sub: "auth0|123", email: "quota@paayh.com", email_verified: true }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
+        }
+        if (url.includes("/rest/v1/users")) {
+          pgFallbackHits += 1;
+          return new Response(JSON.stringify([{ sessions_revoked_at: null }]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
         }
         upstashHits += 1;
         return new Response(
@@ -479,6 +489,7 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
     );
     expect(email1).toBe("quota@paayh.com");
     expect(upstashHits).toBe(1);
+    expect(pgFallbackHits).toBe(1);
 
     // Second call with different token hits cooldown -> 0 additional Upstash requests
     const email2 = await edgeAuthQuota.getVerifiedUserEmail(
@@ -488,8 +499,9 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
     );
     expect(email2).toBe("quota@paayh.com");
     expect(upstashHits).toBe(1);
+    expect(pgFallbackHits).toBe(2);
 
-    // Case A2: Step 3 returns 200 cache miss, then /pipeline returns 400 quota exceeded -> degrades + trips cooldown
+    // Case A2: Step 3 returns 200 cache miss, then /pipeline returns 400 quota exceeded -> degrades to Postgres + trips cooldown
     let upstashPipelineHits = 0;
     vi.stubGlobal(
       "fetch",
@@ -499,6 +511,12 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
             JSON.stringify({ sub: "auth0|123", email: "quota2@paayh.com", email_verified: true }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
+        }
+        if (url.includes("/rest/v1/users")) {
+          return new Response(JSON.stringify([{ sessions_revoked_at: null }]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
         }
         if (url.includes("/pipeline")) {
           upstashPipelineHits += 1;
@@ -522,7 +540,7 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
     expect(emailPipe).toBe("quota2@paayh.com");
     expect(upstashPipelineHits).toBe(1);
 
-    // Case B: Upstash returns 500 Server Error -> MUST fail closed (returns null -> 401)
+    // Case B: Upstash returns 500 Server Error and Postgres fallback fails -> MUST fail closed (returns null -> 401)
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
@@ -531,6 +549,9 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
             JSON.stringify({ sub: "auth0|123", email: "failclosed@paayh.com", email_verified: true }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
+        }
+        if (url.includes("/rest/v1/users")) {
+          return new Response("Postgres Error", { status: 500 });
         }
         if (url.includes("/pipeline")) {
           return new Response("Internal Server Error", { status: 500 });
@@ -686,7 +707,8 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
 
     expect(modalSrc).not.toContain('sessionStorage.getItem("paayh_active_tab") === "agent"');
     expect(modalSrc).toContain("btnSpinnerInline");
-    expect(navSrc).toMatch(/setActiveTab\(targetTab as TabKey\);\s*sessionStorage\.setItem\("paayh_active_tab", targetTab\);/);
+    expect(navSrc).toContain("window.sessionStorage.setItem(key, value)");
+    expect(navSrc).toMatch(/setActiveTab\(targetTab as TabKey\);\s*safeSessionSet\("paayh_active_tab", targetTab\);/);
     expect(containerSrc).toContain("userEmail={email || session?.user?.email}");
   });
 

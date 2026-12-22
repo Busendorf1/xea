@@ -22,6 +22,27 @@ export async function POST(request: NextRequest) {
   }
 
   const body = await request.json().catch(() => ({}));
+  const rawIdemKey = String(request.headers.get("x-idempotency-key") || body?.idempotencyKey || "").trim();
+  if (rawIdemKey.length >= 8) {
+    const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
+    if (isRedisReady()) {
+      const acquired = await redisConnection
+        .set(
+          `idempotency:bookmark_msg:${email.toLowerCase().trim()}:${rawIdemKey}`,
+          "1",
+          "EX",
+          300,
+          "NX"
+        )
+        .catch(() => "OUTAGE");
+      if (!acquired && isRedisReady()) {
+        return NextResponse.json(
+          { success: false, error: "Duplicate message submission detected." },
+          { status: 409 }
+        );
+      }
+    }
+  }
   const adId = String(body?.adId || body?.ad_id || "").trim();
   const message = body?.message;
   const sendToken = body?.sendToken || body?.bookmark_send_token;

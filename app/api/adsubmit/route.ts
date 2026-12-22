@@ -14,7 +14,7 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
 
-    console.log("📥 Received ad submission payload:", JSON.stringify(body, null, 2));
+    console.log("📥 Received ad submission request");
 
     const {
       adType,

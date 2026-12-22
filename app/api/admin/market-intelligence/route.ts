@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { getOrComputeFallbackSnapshot } from "./snapshot";
 import { handleSummaryView } from "./rollups";
@@ -16,15 +15,12 @@ const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
 };
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Forbidden: Admin access required" },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const { searchParams } = new URL(req.url);
     const view = (searchParams.get("view") || "full").trim().toLowerCase();

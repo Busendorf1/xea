@@ -120,7 +120,7 @@ describe("Withdrawal Redis quota fallback (Postgres-backed)", () => {
     redisState.set.mockResolvedValue("OK");
     const recovered = await acquireWithdrawalMutex(email, now + 30);
     expect(recovered.l1Acquired).toBe(true);
-    expect(recovered.redisMutexKey).toBe(`withdrawal:mutex:${email}`);
+    expect(recovered.redisMutexKey).toBe(`lock:wallet:${email}`);
     expect(recovered.errorResponse).toBeUndefined();
     await releaseWithdrawalMutex(email, recovered.l1Acquired, recovered.redisMutexKey, recovered.redisMutexToken);
   });

@@ -33,6 +33,11 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    vi.stubEnv("ADMIN_EMAIL", "admin@paayh.com");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   describe("1. Campaign Performance Report, 4-Tier Ratings & Chosen-CTA Filtering", () => {
@@ -214,7 +219,7 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
   describe("3. Admin Campaign Insights API, Capacity Gating, Removed Features & Zero ilike", () => {
     it("GET & POST /api/admin/campaign-insights enforces admin auth, lists counts, archives, and deletes", async () => {
       vi.doMock("@/lib/authHelper", () => ({
-        verifyAdminUser: vi.fn().mockResolvedValue(true),
+        verifyAdminUser: vi.fn().mockResolvedValue({ email: "admin@paayh.com" }),
       }));
 
       const deleteEq = vi.fn().mockResolvedValue({ error: null });
@@ -245,7 +250,9 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
           range: vi.fn(async () => ({ data: [row], count: 1, error: null })),
           limit: vi.fn(async () => ({ data: [row], error: null })),
           eq: vi.fn(() => c),
-          maybeSingle: vi.fn(async () => ({ data: row, error: null })),
+          maybeSingle: vi.fn(async () =>
+            table === "admin_roles" ? { data: null, error: null } : { data: row, error: null }
+          ),
           upsert: vi.fn((payload: any[]) => {
             upsertSpy(table, payload);
             return Promise.resolve({ error: null });
@@ -722,8 +729,7 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
 
     it("enforces Edge manageHighlights.ts two-tier pricing & bounded exact-ID cron archival deletion", async () => {
       const edgeManageHlSrc = readRepoFile("supabase/functions/campaigns-action/manageHighlights.ts");
-      expect(edgeManageHlSrc).toContain("computeHighlightTierDailyNgnEdge");
-      expect(edgeManageHlSrc).toContain('highlightType === "feed" ? 2000 : 500');
+      expect(edgeManageHlSrc).toContain("computeHighlightTierDailyNgnEdge(userCountry, highlightType, dailyRetargetCap)");
       expect(edgeManageHlSrc).toContain("highlight_type: highlightType");
       expect(edgeManageHlSrc).toContain("daily_retarget_cap: dailyRetargetCap");
       expect(edgeManageHlSrc).toContain("broadening_stage: 0");
@@ -731,6 +737,10 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
 
       const edgePricingSrc = readRepoFile("supabase/functions/_shared/adPricing.ts");
       expect(edgePricingSrc).toContain("computeHighlightTierDailyNgnEdge");
+      expect(edgePricingSrc).toContain("25000.00");
+      expect(edgePricingSrc).toContain("1000.00");
+      expect(edgePricingSrc).toContain("75.00");
+      expect(edgePricingSrc).toContain("3.00");
       expect(edgePricingSrc).toContain("2.75");
 
       // Test bounded exact-ID deletion in /api/cron/database-cleanup:

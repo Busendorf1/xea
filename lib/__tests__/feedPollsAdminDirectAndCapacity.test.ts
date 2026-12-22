@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import {
   ALL_AD_ACTION_BUTTONS,
@@ -38,6 +38,11 @@ describe("Feed UX, Poll CTAs, Admin Direct Posting & Privacy-Safe Capacity Regre
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    vi.stubEnv("ADMIN_EMAIL", "admin@paayh.com");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   // =========================================================================
@@ -945,6 +950,9 @@ describe("Feed UX, Poll CTAs, Admin Direct Posting & Privacy-Safe Capacity Regre
       vi.doMock("@/lib/utils/dbAdmin", () => ({
         default: {
           from: vi.fn((table: string) => ({
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            maybeSingle: vi.fn(async () => ({ data: null, error: null })),
             insert: vi.fn(async (row: Record<string, unknown>) => {
               if (table === "global_announcements") insertedGlobalRows.push(row);
               if (table === "notifications") insertedPrivateRows.push(row);

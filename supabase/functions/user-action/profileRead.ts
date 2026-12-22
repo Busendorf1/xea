@@ -1,8 +1,9 @@
 import { getVerifiedUserEmail } from "../_shared/auth.ts";
 import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
-import { errorResponse, isAdminEmail, jsonResponse } from "../_shared/cors.ts";
+import { errorResponse, isAdminEmail, jsonResponse, RESERVED_USERNAMES } from "../_shared/cors.ts";
 import { decryptProfilePIIEdge } from "../_shared/crypto.ts";
 import { maskPhoneNumberUnifiedEdge } from "../_shared/phoneFormat.ts";
+import { checkEdgeRateLimit } from "../_shared/rateLimit.ts";
 
 const PROFILE_COOLDOWN_MS = 15 * 24 * 60 * 60 * 1000;
 const PERMANENT_BAN_REASONS = new Set(["admin_perm_banned", "perm_banned"]);
@@ -49,8 +50,12 @@ export async function isDeactivatedEmail(
 
 function getBearerIssuedAtMs(req?: Request): number | null {
   if (!req) return null;
-  const authHeader = req.headers.get("authorization") || req.headers.get("Authorization") || "";
-  if (!authHeader.startsWith("Bearer ")) return null;
+  const authHeader =
+    req.headers.get("x-user-authorization") ||
+    req.headers.get("authorization") ||
+    req.headers.get("Authorization") ||
+    "";
+  if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
   const token = authHeader.slice(7).trim();
   const parts = token.split(".");
   if (parts.length !== 3) return null;
@@ -66,26 +71,53 @@ function getBearerIssuedAtMs(req?: Request): number | null {
   }
 }
 
+function getProfileClientIp(req: Request): string {
+  const cfIp = (req.headers.get("cf-connecting-ip") || "").trim();
+  if (cfIp) return cfIp;
+  const realIp = (req.headers.get("x-real-ip") || "").trim();
+  if (realIp) return realIp;
+  const xff = (req.headers.get("x-forwarded-for") || "").trim();
+  if (xff) {
+    const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  return "unknown";
+}
+
 export async function handleCheckUsername(
   // deno-lint-ignore no-explicit-any
   supabase: any,
   req: Request,
   body: Record<string, unknown>,
 ): Promise<Response> {
+  const clientIp = getProfileClientIp(req);
+  const ipRl = await checkEdgeRateLimit(`check_username:ip:${clientIp}`, 30, 60);
+  if (!ipRl.allowed) {
+    return errorResponse("Too many username checks. Please wait a moment.", 429, {
+      retryAfter: ipRl.retryAfter,
+    });
+  }
+
   const rawUsername = String(body?.username || "")
     .trim()
     .toLowerCase()
     .replace(/^@/, "");
-  if (!rawUsername || rawUsername.length < 3) {
+  if (!rawUsername || rawUsername.length < 3 || rawUsername.length > 30) {
     return jsonResponse({
       available: false,
-      message: "Username must be at least 3 characters",
+      message: "Username must be between 3 and 30 characters",
     });
   }
-  if (!/^[a-z0-9_.-]{3,30}$/.test(rawUsername)) {
+  if (!/^[a-z0-9_-]{3,30}$/.test(rawUsername)) {
     return jsonResponse({
       available: false,
-      message: "Username may only contain letters, numbers, underscores, dots, or hyphens",
+      message: "Username may only contain letters, numbers, underscores, or hyphens",
+    });
+  }
+  if (RESERVED_USERNAMES.has(rawUsername)) {
+    return jsonResponse({
+      available: false,
+      message: "This username is reserved and cannot be used",
     });
   }
 
@@ -144,29 +176,30 @@ export async function fetchProfileData(
     }
   | { ok: false; response: Response }
 > {
-  const deactState = preloaded?.hasDeact
-    ? (() => {
-        const d = preloaded.deactRow;
-        if (!d) return { isDeactivated: false, isPermBanned: false, deactivatedAtMs: null };
-        const reason = typeof d.reason === "string" ? d.reason.trim().toLowerCase() : "";
-        const parsedAt = d.deactivated_at ? new Date(String(d.deactivated_at)).getTime() : NaN;
-        return {
-          isDeactivated: true,
-          isPermBanned: PERMANENT_BAN_REASONS.has(reason),
-          deactivatedAtMs: Number.isFinite(parsedAt) ? parsedAt : null,
-        };
-      })()
-    : await getDeactivationState(supabase, cleanEmail);
-
-  let userRow = preloaded?.hasUser
-    ? preloaded.userRow ?? null
-    : (
-        await supabase
+  const [deactState, fetchedUserRes] = await Promise.all([
+    preloaded?.hasDeact
+      ? Promise.resolve((() => {
+          const d = preloaded.deactRow;
+          if (!d) return { isDeactivated: false, isPermBanned: false, deactivatedAtMs: null };
+          const reason = typeof d.reason === "string" ? d.reason.trim().toLowerCase() : "";
+          const parsedAt = d.deactivated_at ? new Date(String(d.deactivated_at)).getTime() : NaN;
+          return {
+            isDeactivated: true,
+            isPermBanned: PERMANENT_BAN_REASONS.has(reason),
+            deactivatedAtMs: Number.isFinite(parsedAt) ? parsedAt : null,
+          };
+        })())
+      : getDeactivationState(supabase, cleanEmail),
+    preloaded?.hasUser
+      ? Promise.resolve({ data: preloaded.userRow ?? null })
+      : supabase
           .from("users")
           .select("*")
           .eq("email", cleanEmail)
-          .maybeSingle()
-      ).data;
+          .maybeSingle(),
+  ]);
+
+  let userRow = fetchedUserRes.data ?? null;
 
   if (deactState.isPermBanned || userRow?.ad_account_status === "perm_banned") {
     return {
@@ -226,14 +259,12 @@ export async function fetchProfileData(
     const referralCode = generateEdgeReferralCode();
     const dummyPhone = `PLACEHOLDER_PHONE_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const dummyPassphrase = `PLACEHOLDER_PASS_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    const defaultUsername =
-      cleanEmail.split("@")[0].replace(/[^a-z0-9_]/gi, "").toLowerCase() ||
-      `user_${Date.now()}`;
+    const defaultUsername = `user_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
 
     const { error: rpcErr } = await supabase.rpc("auto_provision_user", {
       p_email: cleanEmail,
-      p_first_name: cleanEmail.split("@")[0] || "User",
-      p_last_name: "User",
+      p_first_name: "Member",
+      p_last_name: "",
       p_profile_image: "",
       p_business_name: "",
       p_phone: dummyPhone,

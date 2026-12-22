@@ -9,6 +9,7 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import redisConnection from "@/lib/redis";
 import { captureApiException } from "@/lib/logger";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
 import { findPaymentByAnyReference } from "../../../../lib/payment/paymentLookup";
 
@@ -19,6 +20,16 @@ export async function GET(req: NextRequest) {
     email = await getAuthenticatedEmail(req);
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rl = await checkRateLimit(req, {
+      limit: 30,
+      windowSeconds: 60,
+      identifier: email.toLowerCase().trim(),
+      identifierPrefix: "payments_verify",
+    });
+    if (!rl.allowed && rl.response) {
+      return rl.response;
     }
 
     reference = req.nextUrl.searchParams.get("reference");

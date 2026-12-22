@@ -3,7 +3,7 @@
 import React from "react";
 import dynamic from "next/dynamic";
 import styles from "./adminStyles";
-import AdminAgentsNetworkTab from "./AdminAgentsNetworkTab";
+import ErrorBoundary from "@/components/ui/ErrorBoundary";
 import { AdminDashboardModals } from "./AdminDashboardModals";
 import { AdminAdCard, AdminHighlightCard } from "./AdminCampaignCards";
 import { AdminAccountsTab, AdminHelpCenterTab, AdminReportedAdsTab } from "./AdminCoreTabs";
@@ -17,17 +17,20 @@ import { useAdminDashboardState } from "./useAdminDashboardState";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 import type { ChartLaunchRequest } from "@/lib/admin/adminTimeseriesDefs";
 
-const AdminPayoutsTab = dynamic(() => import("./AdminPayoutsTab"), { ssr: false });
-const AdminMasterStatementTab = dynamic(() => import("./AdminMasterStatementTab"), { ssr: false });
-const AdminReconciliationTab = dynamic(() => import("./AdminReconciliationTab"), { ssr: false });
-const AdminOverviewTab = dynamic(() => import("./AdminOverviewTab"), { ssr: false });
-const AdminDirectPostTab = dynamic(() => import("./AdminDirectPostTab"), { ssr: false });
-const AdminSendNotificationsTab = dynamic(() => import("./AdminSendNotificationsTab"), { ssr: false });
-const AdminQueuesTab = dynamic(() => import("./AdminQueuesTab"), { ssr: false });
-const AdminCampaignInsightsTab = dynamic(() => import("./AdminCampaignInsightsTab"), { ssr: false });
-const AdminMarketIntelligenceTab = dynamic(() => import("./AdminMarketIntelligenceTab"), { ssr: false });
-const AdminBookmarkMessagesTab = dynamic(() => import("./AdminBookmarkMessagesTab"), { ssr: false });
-const AdminRecoveryTab = dynamic(() => import("./AdminRecoveryTab"), { ssr: false });
+const tabLoading = () => <div className={styles.loadingText}>Loading panel...</div>;
+
+const AdminAgentsNetworkTab = dynamic(() => import("./AdminAgentsNetworkTab"), { ssr: false, loading: tabLoading });
+const AdminPayoutsTab = dynamic(() => import("./AdminPayoutsTab"), { ssr: false, loading: tabLoading });
+const AdminMasterStatementTab = dynamic(() => import("./AdminMasterStatementTab"), { ssr: false, loading: tabLoading });
+const AdminReconciliationTab = dynamic(() => import("./AdminReconciliationTab"), { ssr: false, loading: tabLoading });
+const AdminOverviewTab = dynamic(() => import("./AdminOverviewTab"), { ssr: false, loading: tabLoading });
+const AdminDirectPostTab = dynamic(() => import("./AdminDirectPostTab"), { ssr: false, loading: tabLoading });
+const AdminSendNotificationsTab = dynamic(() => import("./AdminSendNotificationsTab"), { ssr: false, loading: tabLoading });
+const AdminQueuesTab = dynamic(() => import("./AdminQueuesTab"), { ssr: false, loading: tabLoading });
+const AdminCampaignInsightsTab = dynamic(() => import("./AdminCampaignInsightsTab"), { ssr: false, loading: tabLoading });
+const AdminMarketIntelligenceTab = dynamic(() => import("./AdminMarketIntelligenceTab"), { ssr: false, loading: tabLoading });
+const AdminBookmarkMessagesTab = dynamic(() => import("./AdminBookmarkMessagesTab"), { ssr: false, loading: tabLoading });
+const AdminRecoveryTab = dynamic(() => import("./AdminRecoveryTab"), { ssr: false, loading: tabLoading });
 const AdminAdIntelligenceModal = dynamic(() => import("./AdminAdIntelligenceModal"), { ssr: false });
 const AdminMetricChartModal = dynamic(() => import("./AdminMetricChartModal"), { ssr: false });
 
@@ -119,28 +122,32 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
         {/* Main Content Area */}
         <main className={styles.mainPanel}>
           {s.activeTab === "overview" && (
-            <AdminOverviewTab
-              loading={s.loading && !s.overviewLoaded}
-              stats={s.stats}
-              showAdminBalance={s.showAdminBalance}
-              toggleAdminBalance={s.toggleAdminBalance}
-              formatCurrency={formatCurrency}
-              onOpenMarketIntelligence={() => s.handleTabChange("market-intelligence")}
-              onOpenChart={setActiveChart}
-              onInspectUser={s.handleSelectUserByEmail}
-              onOpenReconciliation={() => s.handleTabChange("reconciliation")}
-            />
+            <ErrorBoundary label="Overview metrics">
+              <AdminOverviewTab
+                loading={s.loading && !s.overviewLoaded}
+                stats={s.stats}
+                showAdminBalance={s.showAdminBalance}
+                toggleAdminBalance={s.toggleAdminBalance}
+                formatCurrency={formatCurrency}
+                onOpenMarketIntelligence={() => s.handleTabChange("market-intelligence")}
+                onOpenChart={setActiveChart}
+                onInspectUser={s.handleSelectUserByEmail}
+                onOpenReconciliation={() => s.handleTabChange("reconciliation")}
+              />
+            </ErrorBoundary>
           )}
 
           {s.activeTab === "market-intelligence" && (
-            <AdminMarketIntelligenceTab
-              showAdminBalance={s.showAdminBalance}
-              toggleAdminBalance={s.toggleAdminBalance}
-              formatCurrency={formatCurrency}
-              onInspectAd={s.handleOpenMarketAdDetails}
-              onSelectUser={s.handleSelectUserByEmail}
-              onOpenChart={setActiveChart}
-            />
+            <ErrorBoundary label="Market intelligence charts">
+              <AdminMarketIntelligenceTab
+                showAdminBalance={s.showAdminBalance}
+                toggleAdminBalance={s.toggleAdminBalance}
+                formatCurrency={formatCurrency}
+                onInspectAd={s.handleOpenMarketAdDetails}
+                onSelectUser={s.handleSelectUserByEmail}
+                onOpenChart={setActiveChart}
+              />
+            </ErrorBoundary>
           )}
 
           {s.activeTab === "accounts" && (
@@ -369,12 +376,14 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
       </div>
 
       {activeChart && (
-        <AdminMetricChartModal
-          request={activeChart}
-          onClose={() => setActiveChart(null)}
-          formatCurrency={formatCurrency}
-          showAdminBalance={s.showAdminBalance}
-        />
+        <ErrorBoundary label="Metric chart" fallback={null}>
+          <AdminMetricChartModal
+            request={activeChart}
+            onClose={() => setActiveChart(null)}
+            formatCurrency={formatCurrency}
+            showAdminBalance={s.showAdminBalance}
+          />
+        </ErrorBoundary>
       )}
 
       {(s.inspectingMarketAd || s.inspectingMarketAdId) && (

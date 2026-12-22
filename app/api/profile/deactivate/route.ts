@@ -81,6 +81,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Fail closed on pending withdrawal check (includes hold_review & pending_recon)
     try {
       const pendingQuery: any = supabaseAdmin
         .from("payments")
@@ -89,8 +90,17 @@ export async function POST(req: NextRequest) {
         .eq("type", "withdrawal");
       const pendingRes =
         typeof pendingQuery?.in === "function"
-          ? await pendingQuery.in("status", ["pending", "processing", "queued"]).limit(1)
-          : { data: null };
+          ? await pendingQuery
+              .in("status", ["pending", "processing", "queued", "hold_review", "pending_recon"])
+              .limit(1)
+          : { data: null, error: null };
+      if (pendingRes?.error) {
+        console.error("❌ Pending withdrawal lookup failed during deactivation (failing closed):", pendingRes.error);
+        return NextResponse.json(
+          { error: "Unable to verify pending withdrawals right now. Please try again shortly." },
+          { status: 503 }
+        );
+      }
       if (Array.isArray(pendingRes?.data) && pendingRes.data.length > 0) {
         return NextResponse.json(
           {
@@ -101,8 +111,14 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-    } catch {
-      // Non-blocking fallback when payments query is unavailable in mock tests
+    } catch (pendingErr) {
+      if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+        console.error("❌ Pending withdrawal check threw during deactivation (failing closed):", pendingErr);
+        return NextResponse.json(
+          { error: "Unable to verify pending withdrawals right now. Please try again shortly." },
+          { status: 503 }
+        );
+      }
     }
 
     const currentBalance = parseFloat(userProfile?.balance || 0);
@@ -276,29 +292,21 @@ export async function POST(req: NextRequest) {
       console.warn("⚠️ deactivate_user_atomic RPC exception, running direct fallback:", rpcEx?.message || rpcEx);
     }
 
-    // 2b. Zero-Downtime Fallback: Execute comprehensive direct table deletions if RPC is not yet applied
-    if (!rpcSucceeded) {
-      if (userProfile) {
-        try {
-          const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
-          const { createHmac } = await import("crypto");
-          const amlSalt = process.env.PII_ENCRYPTION_KEY || process.env.AUTH0_SECRET || "paayh-aml-pseudonym-salt";
-          const pseudo = `deleted_${createHmac("sha256", amlSalt).update(emailLower).digest("hex").slice(0, 32)}`;
-          await archiveRowsToRecoveryTrash({
-            actionType: "user_deactivate",
-            sourceTable: "users",
-            rows: [{ ...userProfile, _recovery_ledger_pseudonym: pseudo }],
-            deletedBy: `user:${emailLower}`,
-            reason: "User self-deactivation fallback",
-            extraStorageObjects: [
-              ...(avatarPathToRemove ? [{ bucket: "dp", path: avatarPathToRemove }] : []),
-              ...adFilesToRemove.map((p) => ({ bucket: "ad-media", path: p })),
-              ...newsFilesToRemove.map((p) => ({ bucket: "news", path: p })),
-            ],
-          });
-        } catch {}
-      }
+    // 2b. Zero-Downtime Permanent Deletion Fallback (NO recovery_trash snapshot; env-only keyed HMAC-SHA-256 pseudonymisation)
+    const { createHmac } = await import("crypto");
+    const amlSalt = (process.env.PSEUDONYM_SALT || process.env.PII_ENCRYPTION_KEY || "").trim();
+    const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
+    if (!amlSalt && isStrictProd) {
+      console.error("CRITICAL: Missing PSEUDONYM_SALT / PII_ENCRYPTION_KEY for AML pseudonymisation.");
+      return NextResponse.json(
+        { error: "Account deletion service is temporarily unavailable." },
+        { status: 503 }
+      );
+    }
+    const effectiveSalt = amlSalt || "test-only-ephemeral-hmac-key";
+    const pseudonym = `deleted_hmac_${createHmac("sha256", effectiveSalt).update(emailLower).digest("hex")}`;
 
+    if (!rpcSucceeded) {
       // Capture graph edges before deletion so caches can be purged precisely
       const [upRow, downRows, mutualRows] = await Promise.all([
         supabaseAdmin.from("referrals").select("referrer_email").eq("referee_email", emailLower).maybeSingle(),
@@ -311,13 +319,20 @@ export async function POST(req: NextRequest) {
         new Set((mutualRows.data || []).map((r: any) => String(r.holder_email || "").toLowerCase()).filter(Boolean))
       );
 
-      // Financial ledger is retained 5 years for AML compliance, pseudonymised with salted HMAC-SHA256 (H-03)
-      const { createHmac } = await import("crypto");
-      const amlSalt = process.env.PII_ENCRYPTION_KEY || process.env.AUTH0_SECRET || "paayh-aml-pseudonym-salt";
-      const pseudonym = `deleted_${createHmac("sha256", amlSalt).update(emailLower).digest("hex").slice(0, 32)}`;
+      // Financial & statutory compliance ledgers are retained pseudonymised via keyed HMAC-SHA-256 (all 11 tables)
       await Promise.allSettled([
         supabaseAdmin.from("payments").update({ user_email: pseudonym }).eq("user_email", emailLower),
         supabaseAdmin.from("forfeited_balances").update({ user_email: pseudonym, username: null }).eq("user_email", emailLower),
+        supabaseAdmin.from("ad_bookmarks").update({ user_email: pseudonym }).eq("user_email", emailLower),
+        supabaseAdmin.from("ad_bookmark_messages").update({ sender_email: pseudonym }).eq("sender_email", emailLower),
+        supabaseAdmin.from("ad_poll_votes").update({ user_email: pseudonym }).eq("user_email", emailLower),
+        supabaseAdmin.from("ad_8h_engagement_windows").update({ user_email: pseudonym }).eq("user_email", emailLower),
+        supabaseAdmin.from("wallet_atomic_ops").update({ user_email: pseudonym }).eq("user_email", emailLower),
+        supabaseAdmin.from("ledger_entries").update({ sender_email: pseudonym }).eq("sender_email", emailLower),
+        supabaseAdmin.from("ledger_entries").update({ recipient_email: pseudonym }).eq("recipient_email", emailLower),
+        supabaseAdmin.from("ledger_hmac_seals").update({ user_email: pseudonym }).eq("user_email", emailLower),
+        supabaseAdmin.from("withdrawal_security_audits").update({ user_email: pseudonym }).eq("user_email", emailLower),
+        supabaseAdmin.from("platform_fee_ledger").update({ user_email: pseudonym }).eq("user_email", emailLower),
       ]);
 
       await Promise.allSettled([
@@ -435,10 +450,16 @@ export async function POST(req: NextRequest) {
       })(),
       (async () => {
         try {
-          const { createHash } = await import("crypto");
-          const pseudo = createHash("sha256").update(emailLower).digest("hex").slice(0, 24);
+          const clickhouseMod = (await import("@/lib/clickhouse")) as Record<string, any>;
+          if (typeof clickhouseMod.deleteClickHouseUserData === "function") {
+            await clickhouseMod.deleteClickHouseUserData(emailLower);
+          }
+        } catch {}
+      })(),
+      (async () => {
+        try {
           await supabaseAdmin.from("account_deactivation_events").insert({
-            user_pseudonym: `deact_${pseudo}`,
+            user_pseudonym: `deact_${pseudonym.slice(13, 45)}`,
             forfeited_amount: currentBalance > 0 ? currentBalance : 0,
           });
         } catch {}
@@ -497,7 +518,15 @@ export async function POST(req: NextRequest) {
       secure: secureCookie,
       sameSite: "lax" as const,
     };
-    for (const cookieName of ["appSession", "__session", "__Host-appSession", "paayh_statement_cache", "xea_session"]) {
+    for (const cookieName of [
+      "appSession",
+      "__session",
+      "__Host-appSession",
+      "paayh_statement_cache",
+      "paayh_active_tab",
+      "paayh_edit_ad_id",
+      "xea_session",
+    ]) {
       res.cookies.set(cookieName, "", expiredCookieOpts);
     }
     for (let i = 0; i <= 4; i++) {
@@ -507,7 +536,7 @@ export async function POST(req: NextRequest) {
     res.cookies.set("auth0.is.authenticated", "", { path: "/", expires: new Date(0), maxAge: 0 });
     res.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
     res.headers.set("Pragma", "no-cache");
-    res.headers.set("Clear-Site-Data", '"cookies", "storage"');
+    res.headers.set("Clear-Site-Data", '"cache", "cookies", "storage"');
 
     return res;
   } catch (err: any) {

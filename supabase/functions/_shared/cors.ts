@@ -1,6 +1,43 @@
 const PROD_ALLOWED_ORIGINS = new Set([
   "https://paayh.com",
   "https://www.paayh.com",
+  "https://app.paayh.com",
+  "https://xea.vercel.app",
+]);
+
+export const RESERVED_USERNAMES = new Set([
+  "admin",
+  "administrator",
+  "paayh",
+  "paayhofficial",
+  "paayh_official",
+  "paayh_support",
+  "paayh_admin",
+  "support",
+  "help",
+  "helpcenter",
+  "moderator",
+  "mod",
+  "staff",
+  "official",
+  "system",
+  "security",
+  "billing",
+  "payments",
+  "finance",
+  "treasury",
+  "root",
+  "api",
+  "auth",
+  "login",
+  "logout",
+  "xea",
+  "xea_admin",
+  "xea_support",
+  "noreply",
+  "no-reply",
+  "postmaster",
+  "abuse",
 ]);
 
 function isDevEnvironment(): boolean {
@@ -50,7 +87,7 @@ export function isAllowedOrigin(origin: string | null): boolean {
 
 const BASE_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-supabase-auth, x-user-authorization, x-user-email",
+    "authorization, x-client-info, apikey, content-type, x-supabase-auth, x-user-authorization, x-user-email, x-idempotency-key",
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
   "Vary": "Origin",
 };

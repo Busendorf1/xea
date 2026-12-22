@@ -43,19 +43,29 @@ function toKobo(amountNgn: unknown): number {
  * Returns candidate HMAC secrets kept strictly outside Postgres (Render / Edge env only).
  * Supports key rotation via `LEDGER_HMAC_SECRET_PREVIOUS`.
  */
-export function getCandidateLedgerHmacSecrets(): string[] {
+export function getCandidateLedgerHmacSecrets(options?: { forSigning?: boolean }): string[] {
+  const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
+  const dedicatedPrimary = (process.env.LEDGER_HMAC_SECRET || "").trim();
+
+  // In production runtime, signing REQUIRES dedicated LEDGER_HMAC_SECRET (never AUTH0_SECRET fallback).
+  if (isStrictProd && options?.forSigning) {
+    return dedicatedPrimary.length >= 16 ? [dedicatedPrimary] : [];
+  }
+
   const prevRaw = (process.env.LEDGER_HMAC_SECRET_PREVIOUS || "")
     .split(",")
     .map((s) => s.trim())
     .filter((s) => s.length >= 16);
 
-  const raw = [
-    process.env.LEDGER_HMAC_SECRET?.trim() || "",
-    ...prevRaw,
-    process.env.WITHDRAWAL_GATE_SECRET?.trim() || "",
-    process.env.EARN_TOKEN_SECRET?.trim() || "",
-    process.env.AUTH0_SECRET?.trim() || "",
-  ].filter((s) => s.length >= 16);
+  const raw = isStrictProd
+    ? [dedicatedPrimary, ...prevRaw].filter((s) => s.length >= 16)
+    : [
+        dedicatedPrimary,
+        ...prevRaw,
+        process.env.WITHDRAWAL_GATE_SECRET?.trim() || "",
+        process.env.EARN_TOKEN_SECRET?.trim() || "",
+        process.env.AUTH0_SECRET?.trim() || "",
+      ].filter((s) => s.length >= 16);
 
   const unique: string[] = [];
   for (const s of raw) {
@@ -65,7 +75,7 @@ export function getCandidateLedgerHmacSecrets(): string[] {
 }
 
 function getPrimaryLedgerHmacSecret(): string | null {
-  const candidates = getCandidateLedgerHmacSecrets();
+  const candidates = getCandidateLedgerHmacSecrets({ forSigning: true });
   if (candidates.length > 0) return candidates[0];
   if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
     return null;
@@ -123,21 +133,27 @@ export async function computeChainedWithdrawalSeal(
   input: Omit<LedgerSealInput, "prevHash" | "sealVersion">
 ): Promise<(LedgerSealResult & { sealInput: LedgerSealInput }) | null> {
   const secret = getPrimaryLedgerHmacSecret();
-  if (!secret) return null;
+  if (!secret) {
+    console.error("[ledgerSeal] CRITICAL: LEDGER_HMAC_SECRET is missing; cannot sign ledger seal.");
+    return null;
+  }
 
   let prevHash = GENESIS_PREV_HASH;
   try {
-    const { data: latest } = await supabaseAdmin
+    const { data: latest, error } = await supabaseAdmin
       .from("ledger_hmac_seals")
       .select("row_hash")
       .order("id", { ascending: false })
       .limit(1)
       .maybeSingle();
+    if (error && process.env.NODE_ENV === "production" && !process.env.VITEST) {
+      console.error("[ledgerSeal] Failed to read latest prev_hash:", error.message);
+    }
     if (latest?.row_hash && typeof latest.row_hash === "string" && latest.row_hash.length === 64) {
       prevHash = latest.row_hash.toLowerCase();
     }
-  } catch {
-    // Table may not be migrated yet; chain still seals cleanly against genesis hash
+  } catch (err: any) {
+    console.error("[ledgerSeal] Exception reading latest prev_hash:", err?.message || err);
   }
 
   const sealInput: LedgerSealInput = {
@@ -159,23 +175,82 @@ export async function computeChainedWithdrawalSeal(
 export async function persistWithdrawalLedgerSeal(
   prepared: LedgerSealResult & { sealInput: LedgerSealInput }
 ): Promise<boolean> {
+  const { sealInput } = prepared;
+  const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
   try {
-    const { sealInput } = prepared;
-    const { error } = await supabaseAdmin.from("ledger_hmac_seals").insert({
-      reference: String(sealInput.reference).trim(),
-      user_email: String(sealInput.userEmail).toLowerCase().trim(),
-      op_type: sealInput.opType,
-      gross_amount_kobo: toKobo(sealInput.grossAmountNgn),
-      net_amount_kobo: toKobo(sealInput.netAmountNgn),
-      total_fee_kobo: toKobo(sealInput.totalFeeNgn),
-      bank_code: String(sealInput.bankCode || "").trim(),
-      account_last4: String(sealInput.accountLast4 || "").trim().slice(-4),
-      prev_hash: prepared.prevHash,
-      row_hash: prepared.rowHash,
-      seal_version: prepared.sealVersion,
-    });
-    return !error;
-  } catch {
+    // Serialize chain appends via Redis lock so concurrent withdrawals never fork `prev_hash`
+    const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
+    let lockToken: string | null = null;
+    const lockKey = "lock:ledger_seal:chain";
+    if (isRedisReady() && typeof (redisConnection as any).set === "function") {
+      const candidateToken = crypto.randomUUID();
+      for (let i = 0; i < 6; i++) {
+        const res = await redisConnection.set(lockKey, candidateToken, "EX", 10, "NX").catch(() => null);
+        if (res === "OK" || res === true || res === 1) {
+          lockToken = candidateToken;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 30 * (i + 1)));
+      }
+    }
+
+    try {
+      let effectivePrevHash = prepared.prevHash;
+      let effectiveRowHash = prepared.rowHash;
+      if (lockToken) {
+        const { data: latest } = await supabaseAdmin
+          .from("ledger_hmac_seals")
+          .select("row_hash")
+          .order("id", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (latest?.row_hash && typeof latest.row_hash === "string" && latest.row_hash.length === 64) {
+          const latestHash = latest.row_hash.toLowerCase();
+          if (latestHash !== effectivePrevHash) {
+            effectivePrevHash = latestHash;
+            effectiveRowHash = computeLedgerSealHash({ ...sealInput, prevHash: effectivePrevHash });
+            prepared.prevHash = effectivePrevHash;
+            prepared.rowHash = effectiveRowHash;
+          }
+        }
+      }
+
+      const { error } = await supabaseAdmin.from("ledger_hmac_seals").insert({
+        reference: String(sealInput.reference).trim(),
+        user_email: String(sealInput.userEmail).toLowerCase().trim(),
+        op_type: sealInput.opType,
+        gross_amount_kobo: toKobo(sealInput.grossAmountNgn),
+        net_amount_kobo: toKobo(sealInput.netAmountNgn),
+        total_fee_kobo: toKobo(sealInput.totalFeeNgn),
+        bank_code: String(sealInput.bankCode || "").trim(),
+        account_last4: String(sealInput.accountLast4 || "").trim().slice(-4),
+        prev_hash: effectivePrevHash,
+        row_hash: effectiveRowHash,
+        seal_version: prepared.sealVersion,
+      });
+      if (error) {
+        if (isStrictProd) {
+          console.error("[ledgerSeal] CRITICAL: Failed to persist ledger_hmac_seals row:", error.message);
+        }
+        return false;
+      }
+      return true;
+    } finally {
+      if (lockToken && isRedisReady()) {
+        await (redisConnection as any)
+          .eval(
+            'if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) else return 0 end',
+            1,
+            lockKey,
+            lockToken
+          )
+          .catch(() => {});
+      }
+    }
+  } catch (err: any) {
+    if (isStrictProd) {
+      console.error("[ledgerSeal] CRITICAL exception persisting ledger_hmac_seals:", err?.message || err);
+    }
     return false;
   }
 }
@@ -237,14 +312,19 @@ export async function verifyWithdrawalLedgerSeal(
     // Gracefully fall back to metadata seal if table is not yet migrated
   }
 
+  const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
+  const allowLegacyUnsealed =
+    String(process.env.ALLOW_LEGACY_UNSEALED_LEDGER || "").trim().toLowerCase() === "true";
   const strictRequired =
-    String(process.env.STRICT_LEDGER_SEAL || "").trim().toLowerCase() === "true";
+    String(process.env.STRICT_LEDGER_SEAL || "").trim().toLowerCase() === "true" ||
+    (isStrictProd && !allowLegacyUnsealed);
 
   if (!metaSeal && !dbSealRow) {
     if (strictRequired) {
       return {
         valid: false,
         checked: true,
+        source: "legacy_unsealed",
         reason: "Missing required ledger HMAC seal.",
       };
     }

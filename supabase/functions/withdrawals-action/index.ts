@@ -22,6 +22,7 @@ import {
   listBanksWithProvider,
   resolveBankAccountWithProvider,
 } from "../_shared/payoutProvider.ts";
+import { normalizeNigerianAccountNumberEdge } from "../_shared/koraDisbursement.ts";
 import { checkEdgeRateLimit, isUpstashQuotaCircuitOpen, upstashPipeline } from "../_shared/rateLimit.ts";
 import { checkEdgeFinancialSecurityGuards } from "../_shared/securityControls.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
@@ -76,6 +77,30 @@ async function sha256Hex(value: string): Promise<string> {
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+async function computePhoneHashCandidatesEdge(rawPhone: string): Promise<string[]> {
+  const trimmed = rawPhone.trim();
+  const digits = trimmed.replace(/\D/g, "");
+  const variants = new Set<string>([trimmed]);
+  if (digits) {
+    variants.add(digits);
+    variants.add(`+${digits}`);
+    if (digits.startsWith("234") && digits.length === 13) {
+      variants.add(`0${digits.slice(3)}`);
+      variants.add(digits.slice(3));
+    } else if (digits.startsWith("0") && digits.length === 11) {
+      variants.add(`234${digits.slice(1)}`);
+      variants.add(`+234${digits.slice(1)}`);
+      variants.add(digits.slice(1));
+    } else if (digits.length === 10) {
+      variants.add(`0${digits}`);
+      variants.add(`234${digits}`);
+      variants.add(`+234${digits}`);
+    }
+  }
+  const hashes = await Promise.all(Array.from(variants).map((v) => computePhoneHash(v)));
+  return Array.from(new Set(hashes.filter(Boolean)));
 }
 
 async function checkPhoneAttemptLockoutEdge(
@@ -311,13 +336,7 @@ serve(async (req: Request) => {
           if (!decrypted || /enc:v[12]:/i.test(decrypted)) continue;
           plainAcct = decrypted.trim();
         }
-        const digits = plainAcct.replace(/\D/g, "");
-        const accountNumber =
-          digits.length === 11 && /^0[789][01]\d{8}$/.test(digits)
-            ? digits.slice(1)
-            : digits.length === 13 && /^234[789][01]\d{8}$/.test(digits)
-            ? digits.slice(3)
-            : digits;
+        const accountNumber = normalizeNigerianAccountNumberEdge(plainAcct);
         if (accountNumber.length !== 10) continue;
 
         const accountLast4 = String(meta.account_last4 || accountNumber.slice(-4)).slice(-4);
@@ -411,13 +430,9 @@ serve(async (req: Request) => {
     }
 
     if (action === "resolve") {
-      const rawAcctDigits = String(body?.accountNumber || body?.account_number || "").replace(/\D/g, "");
-      const accountNumber =
-        rawAcctDigits.length === 11 && /^0[789][01]\d{8}$/.test(rawAcctDigits)
-          ? rawAcctDigits.slice(1)
-          : rawAcctDigits.length === 13 && /^234[789][01]\d{8}$/.test(rawAcctDigits)
-          ? rawAcctDigits.slice(3)
-          : rawAcctDigits;
+      const accountNumber = normalizeNigerianAccountNumberEdge(
+        body?.accountNumber || body?.account_number || "",
+      );
       const bankCode = String(body?.bankCode || body?.bank_code || "").trim();
       if (!/^\d{10}$/.test(accountNumber) || !bankCode) {
         return withCors(
@@ -464,7 +479,9 @@ serve(async (req: Request) => {
     if (action === "initiate") {
       const amount = Math.round(Number(body?.amount || 0) * 100) / 100;
       const bankCode = String(body?.bankCode || body?.bank_code || "").trim();
-      const accountNumber = String(body?.accountNumber || body?.account_number || "").trim();
+      const accountNumber = normalizeNigerianAccountNumberEdge(
+        body?.accountNumber || body?.account_number || "",
+      );
       const bankName = String(body?.bankName || body?.bank_name || "").trim();
       const pin = body?.pin ?? body?.walletPin ?? body?.transactionPin;
       const walletUnlockToken = body?.walletUnlockToken;
@@ -603,7 +620,7 @@ serve(async (req: Request) => {
       ) {
         return withCors(
           errorResponse(
-            "Withdrawals are temporarily paused for 24 hours following a Wallet PIN reset, PIN change, or phone number change.",
+            "Withdrawals, outgoing and incoming transfers, and wallet payments are temporarily paused for 24 hours following a Wallet PIN reset, PIN change, or phone number change.",
             403,
             { securityHoldUntil: user.security_hold_until },
           ),
@@ -640,10 +657,12 @@ serve(async (req: Request) => {
         : "";
       const isPlaceholderPhone = decryptedStoredPhone.trim().toUpperCase().startsWith("PLACEHOLDER");
       const storedDigits = isPlaceholderPhone ? "" : normalizeLast10Digits(decryptedStoredPhone);
-      const inputHash = await computePhoneHash(providedPhone);
+      const inputHashCandidates = await computePhoneHashCandidatesEdge(providedPhone);
       const phoneMatches =
         (!isPlaceholderPhone && storedDigits.length >= 10 && storedDigits === inputDigits) ||
-        (!isPlaceholderPhone && Boolean(user.phone_hash) && user.phone_hash === inputHash);
+        (!isPlaceholderPhone &&
+          Boolean(user.phone_hash) &&
+          inputHashCandidates.includes(String(user.phone_hash)));
 
       if (!storedDigits && !user.phone_hash) {
         return withCors(
@@ -762,10 +781,12 @@ serve(async (req: Request) => {
         }
       }
 
-      if (availableBalance < amount) {
+      const UNWITHDRAWABLE_RESERVE_NGN = 100;
+      const minBalanceRequired = Math.round((amount + UNWITHDRAWABLE_RESERVE_NGN) * 100) / 100;
+      if (availableBalance < minBalanceRequired) {
         return withCors(
           errorResponse(
-            `Insufficient balance. Your available balance is ₦${availableBalance.toLocaleString()}.`,
+            `You must keep at least ₦${UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} in your wallet. Minimum balance required to withdraw ₦${amount.toLocaleString()} is ₦${minBalanceRequired.toLocaleString()} (available: ₦${availableBalance.toLocaleString()}).`,
             400,
           ),
           req,
@@ -829,8 +850,13 @@ serve(async (req: Request) => {
           if (v.expiresAt <= wdLockNow) localWithdrawalLocks.delete(k);
         }
         if (localWithdrawalLocks.size >= MAX_LOCAL_WD_LOCKS) {
-          const oldest = localWithdrawalLocks.keys().next().value;
-          if (oldest) localWithdrawalLocks.delete(oldest);
+          return withCors(
+            errorResponse(
+              "Withdrawal service is currently busy. Please try again in a moment.",
+              503,
+            ),
+            req,
+          );
         }
       }
       localWithdrawalLocks.set(wdLockKey, { owner: wdLockOwner, expiresAt: wdLockNow + 90_000 });
@@ -874,8 +900,8 @@ serve(async (req: Request) => {
       }
 
       try {
-      // 5b. Detect whether this bank account has previously succeeded for this user
-      // Check both snake_case (Edge) and camelCase (Web) metadata keys without string interpolation
+      // 5b. Detect whether this bank account has previously succeeded for this user via full account_hash (never account_last4)
+      const accountHash = await sha256Hex(`xea-bank-acct-v1:${bankCode}:${accountNumber}`);
       let isNewBankAccount = true;
       try {
         const [{ data: priorSnake }, { data: priorCamel }] = await Promise.all([
@@ -885,7 +911,7 @@ serve(async (req: Request) => {
             .eq("user_email", cleanEmail)
             .eq("type", "withdrawal")
             .eq("status", "success")
-            .contains("metadata", { bank_code: bankCode, account_last4: accountLast4 })
+            .contains("metadata", { bank_code: bankCode, account_hash: accountHash })
             .limit(1)
             .maybeSingle(),
           supabase
@@ -894,7 +920,7 @@ serve(async (req: Request) => {
             .eq("user_email", cleanEmail)
             .eq("type", "withdrawal")
             .eq("status", "success")
-            .contains("metadata", { bankCode, account_last4: accountLast4 })
+            .contains("metadata", { bankCode, account_hash: accountHash })
             .limit(1)
             .maybeSingle(),
         ]);
@@ -1038,15 +1064,38 @@ serve(async (req: Request) => {
 
       const nowIso = new Date().toISOString();
       const paayhFeeCurrency = isUsdUser ? "USD" : "NGN";
-      const sealMeta = await recordWithdrawalLedgerSealEdge(supabase, {
-        reference,
-        userEmail: cleanEmail,
-        grossAmountNgn: amount,
-        netAmountNgn: netAmount,
-        totalFeeNgn: quotedFee,
-        bankCode,
-        accountLast4,
-      }).catch(() => null);
+      let sealMeta: {
+        hmac_seal: string;
+        hmac_prev_hash: string;
+        hmac_seal_version: string;
+        persisted: boolean;
+        error?: string;
+      } | null = null;
+      let ledgerSealError: string | null = null;
+      try {
+        sealMeta = await recordWithdrawalLedgerSealEdge(supabase, {
+          reference,
+          userEmail: cleanEmail,
+          grossAmountNgn: amount,
+          netAmountNgn: netAmount,
+          totalFeeNgn: quotedFee,
+          bankCode,
+          accountLast4,
+        });
+        if (!sealMeta || sealMeta.persisted === false) {
+          ledgerSealError = sealMeta?.error || "ledger_seal_not_persisted";
+          console.error("CRITICAL: Withdrawal ledger seal failed to persist:", {
+            reference,
+            error: ledgerSealError,
+          });
+        }
+      } catch (sealErr) {
+        ledgerSealError = sealErr instanceof Error ? sealErr.message : String(sealErr);
+        console.error("CRITICAL: Withdrawal ledger seal threw error:", {
+          reference,
+          error: ledgerSealError,
+        });
+      }
       const basePaymentMetadata: Record<string, unknown> = {
         provider: primaryProvider,
         fee: quotedFee,
@@ -1061,6 +1110,7 @@ serve(async (req: Request) => {
         bank_name: bankName,
         bankName,
         account_last4: accountLast4,
+        account_hash: accountHash,
         account_name: verifiedAccountName,
         accountName: verifiedAccountName,
         accountNumber: encryptedAccountNumber,
@@ -1070,7 +1120,15 @@ serve(async (req: Request) => {
         risk_score: gateRiskScore,
         auto_restore_after_hours: gateAutoRestoreHours,
         is_new_bank_account: isNewBankAccount,
-        ...(sealMeta || {}),
+        ...(sealMeta
+          ? {
+              hmac_seal: sealMeta.hmac_seal,
+              hmac_prev_hash: sealMeta.hmac_prev_hash,
+              hmac_seal_version: sealMeta.hmac_seal_version,
+              ledger_seal_status: sealMeta.persisted ? "sealed" : "failed",
+            }
+          : { ledger_seal_status: "failed" }),
+        ...(ledgerSealError ? { ledger_seal_error: ledgerSealError } : {}),
         ...(isHoldReview
           ? {
               queued_at: nowIso,
@@ -1262,25 +1320,28 @@ serve(async (req: Request) => {
         })
         .eq("reference", reference);
 
-      if (finalStatus === "processing" || finalStatus === "success") {
-        void Promise.resolve(
-          supabase.from("platform_fee_ledger").insert({
+      if (!needsReconciliation && (finalStatus === "processing" || finalStatus === "success")) {
+        const { error: feeLedgerErr } = await supabase.from("platform_fee_ledger").insert({
+          reference: payout.reference || reference,
+          fee_type: "withdrawal",
+          user_email: cleanEmail,
+          currency: paayhFeeCurrency,
+          fee_amount_local: isUsdUser ? 0.01 : paayhFee,
+          fee_amount_ngn: paayhFee,
+          gross_amount_ngn: amount,
+          kora_fee_ngn: koraFee,
+          metadata: {
+            kora_fee: koraFee,
+            net_amount: netAmount,
+            provider: payout.provider,
+            source: "edge_withdrawals_action",
+          },
+        });
+        if (feeLedgerErr) {
+          console.error("platform_fee_ledger insert failed:", feeLedgerErr.message || feeLedgerErr, {
             reference: payout.reference || reference,
-            fee_type: "withdrawal",
-            user_email: cleanEmail,
-            currency: paayhFeeCurrency,
-            fee_amount_local: isUsdUser ? 0.01 : paayhFee,
-            fee_amount_ngn: paayhFee,
-            gross_amount_ngn: amount,
-            kora_fee_ngn: koraFee,
-            metadata: {
-              kora_fee: koraFee,
-              net_amount: netAmount,
-              provider: payout.provider,
-              source: "edge_withdrawals_action",
-            },
-          }),
-        ).catch(() => {});
+          });
+        }
       }
 
       return withCors(

@@ -194,7 +194,7 @@ describe("Withdrawal resolve encryption fix, Kora bank list & 24h PIN change/res
     expect(body.securityHoldUntil).toBeTruthy();
     expect(Date.parse(body.securityHoldUntil)).toBeGreaterThan(Date.now() + 23 * 60 * 60 * 1000);
     expect(body.message).toMatch(/24-hour security hold/i);
-    expect(body.message).toMatch(/transfers, payments, and withdrawals/i);
+    expect(body.message).toMatch(/outgoing transfers, incoming transfers, wallet-pay payments, and withdrawals/i);
 
     const userUpdate = mockSupabaseUpdates.find(
       (u) => u.table === "users" && Boolean(u.payload?.security_hold_until)
@@ -291,10 +291,16 @@ describe("Withdrawal resolve encryption fix, Kora bank list & 24h PIN change/res
 
     expect(edgePin).toContain("Security Alert: Wallet PIN Changed");
     expect(edgePin).toContain("syncResetSecurityHoldAndClearRedis(cleanEmail, securityHoldUntil)");
-    expect(edgeWalletHandlers).toContain("Payments are restricted until the hold expires");
-    expect(edgeCheckoutHandlers).toContain("Payments are restricted until the hold expires");
+    expect(edgeWalletHandlers).toContain(
+      "Withdrawals, outgoing and incoming transfers, and wallet payments are restricted until the hold expires"
+    );
+    expect(edgeCheckoutHandlers).toContain(
+      "Withdrawals, outgoing and incoming transfers, and wallet payments are restricted until the hold expires"
+    );
     expect(edgeBoost).toContain("security_hold_until");
-    expect(edgeBoost).toContain("Payments are restricted until the hold expires");
+    expect(edgeBoost).toContain(
+      "Withdrawals, outgoing and incoming transfers, and wallet payments are restricted until the hold expires"
+    );
     expect(edgeWithdrawals).toContain("decryptSensitiveFieldEdge(String(user.firstName))");
     expect(edgeWithdrawals).toContain("decryptSensitiveFieldEdge(String(user.lastName))");
     expect(edgeWithdrawals).toContain("/enc:v[12]:/i.test(rawResolvedName)");

@@ -123,13 +123,32 @@ export async function checkEdgeRateLimit(
     let ttl = Number(results?.[1]?.result ?? -1);
 
     if (count === 1 || ttl < 0) {
-      await fetch(
-        `${url.replace(/\/+$/, "")}/expire/${encodeURIComponent(redisKey)}/${Math.max(1, Math.floor(windowSeconds))}`,
-        {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      ).catch(() => {});
+      try {
+        const expController = new AbortController();
+        const expTimeout = setTimeout(() => expController.abort(), 1500);
+        const expRes = await fetch(
+          `${url.replace(/\/+$/, "")}/expire/${encodeURIComponent(redisKey)}/${Math.max(1, Math.floor(windowSeconds))}`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+            signal: expController.signal,
+          },
+        );
+        clearTimeout(expTimeout);
+        if (!expRes.ok && (expRes.status === 402 || expRes.status === 429 || expRes.status === 400)) {
+          const errText = await expRes.text().catch(() => "");
+          if (expRes.status === 402 || isUpstashQuotaErrorMessage(errText)) {
+            tripUpstashQuotaCircuit(errText || `HTTP ${expRes.status}`);
+          }
+        } else if (expRes.ok) {
+          const expJson = await expRes.json().catch(() => null);
+          if (expJson?.error && isUpstashQuotaErrorMessage(expJson.error)) {
+            tripUpstashQuotaCircuit(expJson.error);
+          }
+        }
+      } catch {
+        // Non-fatal timeout on EXPIRE; next check resets TTL if still -1
+      }
       ttl = windowSeconds;
     }
 

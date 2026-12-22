@@ -297,6 +297,18 @@ export default function AdminMarketIntelligenceTab({
     ]);
   };
 
+  const handleLiveSyncRef = useRef(handleLiveSync);
+  handleLiveSyncRef.current = handleLiveSync;
+  useEffect(() => {
+    const onAdminRefresh = (e: Event) => {
+      if ((e as CustomEvent<{ tab?: string }>).detail?.tab === "market-intelligence") {
+        void handleLiveSyncRef.current();
+      }
+    };
+    window.addEventListener("paayh:admin-refresh", onAdminRefresh);
+    return () => window.removeEventListener("paayh:admin-refresh", onAdminRefresh);
+  }, []);
+
   const maskMoney = (v: number | string) =>
     showAdminBalance ? formatCurrency(v) : "₦••••••••";
 

@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { buildInsightArchivalRecord, hydrateInsightRowWithRawFallback } from "@/lib/ads/campaignReport";
 
@@ -14,12 +13,12 @@ function resolveBucketTable(bucket: string): { bucket: InsightBucket; table: str
   return { bucket: "successful", table: "successful_ads" };
 }
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 export async function GET(req: NextRequest) {
   try {
-    const isAdmin = await verifyAdminUser(req);
-    if (!isAdmin) {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const { searchParams } = new URL(req.url);
     const { table } = resolveBucketTable(searchParams.get("bucket") || "successful");
@@ -39,12 +38,12 @@ export async function GET(req: NextRequest) {
             .limit(200)
         : supabaseReadOnly
             .from(table)
-            .select("*", { count: "exact" })
+            .select("*", { count: "estimated" })
             .order("archived_at", { ascending: false })
             .range(from, to),
-      supabaseReadOnly.from("successful_ads").select("id", { count: "exact", head: true }),
-      supabaseReadOnly.from("unsuccessful_ads").select("id", { count: "exact", head: true }),
-      supabaseReadOnly.from("archived_ads").select("id", { count: "exact", head: true }),
+      supabaseReadOnly.from("successful_ads").select("id", { count: "estimated", head: true }),
+      supabaseReadOnly.from("unsuccessful_ads").select("id", { count: "estimated", head: true }),
+      supabaseReadOnly.from("archived_ads").select("id", { count: "estimated", head: true }),
     ]);
 
     if (rowsRes.error) {
@@ -95,10 +94,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const isAdmin = await verifyAdminUser(req);
-    if (!isAdmin) {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "campaigns:manage");
+    if (gate.response) return gate.response;
+    const isAdmin = gate.admin;
 
     const body = await req.json();
     const action = String(body?.action || "").trim().toLowerCase();

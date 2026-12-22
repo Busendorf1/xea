@@ -94,6 +94,59 @@ function isGenuineAppleRelayEdge(sub: unknown, email: unknown): boolean {
   return !cleanEmail || cleanEmail.endsWith("@privaterelay.appleid.com");
 }
 
+export function invalidateEdgeAuthCacheForUser(email: string): void {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  if (!cleanEmail) return;
+  for (const [tok, entry] of tokenCache.entries()) {
+    if (entry.email === cleanEmail) tokenCache.delete(tok);
+  }
+  const negPrefix = `${cleanEmail}|`;
+  for (const key of revNegCache.keys()) {
+    if (key.startsWith(negPrefix)) revNegCache.delete(key);
+  }
+}
+
+async function checkPostgresSessionRevokedEdge(
+  email: string,
+  iatMs?: number,
+): Promise<boolean> {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  if (!cleanEmail) return true;
+  const supaUrl = (Deno.env.get("SUPABASE_URL") || "").trim().replace(/\/+$/, "");
+  const serviceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "").trim();
+  if (!supaUrl || !serviceKey) return true;
+
+  try {
+    const res = await fetch(
+      `${supaUrl}/rest/v1/users?email=eq.${encodeURIComponent(cleanEmail)}&select=sessions_revoked_at&limit=1`,
+      {
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(2000),
+      },
+    );
+    if (!res.ok) return true;
+    const rows = await res.json().catch(() => null);
+    if (!Array.isArray(rows)) return true;
+    if (rows.length === 0) return false;
+    const revokedRaw = rows[0]?.sessions_revoked_at;
+    if (revokedRaw) {
+      const revokedMs = new Date(String(revokedRaw)).getTime();
+      if (Number.isFinite(revokedMs) && revokedMs > 0) {
+        if (!iatMs || iatMs < revokedMs) {
+          return true;
+        }
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 async function isTokenRevokedEdge(
   email: string,
   iatMs?: number,
@@ -111,9 +164,28 @@ async function isTokenRevokedEdge(
     revNegCache.delete(negKey);
   }
 
+  const cacheNotRevoked = () => {
+    if (revNegCache.has(negKey)) {
+      revNegCache.delete(negKey);
+    } else if (revNegCache.size >= MAX_EDGE_REV_NEG) {
+      const oldest = revNegCache.keys().next().value;
+      if (oldest) revNegCache.delete(oldest);
+    }
+    revNegCache.set(negKey, Date.now() + EDGE_REV_NEG_TTL_MS);
+  };
+
+  const fallbackToPostgres = async (): Promise<boolean> => {
+    if (!email) return true;
+    const revokedInPg = await checkPostgresSessionRevokedEdge(email, iatMs);
+    if (!revokedInPg) cacheNotRevoked();
+    return revokedInPg;
+  };
+
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
   const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !token || isEdgeRedisInQuotaCooldown()) return false;
+  if (!url || !token || isEdgeRedisInQuotaCooldown()) {
+    return await fallbackToPostgres();
+  }
 
   const base = url.replace(/\/+$/, "");
   const cmds: Array<string[]> = [];
@@ -143,20 +215,19 @@ async function isTokenRevokedEdge(
     });
     clearTimeout(timeoutId);
     if (!res.ok) {
-      if (res.status === 400 || res.status === 429) {
+      if (res.status === 400 || res.status === 402 || res.status === 429) {
         const errBody = await res.text().catch(() => "");
-        if (isUpstashQuotaErrorEdge(errBody)) {
+        if (res.status === 402 || isUpstashQuotaErrorEdge(errBody)) {
           // Match web lib/redis.ts 5-minute circuit breaker when Upstash hits its request cap
           tripEdgeRedisQuotaCooldown();
-          return false;
         }
       }
-      // Fail closed on all non-quota Upstash errors (5xx, auth failure, unexpected 4xx)
-      return true;
+      // Fall back to Postgres users.sessions_revoked_at (and fail closed if PG fails)
+      return await fallbackToPostgres();
     }
 
     const data = await res.json().catch(() => null);
-    if (!Array.isArray(data)) return true;
+    if (!Array.isArray(data)) return await fallbackToPostgres();
     if (
       data.some(
         (entry) =>
@@ -166,7 +237,10 @@ async function isTokenRevokedEdge(
       )
     ) {
       tripEdgeRedisQuotaCooldown();
-      return false;
+      return await fallbackToPostgres();
+    }
+    if (data.some((entry) => entry && typeof entry.error === "string")) {
+      return await fallbackToPostgres();
     }
 
     const revokedTokenFlag =
@@ -192,16 +266,10 @@ async function isTokenRevokedEdge(
       }
     }
 
-    if (revNegCache.has(negKey)) {
-      revNegCache.delete(negKey);
-    } else if (revNegCache.size >= MAX_EDGE_REV_NEG) {
-      const oldest = revNegCache.keys().next().value;
-      if (oldest) revNegCache.delete(oldest);
-    }
-    revNegCache.set(negKey, Date.now() + EDGE_REV_NEG_TTL_MS);
+    cacheNotRevoked();
   } catch {
-    // Fail closed when configured revocation store cannot be reached
-    return true;
+    // Fall back to Postgres users.sessions_revoked_at (and fail closed if unreachable)
+    return await fallbackToPostgres();
   }
   return false;
 }
@@ -531,7 +599,11 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
           if (redisUrl && redisToken && tokenDigest && !isEdgeRedisInQuotaCooldown()) {
             fetch(
               `${redisUrl.replace(/\/+$/, "")}/set/${encodeURIComponent(`auth:bearer:${tokenDigest}`)}/${encodeURIComponent(JSON.stringify({ email }))}/EX/900`,
-              { method: "POST", headers: { Authorization: `Bearer ${redisToken}` } },
+              {
+                method: "POST",
+                headers: { Authorization: `Bearer ${redisToken}` },
+                signal: AbortSignal.timeout(1500),
+              },
             ).catch(() => {});
           }
           return email;

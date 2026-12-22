@@ -8,7 +8,7 @@ export default function CookiesPage() {
       <main className={styles.main}>
         <h1 className={styles.title}>Paayh Device Storage, Security Tokens &amp; Tracking Policy</h1>
         <p className={styles.updatedDate}>
-          <em>Last Updated: November 19, 2026 | Effective Date: November 19, 2026</em>
+          <em>Last Updated: December 21, 2026 | Effective Date: December 21, 2026</em>
         </p>
 
         <div className={styles.noticeBox}>
@@ -22,9 +22,9 @@ export default function CookiesPage() {
           <Link href="/terms" className={styles.link}>
             Terms of Service
           </Link>
-          . You can also review our interactive onboarding terms via the{" "}
-          <Link href="/modal" className={styles.link}>
-            Paayh Concierge Modal
+          . You can also explore our interactive onboarding guide on the{" "}
+          <Link href="/" className={styles.link}>
+            Paayh home page
           </Link>
           .
         </div>
@@ -48,61 +48,70 @@ export default function CookiesPage() {
           </p>
           <ul className={styles.list}>
             <li className={styles.listItem}>
-              <strong>Auth0 &amp; Session Tokens:</strong> Cryptographically signed HTTP only cookies used to identify
-              your authenticated account session and protect against Cross Site Request Forgery (CSRF).
+              <strong>Auth0 &amp; Session Cookies (</strong><code>appSession</code>, <code>__session</code>, <code>xea_session</code>, <code>auth0.is.authenticated</code><strong>):</strong>{" "}
+              Cryptographically signed session cookies (HTTP-only where holding tokens, plus chunked variants <code>.0</code>&ndash;<code>.4</code>) used to identify your authenticated account session, detect login state, and protect against Cross Site Request Forgery (CSRF).
             </li>
             <li className={styles.listItem}>
-              <strong>Security Tokens:</strong> Session cookies that authenticate API requests and prevent automated
-              bot injection.
+              <strong>Workspace &amp; Cache Cookies (</strong><code>paayh_active_tab</code>, <code>paayh_edit_ad_id</code>, <code>paayh_statement_cache</code><strong>):</strong>{" "}
+              First-party cookies that preserve your active dashboard tab, ad-editing selection, and statement cache state across transitions and are cleared on sign-out.
             </li>
             <li className={styles.listItem}>
-              <strong>Authenticated Balance &amp; Notification Sync:</strong> Lightweight, first party authenticated
+              <strong>First-Party Invite Attribution Cookie (</strong><code>paayh_ref_code</code><strong>):</strong>{" "}
+              When you arrive on Paayh through an Agent&apos;s invite link (<code>?ref=CODE</code>), this first-party cookie temporarily preserves the referral code during sign-up and profile setup so your account is connected to your referrer&apos;s <strong>Followers</strong> list.
+            </li>
+            <li className={styles.listItem}>
+              <strong>Authenticated Balance &amp; Notification Sync:</strong> Lightweight, first-party authenticated
               API synchronization keeps your wallet balance, earning status, and notifications up to date without
-              third party tracking cookies.
+              third-party tracking cookies.
             </li>
           </ul>
 
-          <h3 className={styles.subheading}>B. Impression Tracking, Verification &amp; Geographic Tokens</h3>
+          <h3 className={styles.subheading}>B. Impression Tracking, Verification &amp; Geographic Storage</h3>
           <p>
-            Because Paayh connects Promoters seeking verified human watch time with Listeners exploring chosen interests, we utilize lightweight, encrypted tokens to measure engagement and calibrate localized delivery:
+            Because Paayh connects Promoters seeking verified human watch time with Listeners exploring chosen interests, we utilize lightweight local storage and session tokens to measure engagement and calibrate localized delivery:
           </p>
           <ul className={styles.list}>
             <li className={styles.listItem}>
-              <strong>Single Impression Deduplication:</strong> Tracks whether an ad has been delivered or marked as
-              &quot;Seen&quot; to prevent repeat deliveries and advance your feed queue.
+              <strong>Single Impression Deduplication &amp; Feed State:</strong>{" "}
+              Tracks whether an ad has been delivered, rated, or marked as &quot;Seen&quot; (<code>paayh_seen_first_feed_item_v1:*</code>, <code>paayh_rated_ad_ids</code>, <code>paayh_feed_hl_exposure_24h_v1</code>) to prevent repeat deliveries and advance your feed queue.
             </li>
             <li className={styles.listItem}>
               <strong>Challenge Verification State:</strong> Ephemeral tokens that record human verification interactions
               (such as swipe, hold, or tap) before unlocking monetization rewards.
             </li>
             <li className={styles.listItem}>
-              <strong>Geo Locality Caching Tokens (`paayh_location_calibrated`):</strong> Session level browser tokens that
-              record when device GPS/IP location has been checked for the active session, preventing redundant background
-              requeries on page transitions and conserving your mobile device battery and network bandwidth.
+              <strong>Geo Locality Caching Keys:</strong>{" "}
+              <code>paayh_proof_of_location_v1_*</code>, <code>paayh_revgeo_v1_*</code>, <code>paayh_manual_location_pending</code>, <code>paayh_last_geo_recalibrate</code>, and <code>paayh_location_skipped</code> cache device location verification and recalibration state locally to avoid redundant GPS/network queries and conserve battery.
             </li>
           </ul>
 
-          <h3 className={styles.subheading}>C. Preference &amp; Functionality Cookies</h3>
+          <h3 className={styles.subheading}>C. Browser Storage Inventory (<code>localStorage</code> &amp; <code>sessionStorage</code>)</h3>
           <p>
-            These cookies remember your interface preferences to provide an optimal visual experience:
+            In addition to cookies, our web app uses the following first-party browser storage keys for preferences, drafts, checkout continuity, and short-lived caching (cleared automatically on sign-out or account deletion where account-scoped):
           </p>
           <ul className={styles.list}>
             <li className={styles.listItem}>
-              <strong>Theme &amp; Display State:</strong> Saves your dark or light mode preference across browser
-              sessions.
+              <strong>UI, Theme &amp; Display State:</strong>{" "}
+              <code>paayh_theme</code>, <code>paayh_active_tab</code>, <code>paayh_publications_subtab</code>, <code>paayh_myads_filter_tab</code>, <code>paayh_mynews_filter_tab</code>, <code>paayh_bg_variant_idx</code>, <code>paayh_app_banner_dismissed</code>, <code>paayh_inactivity_dismissed</code>, <code>paayh_fair_attention_pledge_v1</code>, <code>paayh_last_member_count_v1</code>, <code>xea_media_aspect_ratios</code>.
             </li>
             <li className={styles.listItem}>
-              <strong>Sidebar State:</strong> Remembers active dashboard tab selections.
+              <strong>Dashboard, Monetization &amp; Campaign Caches:</strong>{" "}
+              <code>paayh_monetize_cache</code>, <code>paayh_monetize_cache_v2</code>, <code>paayh_statement_cache</code>, <code>paayh_highlights_cache</code>, <code>my_ads_cache_*</code>, <code>my_campaigns_data_*</code>.
             </li>
             <li className={styles.listItem}>
-              <strong>First Party Invite Attribution &amp; Followers Cache (`paayh_ref_code` / `paayh_agent_net_v1`):</strong>{" "}
-              When you arrive on Paayh through an Agent&apos;s invite link (<code>?ref=CODE</code>), a first party cookie
-              and local storage key temporarily preserve the referral code during sign up and profile setup so your
-              account is accurately connected to your referrer&apos;s <strong>Followers</strong> list. Short lived
-              session storage also caches your <strong>Invites</strong> (Followers, Following, and Mutuals) summary for
-              instant dashboard rendering without redundant server requests.
+              <strong>Drafts, Editing, Sharing &amp; Payment Flow State:</strong>{" "}
+              <code>paayh_draft_ad_v1</code>, <code>paayh_draft_ad_v2</code>, <code>paayh_draft_news_v1</code>, <code>paayh_draft_news_v2</code>, <code>paayh_draft_profile_setup_v1</code>, <code>paayh_setup_redirect_ts</code>, <code>paayh_edit_ad_id</code>, <code>paayh_edit_news</code>, <code>paayh_edit_news_id</code>, <code>paayh_boost_ref</code>, <code>paayh_boost_gateway_ref</code>, <code>paayh_boost_type</code>, <code>sharedAdId</code>, <code>paayh_ref_code</code>.
+            </li>
+            <li className={styles.listItem}>
+              <strong>Onboarding, Interactive &amp; Admin Preferences:</strong>{" "}
+              <code>paayh_modal_concierge_session_v1</code>, <code>ubiai_game_session_v1</code>, <code>admin_show_balance</code>, <code>paayh_admin_show_balance</code>, <code>paayh_admin_stats_cache</code>.
             </li>
           </ul>
+
+          <h3 className={styles.subheading}>D. Error Diagnostics &amp; Performance Monitoring (Sentry &mdash; No Session Replay)</h3>
+          <p>
+            Paayh uses Sentry strictly for error tracking and low-volume performance diagnostics so we can detect and fix crashes reliably. <strong>Session Replay is completely disabled</strong> (both standard session replay and error-triggered replay are set to <code>0</code>), and automated PII scrubbing removes emails, tokens, and sensitive payloads before diagnostic events leave your browser or our servers.
+          </p>
         </section>
 
         <section>
@@ -157,7 +166,10 @@ export default function CookiesPage() {
             Protection team at:
           </p>
           <p>
-            Email: <code>privacy@paayh.com</code>
+            Email:{" "}
+            <a href="mailto:privacy@paayh.com" className={styles.link}>
+              privacy@paayh.com
+            </a>
             <br />
             Help Center:{" "}
             <Link href="/help" className={styles.link}>

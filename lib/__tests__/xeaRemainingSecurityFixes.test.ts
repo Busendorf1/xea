@@ -514,16 +514,40 @@ describe("H7: Cross-user Storage deletion guard in storageCleaner & user delete 
     expect(failClosed).toEqual([]);
     expect(removeSpy).not.toHaveBeenCalled();
 
-    // 4. Owner-prefixed path -> ALLOWED directly without failing on DB error
-    const ownPrefixed = await purgeStorageMedia(
+    // 4. Legacy email-prefixed path no longer bypasses DB ownership check -> fails closed on DB error
+    const legacyEmailPrefixed = await purgeStorageMedia(
       "https://x.supabase.co/storage/v1/object/public/ad-media/1700000000000_alice_paayh_com_banner.png",
       "ad-media",
       "alice@paayh.com"
     );
-    expect(ownPrefixed).toEqual([
-      { bucket: "ad-media", path: "1700000000000_alice_paayh_com_banner.png" },
+    expect(legacyEmailPrefixed).toEqual([]);
+    expect(removeSpy).not.toHaveBeenCalled();
+
+    // 4b. Full 64-char SHA-256 owner-prefixed path & exact UUID owner-prefixed path -> ALLOWED directly even on DB error
+    const { getOwnerSha256StoragePrefix } = await import("../utils/storageCleaner");
+    const aliceHash = getOwnerSha256StoragePrefix("alice@paayh.com");
+    const ownShaPrefixed = await purgeStorageMedia(
+      `https://x.supabase.co/storage/v1/object/public/ad-media/1700000000000_${aliceHash}_banner.png`,
+      "ad-media",
+      "alice@paayh.com"
+    );
+    expect(ownShaPrefixed).toEqual([
+      { bucket: "ad-media", path: `1700000000000_${aliceHash}_banner.png` },
     ]);
-    expect(removeSpy).toHaveBeenCalledWith(["1700000000000_alice_paayh_com_banner.png"]);
+    expect(removeSpy).toHaveBeenCalledWith([`1700000000000_${aliceHash}_banner.png`]);
+    removeSpy.mockClear();
+
+    const aliceUuid = "11111111-2222-3333-4444-555555555555";
+    const ownUuidPrefixed = await purgeStorageMedia(
+      `https://x.supabase.co/storage/v1/object/public/ad-media/${aliceUuid}/banner.png`,
+      "ad-media",
+      "alice@paayh.com",
+      aliceUuid
+    );
+    expect(ownUuidPrefixed).toEqual([
+      { bucket: "ad-media", path: `${aliceUuid}/banner.png` },
+    ]);
+    expect(removeSpy).toHaveBeenCalledWith([`${aliceUuid}/banner.png`]);
     removeSpy.mockClear();
 
     // 5. Legacy unprefixed path when NO other user references it -> ALLOWED

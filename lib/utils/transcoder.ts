@@ -1,6 +1,9 @@
 import fs from "fs";
 import path from "path";
 import os from "os";
+import { Readable } from "stream";
+import { pipeline } from "stream/promises";
+import { Transform } from "stream";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import supabaseAdmin from "./dbAdmin";
@@ -47,7 +50,11 @@ function isAllowedTranscodeSourceUrl(sourceUrl: string): boolean {
   );
 }
 
-async function downloadVideoBounded(sourceUrl: string, maxBytes: number): Promise<Buffer> {
+async function downloadVideoToFileBounded(
+  sourceUrl: string,
+  destPath: string,
+  maxBytes: number
+): Promise<void> {
   const res = await fetch(sourceUrl, {
     redirect: "error",
     signal: AbortSignal.timeout(30_000),
@@ -68,27 +75,25 @@ async function downloadVideoBounded(sourceUrl: string, maxBytes: number): Promis
     if (ab.byteLength > maxBytes) {
       throw new Error(`Source video exceeds maximum size limit (${maxBytes} bytes).`);
     }
-    return Buffer.from(ab);
+    fs.writeFileSync(destPath, Buffer.from(ab));
+    return;
   }
 
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
   let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
+  const byteLimiter = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      total += chunk.byteLength;
       if (total > maxBytes) {
-        try {
-          await reader.cancel();
-        } catch {}
-        throw new Error(`Source video exceeds maximum size limit (${maxBytes} bytes).`);
+        cb(new Error(`Source video exceeds maximum size limit (${maxBytes} bytes).`));
+        return;
       }
-      chunks.push(value);
-    }
-  }
-  return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+      cb(null, chunk);
+    },
+  });
+
+  const nodeReadable = Readable.fromWeb(res.body as any);
+  const fileStream = fs.createWriteStream(destPath);
+  await pipeline(nodeReadable, byteLimiter, fileStream);
 }
 
 export interface TranscodeResult {
@@ -122,10 +127,9 @@ export async function transcodeVideoToHLS(
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `hls_${mediaId}_`));
     const inputFilePath = path.join(tempDir, "input.mp4");
 
-    // 1. Download original video with strict size cap and timeout
+    // 1. Stream original video directly to disk with strict size cap and timeout (avoids 60MB RAM spike)
     console.log(`📹 HLS Transcoder: Downloading source video for ${mediaId}...`);
-    const videoBuffer = await downloadVideoBounded(sourceUrl, MAX_SOURCE_VIDEO_BYTES);
-    fs.writeFileSync(inputFilePath, videoBuffer);
+    await downloadVideoToFileBounded(sourceUrl, inputFilePath, MAX_SOURCE_VIDEO_BYTES);
 
     // 2. Check if ffmpeg is available (no shell interpolation)
     let hasFfmpeg = false;
@@ -259,6 +263,10 @@ export async function transcodeVideoToHLS(
 
       if (uploadError) {
         console.error(`❌ Upload failed for ${file}:`, uploadError.message);
+        return {
+          success: false,
+          error: `Failed uploading HLS artifact ${file}: ${uploadError.message}`,
+        };
       }
     }
 

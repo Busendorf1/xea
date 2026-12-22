@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect } from "react";
+import Link from "next/link";
 import * as Sentry from "@sentry/nextjs";
-import Button from "@/components/ui/Button";
+import styles from "./error.module.css";
 
 export default function ErrorBoundary({
   error,
@@ -12,22 +13,32 @@ export default function ErrorBoundary({
   reset: () => void;
 }) {
   useEffect(() => {
-    Sentry.captureException(error);
+    try {
+      Sentry.captureException(error);
+    } catch {
+      // Never throw while reporting inside an error boundary
+    }
   }, [error]);
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-[60vh] px-4 text-center">
-      <h2 className="text-xl font-semibold mb-2">Something went wrong</h2>
-      <p className="text-sm text-gray-500 mb-4">{error.message || "An unexpected error occurred."}</p>
-      <Button
-        type="button"
-        variant="primary"
-        size="md"
-        onClick={() => reset()}
-        className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors"
-      >
-        Try again
-      </Button>
-    </div>
+    <main className={styles.container} role="alert">
+      <div className={styles.card}>
+        <h1 className={styles.title}>Something went wrong</h1>
+        <p className={styles.message}>
+          We hit an unexpected problem loading this page. Please try again or return home.
+        </p>
+        {error?.digest && (
+          <p className={styles.digest}>Reference ID: {error.digest}</p>
+        )}
+        <div className={styles.actions}>
+          <button type="button" onClick={() => reset()} className={styles.primaryBtn}>
+            Try again
+          </button>
+          <Link href="/" className={styles.secondaryLink}>
+            Back to Home
+          </Link>
+        </div>
+      </div>
+    </main>
   );
 }

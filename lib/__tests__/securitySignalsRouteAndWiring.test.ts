@@ -53,7 +53,13 @@ vi.mock("@/lib/redis", () => ({
 }));
 
 vi.mock("@/lib/utils/dbAdmin", () => ({
-  default: {},
+  default: {
+    from: vi.fn(() => ({
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn(async () => ({ data: null, error: null })),
+    })),
+  },
 }));
 
 vi.mock("@/lib/utils/cache", () => ({

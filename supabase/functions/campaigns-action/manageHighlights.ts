@@ -37,6 +37,9 @@ export async function handleSubmitHighlight(
   const linkCheck = validateSafeUrl(h?.link ?? h?.cta_link ?? h?.ctaLink, { allowRelativePath: false });
   if (!linkCheck.valid) return errorResponse(linkCheck.error || "Invalid link URL.", 400);
 
+  const isAdmin = isAdminEmail(cleanEmail);
+  let resolvedOwnerEmail = cleanEmail;
+
   if (editingId) {
     const [{ data: activeHl }, { data: draftHl }] = await Promise.all([
       supabase.from("newsactive").select("id, user_email").eq("id", editingId).maybeSingle(),
@@ -46,8 +49,12 @@ export async function handleSubmitHighlight(
     if (!ownerRow) {
       return errorResponse("Referenced highlight for editing was not found.", 404);
     }
-    if (String(ownerRow.user_email || "").toLowerCase().trim() !== cleanEmail) {
+    const existingOwner = String(ownerRow.user_email || "").toLowerCase().trim();
+    if (existingOwner && existingOwner !== cleanEmail && !isAdmin) {
       return errorResponse("You do not own the highlight specified by editingId.", 403);
+    }
+    if (existingOwner) {
+      resolvedOwnerEmail = existingOwner;
     }
   }
 
@@ -58,8 +65,7 @@ export async function handleSubmitHighlight(
     }
   }
 
-  const isAdmin = isAdminEmail(cleanEmail);
-  const userCountry = await resolveUserPricingCountryEdge(supabase, cleanEmail);
+  const userCountry = await resolveUserPricingCountryEdge(supabase, resolvedOwnerEmail);
   const highlightType =
     String(h?.highlight_type ?? h?.highlightType ?? "").trim().toLowerCase() === "feed"
       ? "feed"
@@ -69,8 +75,8 @@ export async function handleSubmitHighlight(
       ? Math.max(1, Math.min(3, Math.floor(Number(h?.daily_retarget_cap ?? h?.dailyRetargetCap ?? 1))))
       : 1;
   const floorDailyRateNgn = computeHighlightTierDailyNgnEdge(userCountry, highlightType, dailyRetargetCap);
-  const isUsdUser = getUserCurrencyEdge(userCountry) === "USD";
-  const usdConversionThreshold = highlightType === "feed" ? 2000 : 500;
+  const explicitCurrency = String(h?.currency ?? body?.currency ?? "").trim().toUpperCase();
+  const isExplicitUsdInput = explicitCurrency === "USD";
   const rawDays = Number(h?.campaign_days ?? h?.campaignDays ?? h?.days ?? 1);
   if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > MAX_HIGHLIGHT_DAYS) {
     return errorResponse(`Highlight duration must be between 1 and ${MAX_HIGHLIGHT_DAYS} days.`, 400);
@@ -78,7 +84,7 @@ export async function handleSubmitHighlight(
   const campaignDays = Math.floor(rawDays);
   const rawBidPrice = Number(h?.bid_price ?? h?.bidPrice ?? 0);
   const normalizedBidNgn = rawBidPrice > 0
-    ? (isUsdUser && rawBidPrice < usdConversionThreshold ? convertUsdToNgnEdge(rawBidPrice) : rawBidPrice)
+    ? (isExplicitUsdInput ? convertUsdToNgnEdge(rawBidPrice) : rawBidPrice)
     : floorDailyRateNgn;
   const dailyRate = isAdmin ? 0 : Math.max(floorDailyRateNgn, normalizedBidNgn);
   const rawCustomPriority = Math.max(
@@ -87,7 +93,7 @@ export async function handleSubmitHighlight(
   );
   const bidBonus = isAdmin
     ? 0
-    : (isUsdUser && rawCustomPriority > 0 && rawCustomPriority < 2000
+    : (isExplicitUsdInput && rawCustomPriority > 0
         ? convertUsdToNgnEdge(rawCustomPriority)
         : rawCustomPriority);
   const effectiveDailyRate = isAdmin ? 0 : Math.round((dailyRate + bidBonus) * 100) / 100;
@@ -132,7 +138,7 @@ export async function handleSubmitHighlight(
 
   const highlightPayload: Record<string, unknown> = {
     ...(editingId ? { id: editingId } : {}),
-    user_email: cleanEmail,
+    user_email: resolvedOwnerEmail,
     title: title.slice(0, 160),
     content: content.slice(0, 4000),
     image_url: mediaCheck.sanitized,
@@ -199,7 +205,8 @@ export async function handleSubmitHighlight(
   }
 
   if (error) {
-    return errorResponse(error.message || "Failed to submit highlight.", 400);
+    console.error("handleSubmitHighlight db error:", error.message || error);
+    return errorResponse("Failed to submit highlight.", 400);
   }
 
   return jsonResponse({ success: true, highlight: inserted, totalCost });

@@ -19,18 +19,28 @@ const EDGE_WALLET_UNLOCK_LUA =
 
 async function acquireEdgeWalletMutex(
   cleanEmail: string,
-  ttlSec = 15,
-): Promise<{ acquired: true; lockKey: string; token: string; lockedInRedis: boolean } | { acquired: false }> {
+  ttlSec = 60,
+): Promise<
+  | { acquired: true; lockKey: string; token: string; lockedInRedis: boolean }
+  | { acquired: false; unavailable?: boolean }
+> {
+  const hasRedisConfig = Boolean(
+    (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim() &&
+      (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
+  );
   const lockKey = `lock:wallet:${cleanEmail}`;
   const token = crypto.randomUUID();
   const res = await upstashPipeline([["SET", lockKey, token, "NX", "EX", ttlSec]]).catch(() => null);
-  if (res !== null) {
-    if (res[0]?.result !== "OK") {
-      return { acquired: false };
+  if (!res || res[0]?.error) {
+    if (hasRedisConfig) {
+      return { acquired: false, unavailable: true };
     }
-    return { acquired: true, lockKey, token, lockedInRedis: true };
+    return { acquired: true, lockKey, token, lockedInRedis: false };
   }
-  return { acquired: true, lockKey, token, lockedInRedis: false };
+  if (res[0]?.result !== "OK") {
+    return { acquired: false };
+  }
+  return { acquired: true, lockKey, token, lockedInRedis: true };
 }
 
 async function releaseEdgeWalletMutex(lock: {
@@ -337,28 +347,22 @@ export async function handleTransfer(
     return errorResponse(securityGuard.error || "Transfers are temporarily restricted.", securityGuard.statusCode);
   }
 
-  const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
-  if (!pinCheck.valid) {
-    return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
-      attemptsLeft: pinCheck.attemptsLeft,
-      retryAfter: pinCheck.retryAfter,
-    });
-  }
-
-  const { data: tombstone } = await supabase
-    .from("deactivated_users")
-    .select("email")
-    .eq("email", cleanEmail)
-    .maybeSingle();
+  const [{ data: tombstone }, { data: sender }, recipientRes] = await Promise.all([
+    supabase
+      .from("deactivated_users")
+      .select("email")
+      .eq("email", cleanEmail)
+      .maybeSingle(),
+    supabase
+      .from("users")
+      .select("email, username, balance, ad_account_status, suspended_until, security_hold_until")
+      .eq("email", cleanEmail)
+      .maybeSingle(),
+    resolveTransferRecipientEdge(supabase, recipientInputRaw, false),
+  ]);
   if (tombstone) {
     return errorResponse("This account has been deactivated.", 403);
   }
-
-  const { data: sender } = await supabase
-    .from("users")
-    .select("email, username, balance, ad_account_status, suspended_until, security_hold_until")
-    .eq("email", cleanEmail)
-    .maybeSingle();
   if (!sender) {
     return errorResponse("Sender account not found.", 404);
   }
@@ -381,13 +385,12 @@ export async function handleTransfer(
     const m = mins % 60;
     const remLabel = h > 0 && m > 0 ? ` (about ${h}h ${m}m remaining)` : h > 0 ? ` (about ${h}h remaining)` : ` (about ${m}m remaining)`;
     return errorResponse(
-      `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Transfers are restricted until the hold expires${remLabel}.`,
+      `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Withdrawals, outgoing and incoming transfers, and wallet payments are restricted until the hold expires${remLabel}.`,
       403,
       { securityHoldUntil: sender.security_hold_until },
     );
   }
 
-  const recipientRes = await resolveTransferRecipientEdge(supabase, recipientInputRaw, false);
   if (!recipientRes.ok) {
     return errorResponse(recipientRes.error, recipientRes.status, {
       code: recipientRes.code,
@@ -399,12 +402,6 @@ export async function handleTransfer(
 
   if (recipientEmail === cleanEmail) {
     return errorResponse("You cannot transfer funds to yourself.", 400);
-  }
-
-  // Enforce per-minute velocity & 6-unique-recipient/24h cap (parity with web /api/payments/transfer)
-  const velCheck = await checkEdgeTransferVelocityAndRecipients(cleanEmail, recipientEmail);
-  if (!velCheck.allowed) {
-    return errorResponse(velCheck.error || "Transfer limit exceeded.", velCheck.statusCode);
   }
 
   const [{ data: recTomb }, { data: recSecurityRow }] = await Promise.all([
@@ -440,6 +437,21 @@ export async function handleTransfer(
     return errorResponse("This account is temporarily unavailable. Please try again later.", 403);
   }
 
+  // Verify Wallet PIN only AFTER recipient existence & availability checks pass
+  const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
+  if (!pinCheck.valid) {
+    return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
+      attemptsLeft: pinCheck.attemptsLeft,
+      retryAfter: pinCheck.retryAfter,
+    });
+  }
+
+  // Enforce per-minute velocity & 6-unique-recipient/24h cap (parity with web /api/payments/transfer)
+  const velCheck = await checkEdgeTransferVelocityAndRecipients(cleanEmail, recipientEmail);
+  if (!velCheck.allowed) {
+    return errorResponse(velCheck.error || "Transfer limit exceeded.", velCheck.statusCode);
+  }
+
   const amountKobo = Math.round(amount * 100);
   const providedIdemKey = String(
     body?.idempotencyKey || body?.idempotency_key || body?.reference || "",
@@ -452,8 +464,14 @@ export async function handleTransfer(
           `${cleanEmail}|${recipientEmail}|${amountKobo}|${Math.floor(Date.now() / 15_000)}`,
         );
 
-  const walletMutex = await acquireEdgeWalletMutex(cleanEmail, 15);
+  const walletMutex = await acquireEdgeWalletMutex(cleanEmail, 60);
   if (!walletMutex.acquired) {
+    if (walletMutex.unavailable) {
+      return errorResponse(
+        "Transfer service is temporarily unavailable. Please try again in a moment.",
+        503,
+      );
+    }
     return errorResponse(
       "Another wallet transaction is currently in progress. Please wait a few seconds and retry.",
       409,
@@ -485,10 +503,11 @@ export async function handleTransfer(
     }
 
     if (rpcErr || !rpcRes?.success) {
-      return errorResponse(
-        rpcRes?.error || rpcErr?.message || "Transfer failed. Please check balance.",
-        400,
-      );
+      const rawErr = String(rpcRes?.error || rpcErr?.message || "Transfer failed. Please check balance.");
+      const safeErr = /security\s*hold|temporary\s*hold|recipient.*(?:hold|frozen|blocked|suspended|deactivat)/i.test(rawErr)
+        ? "This account is temporarily unavailable. Please try again later."
+        : rawErr;
+      return errorResponse(safeErr, 400);
     }
 
     if (!rpcRes.already_processed) {
@@ -497,7 +516,7 @@ export async function handleTransfer(
 
     const recipientDisplayHandle = String(
       rpcRes.recipient_handle ||
-        (recipientUsername ? `@${recipientUsername.replace(/^@+/, "")}` : `@${recipientEmail.split("@")[0]}`),
+        (recipientUsername ? `@${recipientUsername.replace(/^@+/, "")}` : "Paayh Member"),
     );
 
     return jsonResponse({
@@ -545,8 +564,14 @@ export async function handleWalletPay(
     return errorResponse("Account is deactivated.", 403);
   }
 
-  const walletMutex = await acquireEdgeWalletMutex(cleanEmail, 20);
+  const walletMutex = await acquireEdgeWalletMutex(cleanEmail, 60);
   if (!walletMutex.acquired) {
+    if (walletMutex.unavailable) {
+      return errorResponse(
+        "Wallet payment service is temporarily unavailable. Please try again in a moment.",
+        503,
+      );
+    }
     return errorResponse(
       "Another wallet payment is currently in progress. Please wait a few seconds and retry.",
       409,
@@ -582,7 +607,7 @@ export async function handleWalletPay(
       return errorResponse("Calculated payment amount is invalid.", 400);
     }
 
-    const effectiveCost = isAdmin && (serverCost === 0 || requestedAmount <= 0) ? 0 : serverCost;
+    const effectiveCost = isAdmin && serverCost === 0 ? 0 : serverCost;
     const skipPinForFreeAdmin = isAdmin && effectiveCost <= 0;
 
     if (!skipPinForFreeAdmin) {
@@ -606,7 +631,7 @@ export async function handleWalletPay(
               ? ` (about ${h}h remaining)`
               : ` (about ${m}m remaining)`;
         return errorResponse(
-          `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Payments are restricted until the hold expires${remLabel}.`,
+          `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Withdrawals, outgoing and incoming transfers, and wallet payments are restricted until the hold expires${remLabel}.`,
           403,
           { securityHoldUntil: holdRow.security_hold_until },
         );
@@ -678,7 +703,7 @@ export async function handleWalletPay(
       );
     }
 
-    await supabase.from("payments").insert([
+    const { error: payInsErr } = await supabase.from("payments").insert([
       {
         user_email: cleanEmail,
         reference: payRef,
@@ -689,7 +714,7 @@ export async function handleWalletPay(
           ? `Admin free publish (${payType})`
           : `Wallet payment (${payType})`,
         metadata: {
-          ...metadata,
+          ...activationMeta,
           type: payType,
           user_email: cleanEmail,
           activated_id: activation.activatedId || null,
@@ -698,6 +723,12 @@ export async function handleWalletPay(
         },
       },
     ]);
+    if (payInsErr) {
+      console.error("wallet_pay payments.insert failed:", payInsErr.message || payInsErr, {
+        payRef,
+        payType,
+      });
+    }
 
     return jsonResponse({
       success: true,
@@ -705,6 +736,7 @@ export async function handleWalletPay(
       amount: effectiveCost,
       newBalance,
       activatedId: activation.activatedId,
+      ...(payInsErr ? { ledgerSyncPending: true } : {}),
       message: activation.message || "Payment successful.",
     });
   } finally {

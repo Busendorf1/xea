@@ -168,16 +168,29 @@ describe("Task 2 & 5: Ad Sharing Context, Deep Links, & Expired Ad Handling", ()
   });
 
   it("serves valid /.well-known App Links and Apple Universal Links JSON", async () => {
-    const androidRes = await getAssetLinks();
-    expect(androidRes.status).toBe(200);
-    expect(androidRes.headers.get("content-type")).toContain("application/json");
-    const androidJson = await androidRes.json();
-    expect(Array.isArray(androidJson)).toBe(true);
-    expect(androidJson[0]?.target?.namespace).toBe("android_app");
-    expect(androidJson[0]?.target?.package_name).toBe(
-      (process.env.ANDROID_APP_PACKAGE || "com.paayh.app").trim()
-    );
-    expect(androidJson[0]?.relation).toContain("delegate_permission/common.handle_all_urls");
+    const validFingerprint =
+      "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
+    vi.stubEnv("ANDROID_SHA256_FINGERPRINTS", "");
+    vi.stubEnv("ANDROID_SHA256_CERT_FINGERPRINTS", "");
+    try {
+      const unconfiguredRes = await getAssetLinks();
+      expect(unconfiguredRes.status).toBe(503);
+
+      vi.stubEnv("ANDROID_SHA256_FINGERPRINTS", validFingerprint);
+      const androidRes = await getAssetLinks();
+      expect(androidRes.status).toBe(200);
+      expect(androidRes.headers.get("content-type")).toContain("application/json");
+      const androidJson = await androidRes.json();
+      expect(Array.isArray(androidJson)).toBe(true);
+      expect(androidJson[0]?.target?.namespace).toBe("android_app");
+      expect(androidJson[0]?.target?.package_name).toBe(
+        (process.env.ANDROID_APP_PACKAGE || "com.paayh.app").trim()
+      );
+      expect(androidJson[0]?.target?.sha256_cert_fingerprints).toEqual([validFingerprint]);
+      expect(androidJson[0]?.relation).toContain("delegate_permission/common.handle_all_urls");
+    } finally {
+      vi.unstubAllEnvs();
+    }
 
     const iosRes = await getAasa();
     expect(iosRes.status).toBe(200);

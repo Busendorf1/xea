@@ -202,11 +202,11 @@ export async function validateAndComputeAdPricing(
       : Math.round(convertUsdToNgn(computedTotalCost));
 
   if (parsedClientTotal !== null) {
-    const tolLocal = comparisonCurrency === "USD" ? 0.51 : 1;
+    const tolLocal = comparisonCurrency === "USD" ? 0.015 : 1;
     const matchesDirect = Math.abs(parsedClientTotal - computedTotalCost) <= tolLocal;
     const matchesNgnFromUsd =
       currency === "USD" &&
-      Math.abs(convertUsdToNgn(parsedClientTotal) - canonicalTotalCostNgn) <= Math.max(760, parsedImpressions * 0.75);
+      Math.abs(convertUsdToNgn(parsedClientTotal) - canonicalTotalCostNgn) <= 16;
     const matchesCanonicalNgn = Math.abs(parsedClientTotal - canonicalTotalCostNgn) <= 1;
 
     if (!matchesDirect && !matchesNgnFromUsd && !matchesCanonicalNgn) {

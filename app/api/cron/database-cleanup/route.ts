@@ -74,7 +74,7 @@ async function handleCron(req: NextRequest) {
 
     if (isRedisAvailable() && typeof (redisConnection as any)?.set === "function") {
       const acquired = await redisConnection
-        .set(lockKey, lockOwner, "PX", 60000, "NX")
+        .set(lockKey, lockOwner, "PX", 300_000, "NX")
         .catch(() => null);
       if (!acquired) {
         return NextResponse.json({
@@ -84,6 +84,11 @@ async function handleCron(req: NextRequest) {
         });
       }
       lockAcquired = true;
+    } else if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+      return NextResponse.json(
+        { error: "Distributed cleanup lock unavailable." },
+        { status: 503 }
+      );
     }
 
     const cronBatchId = crypto.randomUUID();
@@ -157,11 +162,34 @@ async function handleCron(req: NextRequest) {
       }
     } catch {}
 
+    // 12. 24-hour moderation SLA audit for overdue pending ad reports (Guidelines §6)
+    let overdueReportsCount = 0;
+    try {
+      const slaCutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const { count } = await supabaseAdmin
+        .from("reported_ads")
+        .select("id", { count: "estimated", head: true })
+        .eq("status", "pending")
+        .lt("created_at", slaCutoffIso);
+      overdueReportsCount = Number(count || 0);
+      if (overdueReportsCount > 0) {
+        console.warn(
+          JSON.stringify({
+            level: "warn",
+            event: "moderation_sla_breach",
+            overdueReportsCount,
+            slaHours: 24,
+          })
+        );
+      }
+    } catch {}
+
     console.log("🧹 Cron: Database-cleanup task completed successfully.");
 
     return NextResponse.json({
       success: true,
       message: "Database cleanup completed successfully.",
+      overdueReportsCount,
     });
   } catch (err: any) {
     console.error("❌ Cron: Unexpected crash in database-cleanup:", err);

@@ -7,15 +7,84 @@ on:
       - 'supabase/migrations/**'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: db-migration-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  lint:
+    name: Lint Forward SQL Migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Validate Migration Prefixes & Security Rules
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const migDir = "supabase/migrations";
+            const legacyKnownDuplicates = new Set(["003", "008", "20261220020000"]);
+            const files = fs.readdirSync(migDir).filter(f => f.endsWith(".sql")).sort();
+            const seen = new Map();
+            const errors = [];
+            for (const file of files) {
+              const prefix = file.split("_")[0];
+              if (seen.has(prefix)) {
+                if (!legacyKnownDuplicates.has(prefix) || file >= "20261221") {
+                  errors.push(`Duplicate migration prefix ${prefix}: ${seen.get(prefix)} & ${file}`);
+                }
+              } else {
+                seen.set(prefix, file);
+              }
+              if (file >= "20261221") {
+                const rawSql = fs.readFileSync(path.join(migDir, file), "utf8");
+                const stripped = rawSql.replace(/--.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+                if (!stripped.trim()) errors.push(`Empty migration: ${file}`);
+                if (/SECURITY\s+DEFINER/i.test(stripped)) {
+                  if (!/SET\s+search_path\s*=/i.test(stripped)) {
+                    errors.push(`SECURITY DEFINER missing SET search_path in ${file}`);
+                  }
+                  if (!/REVOKE\s+ALL/i.test(stripped)) {
+                    errors.push(`SECURITY DEFINER missing REVOKE ALL in ${file}`);
+                  }
+                }
+                if (/\bILIKE\b/i.test(stripped)) {
+                  errors.push(`Active ILIKE found in forward migration ${file}`);
+                }
+                const bareIndexLines = rawSql.split(/\r?\n/).filter(l =>
+                  /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(l) &&
+                  !/CONCURRENTLY/i.test(l) &&
+                  !/ci:allow-blocking-index/i.test(l)
+                );
+                if (bareIndexLines.length > 0) {
+                  errors.push(`Non-CONCURRENTLY CREATE INDEX in ${file}:\n  ${bareIndexLines.join("\n  ")}`);
+                }
+              }
+            }
+            if (errors.length > 0) {
+              console.error("Migration lint failed:\n" + errors.join("\n"));
+              process.exit(1);
+            }
+            console.log(`Validated ${files.length} migrations (forward rules enforced on >= 20261221).`);
+          '
+
   migrate:
-    name: Validate & Deploy Supabase Migrations
+    name: Deploy Supabase Migrations (Production)
+    needs: [lint]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: production
     env:
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
       SUPABASE_YES: "true"
@@ -29,11 +98,6 @@ jobs:
         with:
           version: "3.1.0"
 
-      - name: Check / Lint Migrations
-        run: |
-          echo "Validating migration scripts syntax..."
-          ls -la supabase/migrations/
-
       - name: Deploy Migrations to Production Supabase
         if: env.SUPABASE_DB_URL != ''
         run: |
@@ -44,5 +108,4 @@ jobs:
         if: env.SUPABASE_DB_URL == ''
         run: |
           echo "Notice: SUPABASE_DB_URL secret is not configured in GitHub repository secrets."
-          echo "Migrations were verified locally. To enable automatic deployment on merge:"
-          echo "Add SUPABASE_DB_URL (Transaction Pooler or Direct Connection string from Supabase Settings -> Database) to GitHub -> Settings -> Secrets and variables -> Actions."
+          echo "Migrations were linted. Add SUPABASE_DB_URL to the production environment secrets to enable deployment."

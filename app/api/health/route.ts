@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import redisConnection, { isRedisReady } from "@/lib/redis";
-import supabaseAdmin from "@/lib/utils/dbAdmin";
+import redisConnection, { isRedisQuotaExceeded, isRedisReady } from "@/lib/redis";
+import supabaseAdmin, { isReadReplicaConfigured, isServiceRoleConfigured } from "@/lib/utils/dbAdmin";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -56,7 +56,17 @@ export async function GET() {
   return NextResponse.json(
     {
       status,
-      checks: { database, redis },
+      checks: {
+        database,
+        redis,
+        redisQuotaExceeded: isRedisQuotaExceeded(),
+        readReplicaConfigured: isReadReplicaConfigured(),
+        serviceRoleConfigured: isServiceRoleConfigured(),
+      },
+      probes: {
+        liveness: "/api/livez",
+        readiness: "/api/readyz",
+      },
       latencyMs: Date.now() - started,
       timestamp: new Date().toISOString(),
     },

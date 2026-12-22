@@ -373,11 +373,11 @@ export async function POST(req: NextRequest) {
           } catch {}
         }
 
-        if (upgradedSuccessfully || hasPendingPinFailures) {
-          await Promise.all([
-            upgradedSuccessfully ? invalidateCachedProfile(emailLower).catch(() => {}) : Promise.resolve(),
-            hasPendingPinFailures ? clearFailedPinAttempts(pinAttemptBucket) : Promise.resolve(),
-          ]);
+        if (upgradedSuccessfully) {
+          await invalidateCachedProfile(emailLower).catch(() => {});
+        }
+        if (hasPendingPinFailures) {
+          await clearFailedPinAttempts(pinAttemptBucket);
         }
       } finally {
         await pinMutex.release();
@@ -492,7 +492,7 @@ export async function POST(req: NextRequest) {
           verified: true,
           securityHoldUntil,
           message:
-            "Wallet PIN changed successfully. A 24-hour security hold applies to transfers, payments, and withdrawals.",
+            "Wallet PIN changed successfully. A 24-hour security hold applies to outgoing transfers, incoming transfers, wallet-pay payments, and withdrawals.",
         });
       } finally {
         await changeMutex.release();

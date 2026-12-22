@@ -8,7 +8,7 @@ export default function AdvertiserGuidelinesPage() {
       <main className={styles.main}>
         <h1 className={styles.title}>Paayh Advertising &amp; Content Guidelines</h1>
         <p className={styles.updatedDate}>
-          <em>Last Updated: December 8, 2026 | Effective Date: December 8, 2026</em>
+          <em>Last Updated: December 21, 2026 | Effective Date: December 21, 2026</em>
         </p>
 
         <div className={styles.noticeBox}>
@@ -28,10 +28,24 @@ export default function AdvertiserGuidelinesPage() {
           Council of Nigeria (ARCON) Act 2022.
         </div>
 
+        <nav className={styles.noticeBox} aria-label="Guidelines table of contents">
+          <strong>Contents:</strong>{" "}
+          <a href="#platform-role" className={styles.link}>1. Platform Role</a> ·{" "}
+          <a href="#bidding-and-watch-time" className={styles.link}>2. Bidding &amp; Watch Time</a> ·{" "}
+          <a href="#regulatory" className={styles.link}>3. ARCON Standards</a> ·{" "}
+          <a href="#prohibited" className={styles.link}>4. Prohibited</a> ·{" "}
+          <a href="#restricted" className={styles.link}>5. Restricted</a> ·{" "}
+          <a href="#moderation" className={styles.link}>6. Review &amp; SLA</a> ·{" "}
+          <a href="#no-refund" className={styles.link}>7. No Refund</a> ·{" "}
+          <a href="#rollover-and-outcomes" className={styles.link}>8. Rollover &amp; Outcomes</a> ·{" "}
+          <a href="#indemnification" className={styles.link}>9. Indemnity</a> ·{" "}
+          <a href="#reporting" className={styles.link}>10. Reporting</a>
+        </nav>
+
         <hr className={styles.divider} />
 
         {/* SECTION 1 */}
-        <section>
+        <section id="platform-role">
           <h2 className={styles.heading}>1. Platform Role: Neutral Intermediary &amp; Watch Time Delivery</h2>
           <p>
             Paayh is an advertising and verified attention platform delivering campaigns to Listeners who chose your
@@ -47,7 +61,7 @@ export default function AdvertiserGuidelinesPage() {
         </section>
 
         {/* SECTION 2 */}
-        <section>
+        <section id="bidding-and-watch-time">
           <h2 className={styles.heading}>2. Attention Bidding, Mandatory Watch Time &amp; Fraud Protection</h2>
           <p>
             Start affordably at category floor rates to see how your offer and creative perform under guaranteed watch
@@ -81,7 +95,7 @@ export default function AdvertiserGuidelinesPage() {
         </section>
 
         {/* SECTION 3 */}
-        <section>
+        <section id="regulatory">
           <h2 className={styles.heading}>3. Regulatory Standards &amp; ARCON Compliance</h2>
           <p>
             All promotional content directed at users in Nigeria must strictly conform to:
@@ -100,7 +114,7 @@ export default function AdvertiserGuidelinesPage() {
         </section>
 
         {/* SECTION 4 */}
-        <section>
+        <section id="prohibited">
           <h2 className={styles.heading}>4. Strictly Prohibited Content Categories</h2>
           <p>
             Paayh maintains a zero tolerance policy toward harmful, unlawful, or deceptive content. The following
@@ -147,7 +161,7 @@ export default function AdvertiserGuidelinesPage() {
         </section>
 
         {/* SECTION 5 */}
-        <section>
+        <section id="restricted">
           <h2 className={styles.heading}>5. Restricted &amp; Regulated Categories</h2>
           <p>
             The following categories may be run on Paayh only if the advertiser holds valid statutory licenses and
@@ -170,7 +184,7 @@ export default function AdvertiserGuidelinesPage() {
         </section>
 
         {/* SECTION 6 */}
-        <section>
+        <section id="moderation">
           <h2 className={styles.heading}>6. Pre Screening Review, In Feed Reporting &amp; 24 Hour Moderation SLA</h2>
           <p>
             All submitted creatives undergo automated and human pre screening review before entering active circulation. Paayh acts swiftly upon community reports and formal notices:
@@ -194,7 +208,7 @@ export default function AdvertiserGuidelinesPage() {
         </section>
 
         {/* SECTION 7 */}
-        <section>
+        <section id="no-refund">
           <h2 className={styles.heading}>7. Non Refundable Infrastructure Compensation Policy</h2>
           <div className={styles.warningBox}>
             <strong>STRICT NO REFUND POLICY:</strong> All payments made to Paayh for interactive feed campaigns, clicks,
@@ -232,7 +246,11 @@ export default function AdvertiserGuidelinesPage() {
               <strong>Bookmarks, 8-Hour Click &amp; Seen Caps &amp; Spaced Retargeting:</strong> Bookmarks are enabled
               by default across all ad categories (advertisers may uncheck this in Create Ad). Ads viewed inside
               Bookmarks remove Earn+, Seen, Mutual+, and verification timers so viewers cannot farm impressions, while
-              allowing 1 free 180-character plain-text reminder every 24 hours from /myAds or Ad Manager. To protect
+              allowing 1 free 180-character plain-text reminder every 24 hours from{" "}
+              <Link href="/logged-in?view=myads" className={styles.link}>
+                /myAds
+              </Link>{" "}
+              or Ad Manager. To protect
               attention budgets, unique CTA/contact button clicks and seen impressions are capped at 2 per channel in
               any 8-hour window by default; when retargeting viewers <code>X</code> times per day (e.g., 3x/day),
               Earn+ is evenly spaced across 24 hours (<code>24h / X</code>) and the 8-hour cap scales to{" "}
@@ -251,7 +269,7 @@ export default function AdvertiserGuidelinesPage() {
         </section>
 
         {/* SECTION 9 */}
-        <section>
+        <section id="indemnification">
           <h2 className={styles.heading}>9. Advertiser Indemnification</h2>
           <p>
             Advertisers agree to defend, indemnify, and hold harmless Paayh, its founders, and affiliates from and against
@@ -261,13 +279,20 @@ export default function AdvertiserGuidelinesPage() {
         </section>
 
         {/* SECTION 10 */}
-        <section>
+        <section id="reporting">
           <h2 className={styles.heading}>10. Reporting Non Compliant Ads</h2>
           <p>
             Users and regulatory bodies can report violating campaigns directly to:
           </p>
           <p>
-            Email: <code>ad-compliance@paayh.com</code> or <code>legal@paayh.com</code>
+            Email:{" "}
+            <a href="mailto:ad-compliance@paayh.com" className={styles.link}>
+              ad-compliance@paayh.com
+            </a>{" "}
+            or{" "}
+            <a href="mailto:legal@paayh.com" className={styles.link}>
+              legal@paayh.com
+            </a>
             <br />
             Help Desk:{" "}
             <Link href="/help" className={styles.link}>

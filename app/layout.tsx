@@ -8,9 +8,18 @@ import AppDeepLinkBanner from "@/components/AppDeepLinkBanner";
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
   viewportFit: "cover",
 };
+
+const supabasePreconnectOrigin = (() => {
+  const raw = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!raw) return "https://udgaognmnfsiwvvqvxdq.supabase.co";
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return null;
+  }
+})();
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -19,12 +28,9 @@ const geistSans = Geist({
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://paayh.com"),
-  alternates: {
-    canonical: "/",
-  },
   title: "Paayh | Stop Paying for Skipped Ads. Get Guaranteed Watch Time",
   description:
-    "Get guaranteed human watch time in front of Listeners who choose your category yourself, backed by live bot and fraud interception records. Monetize your attention.",
+    "Get guaranteed human watch time in front of Listeners who choose your category themselves, backed by live bot and fraud interception records. Monetize your attention.",
   icons: {
     icon: "/favicon.ico",
     shortcut: "/favicon.ico",
@@ -47,7 +53,7 @@ export const metadata: Metadata = {
     ],
   },
   twitter: {
-    card: "summary",
+    card: "summary_large_image",
     title: "Paayh | Stop Paying for Skipped Ads. Get Guaranteed Watch Time",
     description:
       "Get guaranteed human watch time from Listeners who choose your category, with live bot and fraud interception records on your campaign dashboard.",
@@ -68,8 +74,9 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <head>
-        <link rel="preconnect" href="https://udgaognmnfsiwvvqvxdq.supabase.co" />
-        <link rel="preconnect" href="https://hlhzlieeqcifcohqdmce.supabase.co" />
+        {supabasePreconnectOrigin && (
+          <link rel="preconnect" href={supabasePreconnectOrigin} crossOrigin="anonymous" />
+        )}
         <script
           dangerouslySetInnerHTML={{
             __html: `

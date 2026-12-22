@@ -1,32 +1,65 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useUser } from "@auth0/nextjs-auth0";
+import { Sun, Moon, Bell, ArrowUpRight, ArrowDownLeft, Wallet, ShieldAlert, CheckCircle2, Trash2 } from "lucide-react";
 import baseStyles from "../Header/page.module.css";
 import notifStyles from "../Header/notifications.module.css";
-
-const styles = { ...baseStyles, ...notifStyles };
 import { useTheme } from "../ThemeProvider";
-import { Sun, Moon, Bell, ArrowUpRight, ArrowDownLeft, Wallet, ShieldAlert, CheckCircle2, Trash2 } from "lucide-react";
+import { decodeSharedAdParam } from "@/lib/utils/adShare";
+import { clearClientAuthCaches } from "@/lib/utils/clientLogout";
 import SidebarMenu from "@/components/SidebarToggle/page";
 import SignInModal from "@/components/ui/SignInModal";
 
+const styles = { ...baseStyles, ...notifStyles };
+
+const STATIC_PUBLIC_PATHS = new Set([
+  "/",
+  "/about",
+  "/advert",
+  "/advertiser-guidelines",
+  "/business-update",
+  "/careers",
+  "/cookies",
+  "/faq",
+  "/help",
+  "/privacy",
+  "/terms",
+  "/modal",
+]);
+
+interface NotificationItem {
+  id: string;
+  title?: string;
+  message?: string;
+  read?: boolean;
+  created_at: string;
+}
+
 export default function Header() {
+  const pathname = usePathname();
   const [menuActive, setMenuActive] = useState(false);
   const [isSmallScreen, setIsSmallScreen] = useState(false);
   const [isSignInOpen, setIsSignInOpen] = useState(false);
   const { user, isLoading } = useUser();
-  const { theme, setTheme } = useTheme();
-  const [notifications, setNotifications] = useState<any[]>([]);
+  const { theme, setTheme, isHydrated } = useTheme();
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showHeader, setShowHeader] = useState(true);
   const [selectedNotifs, setSelectedNotifs] = useState<string[]>([]);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [isDeletingNotifs, setIsDeletingNotifs] = useState(false);
   const hamburgerRef = useRef<HTMLDivElement>(null);
+  const notifContainerRef = useRef<HTMLDivElement>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const pollBackoffRef = useRef<number>(30000);
+  const pollStoppedRef = useRef<boolean>(false);
 
-  const stripEmoji = (str: string) => {
+  const isStaticPublicPage = Boolean(pathname && STATIC_PUBLIC_PATHS.has(pathname));
+
+  const stripEmoji = (str?: string) => {
     if (!str) return "";
     return str
       .replace(/approved by admin(istrators?)?/gi, "approved")
@@ -54,18 +87,23 @@ export default function Header() {
     return <Bell size={15} color="var(--primary)" />;
   };
 
-  // Close hamburger dropdown on click outside
   useEffect(() => {
+    if (!menuActive) return;
     const handleClickOutside = (event: MouseEvent) => {
       if (hamburgerRef.current && !hamburgerRef.current.contains(event.target as Node)) {
         setMenuActive(false);
       }
     };
-    if (menuActive) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenuActive(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
     };
   }, [menuActive]);
 
@@ -105,25 +143,18 @@ export default function Header() {
     const onWindowScroll = () => handleScrollEvent(window.scrollY);
     window.addEventListener("scroll", onWindowScroll, { passive: true });
 
-    if (typeof window !== "undefined") {
+    try {
       const urlParams = new URLSearchParams(window.location.search);
-      const earnAdsPaayh = urlParams.get("Earn Ads by Paayh");
-      const blurb = urlParams.get("blurb");
-      const adId = urlParams.get("adId");
-      
-      const targetParam = earnAdsPaayh || blurb;
-      if (targetParam) {
-        try {
-          const decodedId = atob(targetParam);
-          localStorage.setItem("sharedAdId", decodedId);
-          console.log("Captured and decoded sharedAdId from Earn Ads by Paayh / blurb:", decodedId);
-        } catch (e) {
-          console.error("Failed to decode parameter:", e);
-        }
-      } else if (adId) {
-        localStorage.setItem("sharedAdId", adId);
-        console.log("Captured sharedAdId:", adId);
+      const rawParam =
+        urlParams.get("Earn Ads by Paayh") ||
+        urlParams.get("blurb") ||
+        urlParams.get("adId");
+      const decodedId = decodeSharedAdParam(rawParam);
+      if (decodedId) {
+        localStorage.setItem("sharedAdId", decodedId);
       }
+    } catch {
+      // Ignore invalid query parameters or storage restrictions
     }
 
     return () => {
@@ -132,44 +163,89 @@ export default function Header() {
     };
   }, []);
 
-  const fetchNotifications = async () => {
-    if (!user) return;
+  const fetchNotifications = useCallback(async () => {
+    if (!user || pollStoppedRef.current) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-    try {
-      const res = await fetch("/api/notifications");
-      if (res.ok) {
-        const data = await res.json();
-        setNotifications(data || []);
-      }
-    } catch (e) {
-      console.error("Failed to fetch notifications:", e);
-    }
-  };
 
-  useEffect(() => {
-    if (user) {
-      fetchNotifications();
-      const interval = setInterval(fetchNotifications, 30000);
-      const handleRefresh = () => {
-        fetchNotifications();
-      };
-      window.addEventListener("xea:notifications-refresh", handleRefresh);
-      return () => {
-        clearInterval(interval);
-        window.removeEventListener("xea:notifications-refresh", handleRefresh);
-      };
+    pollAbortRef.current?.abort();
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+
+    try {
+      const res = await fetch("/api/notifications", { signal: controller.signal });
+      if (res.status === 401 || res.status === 403) {
+        pollStoppedRef.current = true;
+        return;
+      }
+      if (!res.ok) {
+        pollBackoffRef.current = Math.min(pollBackoffRef.current * 2, 120000);
+        return;
+      }
+      const data = await res.json();
+      pollBackoffRef.current = 30000;
+      setNotifications(Array.isArray(data) ? data : []);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      pollBackoffRef.current = Math.min(pollBackoffRef.current * 2, 120000);
     }
   }, [user]);
 
   useEffect(() => {
+    if (!user) return;
+    pollStoppedRef.current = false;
+    pollBackoffRef.current = 30000;
+
+    if (isStaticPublicPage && !showNotifications) {
+      return;
+    }
+
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const scheduleNext = () => {
+      if (cancelled || pollStoppedRef.current) return;
+      timerId = window.setTimeout(async () => {
+        await fetchNotifications();
+        scheduleNext();
+      }, pollBackoffRef.current);
+    };
+
+    void fetchNotifications().then(() => {
+      scheduleNext();
+    });
+
+    const handleRefresh = () => {
+      pollBackoffRef.current = 30000;
+      void fetchNotifications();
+    };
+    window.addEventListener("xea:notifications-refresh", handleRefresh);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      pollAbortRef.current?.abort();
+      window.removeEventListener("xea:notifications-refresh", handleRefresh);
+    };
+  }, [user, isStaticPublicPage, showNotifications, fetchNotifications]);
+
+  useEffect(() => {
+    if (!showNotifications) return;
     const handleOutsideClick = (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
-      if (showNotifications && !target.closest(`.${styles.notificationContainer}`)) {
+      if (notifContainerRef.current && !notifContainerRef.current.contains(e.target as Node)) {
+        setShowNotifications(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
         setShowNotifications(false);
       }
     };
     document.addEventListener("click", handleOutsideClick);
-    return () => document.removeEventListener("click", handleOutsideClick);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("click", handleOutsideClick);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, [showNotifications]);
 
   const handleMarkAsRead = async (id: string) => {
@@ -184,8 +260,8 @@ export default function Header() {
           prev.map((n) => (n.id === id ? { ...n, read: true } : n))
         );
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
+      // Ignore transient mark-read failures
     }
   };
 
@@ -199,8 +275,8 @@ export default function Header() {
       if (res.ok) {
         setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
+      // Ignore transient mark-all failures
     }
   };
 
@@ -221,6 +297,7 @@ export default function Header() {
 
   const handleDeleteSelectedNotifs = async () => {
     if (selectedNotifs.length === 0) return;
+    const toDelete = new Set(selectedNotifs);
     setIsDeletingNotifs(true);
     try {
       const res = await fetch("/api/notifications", {
@@ -229,11 +306,17 @@ export default function Header() {
         body: JSON.stringify({ notificationIds: selectedNotifs }),
       });
       if (res.ok) {
-        setNotifications((prev) => prev.filter((n) => !selectedNotifs.includes(n.id)));
+        setNotifications((prev) => {
+          const remaining = prev.filter((n) => !toDelete.has(n.id));
+          if (remaining.length === 0) {
+            setIsSelectionMode(false);
+          }
+          return remaining;
+        });
         setSelectedNotifs([]);
       }
-    } catch (e) {
-      console.error("Failed to delete selected notifications:", e);
+    } catch {
+      // Keep selection & list intact on failed delete
     } finally {
       setIsDeletingNotifs(false);
     }
@@ -251,9 +334,10 @@ export default function Header() {
       if (res.ok) {
         setNotifications([]);
         setSelectedNotifs([]);
+        setIsSelectionMode(false);
       }
-    } catch (e) {
-      console.error("Failed to delete all notifications:", e);
+    } catch {
+      // Keep list intact on failed delete
     } finally {
       setIsDeletingNotifs(false);
     }
@@ -262,25 +346,27 @@ export default function Header() {
   const unreadCount = notifications.filter((n) => !n.read).length;
 
   const renderNotificationBell = () => (
-    <div className={styles.notificationContainer}>
+    <div className={styles.notificationContainer} ref={notifContainerRef}>
       <button
-        onClick={() => setShowNotifications(!showNotifications)}
+        type="button"
+        onClick={() => setShowNotifications((prev) => !prev)}
         className={styles.notificationBell}
         title="Notifications"
         aria-label="Toggle notifications panel"
+        aria-expanded={showNotifications}
       >
         <Bell size={18} />
         {unreadCount > 0 && <span className={styles.notificationBadge}>{unreadCount}</span>}
       </button>
-      
+
       {showNotifications && (
-        <div className={styles.notificationDropdown}>
+        <div className={styles.notificationDropdown} role="region" aria-label="Notifications">
           <div className={`${styles.notificationHeader} ${styles.notificationHeaderColumn}`}>
             <div className={styles.notifTitleRow}>
               <h4>Notifications</h4>
               <div className={styles.notifActionsRow}>
                 {unreadCount > 0 && !isSelectionMode && (
-                  <button onClick={handleMarkAllAsRead} className={styles.markAllBtn}>
+                  <button type="button" onClick={handleMarkAllAsRead} className={styles.markAllBtn}>
                     Mark all as read
                   </button>
                 )}
@@ -295,6 +381,7 @@ export default function Header() {
                       });
                     }}
                     title={isSelectionMode ? "Cancel selection" : "Delete notifications"}
+                    aria-label={isSelectionMode ? "Cancel selection" : "Select notifications to delete"}
                     className={`${styles.notifDeleteToggleBtn} ${isSelectionMode ? styles.notifDeleteToggleBtnActive : ""}`}
                   >
                     <Trash2 size={15} />
@@ -304,7 +391,6 @@ export default function Header() {
               </div>
             </div>
 
-            {/* Selection and Deletion Controls - Only visible when in Selection Mode */}
             {isSelectionMode && notifications.length > 0 && (
               <div className={styles.notifSelectionBar}>
                 <button
@@ -320,12 +406,9 @@ export default function Header() {
 
                 <button
                   type="button"
-                  onClick={async (e) => {
+                  onClick={(e) => {
                     e.stopPropagation();
-                    await handleDeleteSelectedNotifs();
-                    if (notifications.length <= selectedNotifs.length) {
-                      setIsSelectionMode(false);
-                    }
+                    void handleDeleteSelectedNotifs();
                   }}
                   disabled={selectedNotifs.length === 0 || isDeletingNotifs}
                   className={`${styles.notifDeleteSelectedBtn} ${selectedNotifs.length > 0 ? styles.notifDeleteSelectedBtnActive : ""}`}
@@ -335,10 +418,9 @@ export default function Header() {
 
                 <button
                   type="button"
-                  onClick={async (e) => {
+                  onClick={(e) => {
                     e.stopPropagation();
-                    await handleDeleteAllNotifs();
-                    setIsSelectionMode(false);
+                    void handleDeleteAllNotifs();
                   }}
                   disabled={isDeletingNotifs}
                   className={styles.notifDeleteAllBtn}
@@ -356,12 +438,21 @@ export default function Header() {
               notifications.map((n) => (
                 <div
                   key={n.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => handleMarkAsRead(n.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void handleMarkAsRead(n.id);
+                    }
+                  }}
                   className={`${styles.notificationItem} ${!n.read ? styles.notificationItemUnread : ""}`}
                 >
                   {isSelectionMode && (
                     <input
                       type="checkbox"
+                      aria-label={`Select notification ${stripEmoji(n.title)}`}
                       checked={selectedNotifs.includes(n.id)}
                       onClick={(e) => handleToggleSelectNotif(n.id, e)}
                       onChange={() => {}}
@@ -375,7 +466,8 @@ export default function Header() {
                     <div className={styles.notificationTitle}>{stripEmoji(n.title)}</div>
                     <div className={styles.notificationMsg}>{stripEmoji(n.message)}</div>
                     <span className={styles.notificationTime}>
-                      {new Date(n.created_at).toLocaleDateString()} at {new Date(n.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {new Date(n.created_at).toLocaleDateString()} at{" "}
+                      {new Date(n.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                     </span>
                   </div>
                   {!n.read && <span className={styles.unreadDot} />}
@@ -389,27 +481,34 @@ export default function Header() {
   );
 
   const toggleMenu = () => {
-    setMenuActive(!menuActive);
+    setMenuActive((prev) => !prev);
   };
 
   const renderThemeSwitcher = () => {
     const cycleTheme = () => {
-      if (theme === "white") {
-        setTheme("dark");
-      } else {
-        setTheme("white");
-      }
+      setTheme(theme === "white" ? "dark" : "white");
     };
 
     return (
       <div className={styles.themeSwitcher}>
         <button
+          type="button"
           onClick={cycleTheme}
           className={`${styles.themeBtn} ${styles.themeBtnActive}`}
-          title={theme === "white" ? "Switch to Dark Mode" : "Switch to Light Mode"}
+          title={
+            !isHydrated
+              ? "Toggle Theme"
+              : theme === "white"
+                ? "Switch to Dark Mode"
+                : "Switch to Light Mode"
+          }
           aria-label="Toggle Theme"
         >
-          {theme === "white" ? <Sun size={14} /> : <Moon size={14} />}
+          {isHydrated ? (
+            theme === "white" ? <Sun size={14} /> : <Moon size={14} />
+          ) : (
+            <span style={{ display: "inline-block", width: 14, height: 14 }} aria-hidden="true" />
+          )}
         </button>
       </div>
     );
@@ -429,15 +528,16 @@ export default function Header() {
             {user && renderNotificationBell()}
             {renderThemeSwitcher()}
             <div className={styles.hamburgerContainer} ref={hamburgerRef}>
-              <button 
+              <button
                 type="button"
-                className={`${styles.hamburger} ${menuActive ? styles.hamburgerActive : ""}`} 
+                className={`${styles.hamburger} ${menuActive ? styles.hamburgerActive : ""}`}
                 onClick={toggleMenu}
                 aria-label="Toggle Navigation Menu"
+                aria-expanded={menuActive}
               >
-                <span className={styles.bar}></span>
-                <span className={styles.bar}></span>
-                <span className={styles.bar}></span>
+                <span className={styles.bar} aria-hidden="true"></span>
+                <span className={styles.bar} aria-hidden="true"></span>
+                <span className={styles.bar} aria-hidden="true"></span>
               </button>
 
               {menuActive && (
@@ -450,13 +550,20 @@ export default function Header() {
                       className={styles.dropdownItem}
                       onClick={() => {
                         setMenuActive(false);
-                        import("@/lib/utils/clientLogout").then((m) => m.clearClientAuthCaches()).catch(() => {});
+                        clearClientAuthCaches();
                       }}
                     >
                       Sign Out
                     </a>
                   ) : (
-                    <button type="button" className={styles.dropdownItem} onClick={() => { setMenuActive(false); setIsSignInOpen(true); }}>
+                    <button
+                      type="button"
+                      className={styles.dropdownItem}
+                      onClick={() => {
+                        setMenuActive(false);
+                        setIsSignInOpen(true);
+                      }}
+                    >
                       Sign In
                     </button>
                   )}
@@ -471,7 +578,7 @@ export default function Header() {
             </div>
           </div>
         ) : (
-          <nav className={styles.desktopNav}>
+          <nav className={styles.desktopNav} aria-label="Primary navigation">
             <Link href="/about" className={styles.navLink}>
               About
             </Link>
@@ -488,7 +595,7 @@ export default function Header() {
                 href="/auth/logout"
                 className={styles.signOutBtn}
                 onClick={() => {
-                  import("@/lib/utils/clientLogout").then((m) => m.clearClientAuthCaches()).catch(() => {});
+                  clearClientAuthCaches();
                 }}
               >
                 Sign Out
@@ -505,7 +612,3 @@ export default function Header() {
     </header>
   );
 }
-
-
-
-

@@ -11,6 +11,17 @@ export type AdminRoleTier =
   | "L4_SUPER_ADMIN";
 
 export type AdminPermission =
+  | "admin:read"
+  | "admin:write"
+  | "users:manage"
+  | "campaigns:manage"
+  | "reports:manage"
+  | "tickets:manage"
+  | "recovery:manage"
+  | "notifications:send"
+  | "queues:manage"
+  | "reconciliation:manage"
+  | "transfers:reverse"
   | "payouts:read"
   | "payouts:inspect"
   | "payouts:restore_expired"
@@ -31,8 +42,9 @@ const ROLE_LEVEL: Record<AdminRoleTier, number> = {
 };
 
 const ROLE_PERMISSIONS: Record<AdminRoleTier, ReadonlySet<AdminPermission>> = {
-  L1_SUPPORT: new Set<AdminPermission>(["payouts:read", "payouts:inspect"]),
+  L1_SUPPORT: new Set<AdminPermission>(["admin:read", "payouts:read", "payouts:inspect"]),
   L2_PAYOUT_OFFICER: new Set<AdminPermission>([
+    "admin:read",
     "payouts:read",
     "payouts:inspect",
     "payouts:restore_expired",
@@ -40,6 +52,13 @@ const ROLE_PERMISSIONS: Record<AdminRoleTier, ReadonlySet<AdminPermission>> = {
     "payouts:retry",
   ]),
   L3_FINANCE_RISK: new Set<AdminPermission>([
+    "admin:read",
+    "admin:write",
+    "campaigns:manage",
+    "reports:manage",
+    "tickets:manage",
+    "reconciliation:manage",
+    "transfers:reverse",
     "payouts:read",
     "payouts:inspect",
     "payouts:restore_expired",
@@ -50,6 +69,17 @@ const ROLE_PERMISSIONS: Record<AdminRoleTier, ReadonlySet<AdminPermission>> = {
     "caps:update",
   ]),
   L4_SUPER_ADMIN: new Set<AdminPermission>([
+    "admin:read",
+    "admin:write",
+    "users:manage",
+    "campaigns:manage",
+    "reports:manage",
+    "tickets:manage",
+    "recovery:manage",
+    "notifications:send",
+    "queues:manage",
+    "reconciliation:manage",
+    "transfers:reverse",
     "payouts:read",
     "payouts:inspect",
     "payouts:restore_expired",
@@ -127,6 +157,8 @@ export async function resolveAdminRole(adminEmail: string): Promise<ResolvedAdmi
   }
 
   let dbRowFound = false;
+  let dbErrored = false;
+  let tableMissing = false;
   let resolved: ResolvedAdminAccess = denied;
 
   try {
@@ -136,7 +168,15 @@ export async function resolveAdminRole(adminEmail: string): Promise<ResolvedAdmi
       .eq("email", cleanEmail)
       .maybeSingle();
 
-    if (!error && data) {
+    if (error) {
+      const msg = String(error.message || "").toLowerCase();
+      if (error.code === "42P01" || msg.includes("does not exist")) {
+        tableMissing = true;
+      } else {
+        dbErrored = true;
+        console.error("[adminRbac] Failed to read admin_roles (failing closed):", error.message);
+      }
+    } else if (data) {
       dbRowFound = true;
       const roleVal = String((data as any).role || "L1_SUPPORT") as AdminRoleTier;
       resolved = {
@@ -150,9 +190,15 @@ export async function resolveAdminRole(adminEmail: string): Promise<ResolvedAdmi
         source: "db",
       };
     }
-  } catch {}
+  } catch (err: any) {
+    dbErrored = true;
+    console.error("[adminRbac] Exception reading admin_roles (failing closed):", err?.message || err);
+  }
 
-  if (!dbRowFound) {
+  // NEVER escalate to L4_SUPER_ADMIN on DB read errors (fail closed!).
+  // Bootstrap owners ONLY when query succeeded with no row, or table missing outside strict production.
+  const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
+  if (!dbRowFound && !dbErrored && (!tableMissing || !isStrictProd)) {
     const owners = getOwnerBootstrapEmails();
     if (owners.has(cleanEmail)) {
       resolved = {
@@ -166,13 +212,78 @@ export async function resolveAdminRole(adminEmail: string): Promise<ResolvedAdmi
     }
   }
 
-  if (isRedisReady() && typeof (redisConnection as any).set === "function") {
+  // Do not cache transient DB error denials in Redis for 60s
+  if (!dbErrored && isRedisReady() && typeof (redisConnection as any).set === "function") {
     try {
       await redisConnection.set(cacheKey, JSON.stringify(resolved), "EX", 60);
     } catch {}
   }
 
   return resolved;
+}
+
+/**
+ * Shared RBAC + IP allowlist + permission guard for all `/api/admin/*` routes.
+ * Callers receive either `{ admin, access }` or an immediate `403` `NextResponse`.
+ */
+export async function requireAdminAccess(
+  req: NextRequest,
+  permission: AdminPermission
+): Promise<
+  | { admin: { email: string }; access: ResolvedAdminAccess; response: null }
+  | { admin: null; access: null; response: Response }
+> {
+  const { NextResponse } = await import("next/server");
+  const { verifyAdminUser } = await import("@/lib/authHelper");
+  const noStore = { "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0" };
+
+  const admin = await verifyAdminUser(req);
+  if (!admin) {
+    return {
+      admin: null,
+      access: null,
+      response: NextResponse.json(
+        { error: "Forbidden: Admin access required" },
+        { status: 403, headers: noStore }
+      ),
+    };
+  }
+
+  const access = await resolveAdminRole(admin.email);
+  if (!access.isActive) {
+    return {
+      admin: null,
+      access: null,
+      response: NextResponse.json(
+        { error: "Forbidden: Admin role is inactive or denied." },
+        { status: 403, headers: noStore }
+      ),
+    };
+  }
+
+  if (!isAdminIpAllowed(access, req)) {
+    return {
+      admin: null,
+      access: null,
+      response: NextResponse.json(
+        { error: "Forbidden: Request IP is not in this admin role's allowlist." },
+        { status: 403, headers: noStore }
+      ),
+    };
+  }
+
+  if (!hasAdminPermission(access.role, permission)) {
+    return {
+      admin: null,
+      access: null,
+      response: NextResponse.json(
+        { error: `Forbidden: Insufficient RBAC permission (${permission}).` },
+        { status: 403, headers: noStore }
+      ),
+    };
+  }
+
+  return { admin, access, response: null };
 }
 
 export function isAdminIpAllowed(access: ResolvedAdminAccess, req: NextRequest): boolean {

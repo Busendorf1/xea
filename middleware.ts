@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { auth0 } from "./lib/auth0";
+import { isSessionRevokedEdge } from "./lib/edgeRejoinHelper";
 import { extractSharedAdIdFromSearchParams } from "./lib/utils/adShare";
 
 function clearSessionCookies(response: NextResponse, request?: NextRequest) {
@@ -11,6 +12,7 @@ function clearSessionCookies(response: NextResponse, request?: NextRequest) {
     "auth0.is.authenticated",
     "paayh_statement_cache",
     "paayh_active_tab",
+    "paayh_edit_ad_id",
     "xea_session",
   ]);
   for (let i = 0; i <= 4; i++) {
@@ -69,19 +71,31 @@ function hasAuthSessionCookie(request: NextRequest): boolean {
   );
 }
 
+function attachRequestId(request: NextRequest, response: NextResponse): NextResponse {
+  const incoming = request.headers.get("x-request-id")?.trim();
+  const requestId =
+    incoming && /^[a-zA-Z0-9._-]{8,64}$/.test(incoming) ? incoming : crypto.randomUUID();
+  response.headers.set("x-request-id", requestId);
+  return response;
+}
+
+function finalizeResponse(request: NextRequest, response: NextResponse): NextResponse {
+  return attachRequestId(request, hideServerFingerprintHeaders(response));
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname, search, hostname } = request.nextUrl;
 
   // Canonicalize www.paayh.com -> paayh.com so Auth0 __txn_ state cookies are never split across subdomains
   if (hostname === "www.paayh.com") {
     const canonicalUrl = new URL(`https://paayh.com${pathname}${search}`);
-    return hideServerFingerprintHeaders(NextResponse.redirect(canonicalUrl, 308));
+    return finalizeResponse(request, NextResponse.redirect(canonicalUrl, 308));
   }
 
   if (pathname === "/" || pathname === "/login") {
     // Never auto-redirect error states on /login back into /logged-in (prevents redirect loops)
     if (pathname === "/login" && request.nextUrl.searchParams.has("error")) {
-      return hideServerFingerprintHeaders(NextResponse.next());
+      return finalizeResponse(request, NextResponse.next());
     }
 
     const hasSessionCookie = hasAuthSessionCookie(request);
@@ -90,13 +104,22 @@ export async function middleware(request: NextRequest) {
       try {
         const session = await auth0.getSession(request);
         if (session?.user?.email) {
-          const sub = String((session.user as Record<string, unknown>)?.sub || "").trim();
+          const userObj = session.user as Record<string, unknown>;
+          const sub = String(userObj?.sub || "").trim();
           const emailLower = String(session.user.email).toLowerCase().trim();
           const isAppleRelay = sub.startsWith("apple|") && emailLower.endsWith("@privaterelay.appleid.com");
           // Strictly match app/logged-in/page.tsx (email_verified === true or genuine Apple Relay)
           // so undefined/false email_verified sessions never ping-pong between / and /logged-in.
-          if ((session.user as Record<string, unknown>)?.email_verified !== true && !isAppleRelay) {
-            return hideServerFingerprintHeaders(NextResponse.next());
+          if (userObj?.email_verified !== true && !isAppleRelay) {
+            return finalizeResponse(request, NextResponse.next());
+          }
+          // Check global revocation BEFORE redirecting to /logged-in (eliminates / <-> /logged-in <-> /login ping-pong)
+          const loginAtRaw = userObj?.loginAt;
+          const loginAtMs =
+            typeof loginAtRaw === "number" && Number.isFinite(loginAtRaw) ? loginAtRaw : undefined;
+          const revoked = await isSessionRevokedEdge(emailLower, loginAtMs);
+          if (revoked) {
+            return finalizeResponse(request, clearSessionCookies(NextResponse.next(), request));
           }
           const forward = new URLSearchParams({ view: "feed" });
           const sharedAdId = extractSharedAdIdFromSearchParams(request.nextUrl.searchParams);
@@ -108,24 +131,27 @@ export async function middleware(request: NextRequest) {
           const response = NextResponse.redirect(targetUrl, 307);
           response.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
           response.headers.set("Pragma", "no-cache");
-          return hideServerFingerprintHeaders(response);
+          return finalizeResponse(request, response);
         }
       } catch {
         // Fall through to normal public page rendering
       }
     }
 
-    return hideServerFingerprintHeaders(NextResponse.next());
+    return finalizeResponse(request, NextResponse.next());
   }
 
   // Global CSRF Same-Origin protection for ALL cookie-authenticated mutating API requests
   // Runs BEFORE `isPublicPage` so mutating endpoints under `/api/highlights/*`, `/api/bookmarks`,
   // `/api/campaigns/bookmark-message`, and `/api/feed/*` are also protected!
-  // Exempts cryptographic webhook endpoints, mobile payment callbacks, and Bearer-token callers.
+  // Exempts cryptographic webhook endpoints, mobile payment callbacks, and valid Bearer-token callers.
   const isCsrfExemptPath =
     pathname.startsWith("/api/payments/kora-webhook") ||
     pathname.startsWith("/api/payments/mobile-callback") ||
     pathname.startsWith("/api/webhooks");
+  const authHeaderRaw = request.headers.get("authorization") || "";
+  const isValidBearerHeader =
+    authHeaderRaw.startsWith("Bearer ") && authHeaderRaw.slice(7).trim().length > 0;
   const methodUpper = request.method.toUpperCase();
   const isStateChanging =
     methodUpper === "POST" ||
@@ -136,7 +162,7 @@ export async function middleware(request: NextRequest) {
     isStateChanging &&
     pathname.startsWith("/api/") &&
     !isCsrfExemptPath &&
-    !request.headers.get("authorization")
+    !isValidBearerHeader
   ) {
     if (hasAuthSessionCookie(request)) {
       const secFetchSite = (request.headers.get("sec-fetch-site") || "").toLowerCase().trim();
@@ -158,19 +184,35 @@ export async function middleware(request: NextRequest) {
           return false;
         }
       };
+      const hasValidOrigin = originHdr ? isAllowedUrl(originHdr) : false;
+      const hasValidReferer = !originHdr && refererHdr ? isAllowedUrl(refererHdr) : false;
+      const isSameOriginFetch = secFetchSite === "same-origin";
+
       if (secFetchSite === "cross-site") {
-        return hideServerFingerprintHeaders(
+        return finalizeResponse(
+          request,
           NextResponse.json({ error: "Cross-site request blocked (CSRF protection)." }, { status: 403 })
         );
       }
-      if (originHdr && !isAllowedUrl(originHdr)) {
-        return hideServerFingerprintHeaders(
+      if (originHdr && !hasValidOrigin) {
+        return finalizeResponse(
+          request,
           NextResponse.json({ error: "Cross-origin request blocked (CSRF protection)." }, { status: 403 })
         );
       }
-      if (!originHdr && refererHdr && !isAllowedUrl(refererHdr)) {
-        return hideServerFingerprintHeaders(
+      if (!originHdr && refererHdr && !hasValidReferer) {
+        return finalizeResponse(
+          request,
           NextResponse.json({ error: "Cross-origin referer blocked (CSRF protection)." }, { status: 403 })
+        );
+      }
+      if (!hasValidOrigin && !hasValidReferer && !isSameOriginFetch) {
+        return finalizeResponse(
+          request,
+          NextResponse.json(
+            { error: "Missing same-origin verification headers (CSRF protection)." },
+            { status: 403 }
+          )
         );
       }
     }
@@ -203,6 +245,8 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/images/") ||
     pathname.startsWith("/cdn/storage") ||
     pathname === "/api/health" ||
+    pathname === "/api/livez" ||
+    pathname === "/api/readyz" ||
     pathname.startsWith("/api/public/") ||
     pathname.startsWith("/api/highlights") ||
     pathname.startsWith("/api/payments/kora-webhook") ||
@@ -211,7 +255,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/api/cron");
 
   if (isPublicPage) {
-    return hideServerFingerprintHeaders(NextResponse.next());
+    return finalizeResponse(request, NextResponse.next());
   }
 
   // Bypass auth0.middleware on /auth/logout so app/auth/logout/route.ts runs directly.

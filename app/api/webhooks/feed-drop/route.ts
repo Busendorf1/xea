@@ -74,8 +74,15 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 2. Check timing-safe `x-webhook-secret` header (no cookie-only CSRF fallback)
+    // 2. Check timing-safe `x-webhook-secret` header (enforce timestamp skew whenever provided)
     if (!isAuthorized && supabaseWebhookSecret) {
+      if (timestampHeader) {
+        const ts = parseInt(timestampHeader, 10);
+        if (Number.isNaN(ts) || Math.abs(Date.now() - ts) > 5 * 60 * 1000) {
+          void recordSecuritySignal("webhook_signature_invalid", { req, detail: "feed-drop: shared-secret timestamp expired/out of bounds" });
+          return NextResponse.json({ error: "Webhook timestamp expired or out of bounds" }, { status: 401 });
+        }
+      }
       try {
         const secretBuf = Buffer.from(webhookSecret, "utf8");
         const providedBuf = Buffer.from(supabaseWebhookSecret, "utf8");

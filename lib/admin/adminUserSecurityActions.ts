@@ -259,27 +259,19 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
   await supabaseAdmin.from("bidded_ads").delete().eq("user_email", emailLower).then(() => {}, () => {});
 
   if (!rpcSucceeded) {
-    try {
-      const { archiveRowsToRecoveryTrash } = await import("../services/recoveryService");
-      const { createHash } = await import("crypto");
-      const pseudo = `deleted_${createHash("sha384").update(emailLower).digest("hex").slice(0, 32)}`;
-      const dpPaths =
-        previousUser.profileImage && String(previousUser.profileImage).includes("/dp/")
-          ? [{ bucket: "dp", path: String(previousUser.profileImage).split("/dp/")[1].split("?")[0] }]
-          : [];
-      await archiveRowsToRecoveryTrash({
-        actionType: "admin_delete_user",
-        sourceTable: "users",
-        rows: [{ ...previousUser, _recovery_ledger_pseudonym: pseudo }],
-        deletedBy: `admin:${adminEmail}`,
-        reason: "Admin permanent account deletion fallback",
-        extraStorageObjects: [
-          ...dpPaths,
-          ...adFilesToRemove.map((p) => ({ bucket: "ad-media", path: p })),
-          ...newsFilesToRemove.map((p) => ({ bucket: "news", path: p })),
-        ],
-      });
-    } catch {}
+    // Permanent deletion: NO recovery_trash snapshot; env-only keyed HMAC-SHA-256 pseudonymisation
+    const { createHmac } = await import("crypto");
+    const amlSalt = (process.env.PSEUDONYM_SALT || process.env.PII_ENCRYPTION_KEY || "").trim();
+    const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
+    if (!amlSalt && isStrictProd) {
+      return NextResponse.json(
+        { error: "Missing PSEUDONYM_SALT / PII_ENCRYPTION_KEY for permanent deletion." },
+        { status: 503 }
+      );
+    }
+    const pseudonym = `deleted_hmac_${createHmac("sha256", amlSalt || "test-only-ephemeral-hmac-key")
+      .update(emailLower)
+      .digest("hex")}`;
 
     const [upRow, downRows, mutualRows] = await Promise.all([
       supabaseAdmin.from("referrals").select("referrer_email").eq("referee_email", emailLower).maybeSingle(),
@@ -304,11 +296,19 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
         .eq("email", holder.email);
     }
 
-    const { createHash } = await import("crypto");
-    const pseudonym = `deleted_${createHash("sha384").update(emailLower).digest("hex").slice(0, 32)}`;
     await Promise.allSettled([
       supabaseAdmin.from("payments").update({ user_email: pseudonym }).eq("user_email", emailLower),
       supabaseAdmin.from("forfeited_balances").update({ user_email: pseudonym, username: null }).eq("user_email", emailLower),
+      supabaseAdmin.from("ad_bookmarks").update({ user_email: pseudonym }).eq("user_email", emailLower),
+      supabaseAdmin.from("ad_bookmark_messages").update({ sender_email: pseudonym }).eq("sender_email", emailLower),
+      supabaseAdmin.from("ad_poll_votes").update({ user_email: pseudonym }).eq("user_email", emailLower),
+      supabaseAdmin.from("ad_8h_engagement_windows").update({ user_email: pseudonym }).eq("user_email", emailLower),
+      supabaseAdmin.from("wallet_atomic_ops").update({ user_email: pseudonym }).eq("user_email", emailLower),
+      supabaseAdmin.from("ledger_entries").update({ sender_email: pseudonym }).eq("sender_email", emailLower),
+      supabaseAdmin.from("ledger_entries").update({ recipient_email: pseudonym }).eq("recipient_email", emailLower),
+      supabaseAdmin.from("ledger_hmac_seals").update({ user_email: pseudonym }).eq("user_email", emailLower),
+      supabaseAdmin.from("withdrawal_security_audits").update({ user_email: pseudonym }).eq("user_email", emailLower),
+      supabaseAdmin.from("platform_fee_ledger").update({ user_email: pseudonym }).eq("user_email", emailLower),
       supabaseAdmin.from("users").update({ referred_by: null }).eq("referred_by", emailLower),
       previousUser.referral_code
         ? supabaseAdmin.from("users").update({ referred_by: null }).eq("referred_by", previousUser.referral_code)
@@ -389,6 +389,14 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
       : Promise.resolve(),
     purgeDeletedUserFromAgentCaches({ email: emailLower, ...graph }),
     deleteAuth0IdentitiesByEmail(emailLower),
+    (async () => {
+      try {
+        const ch = (await import("@/lib/clickhouse")) as Record<string, any>;
+        if (typeof ch.deleteClickHouseUserData === "function") {
+          await ch.deleteClickHouseUserData(emailLower);
+        }
+      } catch {}
+    })(),
     supabaseAdmin.rpc("delete_auth_user_by_email", { p_email: emailLower }),
     redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 2592000),
     redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 2592000),

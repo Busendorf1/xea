@@ -108,10 +108,18 @@ async function claimPaymentForProcessing(payment: any, batchMeta: Record<string,
   return true;
 }
 
+const RENEW_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("EXPIRE", KEYS[1], tonumber(ARGV[2]))
+end
+return 0
+`;
+
 async function handleCron(req: NextRequest) {
   const lockKey = "REDIS_LOCK:cron:process_payouts";
   const lockOwner = crypto.randomUUID();
   let lockAcquired = false;
+  let lockRenewTimer: NodeJS.Timeout | null = null;
 
   try {
     // 1. Mandatory timing-safe CRON_SECRET verification
@@ -144,6 +152,14 @@ async function handleCron(req: NextRequest) {
         });
       }
       lockAcquired = true;
+      if (typeof (redisConnection as any).eval === "function") {
+        lockRenewTimer = setInterval(() => {
+          if (isRedisReady()) {
+            (redisConnection as any).eval(RENEW_LOCK_LUA, 1, lockKey, lockOwner, 300).catch(() => {});
+          }
+        }, 60_000);
+        if (typeof lockRenewTimer.unref === "function") lockRenewTimer.unref();
+      }
     } catch (redisLockErr) {
       console.error("❌ Distributed cron lock error (fail-closed):", redisLockErr);
       return NextResponse.json(
@@ -727,11 +743,18 @@ async function handleCron(req: NextRequest) {
     console.error("❌ Cron: Unexpected crash in process-payouts:", err);
     return NextResponse.json({ error: "Cron task failed" }, { status: 500 });
   } finally {
+    if (lockRenewTimer) {
+      clearInterval(lockRenewTimer);
+      lockRenewTimer = null;
+    }
     if (lockAcquired) {
       if (typeof (redisConnection as any).eval === "function") {
         await (redisConnection as any).eval(RELEASE_LOCK_LUA, 1, lockKey, lockOwner).catch(() => {});
-      } else {
-        await redisConnection.del(lockKey).catch(() => {});
+      } else if (typeof (redisConnection as any).get === "function") {
+        const cur = await redisConnection.get(lockKey).catch(() => null);
+        if (cur === lockOwner) {
+          await redisConnection.del(lockKey).catch(() => {});
+        }
       }
     }
   }

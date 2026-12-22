@@ -120,7 +120,7 @@ describe("Kora, Admin Free Publish PIN Bypass, Highlight Schedule & 500M Scale F
     expect(schedule.remainingText).toContain("remaining");
   });
 
-  it("formatPublisherProfile & sanitizePublicFeedItems derive safe author fields without leaking email or lastName", () => {
+  it("formatPublisherProfile & sanitizePublicFeedItems use neutral labels without deriving handles from email or leaking PII", () => {
     const formatted = formatPublisherProfile({
       email: "jane.doe@example.com",
       firstName: "",
@@ -130,14 +130,17 @@ describe("Kora, Admin Free Publish PIN Bypass, Highlight Schedule & 500M Scale F
       monetized: true,
     });
 
-    expect(formatted.username).toBe("jane.doe");
-    expect(formatted.firstName).toBe("Jane Doe");
+    expect(formatted.username).toBe("");
+    expect(formatted.firstName).toBe("Member");
+    expect(JSON.stringify(formatted)).not.toContain("jane.doe");
+    expect(JSON.stringify(formatted)).not.toContain("Jane Doe");
     expect(JSON.stringify(formatted)).not.toContain("SecretSurname");
     expect(JSON.stringify(formatted)).not.toContain("@example.com");
 
     const pubKey = getOpaquePublisherKey("jane.doe@example.com");
     const rawItems: Array<Record<string, any>> = [
       { id: "hl-1", user_email: "jane.doe@example.com", title: "Hi" },
+      { id: "hl-2", user_email: "sponsor@example.com", is_platform_post: true, title: "Announcement" },
     ];
     const { items } = sanitizePublicFeedItems(
       rawItems,
@@ -145,11 +148,15 @@ describe("Kora, Admin Free Publish PIN Bypass, Highlight Schedule & 500M Scale F
       { viewerEmail: "viewer@example.com" }
     );
     expect(items[0].publisher_key).toBe(pubKey);
-    expect(items[0].author_name).toBe("Jane Doe");
-    expect(items[0].author_handle).toBe("jane.doe");
+    expect(items[0].author_name).toBe("Member");
+    expect(items[0].author_handle).toBeUndefined();
     expect(items[0].user_email).toBeUndefined();
+    expect(items[1].author_name).toBe("Sponsor");
+    expect(items[1].author_handle).toBeUndefined();
+    expect(items[1].user_email).toBeUndefined();
     expect(JSON.stringify(items)).not.toContain("SecretSurname");
-    expect(JSON.stringify(items)).not.toContain("jane.doe@example.com");
+    expect(JSON.stringify(items)).not.toContain("jane.doe");
+    expect(JSON.stringify(items)).not.toContain("Jane Doe");
   });
 
   it("Edge notificationsStatement queries global_announcements with read column and 500M audit removes exact email ilike calls", () => {

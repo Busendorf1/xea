@@ -20,6 +20,91 @@ export interface FallbackEarningPaymentContext {
   netCredited: number;
 }
 
+async function rollbackEdgeAdImpressionSlot(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  params: {
+    adId: string;
+    previousImpCount: number | null;
+    previousCompletedAt: string | null;
+    claimedImpCount: number;
+    targetImpressions: number;
+  },
+): Promise<void> {
+  try {
+    let expectedCount = params.claimedImpCount;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const targetCount = expectedCount - 1;
+      const nextImpVal =
+        attempt === 0 && params.previousImpCount === null && targetCount === 0
+          ? null
+          : Math.max(0, targetCount);
+      const shouldClearCompleted =
+        params.previousCompletedAt === null &&
+        (params.targetImpressions <= 0 || targetCount < params.targetImpressions);
+      const payload: Record<string, unknown> = { impression_count: nextImpVal };
+      if (attempt === 0) {
+        payload.completed_at = params.previousCompletedAt;
+      } else if (shouldClearCompleted) {
+        payload.completed_at = null;
+      }
+      const { data: rb } = await supabase
+        .from("addsactive")
+        .update(payload)
+        .eq("id", params.adId)
+        .eq("impression_count", expectedCount)
+        .select("id")
+        .maybeSingle();
+      if (rb) return;
+      const { data: latest } = await supabase
+        .from("addsactive")
+        .select("impression_count")
+        .eq("id", params.adId)
+        .maybeSingle();
+      const latestCount = Number(latest?.impression_count);
+      if (!Number.isFinite(latestCount) || latestCount <= 0) return;
+      expectedCount = latestCount;
+    }
+  } catch (err) {
+    console.error("Failed to roll back addsactive impression slot:", err);
+  }
+}
+
+async function rollbackEdgeAdImpressionRecord(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  params: {
+    adId: string;
+    cleanEmail: string;
+    existingImp: Record<string, unknown> | null | undefined;
+    nowIso: string;
+  },
+): Promise<void> {
+  try {
+    if (params.existingImp?.id) {
+      await supabase
+        .from("ad_impressions")
+        .update({
+          view_count: Number(params.existingImp.view_count || 0),
+          today_view_count: Number(params.existingImp.today_view_count || 0),
+          last_viewed_at: params.existingImp.last_viewed_at ?? null,
+        })
+        .eq("id", params.existingImp.id)
+        .eq("last_viewed_at", params.nowIso);
+    } else {
+      await supabase
+        .from("ad_impressions")
+        .delete()
+        .eq("ad_id", params.adId)
+        .eq("user_email", params.cleanEmail)
+        .eq("view_count", 1)
+        .eq("last_viewed_at", params.nowIso);
+    }
+  } catch (err) {
+    console.error("Failed to roll back ad_impressions record:", err);
+  }
+}
+
 export async function executeDirectDbEarnFallback(params: {
   // deno-lint-ignore no-explicit-any
   supabase: any;
@@ -133,7 +218,7 @@ export async function executeDirectDbEarnFallback(params: {
     .maybeSingle();
 
   const existingViews = Number(existingImp?.view_count || 0);
-  const edgePlan = computeCampaignBroadeningPlanEdge(adRow);
+  const edgePlan = computeCampaignBroadeningPlanEdge({ ...adRow, id: String(adRow.id ?? adId) });
   const effCap = Math.max(freqCap, edgePlan.effectiveUserCap);
   if (existingViews >= effCap) {
     return jsonResponse(
@@ -213,12 +298,15 @@ export async function executeDirectDbEarnFallback(params: {
   }
 
   const nextImpCount = currentImpCount + 1;
+  const previousImpCount = adRow.impression_count == null ? null : currentImpCount;
+  const previousCompletedAt = adRow.completed_at ?? null;
   const isNowExhausted = targetImpressions > 0 && nextImpCount >= targetImpressions;
+  const nowIso = new Date().toISOString();
   let adUpdQuery = supabase
     .from("addsactive")
     .update({
       impression_count: nextImpCount,
-      completed_at: isNowExhausted ? new Date().toISOString() : adRow.completed_at,
+      completed_at: isNowExhausted ? nowIso : adRow.completed_at,
     })
     .eq("id", adId);
   adUpdQuery = adRow.impression_count == null
@@ -233,22 +321,41 @@ export async function executeDirectDbEarnFallback(params: {
     );
   }
 
-  const nowIso = new Date().toISOString();
   const todayIso = nowIso.slice(0, 10);
   const lastDay = existingImp?.last_viewed_at ? String(existingImp.last_viewed_at).slice(0, 10) : "";
+  let impWriteErr: unknown = null;
   if (existingImp?.id) {
-    await supabase
+    const res = await supabase
       .from("ad_impressions")
       .update({
         view_count: existingViews + 1,
         today_view_count: lastDay === todayIso ? Number(existingImp.today_view_count || 0) + 1 : 1,
         last_viewed_at: nowIso,
       })
-      .eq("id", existingImp.id);
+      .eq("id", existingImp.id)
+      .eq("view_count", existingViews)
+      .select("id")
+      .maybeSingle();
+    impWriteErr = res?.error ?? (!res?.data ? new Error("CONCURRENT_IMPRESSION_UPDATE") : null);
   } else {
-    await supabase.from("ad_impressions").insert([
+    const res = await supabase.from("ad_impressions").insert([
       { ad_id: adId, user_email: cleanEmail, view_count: 1, today_view_count: 1, last_viewed_at: nowIso },
     ]);
+    impWriteErr = res?.error ?? null;
+  }
+
+  if (impWriteErr) {
+    await rollbackEdgeAdImpressionSlot(supabase, {
+      adId,
+      previousImpCount,
+      previousCompletedAt,
+      claimedImpCount: nextImpCount,
+      targetImpressions,
+    });
+    return jsonResponse(
+      { success: false, code: "CONCURRENT_CLAIM", error: "Impression slot claimed concurrently. Please refresh." },
+      409,
+    );
   }
 
   const nextClicks = Number(user.monetization_clicks || 0) + 1;
@@ -277,7 +384,7 @@ export async function executeDirectDbEarnFallback(params: {
   const nextBalance = Math.round((currentBal + netCredited) * 100) / 100;
   const nextMonetized = hasCancelled ? "false" : currentlyMonetized || nextClicks >= 500 ? "true" : "false";
 
-  const { data: casUpdatedUser, error: casErr } = await supabase
+  let userCasQuery = supabase
     .from("users")
     .update({
       balance: nextBalance,
@@ -287,12 +394,38 @@ export async function executeDirectDbEarnFallback(params: {
       ...(nextMonetized === "true" && !currentlyMonetized ? { monetized_at: nowIso } : {}),
       last_active_at: nowIso,
     })
-    .eq("id", user.id)
-    .eq("balance", user.balance)
+    .eq("id", user.id);
+  userCasQuery = user.balance == null
+    ? userCasQuery.is("balance", null)
+    : userCasQuery.eq("balance", user.balance);
+  userCasQuery = user.monetization_clicks == null
+    ? userCasQuery.is("monetization_clicks", null)
+    : userCasQuery.eq("monetization_clicks", user.monetization_clicks);
+  const { data: casUpdatedUser, error: casErr } = await userCasQuery
     .select("id")
     .maybeSingle();
 
   if (casErr || !casUpdatedUser) {
+    await Promise.all([
+      rollbackEdgeAdImpressionRecord(supabase, { adId, cleanEmail, existingImp, nowIso }),
+      rollbackEdgeAdImpressionSlot(supabase, {
+        adId,
+        previousImpCount,
+        previousCompletedAt,
+        claimedImpCount: nextImpCount,
+        targetImpressions,
+      }),
+    ]);
+    if (casErr) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "DB_ERROR",
+          error: "Unable to update wallet balance right now. Please retry.",
+        },
+        503,
+      );
+    }
     return jsonResponse(
       {
         success: false,

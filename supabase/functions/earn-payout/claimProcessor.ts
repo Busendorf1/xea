@@ -4,10 +4,12 @@ import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNo
 import { upstashPipeline } from "../_shared/rateLimit.ts";
 import { computeCampaignBroadeningPlanEdge } from "../_shared/targetingRank.ts";
 import {
+  acquireEdgeEarnClaimLockAndPace,
   archiveExhaustedAd,
-  burnEdgeEarnTokensAndPace,
   checkEdgeEarnTokenReplay,
+  commitEdgeEarnTokens,
   extractFeedTokenParams,
+  releaseEdgeEarnClaimLockAndPace,
   verifyEarnDwellAndTokens,
 } from "./tokenAndArchive.ts";
 import {
@@ -345,21 +347,24 @@ export async function handleEarnClaim(
     }
   }
 
-  // Reserve ad budget in Redis + atomically burn earn token & pace lock right before DB claim
-  const [budgetSlot, burnRes] = await Promise.all([
+  // Reserve ad budget in Redis + acquire owner-token claim & pace lock (do NOT burn earn/feed/progress tokens until claim succeeds!)
+  const [budgetSlot, lockRes] = await Promise.all([
     reserveEdgeAdBudgetSlot(adId, adRow),
-    burnEdgeEarnTokensAndPace(cleanEmail, replayPrecheck.tokenHash),
+    acquireEdgeEarnClaimLockAndPace(cleanEmail, replayPrecheck.tokenHash),
   ]);
 
-  if (!burnRes.ok) {
+  if (!lockRes.ok) {
     if (budgetSlot.reserved) await releaseEdgeAdBudgetSlot(adId);
     return jsonResponse(
-      { success: false, code: burnRes.code, error: burnRes.error },
-      burnRes.status,
+      { success: false, code: lockRes.code, error: lockRes.error },
+      lockRes.status,
     );
   }
 
   if (budgetSlot.exhausted) {
+    if (lockRes.lockedInRedis) {
+      await releaseEdgeEarnClaimLockAndPace(cleanEmail, replayPrecheck.tokenHash, lockRes.lockOwner);
+    }
     await archiveExhaustedAd(supabase, adRow, Math.max(currentImpCount, targetImpressions));
     return jsonResponse({
       success: false,
@@ -400,6 +405,11 @@ export async function handleEarnClaim(
     if (rpcResult.success === false) {
       if (budgetSlot.reserved) await releaseEdgeAdBudgetSlot(adId);
       const code = String(rpcResult.code || "EARN_REJECTED");
+      if (code === "ALREADY_EARNED") {
+        await commitEdgeEarnTokens(cleanEmail, replayPrecheck.tokenHash, lockRes.lockOwner);
+      } else if (lockRes.lockedInRedis) {
+        await releaseEdgeEarnClaimLockAndPace(cleanEmail, replayPrecheck.tokenHash, lockRes.lockOwner);
+      }
       const status =
         code === "ALREADY_EARNED" ||
         code === "FREQUENCY_CAP_REACHED" ||
@@ -425,6 +435,9 @@ export async function handleEarnClaim(
         status,
       );
     }
+
+    // Commit permanent earn/feed/progress token burns ONLY after claim_ad_earning_atomic succeeds
+    await commitEdgeEarnTokens(cleanEmail, replayPrecheck.tokenHash, lockRes.lockOwner);
 
     const nextImpCount = currentImpCount + 1;
     if (targetImpressions > 0 && nextImpCount >= targetImpressions) {
@@ -490,6 +503,7 @@ export async function handleEarnClaim(
       ["DEL", `monetize:status:v2:${cleanEmail}`],
       ["DEL", `monetize:status:${cleanEmail}`],
       ["SET", `user:live_clicks:v2:${cleanEmail}`, String(resultClicks), "EX", 86400],
+      ["SET", `user:last_earn_at:${cleanEmail}`, String(Date.now()), "EX", 1800],
       ["LPUSH", `user:earn_history:${cleanEmail}`, String(Date.now())],
       ["LTRIM", `user:earn_history:${cleanEmail}`, 0, 49],
       ["EXPIRE", `user:earn_history:${cleanEmail}`, 86400],
@@ -509,7 +523,7 @@ export async function handleEarnClaim(
       const nextAtMs = Date.now() + resolvedSpacingMs - 120_000;
       postEarnCmds.push(["SET", edgeEarnCdKey, String(nextAtMs), "EX", spacingTtlSec]);
     }
-    upstashPipeline(postEarnCmds).catch(() => {});
+    await upstashPipeline(postEarnCmds).catch(() => {});
 
     const resultHasCancelled = Boolean(rpcResult.has_cancelled_monetization);
     const resultMonetized =
@@ -574,6 +588,9 @@ export async function handleEarnClaim(
 
   if (!isMissingRpcFn) {
     if (budgetSlot.reserved) await releaseEdgeAdBudgetSlot(adId);
+    if (lockRes.lockedInRedis) {
+      await releaseEdgeEarnClaimLockAndPace(cleanEmail, replayPrecheck.tokenHash, lockRes.lockOwner);
+    }
     console.error("claim_ad_earning_atomic transient failure (failing closed):", rpcErrMsg || "no result");
     return jsonResponse(
       {
@@ -586,7 +603,7 @@ export async function handleEarnClaim(
   }
 
   // Direct DB Fallback ONLY when RPC function has not yet been migrated
-  return executeDirectDbEarnFallback({
+  const fallbackRes = await executeDirectDbEarnFallback({
     supabase,
     adId,
     cleanEmail,
@@ -597,4 +614,16 @@ export async function handleEarnClaim(
     earnedRate,
     onRecordPayment: (ctx) => insertFallbackEarningPayment(supabase, ctx),
   });
+  if (fallbackRes.ok) {
+    await commitEdgeEarnTokens(cleanEmail, replayPrecheck.tokenHash, lockRes.lockOwner);
+    await upstashPipeline([
+      ["SET", `user:last_earn_at:${cleanEmail}`, String(Date.now()), "EX", 1800],
+    ]).catch(() => {});
+  } else {
+    if (budgetSlot.reserved) await releaseEdgeAdBudgetSlot(adId);
+    if (lockRes.lockedInRedis) {
+      await releaseEdgeEarnClaimLockAndPace(cleanEmail, replayPrecheck.tokenHash, lockRes.lockOwner);
+    }
+  }
+  return fallbackRes;
 }

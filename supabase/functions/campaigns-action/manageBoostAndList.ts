@@ -5,6 +5,7 @@ import { deductWalletAtomic, refundWalletAtomic } from "../_shared/paymentActiva
 import { initializePayment } from "../_shared/payoutProvider.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
 import { checkEdgeFinancialSecurityGuards } from "../_shared/securityControls.ts";
+import { validateSafeUrl } from "../_shared/urlValidation.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
 import { buildEdgeCampaignAnalyticsPayload, computeAdSpendMetricsEdge } from "./analytics.ts";
 import { normalizePollCountsEdge, normalizePollOptionsEdge } from "./engagementPollVote.ts";
@@ -19,28 +20,31 @@ const ALLOWED_BOOST_CALLBACK_HOSTS = new Set([
 
 function sanitizeEdgeBoostCallbackUrl(rawInput: unknown): string {
   const raw = String(rawInput || "").trim();
-  if (!raw) return "xea-auth://payment-callback";
-  if (raw.startsWith("xea-auth://") || raw.startsWith("xea://") || raw.startsWith("paayh://")) {
+  if (!raw || raw.includes("\\")) return "xea-auth://payment-callback";
+  if (/^(?:xea-auth|xea|paayh):\/\/[a-zA-Z0-9._\-/:?=&%#]+$/.test(raw)) {
     return raw;
   }
   const supaUrl = (Deno.env.get("SUPABASE_URL") || "").toLowerCase();
   const isProd =
     (Deno.env.get("NODE_ENV") || Deno.env.get("DENO_ENV") || "").toLowerCase() === "production" ||
     Boolean(supaUrl && !supaUrl.includes("localhost") && !supaUrl.includes("127.0.0.1"));
-  if (!isProd && raw.startsWith("exp://")) {
+  if (!isProd && /^exp:\/\/[a-zA-Z0-9._\-/:?=&%#]+$/.test(raw)) {
     return raw;
   }
-  try {
-    const parsed = new URL(raw);
-    const host = parsed.hostname.toLowerCase();
-    if (
-      (parsed.protocol === "https:" && ALLOWED_BOOST_CALLBACK_HOSTS.has(host)) ||
-      (!isProd && (host === "localhost" || host === "127.0.0.1"))
-    ) {
-      return parsed.toString();
+  const checked = validateSafeUrl(raw, { allowRelativePath: false });
+  if (checked.valid && checked.sanitized) {
+    try {
+      const parsed = new URL(checked.sanitized);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        (parsed.protocol === "https:" && ALLOWED_BOOST_CALLBACK_HOSTS.has(host)) ||
+        (!isProd && (host === "localhost" || host === "127.0.0.1"))
+      ) {
+        return parsed.toString();
+      }
+    } catch {
+      // Reject invalid / open-redirect URLs
     }
-  } catch {
-    // Reject invalid / open-redirect URLs
   }
   return "xea-auth://payment-callback";
 }
@@ -163,7 +167,7 @@ export async function handleBoostCampaignOrHighlight(
             ? ` (about ${h}h remaining)`
             : ` (about ${m}m remaining)`;
       return errorResponse(
-        `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Payments are restricted until the hold expires${remLabel}.`,
+        `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Withdrawals, outgoing and incoming transfers, and wallet payments are restricted until the hold expires${remLabel}.`,
         403,
         { code: "SECURITY_HOLD_ACTIVE", securityHoldUntil: holdRow.security_hold_until },
       );
@@ -246,7 +250,7 @@ export async function handleBoostCampaignOrHighlight(
       return errorResponse(initRes.error || "Failed to initialize payment gateway.", 502);
     }
 
-    await supabase.from("payments").insert([
+    const { error: cardPayErr } = await supabase.from("payments").insert([
       {
         user_email: cleanEmail,
         reference: boostRef,
@@ -256,12 +260,17 @@ export async function handleBoostCampaignOrHighlight(
         description: `Card payment boost top-up (${action})`,
         metadata: {
           ...boostMeta,
+          currency: "NGN",
           provider: initRes.provider,
           kora_reference: initRes.reference !== boostRef ? initRes.reference : undefined,
           gateway_reference: initRes.reference !== boostRef ? initRes.reference : undefined,
         },
       },
     ]);
+    if (cardPayErr) {
+      console.error("boost card payments.insert failed:", cardPayErr.message || cardPayErr);
+      return errorResponse("Failed to record boost payment session. Please try again.", 500);
+    }
 
     return jsonResponse({
       success: true,
@@ -288,10 +297,26 @@ export async function handleBoostCampaignOrHighlight(
     }
   }
 
+  const hasRedisConfig = Boolean(
+    (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim() &&
+      (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
+  );
   const boostLockKey = `lock:boost:${targetId}`;
   const boostLockOwner = crypto.randomUUID();
-  const lockPipe = await upstashPipeline([["SET", boostLockKey, boostLockOwner, "NX", "EX", 15]]).catch(() => null);
-  if (lockPipe && lockPipe[0]?.result !== "OK") {
+  const lockPipe = await upstashPipeline([["SET", boostLockKey, boostLockOwner, "NX", "EX", 60]]).catch(() => null);
+  if (!lockPipe) {
+    if (hasRedisConfig) {
+      return errorResponse(
+        "Boost service is temporarily unavailable. Please try again in a moment.",
+        503,
+      );
+    }
+  } else if (lockPipe[0]?.error) {
+    return errorResponse(
+      "Boost service is temporarily unavailable. Please try again in a moment.",
+      503,
+    );
+  } else if (lockPipe[0]?.result !== "OK") {
     return errorResponse(
       "A boost for this campaign is already being processed. Please wait a few seconds.",
       409,
@@ -353,7 +378,7 @@ export async function handleBoostCampaignOrHighlight(
       );
     }
 
-    await supabase.from("payments").insert([
+    const { error: walletPayErr } = await supabase.from("payments").insert([
       {
         user_email: cleanEmail,
         reference: boostRef,
@@ -369,6 +394,13 @@ export async function handleBoostCampaignOrHighlight(
         },
       },
     ]);
+    if (walletPayErr) {
+      console.error("boost wallet payments.insert failed:", walletPayErr.message || walletPayErr, {
+        boostRef,
+        action,
+        targetId,
+      });
+    }
 
     return jsonResponse({
       success: true,
@@ -378,6 +410,7 @@ export async function handleBoostCampaignOrHighlight(
       boostedAmount: effectiveCost,
       boostedAt: new Date().toISOString(),
       newBalance,
+      ...(walletPayErr ? { ledgerSyncPending: true } : {}),
       message: "Boost applied successfully!",
     });
   } finally {

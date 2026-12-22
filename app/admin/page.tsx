@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { auth0 } from "@/lib/auth0";
 import { redirect } from "next/navigation";
 import AdminDashboardClient from "@/components/AdminDashboardClient/page";
@@ -6,6 +7,11 @@ import { isAdminEmail, getAccountAccessStatus, isSessionRevokedByLogout } from "
 import { AlertTriangle } from "lucide-react";
 import { AdminDialogProvider } from "@/components/ui/AdminDialog";
 import loginStyles from "./adminLogin.module.css";
+
+export const metadata: Metadata = {
+  title: "Admin Console | Paayh",
+  robots: { index: false, follow: false },
+};
 
 function renderAccessDeniedCard(title: string, message: React.ReactNode) {
   return (

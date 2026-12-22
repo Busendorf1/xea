@@ -8,22 +8,30 @@ function isEmailLikeEdge(value: unknown): boolean {
   return trimmed.includes("@") || /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(trimmed);
 }
 
-function deriveSafeHandleFromEmailEdge(email: string | null | undefined): string {
-  const lower = String(email || "").toLowerCase().trim();
-  if (!lower || !lower.includes("@")) return "";
-  const local = lower.split("@")[0].split("+")[0] || "";
-  const cleaned = local.replace(/[^a-z0-9._-]/g, "").replace(/^[._-]+|[._-]+$/g, "").slice(0, 24);
-  return cleaned || "";
-}
-
-function formatHandleAsDisplayNameEdge(handle: string): string {
-  if (!handle) return "";
-  return handle
-    .split(/[._-]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ")
-    .trim();
+function parseMutualTargetsEdge(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((t) => String(t ?? "").toLowerCase().trim()).filter(Boolean);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed.map((t) => String(t ?? "").toLowerCase().trim()).filter(Boolean);
+        }
+      } catch {
+        // Fall through to Postgres array parsing
+      }
+    }
+    return trimmed
+      .replace(/^\{|\}$/g, "")
+      .split(",")
+      .map((s) => s.trim().replace(/^["']+|["']+$/g, "").toLowerCase())
+      .filter(Boolean);
+  }
+  return [];
 }
 
 export async function getOpaquePublisherKeyEdge(email: string | null | undefined): Promise<string> {
@@ -99,9 +107,7 @@ export async function hydrateEdgePublisherProfiles(
     const safeUsername = rawUsername && !isEmailLikeEdge(rawUsername) ? rawUsername : "";
     const rawBiz = typeof p.business_name === "string" ? p.business_name.trim() : "";
     const safeBiz = rawBiz && !isEmailLikeEdge(rawBiz) ? rawBiz : "";
-    const fallbackHandle =
-      !safeUsername && !safeBiz && !decFirst ? deriveSafeHandleFromEmailEdge(lower) : "";
-    const safeFirst = decFirst || formatHandleAsDisplayNameEdge(fallbackHandle);
+    const safeFirst = decFirst || safeBiz || (safeUsername ? "" : "Member");
     const hasCancelled = Boolean(p.has_cancelled_monetization);
     const isExempt = Boolean(p.is_career || p.is_affiliate || isAdminEmail(lower));
     const dbMonetized =
@@ -110,7 +116,7 @@ export async function hydrateEdgePublisherProfiles(
     const clicks = Number(p.monetization_clicks || 0);
     const profileObj: Record<string, unknown> = {
       publisher_key: pubKey,
-      username: safeUsername || fallbackHandle,
+      username: safeUsername,
       business_name: safeBiz,
       firstName: safeFirst,
       profileImage: p.profileImage || "",
@@ -164,7 +170,7 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
           (rawEmail && isAdminEmail(rawEmail)) ||
           item?.ad_type === "admin_broadcast",
       );
-      const rawMutualTargets = Array.isArray(item?.mutual_targets) ? item.mutual_targets : [];
+      const rawMutualTargets = parseMutualTargetsEdge(item?.mutual_targets);
       const isMutualTarget =
         item?.is_mutual_target === true ||
         Boolean(
@@ -198,6 +204,11 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
       delete cloned.target_behavior_segments;
       if (pubKey) cloned.publisher_key = pubKey;
 
+      const neutralFallbackName = isPlatformPost
+        ? "Paayh"
+        : item?.ad_type === "business" || item?.ad_type === "product_sales"
+          ? "Sponsor"
+          : "Member";
       const resolvedName =
         profBiz ||
         profFirst ||
@@ -207,7 +218,7 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
         !/^enc:v[12]:/.test(String(item.author_name))
           ? String(item.author_name).trim()
           : "") ||
-        formatHandleAsDisplayNameEdge(deriveSafeHandleFromEmailEdge(rawEmail));
+        neutralFallbackName;
       const resolvedHandle =
         profUser ||
         (typeof item?.author_handle === "string" &&
@@ -215,7 +226,7 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
         !/^enc:v[12]:/.test(String(item.author_handle))
           ? String(item.author_handle).trim().replace(/^@+/, "")
           : "") ||
-        deriveSafeHandleFromEmailEdge(rawEmail);
+        "";
 
       if (resolvedName && !cloned.author_name) cloned.author_name = resolvedName;
       if (resolvedHandle && !cloned.author_handle) cloned.author_handle = resolvedHandle;

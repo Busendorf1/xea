@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
@@ -5,11 +6,25 @@ import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { hlsQueue } from "@/lib/queue";
 
 const ALLOWED_VIDEO_BUCKETS = new Set(["ad-media", "news"]);
-const ALLOWED_VIDEO_EXTENSIONS = new Set(["mp4", "webm", "mov", "m4v"]);
+const ALLOWED_VIDEO_EXTENSION_MIMES: Record<string, string[]> = {
+  mp4: ["video/mp4"],
+  webm: ["video/webm"],
+  mov: ["video/quicktime", "video/mp4"],
+  m4v: ["video/x-m4v", "video/mp4"],
+};
 const ALLOWED_HLS_TABLES = new Set(["adds", "addsactive", "news", "newsactive"]);
 const MAX_VIDEO_DURATION_SECONDS = 180;
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB direct to Storage (bypasses Vercel 4.5MB Serverless cap)
 const SIGNED_UPLOAD_HLS_DELAY_MS = 15000; // Allow client to finish uploading to Storage before FFmpeg fetches source
+
+function matchesVideoMagicBytes(bytes: Uint8Array, ext: string): boolean {
+  if (bytes.length < 12) return false;
+  if (ext === "webm") {
+    return bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+  }
+  // MP4 / MOV / M4V ISO BMFF container ('ftyp' at offset 4)
+  return bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+}
 
 /**
  * POST /api/campaigns/upload-video-url
@@ -35,13 +50,47 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json().catch(() => ({}));
     const bucket = String(body.bucket || "ad-media").trim();
-    const rawFileName = String(body.fileName || "video.mp4").trim();
-    const durationSeconds = Number(body.durationSeconds);
-    const fileSizeBytes = Number(body.fileSizeBytes || 0);
 
     if (!ALLOWED_VIDEO_BUCKETS.has(bucket)) {
       return NextResponse.json({ error: "Invalid storage bucket." }, { status: 400 });
     }
+
+    const ownerHash = crypto
+      .createHash("sha256")
+      .update(email.toLowerCase().trim())
+      .digest("hex")
+      .slice(0, 16);
+
+    // Post-upload verification hook (magic-byte + size verification; deletes spoofed files)
+    if (body.action === "verify" && typeof body.path === "string") {
+      const targetPath = body.path.trim();
+      if (!targetPath.includes(`_${ownerHash}_`) || targetPath.includes("..") || targetPath.includes("\\")) {
+        return NextResponse.json({ error: "Forbidden or invalid object path." }, { status: 403 });
+      }
+      const ext = targetPath.split(".").pop()?.toLowerCase() || "";
+      if (!ALLOWED_VIDEO_EXTENSION_MIMES[ext]) {
+        return NextResponse.json({ error: "Unsupported video format." }, { status: 400 });
+      }
+      const { data: blob, error: dlErr } = await supabaseAdmin.storage.from(bucket).download(targetPath);
+      if (dlErr || !blob) {
+        return NextResponse.json({ error: "Uploaded video could not be verified." }, { status: 404 });
+      }
+      if (blob.size > MAX_VIDEO_BYTES) {
+        await supabaseAdmin.storage.from(bucket).remove([targetPath]).catch(() => {});
+        return NextResponse.json({ error: "Video file exceeds the 50MB maximum upload size." }, { status: 400 });
+      }
+      const head = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+      if (!matchesVideoMagicBytes(head, ext)) {
+        await supabaseAdmin.storage.from(bucket).remove([targetPath]).catch(() => {});
+        return NextResponse.json({ error: "Uploaded file content does not match declared video type." }, { status: 400 });
+      }
+      return NextResponse.json({ success: true, verified: true, path: targetPath, size: blob.size });
+    }
+
+    const rawFileName = String(body.fileName || "video.mp4").trim();
+    const declaredMime = String(body.contentType || body.mimeType || "").trim().toLowerCase();
+    const durationSeconds = Number(body.durationSeconds);
+    const fileSizeBytes = Number(body.fileSizeBytes || 0);
 
     if (
       !Number.isFinite(durationSeconds) ||
@@ -63,27 +112,30 @@ export async function POST(request: NextRequest) {
 
     const sanitizedBase = rawFileName.replace(/[^\w.-]/g, "_");
     const ext = sanitizedBase.split(".").pop()?.toLowerCase() || "";
-    if (!ALLOWED_VIDEO_EXTENSIONS.has(ext)) {
+    const allowedMimes = ALLOWED_VIDEO_EXTENSION_MIMES[ext];
+    if (!allowedMimes) {
       return NextResponse.json(
         { error: "Unsupported video format. Allowed: mp4, webm, mov, m4v." },
         { status: 400 }
       );
     }
+    if (declaredMime && !allowedMimes.includes(declaredMime)) {
+      return NextResponse.json(
+        { error: "Declared MIME type is not allowed for this video extension." },
+        { status: 400 }
+      );
+    }
 
-    const cleanEmailPrefix = email
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]/g, "_")
-      .slice(0, 24);
-    const finalPath = `${Date.now()}_${cleanEmailPrefix}_${sanitizedBase}`;
+    const finalPath = `${Date.now()}_${ownerHash}_${crypto.randomUUID()}.${ext}`;
 
     const { data: signedData, error: signErr } = await supabaseAdmin.storage
       .from(bucket)
       .createSignedUploadUrl(finalPath);
 
     if (signErr || !signedData) {
+      console.error("❌ Failed to generate signed video upload URL:", signErr?.message || signErr);
       return NextResponse.json(
-        { error: signErr?.message || "Failed to generate signed video upload URL." },
+        { error: "Failed to generate signed video upload URL." },
         { status: 500 }
       );
     }
@@ -165,10 +217,14 @@ export async function POST(request: NextRequest) {
       token: signedData.token,
       signedUrl: signedData.signedUrl,
       publicUrl,
+      expectedContentType: allowedMimes[0],
+      maxBytes: MAX_VIDEO_BYTES,
+      verificationRequired: true,
     });
   } catch (err: any) {
+    console.error("❌ Unexpected error in POST /api/campaigns/upload-video-url:", err);
     return NextResponse.json(
-      { error: err?.message || "Failed to create video upload URL." },
+      { error: "Failed to create video upload URL." },
       { status: 500 }
     );
   }

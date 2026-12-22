@@ -12,6 +12,8 @@ import { sanitizePublicFeedItems } from "@/lib/feed/publisherProfiles";
 import { hydrateFeedPollAndStyleMetadata } from "@/lib/feed/pollVoteCache";
 import { signAdImpressionToken } from "@/lib/targetingEngine";
 import { transformMediaUrlsToCdn } from "@/lib/utils/cdnUrl";
+import { computeEffectiveMonetizationStatus } from "@/lib/utils/monetizationStatus";
+import { VALID_TABS } from "@/app/user/logged-in/_components/useLoggedInNavigation";
 
 import { cookies } from "next/headers";
 
@@ -97,27 +99,78 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
       // Render a static recoverable notice instead of redirecting to /logged-in?retry=1 or
       // /user/profile-setup (which auto-redirects back to /logged-in for onboarded users).
       return (
-        <main className="flex flex-col items-center justify-center min-h-[70vh] px-4 text-center">
-          <h1 className="text-xl font-semibold mb-2">Unable to load your dashboard</h1>
-          <p className="text-sm text-gray-500 mb-6 max-w-md">
+        <main
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            minHeight: "70vh",
+            padding: "24px 16px",
+            textAlign: "center",
+            background: "var(--bg-color, transparent)",
+            color: "var(--text-main, #111827)",
+          }}
+        >
+          <h1 style={{ fontSize: "1.25rem", fontWeight: 600, marginBottom: "8px" }}>
+            Unable to load your dashboard
+          </h1>
+          <p
+            style={{
+              fontSize: "0.875rem",
+              color: "var(--text-muted, #6b7280)",
+              marginBottom: "24px",
+              maxWidth: "420px",
+              lineHeight: 1.5,
+            }}
+          >
             We hit a temporary issue while loading your account details. Please try again in a moment.
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-3">
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: "12px",
+            }}
+          >
             <a
               href="/logged-in?view=feed"
-              className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors text-sm font-medium"
+              style={{
+                padding: "9px 18px",
+                background: "var(--primary, #2563eb)",
+                color: "#ffffff",
+                borderRadius: "8px",
+                fontSize: "0.875rem",
+                fontWeight: 500,
+                textDecoration: "none",
+              }}
             >
               Try again
             </a>
             <Link
               href="/"
-              className="px-4 py-2 border border-gray-300 rounded-md hover:bg-gray-100 transition-colors text-sm font-medium"
+              style={{
+                padding: "9px 18px",
+                border: "1px solid var(--border-color, rgba(128,128,128,0.35))",
+                color: "var(--text-main, inherit)",
+                borderRadius: "8px",
+                fontSize: "0.875rem",
+                fontWeight: 500,
+                textDecoration: "none",
+              }}
             >
               Back to Home
             </Link>
             <Link
               href="/user/logout"
-              className="px-4 py-2 text-sm text-gray-500 hover:underline"
+              style={{
+                padding: "9px 12px",
+                color: "var(--text-muted, #6b7280)",
+                fontSize: "0.875rem",
+                textDecoration: "underline",
+              }}
             >
               Sign out
             </Link>
@@ -143,8 +196,14 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
   }
 
   const isSharedAdMode = Boolean(sharedAdId || isUnavailableStatus);
-  const tabCookie = cookieStore.get("paayh_active_tab")?.value as TabKey | undefined;
-  const requestedView = (isSharedAdMode ? "feed" : (rawView || tabCookie || "feed")) as TabKey;
+  const rawTabCookie = cookieStore.get("paayh_active_tab")?.value;
+  const candidateView = rawView || rawTabCookie || "feed";
+  const normalizedCandidate = candidateView === "mynews" ? "myads" : candidateView;
+  const requestedView: TabKey = isSharedAdMode
+    ? "feed"
+    : VALID_TABS.includes(normalizedCandidate as TabKey)
+    ? (normalizedCandidate as TabKey)
+    : "feed";
 
   let resolvedSharedAdId: string | null = sharedAdId;
   let resolvedSharedAdUnavailable = Boolean(isUnavailableStatus);
@@ -204,17 +263,18 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
   const clicks = Number(profileResult.user.monetization_clicks) || 0;
   const initialAtwTier = profileResult.user.atw_tier || "ATW1";
   const isExemptAccount = isAdmin || Boolean(profileResult.user.is_career || profileResult.user.is_affiliate);
-  const initialHasCancelled = Boolean(profileResult.user.has_cancelled_monetization);
-  const rawMonetized = profileResult.user.monetized as unknown;
-  const dbMonetized =
-    rawMonetized === true ||
-    rawMonetized === 1 ||
-    (typeof rawMonetized === "string" &&
-      ["true", "yes", "1", "t"].includes(rawMonetized.trim().toLowerCase()));
-  const initialMonetized = Boolean(
-    !initialHasCancelled &&
-    (isExemptAccount || dbMonetized || clicks >= 500)
-  );
+  const monetizationState = computeEffectiveMonetizationStatus({
+    email,
+    monetized: profileResult.user.monetized,
+    monetization_clicks: clicks,
+    has_cancelled_monetization: profileResult.user.has_cancelled_monetization,
+    is_career: profileResult.user.is_career,
+    is_affiliate: profileResult.user.is_affiliate,
+    affiliate_role: (profileResult.user as any).affiliate_role ?? null,
+    isExempt: isExemptAccount,
+  });
+  const initialHasCancelled = monetizationState.hasCancelled;
+  const initialMonetized = monetizationState.isMonetized;
 
   // Security (H-1): Never pass raw Auth0 SessionData (which includes tokenSet.idToken/accessToken/refreshToken)
   // into client components / RSC flight HTML. Pass only safe public user display fields.

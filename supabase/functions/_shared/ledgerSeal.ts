@@ -38,23 +38,37 @@ export async function recordWithdrawalLedgerSealEdge(
     bankCode: string;
     accountLast4: string;
   },
-): Promise<{ hmac_seal: string; hmac_prev_hash: string; hmac_seal_version: string } | null> {
+): Promise<{
+  hmac_seal: string;
+  hmac_prev_hash: string;
+  hmac_seal_version: string;
+  persisted: boolean;
+  error?: string;
+} | null> {
   const secret = getEdgeLedgerHmacSecret();
-  if (!secret) return null;
+  if (!secret) {
+    console.error("CRITICAL: Missing LEDGER_HMAC_SECRET on Edge Function; withdrawal ledger seal skipped.");
+    return null;
+  }
 
   let prevHash = GENESIS_PREV_HASH;
   try {
-    const { data: latest } = await supabase
+    const { data: latest, error: latestErr } = await supabase
       .from("ledger_hmac_seals")
       .select("row_hash")
       .order("id", { ascending: false })
       .limit(1)
       .maybeSingle();
+    if (latestErr) {
+      console.error("ledger_hmac_seals prev_hash lookup failed:", latestErr.message || latestErr);
+      throw new Error(`ledger_hmac_seals lookup failed: ${latestErr.message || "unknown"}`);
+    }
     if (latest?.row_hash && typeof latest.row_hash === "string" && latest.row_hash.length === 64) {
       prevHash = latest.row_hash.toLowerCase();
     }
-  } catch {
-    // Table may not be migrated yet; chain still seals cleanly against genesis hash
+  } catch (lookupErr) {
+    console.error("ledger_hmac_seals prev_hash error:", lookupErr);
+    throw lookupErr;
   }
 
   const ref = String(input.reference || "").trim();
@@ -88,27 +102,35 @@ export async function recordWithdrawalLedgerSealEdge(
   const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(canonical));
   const rowHash = bytesToHex(new Uint8Array(sig));
 
-  try {
-    await supabase.from("ledger_hmac_seals").insert({
-      reference: ref,
-      user_email: email,
-      op_type: "withdrawal",
-      gross_amount_kobo: grossKobo,
-      net_amount_kobo: netKobo,
-      total_fee_kobo: feeKobo,
-      bank_code: bankCode,
-      account_last4: last4,
-      prev_hash: prevHash,
-      row_hash: rowHash,
-      seal_version: LEDGER_SEAL_VERSION,
-    });
-  } catch {
-    // Non-blocking if migration hasn't run yet
+  const { error: insertErr } = await supabase.from("ledger_hmac_seals").insert({
+    reference: ref,
+    user_email: email,
+    op_type: "withdrawal",
+    gross_amount_kobo: grossKobo,
+    net_amount_kobo: netKobo,
+    total_fee_kobo: feeKobo,
+    bank_code: bankCode,
+    account_last4: last4,
+    prev_hash: prevHash,
+    row_hash: rowHash,
+    seal_version: LEDGER_SEAL_VERSION,
+  });
+
+  if (insertErr) {
+    console.error("ledger_hmac_seals insert failed:", insertErr.message || insertErr);
+    return {
+      hmac_seal: rowHash,
+      hmac_prev_hash: prevHash,
+      hmac_seal_version: LEDGER_SEAL_VERSION,
+      persisted: false,
+      error: String(insertErr.message || "insert_failed"),
+    };
   }
 
   return {
     hmac_seal: rowHash,
     hmac_prev_hash: prevHash,
     hmac_seal_version: LEDGER_SEAL_VERSION,
+    persisted: true,
   };
 }

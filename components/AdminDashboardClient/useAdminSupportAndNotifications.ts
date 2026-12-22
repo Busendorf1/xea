@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import { v4 as uuidv4 } from "uuid";
 import {
   adminNotificationSchema,
   adminTicketReplySchema,
@@ -230,7 +229,7 @@ export function useAdminSupportAndNotifications({
       if (!confirmed) return;
     }
 
-    const idempotencyKey = uuidv4();
+    const idempotencyKey = crypto.randomUUID();
     notifSubmittingRef.current = true;
     setNotificationLoading(true);
     try {

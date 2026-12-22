@@ -1,4 +1,8 @@
 import type { FlowNode } from './flowTypes';
+import { MIN_WITHDRAWAL_NGN, PAAYH_PLATFORM_FEE_NGN } from '@/lib/utils/currency';
+
+const MIN_WALLET_RESERVE_NGN = 100;
+const MIN_BALANCE_TO_WITHDRAW_NGN = MIN_WITHDRAWAL_NGN + MIN_WALLET_RESERVE_NGN;
 
 export const listenerFlowNodes: Record<string, FlowNode> = {
   // ==========================================
@@ -198,7 +202,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l4: {
     id: 'listener_l4',
     aiMessage:
-      'Once your wallet reaches 10 Naira or $1 USD (or local equivalent) and before hitting your ATW holding cap, tap Request Withdrawal. Enter your bank details, 4 digit Wallet PIN, and registered phone number.',
+      `Once your available balance reaches ₦${MIN_BALANCE_TO_WITHDRAW_NGN} (₦${MIN_WITHDRAWAL_NGN} minimum withdrawal plus a ₦${MIN_WALLET_RESERVE_NGN} unwithdrawable wallet reserve) or $1 USD equivalent and stays below your ATW holding cap, tap Request Withdrawal. Enter your bank details, 4 digit Wallet PIN, and registered phone number.`,
     referralLink: {
       label: 'Read Banking Settlement FAQs',
       url: '/faq',
@@ -228,7 +232,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l5: {
     id: 'listener_l5',
     aiMessage:
-      'A ₦100 or $1 Platform Payment Rail & Maintenance Fee applies where specified in policy terms, alongside standard bank transfer fees so payouts go straight to your bank account.',
+      `A ₦${PAAYH_PLATFORM_FEE_NGN} (or $0.01 USD) Paayh transaction fee applies alongside standard Kora NUBAN transfer charges (currently ₦53.75 per payout, inclusive of 7.5% VAT). At least ₦${MIN_WALLET_RESERVE_NGN} must remain in your wallet after every withdrawal.`,
     referralLink: {
       label: 'Read Financial Transparency Terms',
       url: '/terms',

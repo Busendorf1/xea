@@ -6,10 +6,18 @@ import Footer from "@/components/Footer/page";
 export const metadata = {
   title: "Help Center | Paayh",
   description: "Submit a complaint, report an issue, or request information. Our team will respond as soon as possible.",
+  alternates: {
+    canonical: "/help",
+  },
 };
 
 export default async function HelpCenterPage() {
-  const session = await auth0.getSession();
+  let session: Awaited<ReturnType<typeof auth0.getSession>> = null;
+  try {
+    session = await auth0.getSession();
+  } catch {
+    session = null;
+  }
   const clientSafeSession = session?.user
     ? {
         user: {

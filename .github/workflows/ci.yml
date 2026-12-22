@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -34,6 +37,72 @@ jobs:
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile
+
+      - name: Security & Migration Policy Checks
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            // 1. Block active .ilike( calls in app/lib/components/hooks/supabase/functions
+            const exts = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs"]);
+            const dirs = ["app", "lib", "components", "hooks", "supabase/functions"];
+            const hits = [];
+            function walk(dir) {
+              if (!fs.existsSync(dir)) return;
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) {
+                  if (ent.name === "__tests__" || ent.name === "node_modules") continue;
+                  walk(full);
+                } else if (exts.has(path.extname(ent.name))) {
+                  const text = fs.readFileSync(full, "utf8");
+                  text.split(/\r?\n/).forEach((line, i) => {
+                    const trimmed = line.trim();
+                    if (trimmed.startsWith("//") || trimmed.startsWith("*")) return;
+                    if (/\.ilike\s*\(/.test(line)) hits.push(`${full}:${i + 1}: ${trimmed}`);
+                  });
+                }
+              }
+            }
+            dirs.forEach(walk);
+            if (hits.length > 0) {
+              console.error("Disallowed .ilike( calls found:\n" + hits.join("\n"));
+              process.exit(1);
+            }
+            // 2. Enforce unique prefixes and hygiene on new forward migrations (>= 20261221)
+            const migDir = "supabase/migrations";
+            if (fs.existsSync(migDir)) {
+              const files = fs.readdirSync(migDir).filter(f => f.endsWith(".sql") && f >= "20261221");
+              const prefixes = new Set();
+              const errors = [];
+              for (const file of files) {
+                const prefix = file.split("_")[0];
+                if (prefixes.has(prefix)) errors.push(`Duplicate migration prefix: ${file}`);
+                prefixes.add(prefix);
+                const sql = fs.readFileSync(path.join(migDir, file), "utf8");
+                if (/SECURITY\s+DEFINER/i.test(sql) && !/SET\s+search_path\s*=/i.test(sql)) {
+                  errors.push(`SECURITY DEFINER without SET search_path in ${file}`);
+                }
+                if (/SECURITY\s+DEFINER/i.test(sql) && !/REVOKE\s+ALL/i.test(sql)) {
+                  errors.push(`SECURITY DEFINER without REVOKE ALL in ${file}`);
+                }
+                if (/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!CONCURRENTLY|IF\s+NOT\s+EXISTS\s+CONCURRENTLY)/i.test(sql)) {
+                  const hasLargeExisting = /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!.*CONCURRENTLY)/i.test(sql);
+                  if (hasLargeExisting && !/--\s*ci:allow-blocking-index/i.test(sql)) {
+                    errors.push(`Non-CONCURRENTLY CREATE INDEX in ${file} (use CONCURRENTLY or annotate -- ci:allow-blocking-index for new empty tables)`);
+                  }
+                }
+                if (/\bILIKE\b/i.test(sql.replace(/--.*$/gm, ""))) {
+                  errors.push(`Active ILIKE found in migration ${file}`);
+                }
+              }
+              if (errors.length > 0) {
+                console.error("Migration lint failed:\n" + errors.join("\n"));
+                process.exit(1);
+              }
+            }
+            console.log("Security & migration policy checks passed.");
+          '
 
       - name: Run ESLint
         run: yarn lint

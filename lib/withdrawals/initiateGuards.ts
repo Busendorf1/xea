@@ -344,7 +344,7 @@ export async function acquireWithdrawalMutex(
       };
     }
   } else {
-    const lockKey = `withdrawal:mutex:${emailClean}`;
+    const lockKey = `lock:wallet:${emailClean}`;
     const ownerToken = crypto.randomUUID();
     try {
       const res = await redisConnection.set(
@@ -360,8 +360,12 @@ export async function acquireWithdrawalMutex(
           logQuotaFallbackOnce("withdrawal_mutex_midflight");
           return { l1Acquired: true, redisMutexKey: "", redisMutexToken: "" };
         }
+        // Release ONLY the L1 lock we just placed in this call? Wait: no, if another request on THIS
+        // process held L1, we already exited at line 306. So this process just set L1 and failed Redis NX
+        // against another replica — release our own L1 slot cleanly (l1Acquired: false avoids double-delete).
+        l1WithdrawalMutex.delete(emailClean);
         return {
-          l1Acquired: true,
+          l1Acquired: false,
           redisMutexKey: "",
           errorResponse: NextResponse.json(
             {
@@ -410,11 +414,18 @@ export async function releaseWithdrawalMutex(
   if (redisMutexToken && typeof (redisConnection as any).eval === "function") {
     try {
       await redisConnection.eval(RELEASE_LOCK_LUA, 1, redisMutexKey, redisMutexToken);
-      return;
-    } catch {}
+    } catch (err) {
+      console.warn("⚠️ Failed Lua release of wallet mutex (leaving key to expire safely):", err);
+    }
+    return;
   }
-  if (typeof (redisConnection as any).del === "function") {
-    await redisConnection.del(redisMutexKey).catch(() => {});
+  if (redisMutexToken && typeof (redisConnection as any).get === "function" && typeof (redisConnection as any).del === "function") {
+    try {
+      const cur = await redisConnection.get(redisMutexKey);
+      if (cur === redisMutexToken) {
+        await redisConnection.del(redisMutexKey);
+      }
+    } catch {}
   }
 }
 
@@ -488,6 +499,10 @@ export async function acquireWithdrawalIdempotency(params: {
     }
   }
 
+  const payloadHash = crypto
+    .createHash("sha256")
+    .update(`${emailClean}|${bankCode}|${accountNumber}|${withdrawAmount}`)
+    .digest("hex");
   const isProdFailClosed = process.env.NODE_ENV === "production" && !process.env.VITEST;
   let redisIdempotencyKey = "";
   if (!isRedisReady()) {
@@ -519,7 +534,7 @@ export async function acquireWithdrawalIdempotency(params: {
   } else {
     const idemKey = `idempotency:withdrawal:${emailClean}:${effectiveIdemToken}`;
     try {
-      const acquiredIdem = await redisConnection.set(idemKey, "LOCKED", "EX", idemTtlSeconds, "NX");
+      const acquiredIdem = await redisConnection.set(idemKey, payloadHash, "EX", idemTtlSeconds, "NX");
       if (!acquiredIdem) {
         if (isRedisQuotaFallbackActive()) {
           logQuotaFallbackOnce("withdrawal_idempotency_midflight");
@@ -530,6 +545,14 @@ export async function acquireWithdrawalIdempotency(params: {
             redisIdempotencyKey: "",
           };
         }
+        const existingHash =
+          typeof (redisConnection as any).get === "function"
+            ? await redisConnection.get(idemKey).catch(() => null)
+            : null;
+        const mismatchMsg =
+          existingHash && existingHash !== "LOCKED" && existingHash !== payloadHash
+            ? "Idempotency key reuse detected with different withdrawal parameters."
+            : "Duplicate withdrawal submission detected. This request has already been submitted.";
         return {
           suppliedIdempotencyKey,
           effectiveIdemToken,
@@ -537,8 +560,7 @@ export async function acquireWithdrawalIdempotency(params: {
           redisIdempotencyKey: "",
           errorResponse: NextResponse.json(
             {
-              error:
-                "Duplicate withdrawal submission detected. This request has already been submitted.",
+              error: mismatchMsg,
             },
             { status: 409 }
           ),

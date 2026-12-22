@@ -9,6 +9,7 @@ vi.mock("../redis", () => ({
     status: "ready",
     hincrby: vi.fn().mockResolvedValue(1),
     hmget: vi.fn().mockResolvedValue([]),
+    hdel: vi.fn().mockResolvedValue(1),
     del: vi.fn().mockResolvedValue(1),
     eval: vi.fn(),
   },
@@ -82,14 +83,54 @@ describe("Impression Buffer Engine", () => {
         }
         return Promise.resolve([]);
       });
+      (supabaseAdmin.rpc as any).mockImplementation((fn: string) => {
+        if (fn === "increment_ad_impressions_batch") {
+          return Promise.resolve({
+            data: [{ ad_id: "ad-101", new_impression_count: 5, target_impressions: 100, is_exhausted: false }],
+            error: null,
+          });
+        }
+        return Promise.resolve({ data: null, error: null });
+      });
 
       const result = await flushImpressionBuffersToDB();
 
       expect(result.flushedImpressions).toBe(5);
-      expect(supabaseAdmin.rpc).toHaveBeenCalledWith("increment_ad_impressions_bulk", {
-        p_ad_id: "ad-101",
-        p_count: 5,
+      expect(supabaseAdmin.rpc).toHaveBeenCalledWith("increment_ad_impressions_batch", {
+        p_ad_ids: ["ad-101"],
+        p_deltas: [5],
       });
+      expect((redisConnection as any).hdel).toHaveBeenCalledWith(
+        expect.stringMatching(/^buffer:ad_impressions:processing:/),
+        "ad-101"
+      );
+    });
+
+    it("should fall back to increment_ad_impressions_bulk when batch RPC is unavailable", async () => {
+      (redisConnection.eval as any).mockImplementation((script: string, numKeys: number, key: string) => {
+        if (key === "buffer:ad_impressions") {
+          return Promise.resolve(["ad-202", "3"]);
+        }
+        return Promise.resolve([]);
+      });
+      (supabaseAdmin.rpc as any).mockImplementation((fn: string) => {
+        if (fn === "increment_ad_impressions_batch") {
+          return Promise.resolve({ data: null, error: { message: "function does not exist" } });
+        }
+        return Promise.resolve({ data: { completed: false }, error: null });
+      });
+
+      const result = await flushImpressionBuffersToDB();
+
+      expect(result.flushedImpressions).toBe(3);
+      expect(supabaseAdmin.rpc).toHaveBeenCalledWith("increment_ad_impressions_bulk", {
+        p_ad_id: "ad-202",
+        p_count: 3,
+      });
+      expect((redisConnection as any).hdel).toHaveBeenCalledWith(
+        expect.stringMatching(/^buffer:ad_impressions:processing:/),
+        "ad-202"
+      );
     });
   });
 

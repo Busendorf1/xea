@@ -27,10 +27,31 @@ export interface L1UserFeedEntry {
   expiresAt: number;
 }
 
+export const MAX_L1_AD_DETAILS = 5000;
+export const MAX_L1_SHARED_POOLS = 250;
+export const MAX_IN_FLIGHT_POOL_PROMISES = 500;
+
 export const l1SharedCampaignsPool = new Map<string, { ads: any[]; expiresAt: number }>();
 export const inFlightCampaignPoolPromises = new Map<string, Promise<any[]>>();
 export const l1AdDetailsCache = new Map<string, { ad: Ad; expiresAt: number }>();
 export const l1UserFeedCache = new Map<string, L1UserFeedEntry>();
+
+function wrapBoundedSet<K, V>(map: Map<K, V>, maxEntries: number): void {
+  const origSet = map.set.bind(map);
+  map.set = (key: K, value: V) => {
+    if (map.has(key)) {
+      map.delete(key);
+    } else if (map.size >= maxEntries) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey !== undefined) map.delete(oldestKey);
+    }
+    return origSet(key, value);
+  };
+}
+
+wrapBoundedSet(l1SharedCampaignsPool, MAX_L1_SHARED_POOLS);
+wrapBoundedSet(l1AdDetailsCache, MAX_L1_AD_DETAILS);
+wrapBoundedSet(inFlightCampaignPoolPromises, MAX_IN_FLIGHT_POOL_PROMISES);
 
 export function evictAdFromL1FeedCachesInternal(adId?: string) {
   if (adId) {

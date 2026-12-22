@@ -1,9 +1,67 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { encodeAdBlurbToken, extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
 import { parseNormalizedSearchParams } from "@/lib/utils/searchParams";
+
+function safeSessionGet(key: string): string | null {
+  try {
+    return typeof window !== "undefined" ? window.sessionStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSessionSet(key: string, value: string): void {
+  try {
+    if (typeof window !== "undefined") window.sessionStorage.setItem(key, value);
+  } catch {}
+}
+
+function safeSessionRemove(key: string): void {
+  try {
+    if (typeof window !== "undefined") window.sessionStorage.removeItem(key);
+  } catch {}
+}
+
+function readCookieValue(name: string): string | null {
+  try {
+    if (typeof document === "undefined") return null;
+    const prefix = `${name}=`;
+    const parts = document.cookie.split(";");
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        const eqIdx = trimmed.indexOf("=");
+        if (eqIdx === -1) return null;
+        const raw = trimmed.slice(eqIdx + 1);
+        try {
+          return decodeURIComponent(raw);
+        } catch {
+          return raw;
+        }
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function hasValidEmailMatch(rawJson: string | null, expectedEmail: string): boolean {
+  if (!rawJson || !expectedEmail) return false;
+  try {
+    const parsed = JSON.parse(rawJson);
+    const cachedEmail =
+      typeof parsed?.email === "string"
+        ? parsed.email.toLowerCase().trim()
+        : typeof parsed?.profile?.email === "string"
+        ? parsed.profile.email.toLowerCase().trim()
+        : "";
+    return Boolean(cachedEmail && cachedEmail === expectedEmail);
+  } catch {
+    return false;
+  }
+}
 
 export type TabKey =
   | "feed"
@@ -72,26 +130,40 @@ export function useLoggedInNavigation({
   const handleSwitchSubTab = (tab: "ads" | "highlights") => {
     setPublicationSubTab(tab);
     setVisitedSubTabs((prev) => new Set([...prev, tab]));
-    sessionStorage.setItem("paayh_publications_subtab", tab);
+    safeSessionSet("paayh_publications_subtab", tab);
     const targetUrl =
       tab === "highlights" ? "/logged-in?view=myads&tab=highlights" : "/logged-in?view=myads";
-    window.history.replaceState(null, "", targetUrl);
+    window.history.replaceState({ tab: "myads", sub: tab }, "", targetUrl);
   };
+
+  const pendingDispatchTimersRef = useRef<number[]>([]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    let isMounted = true;
+    const resolvedEmailForNav = (email || sessionEmail || "").toLowerCase().trim();
+
+    const scheduleDispatch = (fn: () => void, delayMs: number) => {
+      const id = window.setTimeout(() => {
+        pendingDispatchTimersRef.current = pendingDispatchTimersRef.current.filter((t) => t !== id);
+        if (isMounted) fn();
+      }, delayMs);
+      pendingDispatchTimersRef.current.push(id);
+    };
 
     const verifyPaymentCallback = (paymentRef: string) => {
       const verifyKey = `verified_ref:${paymentRef}`;
-      const existingState = sessionStorage.getItem(verifyKey);
+      const existingState = safeSessionGet(verifyKey);
       if (existingState === "verifying" || existingState === "completed") return;
-      sessionStorage.setItem(verifyKey, "verifying");
+      safeSessionSet(verifyKey, "verifying");
 
       const verifyWithRetry = async () => {
         const retryDelays = [0, 1500, 2500, 3500, 4500];
         for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+          if (!isMounted) return;
           if (retryDelays[attempt] > 0) {
             await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+            if (!isMounted) return;
           }
           try {
             const res = await fetch(
@@ -100,8 +172,11 @@ export function useLoggedInNavigation({
             );
             const data = await res.json().catch(() => ({}));
             if (data.success || data.status === "success") {
-              sessionStorage.setItem(verifyKey, "completed");
-              sessionStorage.removeItem("paayh_statement_cache");
+              safeSessionSet(verifyKey, "completed");
+              safeSessionRemove("paayh_statement_cache");
+              if (resolvedEmailForNav) {
+                safeSessionRemove(`paayh_statement_cache:${resolvedEmailForNav}`);
+              }
               const resolvedSubTab = resolvePaymentVerificationSubTab
                 ? resolvePaymentVerificationSubTab(data)
                 : data.type === "highlight" ||
@@ -116,8 +191,8 @@ export function useLoggedInNavigation({
                 : null;
               const isHlType = resolvedSubTab === "highlights";
               if (isHlType) {
-                sessionStorage.setItem("paayh_publications_subtab", "highlights");
-                sessionStorage.setItem("paayh_mynews_filter_tab", "active");
+                safeSessionSet("paayh_publications_subtab", "highlights");
+                safeSessionSet("paayh_mynews_filter_tab", "active");
                 setPublicationSubTab("highlights");
                 setVisitedSubTabs((prev) => new Set([...prev, "highlights"]));
               } else if (resolvedSubTab === "ads") {
@@ -145,7 +220,7 @@ export function useLoggedInNavigation({
               return;
             }
             if (data.status === "failed" || data.status === "amount_mismatch") {
-              sessionStorage.setItem(verifyKey, "failed");
+              safeSessionSet(verifyKey, "failed");
               showAppleAlert(
                 data.error || "Payment could not be verified or failed on the gateway.",
                 "error",
@@ -157,25 +232,23 @@ export function useLoggedInNavigation({
             console.warn("⚠️ Client verify payment notice:", err);
           }
         }
-        sessionStorage.removeItem(verifyKey);
+        safeSessionRemove(verifyKey);
       };
       void verifyWithRetry();
     };
 
     const checkAndSetTab = () => {
-      let finalTab: TabKey = initialTab;
+      let finalTab: TabKey = VALID_TABS.includes(initialTab) ? initialTab : "feed";
       const urlParams = parseNormalizedSearchParams(window.location.search);
-      const viewParam = urlParams.get("view") as TabKey;
+      const viewParam = urlParams.get("view") as string | null;
       const editIdParam = urlParams.get("id");
 
-      const cookiesList = document.cookie.split("; ");
-      const editCookie = cookiesList.find((c) => c.trim().startsWith("paayh_edit_ad_id="));
-      const cookieEditId = editCookie ? editCookie.trim().split("=")[1] : null;
+      const cookieEditId = readCookieValue("paayh_edit_ad_id");
       const finalEditId = editIdParam || cookieEditId;
 
       if (finalEditId) {
-        sessionStorage.setItem("paayh_edit_ad_id", finalEditId);
-        setTimeout(() => {
+        safeSessionSet("paayh_edit_ad_id", finalEditId);
+        scheduleDispatch(() => {
           window.dispatchEvent(
             new CustomEvent("paayh_edit_ad", { detail: { adId: finalEditId } })
           );
@@ -198,21 +271,21 @@ export function useLoggedInNavigation({
         paymentTypeParam === "highlight" ||
         paymentTypeParam === "boost_highlight" ||
         urlParams.get("tab") === "highlights" ||
-        sessionStorage.getItem("paayh_boost_type") === "highlight";
+        safeSessionGet("paayh_boost_type") === "highlight";
 
       if (boostRef && boostRef.startsWith("BOOST-")) {
-        sessionStorage.setItem("paayh_boost_ref", boostRef);
+        safeSessionSet("paayh_boost_ref", boostRef);
         if (gatewayRef && gatewayRef !== boostRef) {
-          sessionStorage.setItem("paayh_boost_gateway_ref", gatewayRef);
+          safeSessionSet("paayh_boost_gateway_ref", gatewayRef);
         }
         if (isHighlightBoost) {
-          sessionStorage.setItem("paayh_boost_type", "highlight");
-          sessionStorage.setItem("paayh_publications_subtab", "highlights");
+          safeSessionSet("paayh_boost_type", "highlight");
+          safeSessionSet("paayh_publications_subtab", "highlights");
           setPublicationSubTab("highlights");
           setVisitedSubTabs((prev) => new Set([...prev, "highlights"]));
         }
         finalTab = "myads";
-        setTimeout(() => {
+        scheduleDispatch(() => {
           window.dispatchEvent(
             new CustomEvent("paayh_boost_ref", {
               detail: {
@@ -228,7 +301,7 @@ export function useLoggedInNavigation({
         const isHighlightCallback =
           urlParams.get("tab") === "highlights" || paymentTypeParam.includes("highlight");
         if (isHighlightCallback) {
-          sessionStorage.setItem("paayh_publications_subtab", "highlights");
+          safeSessionSet("paayh_publications_subtab", "highlights");
           setPublicationSubTab("highlights");
           setVisitedSubTabs((prev) => new Set([...prev, "highlights"]));
         }
@@ -248,48 +321,47 @@ export function useLoggedInNavigation({
         urlParams.get("adStatus") === "unavailable" || Boolean(initialSharedAdUnavailable);
       if (sharedParamId || sharedUnavailable) {
         finalTab = "feed";
-      } else if (viewParam && (VALID_TABS.includes(viewParam) || (viewParam as string) === "mynews")) {
-        finalTab = (viewParam as string) === "mynews" ? "myads" : viewParam;
+      } else if (viewParam && (VALID_TABS.includes(viewParam as TabKey) || viewParam === "mynews")) {
+        finalTab = viewParam === "mynews" ? "myads" : (viewParam as TabKey);
       } else if (!boostRef && !paymentRefParam) {
-        const tabCookie = cookiesList.find((c) => c.trim().startsWith("paayh_active_tab="));
-        if (tabCookie) {
-          const cookieTab = tabCookie.trim().split("=")[1] as TabKey;
-          if (VALID_TABS.includes(cookieTab) || (cookieTab as string) === "mynews") {
-            finalTab = (cookieTab as string) === "mynews" ? "myads" : cookieTab;
-          }
+        const cookieTab = readCookieValue("paayh_active_tab");
+        if (cookieTab && (VALID_TABS.includes(cookieTab as TabKey) || cookieTab === "mynews")) {
+          finalTab = cookieTab === "mynews" ? "myads" : (cookieTab as TabKey);
         } else {
-          const storedTab = sessionStorage.getItem("paayh_active_tab") as TabKey;
-          if (storedTab && (VALID_TABS.includes(storedTab) || (storedTab as string) === "mynews")) {
-            finalTab = (storedTab as string) === "mynews" ? "myads" : storedTab;
+          const storedTab = safeSessionGet("paayh_active_tab");
+          if (storedTab && (VALID_TABS.includes(storedTab as TabKey) || storedTab === "mynews")) {
+            finalTab = storedTab === "mynews" ? "myads" : (storedTab as TabKey);
           }
         }
       }
 
       const subParam = urlParams.get("tab") || urlParams.get("sub");
-      if ((viewParam as string) === "mynews" || subParam === "highlights") {
+      if (viewParam === "mynews" || subParam === "highlights") {
         setPublicationSubTab("highlights");
         setVisitedSubTabs((prev) => new Set([...prev, "highlights"]));
       } else if (subParam === "ads" || subParam === "adverts") {
         setPublicationSubTab("ads");
         setVisitedSubTabs((prev) => new Set([...prev, "ads"]));
       } else {
-        const storedSub = sessionStorage.getItem("paayh_publications_subtab");
+        const storedSub = safeSessionGet("paayh_publications_subtab");
         if (storedSub === "highlights" || storedSub === "ads") {
           setPublicationSubTab(storedSub as "ads" | "highlights");
           setVisitedSubTabs((prev) => new Set([...prev, storedSub]));
         }
       }
 
-      document.cookie = `paayh_active_tab=${finalTab}; path=/; max-age=604800; SameSite=Lax`;
-      document.cookie = "paayh_edit_ad_id=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+      try {
+        document.cookie = `paayh_active_tab=${encodeURIComponent(finalTab)}; path=/; max-age=604800; SameSite=Lax`;
+        document.cookie = "paayh_edit_ad_id=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+      } catch {}
 
       setActiveTab(finalTab);
-      sessionStorage.setItem("paayh_active_tab", finalTab);
+      safeSessionSet("paayh_active_tab", finalTab);
 
       const isHighlights =
-        (viewParam as string) === "mynews" ||
+        viewParam === "mynews" ||
         subParam === "highlights" ||
-        sessionStorage.getItem("paayh_boost_type") === "highlight";
+        safeSessionGet("paayh_boost_type") === "highlight";
       const targetUrl = buildLoggedInTargetUrl
         ? buildLoggedInTargetUrl(finalTab, sharedParamId, sharedUnavailable, isHighlights)
         : finalTab === "feed"
@@ -302,61 +374,82 @@ export function useLoggedInNavigation({
         ? "/logged-in?view=myads&tab=highlights"
         : `/logged-in?view=${finalTab}`;
 
-      window.history.replaceState({ paayhAuthRoot: true, tab: finalTab }, "", targetUrl);
-      window.history.pushState({ paayhAuthGuard: true, tab: finalTab }, "", targetUrl);
+      window.history.replaceState({ tab: finalTab }, "", targetUrl);
     };
 
     checkAndSetTab();
 
-    const handleTabChangeEvent = (event?: any) => {
-      const detailTab = event?.detail?.tab;
-      const stored = (sessionStorage.getItem("paayh_active_tab") as string) || "feed";
+    const handleTabChangeEvent = (event?: Event) => {
+      const detailTab = (event as CustomEvent<{ tab?: string }> | undefined)?.detail?.tab;
+      const stored = safeSessionGet("paayh_active_tab") || "feed";
       const targetTab = detailTab || stored;
 
       if (targetTab === "mynews") {
         setActiveTab("myads");
         setPublicationSubTab("highlights");
         setVisitedSubTabs((prev) => new Set([...prev, "highlights"]));
-        sessionStorage.setItem("paayh_active_tab", "myads");
-        sessionStorage.setItem("paayh_publications_subtab", "highlights");
-        document.cookie = `paayh_active_tab=myads; path=/; max-age=604800; SameSite=Lax`;
-        window.history.replaceState(
-          { paayhAuthGuard: true, tab: "myads" },
-          "",
-          "/logged-in?view=myads&tab=highlights"
-        );
+        safeSessionSet("paayh_active_tab", "myads");
+        safeSessionSet("paayh_publications_subtab", "highlights");
+        try {
+          document.cookie = `paayh_active_tab=myads; path=/; max-age=604800; SameSite=Lax`;
+        } catch {}
+        window.history.replaceState({ tab: "myads" }, "", "/logged-in?view=myads&tab=highlights");
         return;
       }
 
       if (targetTab && VALID_TABS.includes(targetTab as TabKey)) {
         setActiveTab(targetTab as TabKey);
-        sessionStorage.setItem("paayh_active_tab", targetTab);
-        document.cookie = `paayh_active_tab=${targetTab}; path=/; max-age=604800; SameSite=Lax`;
+        safeSessionSet("paayh_active_tab", targetTab);
+        try {
+          document.cookie = `paayh_active_tab=${encodeURIComponent(targetTab)}; path=/; max-age=604800; SameSite=Lax`;
+        } catch {}
         const targetUrl = targetTab === "feed" ? "/logged-in" : `/logged-in?view=${targetTab}`;
-        window.history.replaceState({ paayhAuthGuard: true, tab: targetTab }, "", targetUrl);
+        window.history.replaceState({ tab: targetTab }, "", targetUrl);
       }
     };
 
     const handlePopState = () => {
-      const currentTab = (sessionStorage.getItem("paayh_active_tab") as TabKey) || "feed";
-      if (currentTab !== "feed") {
-        setActiveTab("feed");
-        sessionStorage.setItem("paayh_active_tab", "feed");
-        document.cookie = `paayh_active_tab=feed; path=/; max-age=604800; SameSite=Lax`;
-        window.history.replaceState({ paayhAuthRoot: true, tab: "feed" }, "", "/logged-in");
-        window.history.pushState({ paayhAuthGuard: true, tab: "feed" }, "", "/logged-in");
-        return;
+      const params = parseNormalizedSearchParams(window.location.search);
+      const rawView = params.get("view");
+      const subParam = params.get("tab") || params.get("sub");
+      const normalized = rawView === "mynews" ? "myads" : rawView;
+      const nextTab: TabKey =
+        normalized && VALID_TABS.includes(normalized as TabKey)
+          ? (normalized as TabKey)
+          : "feed";
+      setActiveTab(nextTab);
+      safeSessionSet("paayh_active_tab", nextTab);
+      if (rawView === "mynews" || subParam === "highlights") {
+        setPublicationSubTab("highlights");
+        setVisitedSubTabs((prev) => new Set([...prev, "highlights"]));
+      } else if (subParam === "ads" || subParam === "adverts") {
+        setPublicationSubTab("ads");
       }
-      window.history.pushState({ paayhAuthGuard: true, tab: "feed" }, "", "/logged-in");
+      try {
+        document.cookie = `paayh_active_tab=${encodeURIComponent(nextTab)}; path=/; max-age=604800; SameSite=Lax`;
+      } catch {}
     };
 
     window.addEventListener("paayh_tab_change", handleTabChangeEvent);
     window.addEventListener("popstate", handlePopState);
     return () => {
+      isMounted = false;
+      for (const timerId of pendingDispatchTimersRef.current) {
+        window.clearTimeout(timerId);
+      }
+      pendingDispatchTimersRef.current = [];
       window.removeEventListener("paayh_tab_change", handleTabChangeEvent);
       window.removeEventListener("popstate", handlePopState);
     };
-  }, []);
+  }, [
+    initialTab,
+    initialSharedAdId,
+    initialSharedAdUnavailable,
+    email,
+    sessionEmail,
+    resolvePaymentVerificationSubTab,
+    buildLoggedInTargetUrl,
+  ]);
 
   useEffect(() => {
     setVisitedTabs((prev) => {
@@ -369,13 +462,16 @@ export function useLoggedInNavigation({
 
   useEffect(() => {
     const resolvedEmail = (email || sessionEmail || "").toLowerCase().trim();
+    const isSharedAdMode = Boolean(initialSharedAdId || initialSharedAdUnavailable);
     if (typeof window !== "undefined" && resolvedEmail) {
       try {
-        if (
-          typeof initialMonetized === "boolean" &&
-          !sessionStorage.getItem("paayh_monetize_cache")
-        ) {
-          sessionStorage.setItem(
+        const existingMonetize = safeSessionGet("paayh_monetize_cache");
+        const monetizeOwned = hasValidEmailMatch(existingMonetize, resolvedEmail);
+        if (existingMonetize && !monetizeOwned) {
+          safeSessionRemove("paayh_monetize_cache");
+        }
+        if (typeof initialMonetized === "boolean" && (!existingMonetize || !monetizeOwned)) {
+          safeSessionSet(
             "paayh_monetize_cache",
             JSON.stringify({
               email: resolvedEmail,
@@ -387,29 +483,49 @@ export function useLoggedInNavigation({
             })
           );
         }
+
+        const existingStmt = safeSessionGet("paayh_statement_cache");
+        if (existingStmt && !hasValidEmailMatch(existingStmt, resolvedEmail)) {
+          safeSessionRemove("paayh_statement_cache");
+        }
       } catch {}
     }
 
+    if (isSharedAdMode) {
+      return;
+    }
+
+    const conn = typeof navigator !== "undefined" ? (navigator as any).connection : undefined;
+    const isSlowOrSaveData =
+      Boolean(conn?.saveData) ||
+      conn?.effectiveType === "slow-2g" ||
+      conn?.effectiveType === "2g";
+    if (isSlowOrSaveData) {
+      return;
+    }
+
     const warmIdleResources = () => {
-      import("@/components/Ad/page");
-      import("@/components/Monetize/page");
-      import("@/components/MyAds/page");
-      import("@/components/MyNews/page");
-      import("@/components/News/page");
-      import("@/components/Statement/page");
-      import("@/components/Analytics/ClientAnalyticsPage");
-      import("@/components/Update/page");
-      import("@/components/Deactivate/page");
+      void import("@/components/Ad/page");
+      void import("@/components/Monetize/page");
+      void import("@/components/MyAds/page");
+      void import("@/components/MyNews/page");
+      void import("@/components/News/page");
+      void import("@/components/Statement/page");
+      void import("@/components/Analytics/ClientAnalyticsPage");
+      void import("@/components/Update/page");
+      void import("@/components/Deactivate/page");
 
       if (typeof window !== "undefined" && resolvedEmail) {
-        if (!sessionStorage.getItem("paayh_statement_cache")) {
+        const cachedStmt = safeSessionGet("paayh_statement_cache");
+        if (!hasValidEmailMatch(cachedStmt, resolvedEmail)) {
           fetch("/api/payments/history?type=all")
             .then((r) => (r.ok ? r.json() : null))
             .then((unifiedData) => {
               if (unifiedData) {
-                sessionStorage.setItem(
+                safeSessionSet(
                   "paayh_statement_cache",
                   JSON.stringify({
+                    email: resolvedEmail,
                     profile: user || null,
                     payments: Array.isArray(unifiedData.payments) ? unifiedData.payments : [],
                     withdrawals: Array.isArray(unifiedData.withdrawals)
@@ -431,16 +547,25 @@ export function useLoggedInNavigation({
         if ((window as any).cancelIdleCallback) (window as any).cancelIdleCallback(id);
       };
     }
-    const timer = setTimeout(warmIdleResources, 1200);
-    return () => clearTimeout(timer);
-  }, [email, sessionEmail, initialMonetized, initialClicks, initialAtwTier, user]);
+    const timer = window.setTimeout(warmIdleResources, 1200);
+    return () => window.clearTimeout(timer);
+  }, [
+    email,
+    sessionEmail,
+    initialMonetized,
+    initialClicks,
+    initialAtwTier,
+    user,
+    initialSharedAdId,
+    initialSharedAdUnavailable,
+  ]);
 
   useEffect(() => {
     const resolvedEmail = (email || sessionEmail || "").toLowerCase().trim();
     if (typeof window === "undefined" || !resolvedEmail) return;
     const isCampaignTab = activeTab === "myads" || activeTab === "adPage" || activeTab === "news";
     if (!isCampaignTab) return;
-    if (!sessionStorage.getItem(`my_campaigns_data_${resolvedEmail}`)) {
+    if (!safeSessionGet(`my_campaigns_data_${resolvedEmail}`)) {
       import("@/lib/campaignsClient")
         .then(({ fetchUserCampaignsShared }) => fetchUserCampaignsShared(resolvedEmail))
         .catch(() => {});

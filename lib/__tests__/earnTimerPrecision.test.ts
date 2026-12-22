@@ -391,6 +391,10 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
           store.set(k, v);
           return "OK";
         }),
+        del: vi.fn(async (k: string) => {
+          store.delete(k);
+          return 1;
+        }),
       },
       isRedisReady: () => true,
     }));

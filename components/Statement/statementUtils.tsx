@@ -145,7 +145,7 @@ export function extractEarningDetails(tx: Partial<StatementTransaction>): Earnin
   };
 }
 
-export function readStatementCache(): {
+export function readStatementCache(expectedEmail?: string): {
   profile: any | null;
   payments: StatementTransaction[];
   withdrawals: StatementTransaction[];
@@ -156,6 +156,11 @@ export function readStatementCache(): {
       const cached = sessionStorage.getItem("paayh_statement_cache");
       if (cached) {
         const parsed = JSON.parse(cached);
+        const normExpected = (expectedEmail || "").toLowerCase().trim();
+        const storedEmail = String(parsed?.email || parsed?.profile?.email || "").toLowerCase().trim();
+        if (normExpected && (!storedEmail || storedEmail !== normExpected)) {
+          return { profile: null, payments: [], withdrawals: [], hasCachedLists: false };
+        }
         return {
           profile: parsed.profile || null,
           payments: Array.isArray(parsed.payments) ? parsed.payments : [],

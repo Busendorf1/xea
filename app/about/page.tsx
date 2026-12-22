@@ -1,13 +1,21 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import styles from '../about/page.module.css';
 import HeaderJoin from '@/components/HeaderJoin/page';
 import Footer from '@/components/Footer/page';
 
+export const metadata: Metadata = {
+  title: 'About Paayh | Guaranteed Human Attention',
+  description:
+    'Learn how Paayh replaces half-second social ad skips with 20 to 40 seconds of guaranteed human watch time and live fraud interception records.',
+  alternates: { canonical: '/about' },
+};
+
 export default function AboutPage() {
   return (
     <>
       <HeaderJoin />
-      <div className={styles.container}>
+      <main className={styles.container}>
         <h1 className={styles.title}>About</h1>
 
         <section className={styles.section}>
@@ -45,7 +53,7 @@ export default function AboutPage() {
             <Link href="/advertiser-guidelines" className={styles.link}>Advertising Guidelines</Link>.
           </p>
         </section>
-      </div>
+      </main>
       <Footer />
     </>
   );

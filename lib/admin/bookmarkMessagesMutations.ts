@@ -8,7 +8,10 @@ import {
   invalidateCachedUserCampaigns,
 } from "@/lib/utils/cache";
 import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
-import { BOOKMARK_MSG_BUCKET_MS } from "@/lib/bookmarks/bookmarkBuffers";
+import {
+  BOOKMARK_MSG_BUCKET_MS,
+  BOOKMARK_MSG_PENDING_BUCKET_COUNT,
+} from "@/lib/bookmarks/bookmarkBuffers";
 import { setBookmarkRestrictionCache } from "@/lib/bookmarks/bookmarkRestrictionGuard";
 import {
   NO_STORE_HEADERS,
@@ -26,11 +29,10 @@ export async function bustBookmarkMessageCaches(adId?: string | null): Promise<v
   if (adId) {
     evictAdFromL1FeedCaches(adId);
     const currentBucket = Math.floor(Date.now() / BOOKMARK_MSG_BUCKET_MS);
-    const bucketKeys = [
-      `pending:bm_msg:${currentBucket}`,
-      `pending:bm_msg:${currentBucket - 1}`,
-      `pending:bm_msg:${currentBucket - 2}`,
-    ];
+    const bucketKeys = Array.from(
+      { length: BOOKMARK_MSG_PENDING_BUCKET_COUNT },
+      (_, i) => `pending:bm_msg:${currentBucket - i}`
+    );
     tasks.push(
       redisConnection.del(`ad:detail:${adId}`),
       redisConnection.del(`bookmark:msg_pending:${adId}`)

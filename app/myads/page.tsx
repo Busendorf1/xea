@@ -1,5 +1,17 @@
 import { redirect } from "next/navigation";
 
-export default function RootMyAdsPage() {
-  redirect("/logged-in?view=myads");
+export default async function RootMyAdsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const resolved = searchParams ? await searchParams : {};
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(resolved)) {
+    if (k === "view") continue;
+    if (typeof v === "string" && v.trim()) query.set(k, v);
+    else if (Array.isArray(v)) v.forEach((item) => { if (typeof item === "string" && item.trim()) query.append(k, item); });
+  }
+  query.set("view", "myads");
+  redirect(`/logged-in?${query.toString()}`);
 }

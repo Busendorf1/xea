@@ -1,7 +1,9 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { isAdminEmail } from "@/lib/adminHelper";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 import { verifyTransactionPin, resolveStoredWalletPinHash } from "@/lib/security/walletPinHelper";
@@ -23,8 +25,16 @@ import {
 
 export const dynamic = "force-dynamic";
 
+const RELEASE_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
 export async function POST(req: NextRequest) {
   let lockKey = "";
+  let lockOwnerToken = "";
   let acquiredLock = false;
   try {
     const email = await getAuthenticatedEmail(req, { allowMobileHeader: true });
@@ -33,22 +43,14 @@ export async function POST(req: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
-    if (isRedisReady()) {
-      try {
-        if (typeof redisConnection.incr === "function") {
-          const rlKey = `ratelimit:boost:${emailLower}`;
-          const hits = await redisConnection.incr(rlKey);
-          if (hits === 1 && typeof redisConnection.expire === "function") {
-            await redisConnection.expire(rlKey, 60).catch(() => {});
-          }
-          if (hits > 20) {
-            return NextResponse.json(
-              { error: "Too many boost requests. Please wait a minute and try again." },
-              { status: 429 }
-            );
-          }
-        }
-      } catch {}
+    const rl = await checkRateLimit(req, {
+      limit: 20,
+      windowSeconds: 60,
+      identifier: emailLower,
+      identifierPrefix: "boost",
+    });
+    if (!rl.allowed && rl.response) {
+      return rl.response;
     }
 
     const {
@@ -81,10 +83,11 @@ export async function POST(req: NextRequest) {
     if (isRedisReady() && typeof redisConnection.set === "function") {
       try {
         lockKey = `lock:boost:${String(adId).trim()}`;
-        const setRes = await redisConnection.set(lockKey, emailLower, "EX", 30, "NX");
+        lockOwnerToken = crypto.randomUUID();
+        const setRes = await redisConnection.set(lockKey, lockOwnerToken, "EX", 60, "NX");
         if (setRes === "OK") {
           acquiredLock = true;
-        } else if (setRes === null) {
+        } else if (setRes === null && isRedisReady()) {
           return NextResponse.json(
             { error: "A boost update for this campaign is already in progress. Please wait a moment." },
             { status: 409 }
@@ -391,8 +394,17 @@ export async function POST(req: NextRequest) {
     console.error("❌ Error in /api/campaigns/boost:", err);
     return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   } finally {
-    if (acquiredLock && lockKey && isRedisReady() && typeof redisConnection.del === "function") {
-      await redisConnection.del(lockKey).catch(() => {});
+    if (acquiredLock && lockKey && lockOwnerToken && isRedisReady()) {
+      if (typeof (redisConnection as any).eval === "function") {
+        await (redisConnection as any)
+          .eval(RELEASE_LOCK_LUA, 1, lockKey, lockOwnerToken)
+          .catch(() => {});
+      } else {
+        const cur = await redisConnection.get(lockKey).catch(() => null);
+        if (cur === lockOwnerToken && typeof redisConnection.del === "function") {
+          await redisConnection.del(lockKey).catch(() => {});
+        }
+      }
     }
   }
 }

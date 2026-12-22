@@ -127,9 +127,10 @@ export function MarketPaginationBar({
 }
 
 export function escapeCsv(val: unknown): string {
-  let s = val === null || val === undefined ? "" : String(val);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return `"${s.replace(/"/g, '""')}"`;
+  const s = val === null || val === undefined ? "" : String(val);
+  const trimmedStart = s.replace(/^[\s\u00A0]+/, "");
+  const neutralized = /^[=+\-@\t\r]/.test(trimmedStart) ? `'${s}` : s;
+  return `"${neutralized.replace(/"/g, '""')}"`;
 }
 
 export function formatSyncTime(iso?: string | null): string {

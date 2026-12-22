@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import {
   aggregateAdvertiserLeaderboard,
@@ -141,6 +141,11 @@ describe("Admin Market & Financial Intelligence Suite", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    vi.stubEnv("ADMIN_EMAIL", "admin@paayh.com");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   describe("1. Pure Financial & Circulation Aggregation (adminMarketMetrics.ts)", () => {
@@ -1245,6 +1250,9 @@ describe("Admin Market & Financial Intelligence Suite", () => {
       const insertedGlobals: any[] = [];
       const mockNotifDb = {
         from: vi.fn((table: string) => ({
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn(async () => ({ data: null, error: null })),
           insert: vi.fn(async (row: any) => {
             if (table === "global_announcements") insertedGlobals.push(row);
             return { error: null };

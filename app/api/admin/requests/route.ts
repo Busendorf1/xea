@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 import redisConnection from "@/lib/redis";
@@ -43,12 +42,12 @@ async function invalidateDualAuthCaches() {
   } catch {}
 }
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Unauthorized access" }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const searchParams = req.nextUrl.searchParams;
     const page = Math.max(1, parseSafeInt(searchParams.get("page"), 1));
@@ -76,10 +75,10 @@ export async function GET(req: NextRequest) {
           summary = rpcSum;
         } else {
           const [{ count: pCount }, { count: aCount }, { count: rCount }, { count: tCount }] = await Promise.all([
-            dbRead.from("pending_admin_requests").select("id", { count: "exact", head: true }).eq("status", "PENDING"),
-            dbRead.from("pending_admin_requests").select("id", { count: "exact", head: true }).in("status", ["APPROVED", "EXECUTED"]),
-            dbRead.from("pending_admin_requests").select("id", { count: "exact", head: true }).eq("status", "REJECTED"),
-            dbRead.from("pending_admin_requests").select("id", { count: "exact", head: true }),
+            dbRead.from("pending_admin_requests").select("id", { count: "estimated", head: true }).eq("status", "PENDING"),
+            dbRead.from("pending_admin_requests").select("id", { count: "estimated", head: true }).in("status", ["APPROVED", "EXECUTED"]),
+            dbRead.from("pending_admin_requests").select("id", { count: "estimated", head: true }).eq("status", "REJECTED"),
+            dbRead.from("pending_admin_requests").select("id", { count: "estimated", head: true }),
           ]);
           summary = {
             pending_count: pCount || 0,
@@ -202,11 +201,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Unauthorized access" }, { status: 403 });
-    }
-    const adminEmail = admin.email.toLowerCase().trim();
+    const gate = await requireAdminAccess(req, "payouts:approve_l3");
+    if (gate.response) return gate.response;
+    const adminEmail = gate.admin.email.toLowerCase().trim();
 
     const body = await req.json();
     const { action, requestId, rejectionReason } = body;

@@ -46,9 +46,9 @@ const noInjectionMsg = (field: string) =>
   `${field} contains disallowed content`;
 
 const hasLinks = (v: string) =>
-  /(https?:\/\/|www\.|\\.com|\\.net|\\.org|\\.io|mailto:|tel:)/i.test(v);
+  /(https?:\/\/|www\.|\.com|\.net|\.org|\.io|mailto:|tel:)/i.test(v);
 const hasInjection = (v: string) =>
-  /<script|<iframe|<body|<html|javascript:|data:|file:|--|\\bUNION\\b|\\bSELECT\\b|xp_/i.test(v);
+  /<script|<iframe|<body|<html|javascript:|data:|file:|--|\bUNION\b|\bSELECT\b|xp_/i.test(v);
 
 /** Builds a z.string chain with max, no-links and no-injection refines */
 function safeStr(field: string, max: number) {
@@ -72,8 +72,8 @@ export const profileSetupStep1Schema = z.object({
     .string()
     .trim()
     .min(3, "Username must be at least 3 characters")
-    .max(20, "Username must be at most 20 characters")
-    .regex(/^[a-z0-9_]{3,20}$/, "Username can only contain lowercase letters, numbers, and underscores"),
+    .max(30, "Username must be at most 30 characters")
+    .regex(/^[a-z0-9_-]{3,30}$/, "Username can only contain lowercase letters, numbers, underscores, and hyphens"),
 
   dob: z
     .string()
@@ -170,7 +170,10 @@ const actionDetailsSchema = z.object({
   whatsapp: z
     .string().max(150)
     .refine(
-      (v) => !v || (!isMaskedPhoneNumber(v) && Boolean(normalizePhoneToE164(v))),
+      (v) =>
+        !v ||
+        (!isMaskedPhoneNumber(v) &&
+          /^\+[1-9]\d{6,14}$/.test(v.trim().replace(/[\s().-]/g, ""))),
       PHONE_VALIDATION_ERROR
     )
     .optional().or(z.literal("")),

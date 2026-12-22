@@ -113,9 +113,11 @@ describe("2. 30-Day Recovery Trash Service, SQL Migration & Admin Rollback API",
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    vi.stubEnv("ADMIN_EMAIL", "admin@paayh.com");
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.resetModules();
     vi.clearAllMocks();
   });
@@ -151,11 +153,20 @@ describe("2. 30-Day Recovery Trash Service, SQL Migration & Admin Rollback API",
       "app/api/admin/help-tickets/route.ts",
       "app/api/admin/reports/route.ts",
       "app/api/admin/bookmark-messages/route.ts",
-      "app/api/profile/deactivate/route.ts",
-      "lib/admin/adminUserSecurityActions.ts",
     ];
     for (const f of expectedFiles) {
       expect(readRepoFile(f)).toContain("archiveRowsToRecoveryTrash");
+    }
+
+    // Account deletions are intentionally permanent with NO recovery_trash snapshot and keyed HMAC-SHA-256 pseudonymisation
+    for (const permDeleteFile of [
+      "app/api/profile/deactivate/route.ts",
+      "lib/admin/adminUserSecurityActions.ts",
+    ]) {
+      const src = readRepoFile(permDeleteFile);
+      expect(src).not.toContain("archiveRowsToRecoveryTrash");
+      expect(src).toContain("deleted_hmac_");
+      expect(src).toContain("createHmac");
     }
 
     const edgeEngagementSrc = readRepoFile("supabase/functions/campaigns-action/engagementManage.ts");
@@ -230,6 +241,8 @@ describe("2. 30-Day Recovery Trash Service, SQL Migration & Admin Rollback API",
             return chain;
           }),
           order: vi.fn(() => chain),
+          limit: vi.fn(async () => ({ data: [], error: null })),
+          maybeSingle: vi.fn(async () => ({ data: null, error: null })),
           range: vi.fn(async () => ({
             data: [
               {

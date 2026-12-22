@@ -96,6 +96,8 @@ export function useMyAdsDashboard(session: Session) {
   const lastSilentFetchAtRef = useRef(0);
   const hasLoadedExtraPagesRef = useRef(false);
   const inFlightActionRef = useRef<Set<string>>(new Set());
+  const loadMoreInFlightRef = useRef(false);
+  const cancelInFlightRef = useRef<Set<string>>(new Set());
 
   const toggleSpecsDrawer = useCallback((adId: string) => {
     setExpandedSpecsMap((prev) => ({ ...prev, [adId]: !prev[adId] }));
@@ -269,7 +271,8 @@ export function useMyAdsDashboard(session: Session) {
   }, [session?.user?.email, autoRefreshEnabled, hasOpenModal, fetchAds]);
 
   const loadMoreAds = useCallback(async () => {
-    if (!hasMore || !nextCursor || loadingMore) return;
+    if (!hasMore || !nextCursor || loadingMore || loadMoreInFlightRef.current) return;
+    loadMoreInFlightRef.current = true;
     setLoadingMore(true);
     try {
       const res = await fetch(`/api/campaigns?cursor=${encodeURIComponent(nextCursor)}`, {
@@ -296,6 +299,7 @@ export function useMyAdsDashboard(session: Session) {
         message: err?.message || "Could not load additional campaigns at this time.",
       });
     } finally {
+      loadMoreInFlightRef.current = false;
       setLoadingMore(false);
     }
   }, [hasMore, nextCursor, loadingMore]);
@@ -365,10 +369,17 @@ export function useMyAdsDashboard(session: Session) {
     setReviewAds((prev) => prev.map((item) => (item.id === adId ? { ...item, is_paused: nextPausedState } : item)));
 
     try {
+      const pauseKey =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? `pause_${crypto.randomUUID()}`
+          : `pause_${adId}_${Date.now()}`;
       const res = await fetch("/api/campaigns/pause", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ adId, isPaused: nextPausedState }),
+        headers: {
+          "Content-Type": "application/json",
+          "x-idempotency-key": pauseKey,
+        },
+        body: JSON.stringify({ adId, isPaused: nextPausedState, idempotencyKey: pauseKey }),
       });
 
       const errData = await res.json().catch(() => ({}));
@@ -434,11 +445,20 @@ export function useMyAdsDashboard(session: Session) {
       cancelText: "Not Now",
       isDestructive: true,
       onConfirm: async () => {
+        if (cancelInFlightRef.current.has(adId)) return;
+        cancelInFlightRef.current.add(adId);
         try {
+          const cancelKey =
+            typeof crypto !== "undefined" && crypto.randomUUID
+              ? `cancel_${crypto.randomUUID()}`
+              : `cancel_${adId}_${Date.now()}`;
           const response = await fetch("/api/campaigns/cancel", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ adId }),
+            headers: {
+              "Content-Type": "application/json",
+              "x-idempotency-key": cancelKey,
+            },
+            body: JSON.stringify({ adId, idempotencyKey: cancelKey }),
           });
 
           const data = await response.json().catch(() => ({}));
@@ -463,6 +483,8 @@ export function useMyAdsDashboard(session: Session) {
             title: "Notice",
             message: e?.message || "An error occurred while deleting your campaign.",
           });
+        } finally {
+          cancelInFlightRef.current.delete(adId);
         }
       },
     });

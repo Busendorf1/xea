@@ -7,17 +7,20 @@ export async function GET(req: NextRequest) {
   const searchParams = req.nextUrl.searchParams;
   const sanitizedBase = sanitizeRedirectUrl(searchParams.get("redirect"));
 
-  // Preserve all payment gateway query parameters (reference, trxref, boost_ref, status, etc.)
+  // Preserve all payment gateway query parameters (including multi-value keys) BEFORE any #fragment
   const forwardParams = new URLSearchParams();
-  searchParams.forEach((value, key) => {
+  for (const [key, value] of searchParams.entries()) {
     if (key !== "redirect") {
-      forwardParams.set(key, value);
+      forwardParams.append(key, value);
     }
-  });
+  }
 
+  const hashIdx = sanitizedBase.indexOf("#");
+  const baseNoHash = hashIdx >= 0 ? sanitizedBase.slice(0, hashIdx) : sanitizedBase;
+  const fragment = hashIdx >= 0 ? sanitizedBase.slice(hashIdx) : "";
   const queryString = forwardParams.toString();
-  const separator = sanitizedBase.includes("?") ? "&" : "?";
-  const targetDeepLink = queryString ? `${sanitizedBase}${separator}${queryString}` : sanitizedBase;
+  const separator = baseNoHash.includes("?") ? "&" : "?";
+  const targetDeepLink = queryString ? `${baseNoHash}${separator}${queryString}${fragment}` : sanitizedBase;
 
   const safeHref = targetDeepLink
     .replace(/&/g, "&amp;")
@@ -94,20 +97,24 @@ export async function GET(req: NextRequest) {
   <script>
     (function () {
       var target = ${safeJsUrl};
+      var fallbackTimer = null;
+      var cancel = function () {
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+      };
+      window.addEventListener("pagehide", cancel, { once: true });
       try {
         window.location.replace(target);
       } catch (e) {}
-      setTimeout(function () {
-        try {
-          window.location.href = target;
-        } catch (e) {}
-      }, 250);
-      setTimeout(function () {
+      fallbackTimer = setTimeout(function () {
+        fallbackTimer = null;
         try {
           var btn = document.getElementById("returnBtn");
-          if (btn) btn.click();
+          if (btn && document.visibilityState === "visible") btn.click();
         } catch (e) {}
-      }, 700);
+      }, 600);
     })();
   </script>
 </body>
@@ -118,6 +125,10 @@ export async function GET(req: NextRequest) {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store, max-age=0",
+      "Referrer-Policy": "no-referrer",
+      "X-Frame-Options": "DENY",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
     },
   });
 }

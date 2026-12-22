@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import path from "path";
 import { NextRequest } from "next/server";
@@ -141,6 +141,11 @@ describe("Feed Highlights Seen Exclusion & Retarget Cooldown", () => {
 describe("500M+ Scale, Migration Cleanup, Admin Security, Agent Aliases & 30-Day Inactivity", () => {
   beforeEach(() => {
     vi.resetModules();
+    vi.stubEnv("ADMIN_EMAIL", "admin@paayh.com");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("removes all .ilike table scans from poolLoader.ts, agentNetwork.ts, and feedAds.ts", () => {
@@ -189,6 +194,22 @@ describe("500M+ Scale, Migration Cleanup, Admin Security, Agent Aliases & 30-Day
       verifyAdminUser: vi.fn(async () => ({ email: "admin@paayh.com" })),
       isAdminEmail: vi.fn(() => true),
       getAuthenticatedEmail: vi.fn(async () => "admin@paayh.com"),
+    }));
+    vi.doMock("@/lib/utils/dbAdmin", () => ({
+      default: {
+        from: vi.fn(() => ({
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn(async () => ({ data: null, error: null })),
+        })),
+      },
+      supabaseReadOnly: {
+        from: vi.fn(() => ({
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn(async () => ({ data: null, error: null })),
+        })),
+      },
     }));
 
     const { POST } = await import("../../app/api/admin/users/route");

@@ -1,8 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { FaPhone, FaWhatsapp, FaGlobe, FaEnvelope, FaVideo, FaApple, FaAndroid } from "react-icons/fa";
-import { Eye, Coins, UserPlus } from "lucide-react";
+import { Eye, Coins, UserPlus, Phone, Globe, Mail, Video, MessageCircle, Smartphone } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
 import {
@@ -79,19 +78,19 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
   const getIcon = (type: string) => {
     switch (type) {
       case "phone":
-        return <FaPhone />;
+        return <Phone size={14} />;
       case "whatsapp":
-        return <FaWhatsapp />;
+        return <MessageCircle size={14} />;
       case "website":
-        return <FaGlobe />;
+        return <Globe size={14} />;
       case "email":
-        return <FaEnvelope />;
+        return <Mail size={14} />;
       case "ios":
-        return <FaApple />;
+        return <Smartphone size={14} />;
       case "android":
-        return <FaAndroid />;
+        return <Smartphone size={14} />;
       case "watch_now":
-        return <FaVideo />;
+        return <Video size={14} />;
       default:
         return null;
     }

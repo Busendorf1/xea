@@ -1,6 +1,10 @@
 import React from "react";
 import Link from "next/link";
+import { MIN_WITHDRAWAL_NGN } from "@/lib/utils/currency";
 import styles from "./page.module.css";
+
+const MIN_WALLET_RESERVE_NGN = 100;
+const MIN_BALANCE_TO_WITHDRAW_NGN = MIN_WITHDRAWAL_NGN + MIN_WALLET_RESERVE_NGN;
 
 export default function PolicyPage() {
   return (
@@ -8,7 +12,7 @@ export default function PolicyPage() {
       <main className={styles.main}>
         <h1 className={styles.title}>Paayh Privacy and Data Protection Policy</h1>
         <p className={styles.updatedDate}>
-          <em>Last Updated: December 8, 2026 | Effective Date: December 8, 2026</em>
+          <em>Last Updated: December 21, 2026 | Effective Date: December 21, 2026</em>
         </p>
 
         <div className={styles.policyBanner}>
@@ -128,10 +132,12 @@ export default function PolicyPage() {
             you to unauthorized account activity.
           </p>
           <p>
-            <strong>4.3 Zero Sale of Personal Data:</strong> Paayh does not sell, rent, or trade your personal
-            information to data brokers or external advertising networks. We share data only with essential service
-            providers who help operate sign in, hosting, and regulated payment settlement under strict confidentiality
-            obligations, or when required by law.
+            <strong>4.3 Zero Sale of Personal Data &amp; Error Diagnostics:</strong> Paayh does not sell, rent, or trade
+            your personal information to data brokers or external advertising networks. We share data only with essential
+            service providers who help operate sign in, hosting, and regulated payment settlement under strict
+            confidentiality obligations, or when required by law. We also use Sentry solely for error diagnostics and
+            low-volume performance monitoring, with Session Replay completely disabled and PII scrubbing applied before
+            diagnostic events are transmitted.
           </p>
           <p>
             <strong>4.4 Zero Cross App Tracking:</strong> Paayh does not track you across external websites or other
@@ -154,11 +160,15 @@ export default function PolicyPage() {
         </section>
 
         <section id="section6">
-          <h2 className={styles.heading}>Section 6. Your Privacy Rights and Choices</h2>
+          <h2 id="user-rights" className={styles.heading}>Section 6. Your Privacy Rights and Choices</h2>
           <p>
             <strong>6.1 Access and Correction:</strong> Under the Nigeria Data Protection Act 2023 and applicable
             global laws, you may review your profile, wallet statement, and network records inside your account or
-            request a copy by emailing privacy@paayh.com, and you may update eligible profile details in settings.
+            request a copy by emailing{" "}
+            <a href="mailto:privacy@paayh.com" className={styles.policyLink}>
+              privacy@paayh.com
+            </a>
+            , and you may update eligible profile details in settings.
           </p>
           <p>
             <strong>6.2 Non Retrievable Protected Data:</strong> Because Wallet PINs and discarded birth dates are
@@ -166,9 +176,17 @@ export default function PolicyPage() {
           </p>
           <p>
             <strong>6.3 Permanent Account Deletion:</strong> You may permanently delete your account at any time
-            through settings or our Help Center. Deletion permanently erases active profile information, uploaded
-            media, and social connections, prevents silent reactivation, and forfeits any remaining unredeemed wallet
-            balance under the Paayh Platform Payment Rail and Maintenance Fee.
+            through settings or our{" "}
+            <Link href="/help" className={styles.policyLink}>
+              Help Center
+            </Link>
+            . Accounts holding ₦10,000 or more must withdraw funds before self-service deletion (NGN withdrawals begin at
+            ₦{MIN_BALANCE_TO_WITHDRAW_NGN} available balance: ₦{MIN_WITHDRAWAL_NGN} minimum withdrawal plus a ₦
+            {MIN_WALLET_RESERVE_NGN} unwithdrawable wallet reserve). ALL account deactivation and deletion (voluntary
+            self-deletion, 60-day dormant deactivation, administrator deletion, and permanent bans) immediately and
+            permanently erases active profile information, uploaded media, and social connections with NO recovery trash
+            or 30-day restore window, prevents silent reactivation, and forfeits any remaining unredeemed wallet balance
+            under the Paayh Platform Payment Rail and Maintenance Fee.
           </p>
           <p>
             <strong>6.4 Revoking Permissions and Opting Out:</strong> You may opt out of monetization at any time while
@@ -190,13 +208,16 @@ export default function PolicyPage() {
           <p>
             <strong>7.2 Thirty Day and Sixty Day Inactivity Rules:</strong> Thirty consecutive days of inactivity resets
             monetization status and interaction progress to zero while keeping wallet balances intact. Sixty
-            consecutive days of inactivity results in account deactivation and forfeiture of any remaining unredeemed
-            balance under the Paayh Platform Payment Rail and Maintenance Fee.
+            consecutive days of inactivity (with no pending withdrawal) results in permanent account deactivation with
+            no recovery trash or 30-day restore window, and forfeiture of any remaining unredeemed balance under the
+            Paayh Platform Payment Rail and Maintenance Fee.
           </p>
           <p>
-            <strong>7.3 Statutory Financial Recordkeeping:</strong> Upon account deletion, deactivation, or permanent
-            ban, active personal profile records are erased, while pseudonymised financial settlement and compliance
-            ledgers are retained for five years strictly as required by Nigerian financial recordkeeping laws.
+            <strong>7.3 Statutory Financial Recordkeeping:</strong> Upon ANY account deletion, deactivation,
+            administrator removal, or permanent ban, active personal profile records, media, and social connections are
+            permanently erased with no recovery trash or 30-day restore window. Only pseudonymised financial settlement
+            and compliance ledgers (protected with keyed HMAC-SHA-256) are retained for five years strictly as required
+            by Nigerian financial recordkeeping and AML laws.
           </p>
           <p>
             <strong>7.4 Campaign Outcome Records:</strong> Completed campaigns remain visible to the Promoter for 72
@@ -218,7 +239,15 @@ export default function PolicyPage() {
           </p>
           <p>
             <strong>8.3 Contact Our Privacy Team:</strong> To exercise your privacy rights or submit a data protection
-            inquiry, contact East Sixties Limited at privacy@paayh.com or support@paayh.com.
+            inquiry, contact East Sixties Limited at{" "}
+            <a href="mailto:privacy@paayh.com" className={styles.policyLink}>
+              privacy@paayh.com
+            </a>{" "}
+            or{" "}
+            <a href="mailto:support@paayh.com" className={styles.policyLink}>
+              support@paayh.com
+            </a>
+            .
           </p>
         </section>
       </main>

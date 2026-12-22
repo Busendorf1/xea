@@ -393,61 +393,244 @@ export async function runEarnClaimFallback(
 
   const nowIso = new Date().toISOString();
   const todayUtc = nowIso.slice(0, 10);
+  const redisReady = isRedisReady();
+  const isNowExhausted = impressionsTarget > 0 && impressionCount + 1 >= impressionsTarget;
+  const completedIso = isNowExhausted ? nowIso : null;
+  const nextImpCount = impressionCount + 1;
+  const previousImpCount = adRow.impression_count == null ? null : impressionCount;
+  const previousCompletedAt = adRow.completed_at ?? null;
+  const adLastReset = (adRow as any).last_reset_date
+    ? String((adRow as any).last_reset_date).slice(0, 10)
+    : "";
+  const nextDailyImpCount =
+    adLastReset === todayUtc ? Number((adRow as any).daily_impression_count || 0) + 1 : 1;
 
+  const rollbackWebAdSlot = async () => {
+    try {
+      let expectedCount = nextImpCount;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const targetCount = expectedCount - 1;
+        const nextImpVal =
+          attempt === 0 && previousImpCount === null && targetCount === 0
+            ? null
+            : Math.max(0, targetCount);
+        const shouldClearCompleted =
+          previousCompletedAt === null &&
+          (impressionsTarget <= 0 || targetCount < impressionsTarget);
+        const payload: Record<string, unknown> = { impression_count: nextImpVal };
+        if (attempt === 0) {
+          payload.completed_at = previousCompletedAt;
+        } else if (shouldClearCompleted) {
+          payload.completed_at = null;
+        }
+        const { data: rb } = await supabaseAdmin
+          .from("addsactive")
+          .update(payload)
+          .eq("id", adId)
+          .eq("impression_count", expectedCount)
+          .select("id")
+          .maybeSingle();
+        if (rb) return;
+        const { data: latest } = await supabaseAdmin
+          .from("addsactive")
+          .select("impression_count")
+          .eq("id", adId)
+          .maybeSingle();
+        const latestCount = Number(latest?.impression_count);
+        if (!Number.isFinite(latestCount) || latestCount <= 0) return;
+        expectedCount = latestCount;
+      }
+    } catch (rbErr) {
+      console.error("❌ Failed to roll back addsactive impression slot:", rbErr);
+    }
+  };
+
+  const rollbackWebImpressionRecord = async () => {
+    try {
+      if (existingImp) {
+        await supabaseAdmin
+          .from("ad_impressions")
+          .update({
+            view_count: existingViews,
+            today_view_count: Number((existingImp as any).today_view_count || 0),
+            last_viewed_at: existingImp.last_viewed_at ?? null,
+          })
+          .eq("id", existingImp.id)
+          .eq("last_viewed_at", nowIso);
+      } else {
+        await supabaseAdmin
+          .from("ad_impressions")
+          .delete()
+          .eq("ad_id", adId)
+          .eq("user_email", emailKey)
+          .eq("view_count", 1)
+          .eq("last_viewed_at", nowIso);
+      }
+    } catch (rbErr) {
+      console.error("❌ Failed to roll back ad_impressions record:", rbErr);
+    }
+  };
+
+  let updatedAdRow: any = null;
+  if (!redisReady) {
+    let adCasQuery = supabaseAdmin
+      .from("addsactive")
+      .update({
+        impression_count: nextImpCount,
+        daily_impression_count: nextDailyImpCount,
+        last_reset_date: todayUtc,
+        completed_at: completedIso,
+      })
+      .eq("id", adId);
+    adCasQuery =
+      adRow.impression_count == null
+        ? adCasQuery.is("impression_count", null)
+        : adCasQuery.eq("impression_count", impressionCount);
+    const adUpdateRes = await adCasQuery.select("*").maybeSingle();
+    if (adUpdateRes.error || !adUpdateRes.data) {
+      return emptyFailure(
+        NextResponse.json(
+          {
+            success: false,
+            code: "CONCURRENT_CLAIM",
+            error: "Impression slot claimed concurrently. Please refresh.",
+          },
+          { status: 409 }
+        ),
+        atomicCap,
+        maxCap,
+        existingViews
+      );
+    }
+    updatedAdRow = adUpdateRes.data;
+  }
+
+  let impWriteErr: unknown = null;
   if (existingImp) {
     const impLastDate = existingImp.last_viewed_at
       ? String(existingImp.last_viewed_at).slice(0, 10)
       : "";
     const nextTodayViews =
       impLastDate === todayUtc ? Number((existingImp as any).today_view_count || 0) + 1 : 1;
-    await supabaseAdmin
+    const res = await supabaseAdmin
       .from("ad_impressions")
       .update({
         view_count: atomicViews,
         today_view_count: nextTodayViews,
         last_viewed_at: nowIso,
       })
-      .eq("id", existingImp.id);
+      .eq("id", existingImp.id)
+      .eq("view_count", existingViews)
+      .select("id")
+      .maybeSingle();
+    impWriteErr = res?.error ?? (!res?.data ? new Error("CONCURRENT_IMPRESSION_UPDATE") : null);
   } else {
-    await supabaseAdmin.from("ad_impressions").insert({
+    const res = await supabaseAdmin.from("ad_impressions").insert({
       ad_id: adId,
       user_email: emailKey,
       view_count: 1,
       today_view_count: 1,
       last_viewed_at: nowIso,
     });
+    impWriteErr = res?.error ?? null;
   }
 
-  const isNowExhausted = impressionsTarget > 0 && impressionCount + 1 >= impressionsTarget;
-  const completedIso = isNowExhausted ? nowIso : null;
-  let updatedAdRow: any = null;
+  if (impWriteErr) {
+    if (!redisReady) {
+      await rollbackWebAdSlot();
+    }
+    return emptyFailure(
+      NextResponse.json(
+        {
+          success: false,
+          code: "CONCURRENT_CLAIM",
+          error: "Impression slot claimed concurrently. Please refresh.",
+        },
+        { status: 409 }
+      ),
+      atomicCap,
+      maxCap,
+      existingViews
+    );
+  }
 
-  if (isRedisReady()) {
+  const nextMonetizedFallback = !hasCancelled && (isMonetized || liveClicks >= 500 || isExemptDbUser);
+  const prevMonetizedFallback = Boolean(
+    !hasCancelled &&
+      (dbUser.monetized === true ||
+        dbUser.monetized === "true" ||
+        dbUser.monetized === "yes" ||
+        dbUser.monetized === "1" ||
+        dbUser.monetized === "t" ||
+        currentClicks >= 500)
+  );
+
+  let userCasQuery = supabaseAdmin
+    .from("users")
+    .update({
+      balance: updatedBalance,
+      monetization_clicks: liveClicks,
+      atw_tier: tierDetails.tierCode,
+      monetized: nextMonetizedFallback ? "true" : "false",
+      ...(nextMonetizedFallback && !prevMonetizedFallback ? { monetized_at: nowIso } : {}),
+      last_active_at: nowIso,
+    })
+    .eq("email", emailKey);
+  userCasQuery =
+    dbUser.balance == null
+      ? userCasQuery.is("balance", null)
+      : userCasQuery.eq("balance", dbUser.balance);
+  userCasQuery =
+    dbUser.monetization_clicks == null
+      ? userCasQuery.is("monetization_clicks", null)
+      : userCasQuery.eq("monetization_clicks", dbUser.monetization_clicks);
+  const { data: casUpdatedUser, error: userUpdateErr } = await userCasQuery
+    .select("id")
+    .maybeSingle();
+
+  if (userUpdateErr || !casUpdatedUser) {
+    await Promise.all([
+      rollbackWebImpressionRecord(),
+      ...(!redisReady ? [rollbackWebAdSlot()] : []),
+    ]);
+    if (userUpdateErr) {
+      console.error("❌ DB fallback error updating user balance:", userUpdateErr);
+      return emptyFailure(
+        NextResponse.json(
+          {
+            success: false,
+            code: "DB_ERROR",
+            error: "Unable to update wallet balance right now. Please retry.",
+          },
+          { status: 503 }
+        ),
+        atomicCap,
+        maxCap,
+        existingViews
+      );
+    }
+    return emptyFailure(
+      NextResponse.json(
+        {
+          success: false,
+          code: "BALANCE_CONFLICT",
+          error: "Wallet balance changed concurrently. Please retry.",
+        },
+        { status: 409 }
+      ),
+      atomicCap,
+      maxCap,
+      existingViews
+    );
+  }
+
+  if (redisReady) {
     bufferAdImpression(adId).catch(() => {});
   } else {
-    const adLastReset = (adRow as any).last_reset_date
-      ? String((adRow as any).last_reset_date).slice(0, 10)
-      : "";
-    const nextDailyImpCount =
-      adLastReset === todayUtc ? Number((adRow as any).daily_impression_count || 0) + 1 : 1;
-
-    const adUpdateRes = await supabaseAdmin
-      .from("addsactive")
-      .update({
-        impression_count: impressionCount + 1,
-        daily_impression_count: nextDailyImpCount,
-        last_reset_date: todayUtc,
-        completed_at: completedIso,
-      })
-      .eq("id", adId)
-      .select("*")
-      .maybeSingle();
-    updatedAdRow = adUpdateRes.data;
-
     await supabaseAdmin
       .from("adds")
       .update({
-        impression_count: impressionCount + 1,
+        impression_count: nextImpCount,
         daily_impression_count: nextDailyImpCount,
         last_reset_date: todayUtc,
       })
@@ -466,7 +649,7 @@ export async function runEarnClaimFallback(
         await supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId).then(() => {}, () => {});
         await supabaseAdmin
           .from("adds")
-          .update({ completed_at: completedIso, impression_count: impressionCount + 1 })
+          .update({ completed_at: completedIso, impression_count: nextImpCount })
           .eq("id", adId);
         await evictExhaustedAdCaches(adId);
       } catch {}
@@ -478,29 +661,6 @@ export async function runEarnClaimFallback(
     const { invalidateCachedUserCampaigns } = await import("@/lib/utils/cache");
     invalidateCachedUserCampaigns(adOwnerToInvalidate).catch(() => {});
   }
-
-  const nextMonetizedFallback = !hasCancelled && (isMonetized || liveClicks >= 500 || isExemptDbUser);
-  const prevMonetizedFallback = Boolean(
-    !hasCancelled &&
-      (dbUser.monetized === true ||
-        dbUser.monetized === "true" ||
-        dbUser.monetized === "yes" ||
-        dbUser.monetized === "1" ||
-        dbUser.monetized === "t" ||
-        currentClicks >= 500)
-  );
-
-  const { error: userUpdateErr } = await supabaseAdmin
-    .from("users")
-    .update({
-      balance: updatedBalance,
-      monetization_clicks: liveClicks,
-      atw_tier: tierDetails.tierCode,
-      monetized: nextMonetizedFallback ? "true" : "false",
-      ...(nextMonetizedFallback && !prevMonetizedFallback ? { monetized_at: new Date().toISOString() } : {}),
-      last_active_at: new Date().toISOString(),
-    })
-    .eq("email", emailKey);
 
   let fallbackTxRef: string | null = null;
   let fallbackEarningMeta: Record<string, any> | null = null;
@@ -609,15 +769,6 @@ export async function runEarnClaimFallback(
         description,
         metadata,
       });
-
-      await supabaseAdmin.from("wallet_transactions").insert({
-        user_email: emailKey,
-        type: "earn",
-        amount: earnedRateNumber,
-        description,
-        reference: txRef,
-        status: "completed",
-      });
     } catch {}
   }
 
@@ -625,26 +776,22 @@ export async function runEarnClaimFallback(
   let monetizationUnlocked = false;
   let atwUpgraded = false;
 
-  if (userUpdateErr) {
-    console.error("❌ DB fallback error updating user balance:", userUpdateErr);
-  } else {
-    const fallbackMilestoneRes = await checkAndNotifyClickAndAtwMilestones({
-      email: emailKey,
-      prevClicks: currentClicks,
-      prevMonetized: prevMonetizedFallback,
-      prevAtwTier: dbUser.atw_tier,
-      nextClicks: liveClicks,
-      nextMonetized: nextMonetizedFallback,
-      nextAtwTier: tierDetails.tierCode,
-      attentionWorthScore,
-      isExempt: isExemptDbUser,
-      hasCancelled,
-    }).catch(() => null);
-    if (fallbackMilestoneRes) {
-      monetizationUnlocked = Boolean(fallbackMilestoneRes.monetizationNotified);
-      atwUpgraded = Boolean(fallbackMilestoneRes.atwNotified);
-      milestoneNotified = monetizationUnlocked || atwUpgraded;
-    }
+  const fallbackMilestoneRes = await checkAndNotifyClickAndAtwMilestones({
+    email: emailKey,
+    prevClicks: currentClicks,
+    prevMonetized: prevMonetizedFallback,
+    prevAtwTier: dbUser.atw_tier,
+    nextClicks: liveClicks,
+    nextMonetized: nextMonetizedFallback,
+    nextAtwTier: tierDetails.tierCode,
+    attentionWorthScore,
+    isExempt: isExemptDbUser,
+    hasCancelled,
+  }).catch(() => null);
+  if (fallbackMilestoneRes) {
+    monetizationUnlocked = Boolean(fallbackMilestoneRes.monetizationNotified);
+    atwUpgraded = Boolean(fallbackMilestoneRes.atwNotified);
+    milestoneNotified = monetizationUnlocked || atwUpgraded;
   }
 
   if (isMonetized && earnedRateNumber > 0) {

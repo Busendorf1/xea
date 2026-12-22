@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { motion } from "framer-motion";
 import modalStyles from "./modal.module.css";
 import chromeStyles from "./landingChrome.module.css";
@@ -10,9 +11,10 @@ const styles = { ...modalStyles, ...chromeStyles };
 import { flowNodes, initialNodeId, FlowNode, FlowChoice } from "./flowData";
 import { useTheme } from "@/components/ThemeProvider";
 import { Sun, Moon, ArrowRight, RotateCcw } from "lucide-react";
-import DotMatrixBackground from "./backgrounds/DotMatrixBackground";
-import FloatingBadgesBackground from "./backgrounds/FloatingBadgesBackground";
-import ConciergeModal from "./ConciergeModal";
+
+const DotMatrixBackground = dynamic(() => import("./backgrounds/DotMatrixBackground"), { ssr: false });
+const FloatingBadgesBackground = dynamic(() => import("./backgrounds/FloatingBadgesBackground"), { ssr: false });
+const ConciergeModal = dynamic(() => import("./ConciergeModal"), { ssr: false });
 import {
   BackgroundVariant,
   DialogueMessage,
@@ -227,7 +229,7 @@ export default function ModalLandingPage() {
     setIsModalOpen(true);
   };
 
-  const handleCloseModal = () => {
+  const handleCloseModal = useCallback(() => {
     setIsClosing(true);
     if (closeTimeoutRef.current) {
       window.clearTimeout(closeTimeoutRef.current);
@@ -239,7 +241,7 @@ export default function ModalLandingPage() {
       setTermsAgreed(false);
       setIsRedirecting(false);
     }, 280);
-  };
+  }, []);
 
   const handleResetConversation = () => {
     try {
@@ -268,10 +270,10 @@ export default function ModalLandingPage() {
   }, []);
 
   const currentNode: FlowNode = flowNodes[currentNodeId] || flowNodes[initialNodeId];
-  const rawChoices: FlowChoice[] = currentNode.choices || [];
 
   // Prioritize unvisited questions so topics take time before recycling
   const currentChoices = React.useMemo(() => {
+    const rawChoices: FlowChoice[] = currentNode.choices || [];
     const actions = rawChoices.filter((c) => c.action);
     const navChoices = rawChoices.filter((c) => !c.action);
     const unvisitedNav = navChoices.filter(
@@ -281,7 +283,7 @@ export default function ModalLandingPage() {
       (c) => c.nextNodeId && visitedNodeIds.includes(c.nextNodeId)
     );
     return [...unvisitedNav, ...visitedNav, ...actions];
-  }, [rawChoices, visitedNodeIds]);
+  }, [currentNode, visitedNodeIds]);
 
   const handleSendChoice = (choice: FlowChoice) => {
     if (choice.action === "auth_google") {
@@ -455,11 +457,6 @@ export default function ModalLandingPage() {
         >
           {isMounted ? (theme === "white" ? <Sun size={16} /> : <Moon size={16} />) : null}
         </button>
-
-        <div
-          className={`${styles.bottomRightQuote} ${isModalOpen ? styles.quoteHidden : ""}`}
-          aria-hidden={isModalOpen}
-        />
       </div>
 
       {adNotice && (

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
-import { verifyAdminUser } from "@/lib/authHelper";
 import redisConnection from "@/lib/redis";
 import {
   CLICK_TYPE_TO_COLUMN,
@@ -188,15 +187,12 @@ async function applyLiveRedisMetricsOverlay(baseStats: Record<string, any>) {
   };
 }
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Forbidden: Admin access required" },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const { searchParams } = new URL(req.url);
     const fresh = searchParams.get("fresh") === "true";
@@ -304,17 +300,17 @@ export async function GET(req: NextRequest) {
       { count: reportsCnt },
       { count: ticketsCnt },
     ] = await Promise.all([
-      dbClient.from("users").select("*", { count: "estimated", head: true }),
-      dbClient.from("users").select("*", { count: "estimated", head: true }).or("monetized.eq.yes,monetized.eq.true"),
-      dbClient.from("users").select("*", { count: "estimated", head: true }).gt("suspended_until", new Date().toISOString()),
-      dbClient.from("adds").select("*", { count: "exact", head: true }),
-      dbClient.from("addsactive").select("*", { count: "exact", head: true }),
-      dbClient.from("news").select("*", { count: "exact", head: true }),
-      dbClient.from("newsactive").select("*", { count: "exact", head: true }),
-      dbClient.from("adds").select("*", { count: "exact", head: true }).eq("is_paused", true),
-      dbClient.from("addsactive").select("*", { count: "exact", head: true }).eq("is_paused", true),
-      dbClient.from("ad_reports").select("*", { count: "exact", head: true }),
-      dbClient.from("help_tickets").select("*", { count: "exact", head: true }),
+      dbClient.from("users").select("id", { count: "estimated", head: true }),
+      dbClient.from("users").select("id", { count: "estimated", head: true }).or("monetized.eq.yes,monetized.eq.true"),
+      dbClient.from("users").select("id", { count: "estimated", head: true }).gt("suspended_until", new Date().toISOString()),
+      dbClient.from("adds").select("id", { count: "estimated", head: true }),
+      dbClient.from("addsactive").select("id", { count: "estimated", head: true }),
+      dbClient.from("news").select("id", { count: "estimated", head: true }),
+      dbClient.from("newsactive").select("id", { count: "estimated", head: true }),
+      dbClient.from("adds").select("id", { count: "estimated", head: true }).eq("is_paused", true),
+      dbClient.from("addsactive").select("id", { count: "estimated", head: true }).eq("is_paused", true),
+      dbClient.from("ad_reports").select("id", { count: "estimated", head: true }),
+      dbClient.from("help_tickets").select("id", { count: "estimated", head: true }),
     ]);
 
     const baseStatsData = {

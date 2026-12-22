@@ -62,6 +62,7 @@ const nextConfig = {
       object-src 'none';
       base-uri 'self';
       form-action 'self' https://*.auth0.com;
+      ${isProd ? "upgrade-insecure-requests;" : ""}
     `
       .replace(/\s{2,}/g, " ")
       .trim();
@@ -94,10 +95,6 @@ const nextConfig = {
           {
             key: "X-Content-Type-Options",
             value: "nosniff",
-          },
-          {
-            key: "X-XSS-Protection",
-            value: "1; mode=block",
           },
           {
             key: "Strict-Transport-Security",
@@ -139,12 +136,10 @@ export default isSentryConfigured
       project: "javascript-nextjs",
       silent: !process.env.CI,
       widenClientFileUpload: true,
-      tunnelRoute: "/monitoring",
       webpack: {
         treeshake: {
           removeDebugLogging: true,
         },
-        automaticVercelMonitors: true,
       },
       sourcemaps: {
         deleteSourcemapsAfterUpload: true,

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
-import { verifyAdminUser } from "@/lib/authHelper";
 import {
   NO_STORE_HEADERS,
   getBookmarkMessageDetailResult,
@@ -36,17 +35,14 @@ async function archiveDeletedBookmarkRows(rows: Record<string, any>[]): Promise<
   } catch {}
 }
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 // GET /api/admin/bookmark-messages?page=0&search=&filter=all&fresh=false
 // or  /api/admin/bookmark-messages?mode=detail&id=<msgId>&adId=<adId>&fresh=false
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Forbidden: Admin access required" },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const { searchParams } = new URL(req.url);
     const mode = searchParams.get("mode");
@@ -77,13 +73,9 @@ export async function GET(req: NextRequest) {
 // POST /api/admin/bookmark-messages
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Forbidden: Admin access required" },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
+    const gate = await requireAdminAccess(req, "reports:manage");
+    if (gate.response) return gate.response;
+    const admin = gate.admin;
 
     const body = await req.json().catch(() => ({}));
     const action = String(body?.action || "").trim();

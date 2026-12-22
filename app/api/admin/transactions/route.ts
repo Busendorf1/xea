@@ -1,8 +1,8 @@
 // app/api/admin/transactions/route.ts
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminUser } from "@/lib/authHelper";
-import supabaseAdmin from "@/lib/utils/dbAdmin";
+import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
+import { requireAdminAccess } from "@/lib/security/adminRbac";
 
 export const dynamic = "force-dynamic";
 
@@ -84,10 +84,8 @@ function extractFeeColumns(tx: any): {
 
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Unauthorized access: Admin privilege required." }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const { searchParams } = new URL(req.url);
     const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
@@ -111,11 +109,12 @@ export async function GET(req: NextRequest) {
       normalizedEmail || reference || year || startDate || endDate || cleanSearch
     );
 
-    let query = supabaseAdmin
+    const dbRead = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
+    let query = dbRead
       .from("payments")
       .select(
         "id, user_email, reference, amount, type, status, description, metadata, created_at",
-        { count: cursor || !hasNarrowFilter ? "planned" : "exact" }
+        { count: cursor || !hasNarrowFilter ? "planned" : "estimated" }
       );
 
     // 1. Status Filter
@@ -309,7 +308,7 @@ export async function GET(req: NextRequest) {
 
     if (!cachedMetrics) {
       try {
-        const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc("get_master_statement_metrics");
+        const { data: rpcData, error: rpcErr } = await dbRead.rpc("get_master_statement_metrics");
 
         if (!rpcErr && rpcData) {
           cachedMetrics = {
@@ -322,9 +321,9 @@ export async function GET(req: NextRequest) {
         } else {
           console.warn("⚠️ get_master_statement_metrics RPC unavailable:", rpcErr?.message);
           // Count-only indexed head query (never pulls 10k rows into JS)
-          const { count: successCount } = await supabaseAdmin
+          const { count: successCount } = await dbRead
             .from("payments")
-            .select("id", { count: "exact", head: true })
+            .select("id", { count: "estimated", head: true })
             .eq("status", "success");
 
           cachedMetrics = {

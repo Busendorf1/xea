@@ -38,7 +38,7 @@ import {
 export type { CategoryFilter };
 
 export default function StatementComponent({ initialProfile }: { initialProfile?: any } = {}) {
-  const [initialCache] = useState(readStatementCache);
+  const [initialCache] = useState(() => readStatementCache(initialProfile?.email));
   const [profile, setProfile] = useState<any>(() => initialProfile || initialCache.profile);
   const [payments, setPayments] = useState<StatementTransaction[]>(initialCache.payments);
   const [withdrawals, setWithdrawals] = useState<StatementTransaction[]>(initialCache.withdrawals);
@@ -140,9 +140,13 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
         setWithdrawals(newWithdrawals);
 
         try {
+          const cacheEmail = String(newProfile?.email || initialProfile?.email || "")
+            .toLowerCase()
+            .trim();
           sessionStorage.setItem(
             "paayh_statement_cache",
             JSON.stringify({
+              email: cacheEmail,
               profile: newProfile,
               payments: newPayments,
               withdrawals: newWithdrawals,

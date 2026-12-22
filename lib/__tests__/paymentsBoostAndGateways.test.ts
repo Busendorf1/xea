@@ -440,6 +440,8 @@ describe("KoraPay, Paystack Mobile Callback Bridge & Boost Payment Verification"
         set: vi.fn().mockResolvedValue("OK"),
         del: vi.fn().mockResolvedValue(1),
       },
+      isRedisReady: () => true,
+      isRedisQuotaExceeded: () => false,
     }));
     vi.doMock("@/lib/payment/processPayment", () => ({
       processSuccessfulPayment: processSpy,

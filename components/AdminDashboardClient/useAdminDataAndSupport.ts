@@ -213,6 +213,10 @@ export function useAdminDataAndSupport(params: {
   const overviewAbortRef = useRef<AbortController | null>(null);
   const tabSeqRef = useRef(0);
   const tabAbortRef = useRef<AbortController | null>(null);
+  const pendingAdsSeqRef = useRef(0);
+  const pendingAdsAbortRef = useRef<AbortController | null>(null);
+  const pendingHighlightsSeqRef = useRef(0);
+  const pendingHighlightsAbortRef = useRef<AbortController | null>(null);
   const activeTabRef = useRef<AdminTab>(activeTab);
   activeTabRef.current = activeTab;
 
@@ -220,6 +224,8 @@ export function useAdminDataAndSupport(params: {
     return () => {
       overviewAbortRef.current?.abort();
       tabAbortRef.current?.abort();
+      pendingAdsAbortRef.current?.abort();
+      pendingHighlightsAbortRef.current?.abort();
     };
   }, []);
 
@@ -257,6 +263,7 @@ export function useAdminDataAndSupport(params: {
           totalSeen: resolvedViews,
           totalCtaClicks: resolvedCtaClicks,
           totalClicks: resolvedCtaClicks,
+          totalPollVotes: Number(statsData.totalPollVotes ?? 0) || 0,
           totalMutuals: statsData.totalMutuals || 0,
           clickRate: resolvedCtr,
           ctr: resolvedCtr,
@@ -327,12 +334,23 @@ export function useAdminDataAndSupport(params: {
     }
   };
 
-  const fetchPendingAdsTab = async (page: number, fresh = false, silent = false) => {
-    let controller: AbortController | null = null;
+  const fetchPendingAdsTab = async (
+    page: number,
+    fresh = false,
+    silent = false,
+    options?: { isPrefetch?: boolean }
+  ) => {
+    const isPrefetch = Boolean(options?.isPrefetch);
+    if (isPrefetch && activeTabRef.current === "ad-approvals") return;
+
+    pendingAdsAbortRef.current?.abort();
+    const controller = new AbortController();
+    pendingAdsAbortRef.current = controller;
+    const pendingSeq = ++pendingAdsSeqRef.current;
+
     let seq = 0;
     if (!silent) {
       tabAbortRef.current?.abort();
-      controller = new AbortController();
       tabAbortRef.current = controller;
       seq = ++tabSeqRef.current;
       if (pendingAds.length === 0) setLoading(true);
@@ -340,16 +358,21 @@ export function useAdminDataAndSupport(params: {
     try {
       const res = await fetch(
         `/api/admin/campaigns?tab=ad-approvals&page=${page}&limit=10${fresh ? "&fresh=true" : ""}`,
-        { cache: "no-store", ...(controller ? { signal: controller.signal } : {}) }
+        { cache: "no-store", signal: controller.signal }
       );
+      if (pendingSeq !== pendingAdsSeqRef.current) return;
+      if (isPrefetch && activeTabRef.current === "ad-approvals") return;
       if (!silent && seq !== tabSeqRef.current) return;
       if (!res.ok) throw new Error("Failed to fetch pending ads");
       const json = await res.json();
+      if (pendingSeq !== pendingAdsSeqRef.current) return;
+      if (isPrefetch && activeTabRef.current === "ad-approvals") return;
       if (!silent && seq !== tabSeqRef.current) return;
       setPendingAds(json.data || []);
       setPendingAdsCount(json.count || 0);
     } catch (e: any) {
-      if (e?.name === "AbortError" || (!silent && seq !== tabSeqRef.current)) return;
+      if (e?.name === "AbortError" || pendingSeq !== pendingAdsSeqRef.current) return;
+      if (!silent && seq !== tabSeqRef.current) return;
       console.error("Error fetching pending ads:", e);
     } finally {
       if (!silent && seq === tabSeqRef.current) setLoading(false);
@@ -384,12 +407,23 @@ export function useAdminDataAndSupport(params: {
     }
   };
 
-  const fetchPendingHighlightsTab = async (page: number, fresh = false, silent = false) => {
-    let controller: AbortController | null = null;
+  const fetchPendingHighlightsTab = async (
+    page: number,
+    fresh = false,
+    silent = false,
+    options?: { isPrefetch?: boolean }
+  ) => {
+    const isPrefetch = Boolean(options?.isPrefetch);
+    if (isPrefetch && activeTabRef.current === "highlight-approvals") return;
+
+    pendingHighlightsAbortRef.current?.abort();
+    const controller = new AbortController();
+    pendingHighlightsAbortRef.current = controller;
+    const pendingSeq = ++pendingHighlightsSeqRef.current;
+
     let seq = 0;
     if (!silent) {
       tabAbortRef.current?.abort();
-      controller = new AbortController();
       tabAbortRef.current = controller;
       seq = ++tabSeqRef.current;
       if (pendingHighlights.length === 0) setLoading(true);
@@ -397,16 +431,21 @@ export function useAdminDataAndSupport(params: {
     try {
       const res = await fetch(
         `/api/admin/campaigns?tab=highlight-approvals&page=${page}&limit=10${fresh ? "&fresh=true" : ""}`,
-        { cache: "no-store", ...(controller ? { signal: controller.signal } : {}) }
+        { cache: "no-store", signal: controller.signal }
       );
+      if (pendingSeq !== pendingHighlightsSeqRef.current) return;
+      if (isPrefetch && activeTabRef.current === "highlight-approvals") return;
       if (!silent && seq !== tabSeqRef.current) return;
       if (!res.ok) throw new Error("Failed to fetch pending highlights");
       const json = await res.json();
+      if (pendingSeq !== pendingHighlightsSeqRef.current) return;
+      if (isPrefetch && activeTabRef.current === "highlight-approvals") return;
       if (!silent && seq !== tabSeqRef.current) return;
       setPendingHighlights(json.data || []);
       setPendingHighlightsCount(json.count || 0);
     } catch (e: any) {
-      if (e?.name === "AbortError" || (!silent && seq !== tabSeqRef.current)) return;
+      if (e?.name === "AbortError" || pendingSeq !== pendingHighlightsSeqRef.current) return;
+      if (!silent && seq !== tabSeqRef.current) return;
       console.error("Error fetching pending highlights:", e);
     } finally {
       if (!silent && seq === tabSeqRef.current) setLoading(false);
@@ -497,37 +536,88 @@ export function useAdminDataAndSupport(params: {
     reportedAdsSearch,
   ]);
 
+  const pendingAdsLenRef = useRef(pendingAds.length);
+  pendingAdsLenRef.current = pendingAds.length;
+  const pendingHighlightsLenRef = useRef(pendingHighlights.length);
+  pendingHighlightsLenRef.current = pendingHighlights.length;
+
   useEffect(() => {
+    let cancelled = false;
     const timer = setTimeout(() => {
-      if (pendingAds.length === 0) fetchPendingAdsTab(0, false, true);
-      if (pendingHighlights.length === 0) fetchPendingHighlightsTab(0, false, true);
+      if (cancelled) return;
+      if (activeTabRef.current !== "ad-approvals" && pendingAdsLenRef.current === 0) {
+        void fetchPendingAdsTab(0, false, true, { isPrefetch: true });
+      }
+      if (activeTabRef.current !== "highlight-approvals" && pendingHighlightsLenRef.current === 0) {
+        void fetchPendingHighlightsTab(0, false, true, { isPrefetch: true });
+      }
     }, 800);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      pendingAdsAbortRef.current?.abort();
+      pendingHighlightsAbortRef.current?.abort();
+    };
   }, []);
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    const dispatchTabRefresh = (tab: AdminTab) => {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("paayh:admin-refresh", { detail: { tab } }));
+      }
+    };
     try {
-      if (activeTab === "overview") {
-        await fetchOverviewStats(true);
-      } else if (activeTab === "accounts") {
-        await fetchUsersTab(usersPage, searchQuery, usersLimit, true, usersFilter, true);
-      } else if (activeTab === "ad-approvals") {
-        await fetchPendingAdsTab(pendingAdsPage, true, true);
-      } else if (activeTab === "active-ads") {
-        await fetchActiveAdsTab(activeAdsPage, searchQuery, true, true);
-      } else if (activeTab === "highlight-approvals") {
-        await fetchPendingHighlightsTab(pendingHighlightsPage, true, true);
-      } else if (activeTab === "active-highlights") {
-        await fetchActiveHighlightsTab(activeHighlightsPage, searchQuery, true, true);
-      } else if (activeTab === "help-center") {
-        await fetchHelpTickets(helpTicketsPage, helpTicketSearch, true, true);
-      } else if (activeTab === "reported-ads") {
-        await fetchReportedAds(reportedAdsPage, reportedAdsSearch, true, true);
-      } else if (activeTab === "queues") {
-        await fetchDlqJobs();
-      } else {
-        await fetchOverviewStats(true);
+      switch (activeTab) {
+        case "overview":
+          await fetchOverviewStats(true);
+          break;
+        case "accounts":
+          await fetchUsersTab(usersPage, searchQuery, usersLimit, true, usersFilter, true);
+          break;
+        case "ad-approvals":
+          await fetchPendingAdsTab(pendingAdsPage, true, true);
+          break;
+        case "active-ads":
+          await fetchActiveAdsTab(activeAdsPage, searchQuery, true, true);
+          break;
+        case "highlight-approvals":
+          await fetchPendingHighlightsTab(pendingHighlightsPage, true, true);
+          break;
+        case "active-highlights":
+          await fetchActiveHighlightsTab(activeHighlightsPage, searchQuery, true, true);
+          break;
+        case "help-center":
+          await fetchHelpTickets(helpTicketsPage, helpTicketSearch, true, true);
+          break;
+        case "reported-ads":
+          await fetchReportedAds(reportedAdsPage, reportedAdsSearch, true, true);
+          break;
+        case "queues":
+          await fetchDlqJobs();
+          break;
+        case "market-intelligence":
+        case "campaign-insights":
+        case "agents-network":
+        case "payout-management":
+        case "master-statement":
+        case "reconciliation":
+        case "bookmark-messages":
+        case "recovery":
+          dispatchTabRefresh(activeTab);
+          await fetchOverviewStats(true);
+          break;
+        case "direct-post":
+        case "send-notifications":
+          dispatchTabRefresh(activeTab);
+          await fetchOverviewStats(true);
+          break;
+        default: {
+          const _exhaustive: never = activeTab;
+          void _exhaustive;
+          await fetchOverviewStats(true);
+          break;
+        }
       }
     } finally {
       setRefreshing(false);
@@ -536,9 +626,24 @@ export function useAdminDataAndSupport(params: {
 
   const handleTabChange = (tab: AdminTab) => {
     tabAbortRef.current?.abort();
+    pendingAdsAbortRef.current?.abort();
+    pendingHighlightsAbortRef.current?.abort();
+    pendingAdsSeqRef.current += 1;
+    pendingHighlightsSeqRef.current += 1;
     tabSeqRef.current += 1;
     setLoading(false);
     setActiveTab(tab);
+    if (typeof window !== "undefined") {
+      try {
+        const url = new URL(window.location.href);
+        if (tab === "overview") {
+          url.searchParams.delete("tab");
+        } else {
+          url.searchParams.set("tab", tab);
+        }
+        window.history.pushState({ adminTab: tab }, "", url.pathname + url.search);
+      } catch {}
+    }
     setSearchQuery("");
     setUsersPage(0);
     setPendingAdsPage(0);

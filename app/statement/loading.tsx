@@ -1,5 +1,6 @@
-import { PublicationsSkeleton } from "@/components/ui/PageSkeletons";
+import React from "react";
+import { StatementSkeleton } from "@/components/ui/PageSkeletons";
 
 export default function Loading() {
-  return <PublicationsSkeleton />;
+  return <StatementSkeleton />;
 }

@@ -60,6 +60,10 @@
   font-size: 0.95rem;
 }
 
+.main section[id] {
+  scroll-margin-top: 5.5rem;
+}
+
 .heading {
   font-size: 1.35rem;
   font-weight: 700;

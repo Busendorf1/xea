@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
-import { verifyAdminUser } from "@/lib/authHelper";
 import { overlayPendingCampaignMetrics } from "@/lib/impressionBuffer";
 import { normalizeAdminAdRecord } from "@/lib/admin/adminCampaignShared";
 import { decryptProfilePII } from "@/lib/security/piiCrypto";
@@ -18,12 +17,12 @@ const NO_STORE_HEADERS = {
 
 const EARNING_TYPES = ["earning", "earn", "ad_earning", "poll_earning"];
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
@@ -45,8 +44,9 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Invalid Ad ID format (must be a valid UUID)" }, { status: 400 });
     }
 
-    // 1. Search in active ads table
-    const { data: initialAd } = await supabaseAdmin
+    const dbRead = supabaseReadOnly || supabaseAdmin;
+    // 1. Search in active ads table (replica-first)
+    const { data: initialAd } = await dbRead
       .from("addsactive")
       .select("*")
       .eq("id", cleanId)
@@ -57,7 +57,7 @@ export async function GET(req: NextRequest) {
 
     // 2. If not found in addsactive, search in adds (pending review queue)
     if (!ad) {
-      const { data: pendingAd } = await supabaseAdmin
+      const { data: pendingAd } = await dbRead
         .from("adds")
         .select("*")
         .eq("id", cleanId)
@@ -70,7 +70,7 @@ export async function GET(req: NextRequest) {
 
     // 3. If not found in adds, search in completed_ads (archived)
     if (!ad) {
-      const { data: completedAd } = await supabaseAdmin
+      const { data: completedAd } = await dbRead
         .from("completed_ads")
         .select("*")
         .eq("id", cleanId)
@@ -83,7 +83,7 @@ export async function GET(req: NextRequest) {
 
     // 4. Fallback: search legacy addscompleted archive table
     if (!ad) {
-      const { data: legacyCompletedAd } = await supabaseAdmin
+      const { data: legacyCompletedAd } = await dbRead
         .from("addscompleted")
         .select("*")
         .eq("id", cleanId)
@@ -111,7 +111,6 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const dbRead = supabaseReadOnly || supabaseAdmin;
     const financials = computeAdFinancials(normalizedAd, table);
     const advEmail = String(normalizedAd.user_email || "").trim().toLowerCase();
 
@@ -161,18 +160,18 @@ export async function GET(req: NextRequest) {
         const [vCnt, eCnt, cCnt] = await Promise.all([
           dbRead
             .from("ad_impressions")
-            .select("user_email", { count: "exact", head: true })
+            .select("user_email", { count: "estimated", head: true })
             .eq("ad_id", cleanId)
             .then((r: any) => Number(r?.count || 0), () => 0),
           dbRead
             .from("ad_impressions")
-            .select("user_email", { count: "exact", head: true })
+            .select("user_email", { count: "estimated", head: true })
             .eq("ad_id", cleanId)
             .gt("total_earned", 0)
             .then((r: any) => Number(r?.count || 0), () => 0),
           dbRead
             .from("ad_cta_clicks")
-            .select("user_email", { count: "exact", head: true })
+            .select("user_email", { count: "estimated", head: true })
             .eq("ad_id", cleanId)
             .then(
               (r: any) => ({ count: Number(r?.count || 0), active: !r?.error }),

@@ -308,8 +308,8 @@ export async function handleGetUsersList(searchParams: URLSearchParams) {
   const cleanSearch = search.replace(/[,()*%\\]/g, " ").replace(/\s+/g, " ").trim();
 
   // Use planned count on unfiltered 500M-scale listings to prevent full-table seq scans
-  const countMode = !cleanSearch && !filter ? "planned" : "exact";
-  const buildUsersQuery = (cols: string, mode: "planned" | "exact" = countMode) => {
+  const countMode = !cleanSearch && !filter ? "planned" : "estimated";
+  const buildUsersQuery = (cols: string, mode: "planned" | "estimated" = countMode) => {
     let q = dbClient.from("users").select(cols, { count: mode });
 
     if (filter === "affiliates") {
@@ -361,13 +361,13 @@ export async function handleGetUsersList(searchParams: URLSearchParams) {
   }
 
   if (error && (error.code === "42703" || /does not exist/i.test(String(error.message || "")))) {
-    console.warn("⚠️ Retrying admin users query with wildcard select fallback:", error.message);
-    ({ data: users, count, error } = await buildUsersQuery("*", "exact"));
+    console.warn("⚠️ Retrying admin users query with lean fallback columns:", error.message);
+    ({ data: users, count, error } = await buildUsersQuery(fallbackSelectedColumns, "estimated"));
   }
 
   if (error && countMode === "planned") {
-    console.warn("⚠️ Retrying admin users query with exact count fallback:", error.message);
-    ({ data: users, count, error } = await buildUsersQuery("*", "exact"));
+    console.warn("⚠️ Retrying admin users query with estimated count fallback:", error.message);
+    ({ data: users, count, error } = await buildUsersQuery(fallbackSelectedColumns, "estimated"));
   }
 
   if (error) {

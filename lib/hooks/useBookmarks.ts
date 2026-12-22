@@ -20,6 +20,7 @@ let lastSummaryEtag: string | null = null;
 let nextAllowedPollAtMs = 0;
 let consecutivePollFailures = 0;
 const bookmarkOverrides = new Map<string, boolean>();
+const inFlightBookmarkToggles = new Set<string>();
 
 function setBookmarkOverride(adId: string, bookmarked: boolean): void {
   const cleanId = String(adId || "").trim();
@@ -241,6 +242,12 @@ export async function toggleAdBookmarkShared(
   const cleanId = String(adId || "").trim();
   if (!cleanId) return { success: false, bookmarked: false, error: "Invalid ad" };
 
+  if (inFlightBookmarkToggles.has(cleanId)) {
+    const current = resolveIsAdBookmarked(cleanId);
+    return { success: true, bookmarked: current };
+  }
+  inFlightBookmarkToggles.add(cleanId);
+
   mutationVersion += 1;
   const hadPrevOverride = bookmarkOverrides.has(cleanId);
   const prevOverride = bookmarkOverrides.get(cleanId);
@@ -342,6 +349,8 @@ export async function toggleAdBookmarkShared(
     }
     broadcastBookmarkState();
     return { success: false, bookmarked: wasBookmarked, error: "Network error" };
+  } finally {
+    inFlightBookmarkToggles.delete(cleanId);
   }
 }
 

@@ -42,7 +42,7 @@ describe("XEA Security, Kora Float Hardening, Approval Panel & 500M Scale Regres
       fetchAndFlushWithdrawalUser: vi.fn(async () => ({
         user: {
           email: "attacker@paayh.com",
-          balance: 5000,
+          balance: 5100,
           withdrawal: 0,
           phone: "08012345678",
           country: "Nigeria",
@@ -94,7 +94,7 @@ describe("XEA Security, Kora Float Hardening, Approval Panel & 500M Scale Regres
               data: {
                 success: true,
                 already_processed: true,
-                new_balance: 5000,
+                new_balance: 5100,
                 new_withdrawal: 0,
                 amount_deducted: 0,
               },

@@ -144,14 +144,30 @@ function resolveUserEmail(row: Record<string, any>): string | null {
   return clean || null;
 }
 
+const PERMANENT_DELETION_ACTION_TYPES = new Set([
+  "user_deactivate",
+  "admin_delete_user",
+  "account_deactivation",
+  "account_deactivation_asset",
+  "cron_dormancy_forfeiture",
+  "report_ban_advertiser",
+]);
+
 /**
  * Captures pre-delete/pre-reset row snapshots and Storage object coordinates into
  * `public.recovery_trash` with a 30-day retention window (`expires_at = +30 days`).
- * Non-fatal by design so callers never fail if the migration has not yet been applied.
+ * Policy mandate: ALL user deactivations/deletions (self, 60d dormant, admin) are permanent
+ * and NEVER written to `recovery_trash`.
  */
 export async function archiveRowsToRecoveryTrash(
   input: ArchiveToTrashInput
 ): Promise<string | null> {
+  if (
+    input.sourceTable === "users" ||
+    PERMANENT_DELETION_ACTION_TYPES.has(String(input.actionType || "").trim().toLowerCase())
+  ) {
+    return null;
+  }
   try {
     const rows = Array.isArray(input.rows) ? input.rows.filter((r) => r && typeof r === "object") : [];
     if (rows.length === 0) return input.batchId || null;
@@ -275,6 +291,24 @@ export async function rollbackRecoveryTrashItem(
     return { success: false, error: "Missing trashId" };
   }
 
+  // Policy enforcement: permanently deleted/deactivated user accounts are never restorable
+  const { data: preCheck } = await supabaseAdmin
+    .from("recovery_trash")
+    .select("source_table, action_type")
+    .eq("id", cleanId)
+    .maybeSingle();
+
+  if (
+    preCheck &&
+    ((preCheck as any).source_table === "users" ||
+      PERMANENT_DELETION_ACTION_TYPES.has(String((preCheck as any).action_type || "").toLowerCase()))
+  ) {
+    return {
+      success: false,
+      error: "Permanent account deletions cannot be restored or un-pseudonymised.",
+    };
+  }
+
   try {
     if (typeof (supabaseAdmin as any).rpc === "function") {
       const { data, error } = await (supabaseAdmin as any).rpc("restore_recovery_trash_item", {
@@ -328,39 +362,23 @@ export async function rollbackRecoveryTrashItem(
     return { success: false, error: "This item was already restored" };
   }
 
+  const sourceTable = String((item as any).source_table || "");
+  const actionType = String((item as any).action_type || "").toLowerCase();
+  if (sourceTable === "users" || PERMANENT_DELETION_ACTION_TYPES.has(actionType)) {
+    return {
+      success: false,
+      error: "Permanent account deletions cannot be restored or un-pseudonymised.",
+    };
+  }
+
   const rowData = { ...((item as any).row_data || {}) };
-  const pseudonym = rowData._recovery_ledger_pseudonym;
   delete rowData._recovery_ledger_pseudonym;
 
-  const sourceTable = String((item as any).source_table || "");
   const sourceId = String((item as any).source_id || "");
   const userEmail = (item as any).user_email ? String((item as any).user_email).toLowerCase() : null;
 
-  if ((item as any).restore_mode === "update_fields" && sourceTable === "users") {
-    const patch: Record<string, unknown> = { ...rowData };
-    patch.last_active_at = new Date().toISOString();
-    const { error: updErr } = await supabaseAdmin.from("users").update(patch).eq("id", sourceId);
-    if (updErr) return { success: false, error: updErr.message };
-  } else {
-    if (sourceTable === "users") {
-      if (rowData.ad_account_status === "deactivated") rowData.ad_account_status = "active";
-      rowData.last_active_at = new Date().toISOString();
-    }
-    const { error: insErr } = await supabaseAdmin.from(sourceTable).upsert([rowData]);
-    if (insErr) return { success: false, error: insErr.message };
-    if (sourceTable === "users" && userEmail) {
-      await supabaseAdmin.from("deactivated_users").delete().eq("email", userEmail);
-      if (pseudonym) {
-        await Promise.allSettled([
-          supabaseAdmin.from("payments").update({ user_email: userEmail }).eq("user_email", pseudonym),
-          supabaseAdmin
-            .from("forfeited_balances")
-            .update({ user_email: userEmail })
-            .eq("user_email", pseudonym),
-        ]);
-      }
-    }
-  }
+  const { error: insErr } = await supabaseAdmin.from(sourceTable).upsert([rowData]);
+  if (insErr) return { success: false, error: insErr.message };
 
   if (Array.isArray((item as any).related_rows)) {
     for (const rel of (item as any).related_rows as RecoveryRelatedTableRows[]) {
@@ -407,6 +425,28 @@ export async function rollbackRecoveryTrashBatch(
   const cleanBatchId = String(batchId || "").trim();
   if (!cleanBatchId) {
     return { success: false, error: "Missing batchId" };
+  }
+
+  // Policy enforcement: permanently deleted/deactivated user accounts are never restorable
+  const { data: batchPreCheck } = await supabaseAdmin
+    .from("recovery_trash")
+    .select("source_table, action_type")
+    .eq("batch_id", cleanBatchId)
+    .is("restored_at", null)
+    .limit(500);
+
+  if (
+    Array.isArray(batchPreCheck) &&
+    batchPreCheck.some(
+      (row: any) =>
+        row?.source_table === "users" ||
+        PERMANENT_DELETION_ACTION_TYPES.has(String(row?.action_type || "").toLowerCase())
+    )
+  ) {
+    return {
+      success: false,
+      error: "Permanent account deletions cannot be restored or un-pseudonymised.",
+    };
   }
 
   try {
@@ -458,14 +498,10 @@ export async function rollbackRecoveryTrashBatch(
     return { success: false, error: "No pending recoverable items remain in this batch." };
   }
 
-  const sorted = [...items].sort((a: any, b: any) =>
-    a.source_table === "users" ? -1 : b.source_table === "users" ? 1 : 0
-  );
-
   let restoredCount = 0;
   let failedCount = 0;
   const storageResults: StorageRestoreResult[] = [];
-  for (const row of sorted) {
+  for (const row of items) {
     const res = await rollbackRecoveryTrashItem(String((row as any).id), adminEmail);
     if (res.success) {
       restoredCount++;

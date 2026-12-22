@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Ad } from "../AdCard";
 
 function syncMonetizeClicksCache(userEmail: string, data: any) {
@@ -96,6 +96,8 @@ export function useAdCardPoll({
     typeof ad.user_poll_vote === "number" && ad.user_poll_vote >= 0 ? ad.user_poll_vote : null
   );
   const [isVotingPoll, setIsVotingPoll] = useState(false);
+  const votingInFlightRef = useRef(false);
+  const pollIdempotencyRef = useRef<{ sig: string; key: string } | null>(null);
 
   useEffect(() => {
     const counts = parseIncomingCounts(ad.poll_vote_counts, pollOptions.length);
@@ -127,6 +129,8 @@ export function useAdCardPoll({
     setLocalUserVote(
       typeof ad.user_poll_vote === "number" && ad.user_poll_vote >= 0 ? ad.user_poll_vote : null
     );
+    votingInFlightRef.current = false;
+    pollIdempotencyRef.current = null;
     setIsVotingPoll(false);
   }, [ad.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -134,9 +138,16 @@ export function useAdCardPoll({
 
   const handlePollVote = useCallback(
     async (optionIndex: number) => {
-      if (isVotingPoll || hasVotedPoll || optionIndex < 0 || optionIndex >= pollOptions.length) {
+      if (
+        votingInFlightRef.current ||
+        isVotingPoll ||
+        hasVotedPoll ||
+        optionIndex < 0 ||
+        optionIndex >= pollOptions.length
+      ) {
         return;
       }
+      votingInFlightRef.current = true;
 
       const prevCounts = [...localPollCounts];
       const prevTotal = localPollTotal;
@@ -166,14 +177,28 @@ export function useAdCardPoll({
         window.dispatchEvent(new CustomEvent("xea:click-increment", { detail: { delta: 1 } }));
       }
 
+      const intentSig = `${ad.id}|${optionIndex}`;
+      if (!pollIdempotencyRef.current || pollIdempotencyRef.current.sig !== intentSig) {
+        const freshKey =
+          typeof crypto !== "undefined" && crypto.randomUUID
+            ? `poll_${crypto.randomUUID()}`
+            : `poll_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+        pollIdempotencyRef.current = { sig: intentSig, key: freshKey };
+      }
+      const idempotencyKey = pollIdempotencyRef.current.key;
+
       try {
         const res = await fetch("/api/campaigns/poll/vote", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-idempotency-key": idempotencyKey,
+          },
           credentials: "same-origin",
           body: JSON.stringify({
             adId: ad.id,
             optionIndex,
+            idempotencyKey,
             token: ad.verification_token || (ad as any)._token,
             servedAt: ad.served_at || (ad as any)._served_at,
             source: isBookmarkView ? "bookmark" : "feed",
@@ -262,6 +287,7 @@ export function useAdCardPoll({
         setLocalPollTotal(prevTotal);
         showToast("Something went wrong, please try again.");
       } finally {
+        votingInFlightRef.current = false;
         setIsVotingPoll(false);
       }
     },

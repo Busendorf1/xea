@@ -7,6 +7,9 @@ import type { Metadata } from "next";
 export const metadata: Metadata = {
   title: "Privacy Policy | Paayh",
   description: "Paayh Privacy Policy detailing data collection, device telemetry disclosures, Sign in with Apple, and member rights.",
+  alternates: {
+    canonical: "/privacy",
+  },
 };
 
 export default function Home() {

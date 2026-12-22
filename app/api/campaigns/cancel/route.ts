@@ -13,6 +13,21 @@ export async function POST(request: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
+    const rawIdemKey = String(request.headers.get("x-idempotency-key") || "").trim();
+    if (rawIdemKey.length >= 8) {
+      const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
+      if (isRedisReady()) {
+        const acquired = await redisConnection
+          .set(`idempotency:campaign_cancel:${emailLower}:${rawIdemKey}`, "1", "EX", 120, "NX")
+          .catch(() => "OUTAGE");
+        if (!acquired && isRedisReady()) {
+          return NextResponse.json(
+            { error: "Duplicate cancellation request detected." },
+            { status: 409 }
+          );
+        }
+      }
+    }
     const body = await request.json();
     const adIdInput = body.adId || body.id;
     if (!adIdInput) {

@@ -32,6 +32,18 @@ export async function POST(req: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
+    const rawIdemKey = String(req.headers.get("x-idempotency-key") || "").trim();
+    if (rawIdemKey.length >= 8 && isRedisReady()) {
+      const acquired = await redisConnection
+        .set(`idempotency:campaign_pause:${emailLower}:${rawIdemKey}`, "1", "EX", 60, "NX")
+        .catch(() => "OUTAGE");
+      if (!acquired && isRedisReady()) {
+        return NextResponse.json(
+          { error: "Duplicate pause request detected." },
+          { status: 409 }
+        );
+      }
+    }
     const isAdmin = isAdminEmail(emailLower);
 
     // Check active table first, then review queue table

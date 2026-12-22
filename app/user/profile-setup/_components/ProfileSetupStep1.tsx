@@ -147,7 +147,7 @@ export default function ProfileSetupStep1({
             name="phone"
             placeholder={PHONE_PLACEHOLDER}
             required
-            maxLength={16}
+            maxLength={24}
             value={formData.phone}
             onChange={(e) => {
               const formatted = formatPhoneInputLive(e.target.value);

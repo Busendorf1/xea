@@ -71,7 +71,7 @@ async function handleFlushImpressions(request: NextRequest, allowAdminSession: b
 
     if (isRedisAvailable() && typeof (redisConnection as any)?.set === "function") {
       const acquired = await redisConnection
-        .set(lockKey, lockOwner, "PX", 15000, "NX")
+        .set(lockKey, lockOwner, "PX", 30_000, "NX")
         .catch(() => null);
       if (!acquired) {
         return NextResponse.json({
@@ -82,6 +82,11 @@ async function handleFlushImpressions(request: NextRequest, allowAdminSession: b
         });
       }
       lockAcquired = true;
+    } else if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+      return NextResponse.json(
+        { success: false, error: "Distributed flush lock unavailable." },
+        { status: 503 }
+      );
     }
 
     const [result, atwResult, marketTelemetry, bookmarkResult] = await Promise.all([
@@ -105,16 +110,8 @@ async function handleFlushImpressions(request: NextRequest, allowAdminSession: b
         .then(() => {}, () => {}),
     ]);
 
-    if (isRedisAvailable() && typeof (redisConnection as any)?.set === "function") {
-      redisConnection
-        .set("lock:refresh:market_rollups", "1", "EX", 60, "NX")
-        .then((acquiredLock: string | null) => {
-          if (acquiredLock) {
-            Promise.resolve(supabaseAdmin.rpc("refresh_admin_market_rollups")).catch(() => {});
-          }
-        })
-        .catch(() => {});
-    }
+    // Note: full-scan refresh_admin_market_rollups intentionally moved off 60s flush-impressions
+    // hot path (handled in reconcile-ledger / scheduled rollup job).
 
     return NextResponse.json({
       success: true,
@@ -146,8 +143,11 @@ async function handleFlushImpressions(request: NextRequest, allowAdminSession: b
             lockOwner
           )
           .catch(() => {});
-      } else if (typeof (redisConnection as any)?.del === "function") {
-        await redisConnection.del(lockKey).catch(() => {});
+      } else if (typeof (redisConnection as any)?.get === "function" && typeof (redisConnection as any)?.del === "function") {
+        const cur = await redisConnection.get(lockKey).catch(() => null);
+        if (cur === lockOwner) {
+          await redisConnection.del(lockKey).catch(() => {});
+        }
       }
     }
   }

@@ -4,7 +4,7 @@ import supabaseAdmin from "../utils/dbAdmin";
 import { getTrustedClientIp } from "../edgeRateLimit";
 
 // Security Thresholds to Contain Compromised Admin Blast Radius
-export const DUAL_APPROVAL_THRESHOLD_NAIRA = 50000;      // > ₦50k requires 2nd admin approval
+export const DUAL_APPROVAL_THRESHOLD_NAIRA = 50000;      // >= ₦50k requires 2nd admin approval
 export const MAX_ADMIN_DAILY_VELOCITY_NAIRA = 200000;    // Max ₦200k adjustments/day per admin
 export const MAX_ADMIN_HOURLY_ACTIONS = 8;               // Max 8 mutation actions/hour per admin
 
@@ -193,7 +193,7 @@ async function checkAdminVelocityLimitInner(
  * Checks if an action requires multi-party approval (Four-Eyes Principle)
  */
 export function requiresDualApproval(amountNaira: number): boolean {
-  return amountNaira > DUAL_APPROVAL_THRESHOLD_NAIRA;
+  return amountNaira >= DUAL_APPROVAL_THRESHOLD_NAIRA;
 }
 
 /**
@@ -233,7 +233,7 @@ export async function createPendingAdminRequest(params: {
     action: `initiate_dual_auth_${actionType}`,
     targetId: data.id,
     targetType: "pending_admin_request",
-    reason: `Threshold > ₦${DUAL_APPROVAL_THRESHOLD_NAIRA}: ${reason}`,
+    reason: `Threshold >= ₦${DUAL_APPROVAL_THRESHOLD_NAIRA}: ${reason}`,
     newState: { requestId: data.id, amountNaira, targetIdentifier },
   });
 

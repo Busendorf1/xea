@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useUser } from "@auth0/nextjs-auth0";
 import { useRouter } from "next/navigation";
 import styles from "./page.module.css";
@@ -18,9 +18,21 @@ import ProfileSetupStep2 from "./_components/ProfileSetupStep2";
 import { DropdownKey, OpenDropdownsState, ProfileFormData } from "./_components/types";
 import { ALL_TARGETING_OPTIONS, TargetingDimension } from "@/lib/categoryTargetingMap";
 
+const USERNAME_REGEX = /^[a-z0-9_-]{3,30}$/;
+const LEGACY_PROFILE_DRAFT_KEY = "paayh_draft_profile_setup_v1";
+
 export default function ProfileSetup() {
   const { user: authUser, isLoading: authLoading } = useUser();
   const router = useRouter();
+  const submitInFlightRef = useRef(false);
+  const usernameCheckAbortRef = useRef<AbortController | null>(null);
+  const usernameCheckSeqRef = useRef(0);
+  const draftLoadedForRef = useRef<string | null>(null);
+
+  const userDraftKey = useMemo(() => {
+    const rawId = String(authUser?.sub || authUser?.email || "").toLowerCase().trim();
+    return rawId ? `${LEGACY_PROFILE_DRAFT_KEY}:${encodeURIComponent(rawId)}` : null;
+  }, [authUser?.sub, authUser?.email]);
 
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
@@ -62,93 +74,91 @@ export default function ProfileSetup() {
   const [usernameStatus, setUsernameStatus] = useState<string | null>(null);
   const [capNotice, setCapNotice] = useState<{ field: string; message: string } | null>(null);
 
-  // Restore saved draft state
+  // Restore scoped saved draft state (never restore unscoped cross-user drafts)
   useEffect(() => {
+    if (!userDraftKey || draftLoadedForRef.current === userDraftKey) return;
+    draftLoadedForRef.current = userDraftKey;
     try {
-      const saved = localStorage.getItem("paayh_draft_profile_setup_v1");
+      localStorage.removeItem(LEGACY_PROFILE_DRAFT_KEY);
+      const saved = localStorage.getItem(userDraftKey);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.formData) {
-          setFormData((prev) => ({ ...prev, ...parsed.formData }));
+        if (parsed.formData && typeof parsed.formData === "object") {
+          const { phone: _p, dob: _d, ...nonPiiDraft } = parsed.formData;
+          setFormData((prev) => ({ ...prev, ...nonPiiDraft }));
         }
         if (parsed.step && (parsed.step === 1 || parsed.step === 2)) {
           setStep(parsed.step);
         }
       }
     } catch {}
-  }, []);
+  }, [userDraftKey]);
 
-  // Autosave draft on changes (debounced 400ms)
+  // Autosave scoped non-PII draft on changes (debounced 400ms)
   useEffect(() => {
+    if (!userDraftKey) return;
     const timer = setTimeout(() => {
       try {
+        const { phone: _p, dob: _d, ...nonPiiDraft } = formData;
         localStorage.setItem(
-          "paayh_draft_profile_setup_v1",
-          JSON.stringify({ step, formData })
+          userDraftKey,
+          JSON.stringify({ step, formData: nonPiiDraft })
         );
       } catch {}
     }, 400);
     return () => clearTimeout(timer);
-  }, [step, formData]);
+  }, [step, formData, userDraftKey]);
 
+  // Debounced real-time username availability check (abort in-flight on keystroke, no email query leak)
   useEffect(() => {
-    // Pre-fill username default from auth user if empty (never pre-fill an email address)
-    if (authUser && !formData.username) {
-      const rawCandidate =
-        authUser.nickname && !String(authUser.nickname).includes("@")
-          ? String(authUser.nickname)
-          : authUser.email?.split("@")[0] || "";
-      const cleanDefault = rawCandidate.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 20);
-      if (cleanDefault.length >= 3) {
-        setFormData((prev) => ({ ...prev, username: cleanDefault }));
-      }
-    }
-  }, [authUser]);
-
-  // Debounced real-time username availability check (100M+ scale fast lookup)
-  useEffect(() => {
+    usernameCheckAbortRef.current?.abort();
     const rawUsername = (formData.username || "").trim();
     const clean = rawUsername.toLowerCase().replace(/^@/, "");
 
-    if (!clean) {
+    if (!clean || clean.length < 3) {
+      setCheckingUsername(false);
       setUsernameAvailable(null);
       setUsernameStatus(null);
       return;
     }
 
-    if (clean.length < 3) {
-      setUsernameAvailable(null);
-      setUsernameStatus(null);
-      return;
-    }
-
-    if (!/^[a-z0-9_]{3,20}$/.test(clean)) {
+    if (!USERNAME_REGEX.test(clean)) {
       setCheckingUsername(false);
       setUsernameAvailable(false);
-      setUsernameStatus("Use 3–20 lowercase letters, numbers, or underscores.");
+      setUsernameStatus("Use 3–30 lowercase letters, numbers, underscores, or hyphens.");
       return;
     }
 
+    const seq = ++usernameCheckSeqRef.current;
+    const controller = new AbortController();
+    usernameCheckAbortRef.current = controller;
     setCheckingUsername(true);
     const timer = setTimeout(async () => {
       try {
-        const emailParam = authUser?.email ? `&email=${encodeURIComponent(authUser.email)}` : "";
         const res = await fetch(
-          `/api/profile/check-username?username=${encodeURIComponent(clean)}${emailParam}`
+          `/api/profile/check-username?username=${encodeURIComponent(clean)}`,
+          { signal: controller.signal, cache: "no-store" }
         );
         const data = await res.json();
+        if (controller.signal.aborted || seq !== usernameCheckSeqRef.current) return;
         setUsernameAvailable(data.available);
         setUsernameStatus(data.message);
-      } catch {
+      } catch (err: any) {
+        if (err?.name === "AbortError" || seq !== usernameCheckSeqRef.current) return;
         setUsernameAvailable(null);
         setUsernameStatus(null);
       } finally {
-        setCheckingUsername(false);
+        if (!controller.signal.aborted && seq === usernameCheckSeqRef.current) {
+          setCheckingUsername(false);
+        }
       }
     }, 350);
 
-    return () => clearTimeout(timer);
-  }, [formData.username, authUser?.email]);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [formData.username]);
 
   useEffect(() => {
     // If not logged in after auth finishes loading, redirect to home
@@ -196,7 +206,8 @@ export default function ProfileSetup() {
             }
             console.log("✅ User already onboarded in database. Bypassing profile setup.");
             try {
-              localStorage.removeItem("paayh_draft_profile_setup_v1");
+              localStorage.removeItem(LEGACY_PROFILE_DRAFT_KEY);
+              if (userDraftKey) localStorage.removeItem(userDraftKey);
             } catch {}
             router.replace("/logged-in?view=feed");
           }
@@ -206,7 +217,7 @@ export default function ProfileSetup() {
         isMounted = false;
       };
     }
-  }, [authUser, authLoading, router]);
+  }, [authUser, authLoading, router, userDraftKey]);
 
   const toggleDropdown = (key: DropdownKey) => {
     setOpenDropdowns((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -245,6 +256,15 @@ export default function ProfileSetup() {
 
   const validateStep1 = () => {
     setFieldErrors({});
+    setTermsError(null);
+
+    const cleanUsername = (formData.username || "").trim().toLowerCase().replace(/^@/, "");
+    if (!USERNAME_REGEX.test(cleanUsername)) {
+      const msg = "Username must be 3–30 lowercase letters, numbers, underscores, or hyphens.";
+      setFieldErrors({ username: msg });
+      setErrorMessage(msg);
+      return false;
+    }
 
     if (usernameAvailable === false) {
       const msg = usernameStatus || "This username is already taken. Please choose another unique username.";
@@ -263,7 +283,7 @@ export default function ProfileSetup() {
       setFormData((prev) => ({ ...prev, phone: phoneCheck.normalized }));
     }
 
-    const result = profileSetupStep1Schema.safeParse({
+    const result = profileSetupStep1Schema.omit({ username: true }).safeParse({
       ...formData,
       phone: phoneCheck.normalized,
     });
@@ -277,6 +297,15 @@ export default function ProfileSetup() {
       setErrorMessage(result.error.issues[0]?.message ?? "Please fix the errors below.");
       return false;
     }
+
+    if (!goodwillAgreed) {
+      const msg =
+        "Please read and review the terms and policies, and tick the box to accept before continuing.";
+      setErrorMessage(msg);
+      setTermsError(msg);
+      return false;
+    }
+
     setErrorMessage(null);
     return true;
   };
@@ -334,6 +363,8 @@ export default function ProfileSetup() {
       return;
     }
 
+    if (submitInFlightRef.current || loading) return;
+    submitInFlightRef.current = true;
     setLoading(true);
     setErrorMessage(null);
 
@@ -344,7 +375,7 @@ export default function ProfileSetup() {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          username: formData.username,
+          username: formData.username.trim().toLowerCase().replace(/^@/, ""),
           dob: formData.dob,
           phone: phoneCheck.normalized,
           country: formData.country,
@@ -368,18 +399,21 @@ export default function ProfileSetup() {
       if (!response.ok) {
         const errData = await response.json();
         setErrorMessage(errData.error || "Failed to update profile.");
+        submitInFlightRef.current = false;
         setLoading(false);
         return;
       }
 
-      // Success - Redirect to feed
+      // Success - Redirect straight to authenticated feed
       try {
-        localStorage.removeItem("paayh_draft_profile_setup_v1");
+        localStorage.removeItem(LEGACY_PROFILE_DRAFT_KEY);
+        if (userDraftKey) localStorage.removeItem(userDraftKey);
       } catch {}
-      router.push("/");
+      router.replace("/logged-in?view=feed");
     } catch (err: any) {
       console.error("Unexpected error:", err);
       setErrorMessage("An unexpected error occurred. Please try again.");
+      submitInFlightRef.current = false;
       setLoading(false);
     }
   };

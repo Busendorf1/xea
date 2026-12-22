@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
 import {
@@ -12,17 +11,17 @@ import {
 
 export const dynamic = "force-dynamic";
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Unauthorized access" }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const dbRead = supabaseReadOnly || supabaseAdmin;
     const { data: logs, error: logsError } = await dbRead
       .from("system_reconciliation_logs")
-      .select("*")
+      .select("id, status, total_credits_kobo, total_debits_kobo, variance_kobo, notes, created_at")
       .order("created_at", { ascending: false })
       .limit(50);
 
@@ -112,7 +111,7 @@ export async function GET(req: NextRequest) {
           console.warn("⚠️ get_forfeited_balances_summary RPC unavailable:", rpcSumErr?.message);
           const { count } = await dbRead
             .from("forfeited_balances")
-            .select("id", { count: "exact", head: true })
+            .select("id", { count: "estimated", head: true })
             .eq("status", "PENDING");
 
           pendingForfeituresCount = count || 0;
@@ -261,13 +260,15 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Unauthorized access" }, { status: 403 });
-    }
-    const userEmail = admin.email;
+    const authGate = await requireAdminAccess(req, "reconciliation:manage");
+    if (authGate.response) return authGate.response;
+    const userEmail = authGate.admin.email;
     const body = await req.json();
     const { action, logId, notes, forfeitureId } = body;
+    if (action === "toggle_pause") {
+      const pauseGate = await requireAdminAccess(req, "system:emergency_pause");
+      if (pauseGate.response) return pauseGate.response;
+    }
 
     if (action === "toggle_pause") {
       return handleToggleEmergencyPause(userEmail, req);

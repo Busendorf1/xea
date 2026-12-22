@@ -13,11 +13,40 @@ const IOS_CUSTOM_SCHEME = "xea-auth";
 const EXCLUDED_PATH_PREFIXES = [
   "/auth",
   "/logout",
+  "/user/logout",
+  "/user/profile-setup",
+  "/admin",
+  "/login",
   "/api",
   "/modal",
+  "/ubiai",
   "/_next",
   "/.well-known",
 ];
+
+// Banner-level exclusions for routes that already render their own Open-in-App action
+const BANNER_ONLY_EXCLUDED_PREFIXES = ["/ad", "/share"];
+
+function isExcludedUserLogoutPath(path: string): boolean {
+  return /^\/user\/[^/]+\/logout(\/|$)/.test(path);
+}
+
+function sanitizeIntentSegment(raw: string): string {
+  return raw.replace(/;/g, "%3B").replace(/#/g, "%23");
+}
+
+function extractSafeHost(origin?: string | null): string {
+  const candidate = (origin || DEFAULT_CANONICAL_ORIGIN).trim();
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.hostname && /^[a-z0-9.-]+$/i.test(parsed.hostname)) {
+      return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+    }
+  } catch {
+    // Fallback to canonical host
+  }
+  return "paayh.com";
+}
 
 export function shouldShowAppBanner({
   pathname,
@@ -40,7 +69,8 @@ export function shouldShowAppBanner({
   // Never show inside an embedded native Paayh WebView if tagged
   if (/PaayhApp/i.test(ua)) return false;
   const path = pathname || "/";
-  if (EXCLUDED_PATH_PREFIXES.some((prefix) => path.startsWith(prefix))) {
+  if (isExcludedUserLogoutPath(path)) return false;
+  if (EXCLUDED_PATH_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) {
     return false;
   }
   return true;
@@ -52,31 +82,43 @@ export function buildPaayhOpenAppUrl({
   origin,
   userAgent,
   androidStoreUrl,
+  iosStoreUrl,
+  preferUniversalLink = false,
 }: {
   pathname?: string | null;
   search?: string | null;
   origin?: string | null;
   userAgent?: string | null;
   androidStoreUrl?: string | null;
+  iosStoreUrl?: string | null;
+  preferUniversalLink?: boolean;
 }): string {
   const safePath = pathname && pathname.startsWith("/") ? pathname : `/${pathname || ""}`;
   const normalizedQuery = search ? (search.startsWith("?") ? search : `?${search}`) : "";
   const cleanRelative = safePath.replace(/^\/+/, "");
-  const schemeTarget = cleanRelative
-    ? `${IOS_CUSTOM_SCHEME}://${cleanRelative}${normalizedQuery}`
-    : `${IOS_CUSTOM_SCHEME}://feed${normalizedQuery}`;
+  const baseOrigin = (origin || DEFAULT_CANONICAL_ORIGIN).replace(/\/+$/, "");
+  const host = extractSafeHost(baseOrigin);
+  const safeIntentPath = sanitizeIntentSegment(safePath);
+  const safeIntentQuery = sanitizeIntentSegment(normalizedQuery);
 
   const ua = String(userAgent || "");
   if (/Android/i.test(ua)) {
-    const baseOrigin = (origin || DEFAULT_CANONICAL_ORIGIN).replace(/\/+$/, "");
     const fallbackUrl =
       (androidStoreUrl || "").trim() || `${baseOrigin}${safePath}${normalizedQuery}`;
-    return `intent://paayh.com${safePath}${normalizedQuery}#Intent;scheme=https;package=${ANDROID_PACKAGE};S.browser_fallback_url=${encodeURIComponent(
+    return `intent://${host}${safeIntentPath}${safeIntentQuery}#Intent;scheme=https;package=${ANDROID_PACKAGE};S.browser_fallback_url=${encodeURIComponent(
       fallbackUrl
     )};end`;
   }
 
-  return schemeTarget;
+  if (preferUniversalLink) {
+    const storeUrl = (iosStoreUrl || "").trim();
+    if (storeUrl) return storeUrl;
+    return `https://${host}${safePath}${normalizedQuery}`;
+  }
+
+  return cleanRelative
+    ? `${IOS_CUSTOM_SCHEME}://${cleanRelative}${normalizedQuery}`
+    : `${IOS_CUSTOM_SCHEME}://feed${normalizedQuery}`;
 }
 
 export default function AppDeepLinkBanner() {
@@ -106,14 +148,20 @@ export default function AppDeepLinkBanner() {
           ? window.matchMedia("(hover: hover) and (pointer: fine)").matches
           : false;
 
+      const currentPath = pathname || "/";
+      const isBannerOnlyExcluded = BANNER_ONLY_EXCLUDED_PREFIXES.some(
+        (prefix) => currentPath === prefix || currentPath.startsWith(`${prefix}/`)
+      );
+
       setShow(
-        shouldShowAppBanner({
-          pathname,
-          userAgent: ua,
-          dismissed,
-          viewportWidth,
-          hasFinePointer,
-        })
+        !isBannerOnlyExcluded &&
+          shouldShowAppBanner({
+            pathname: currentPath,
+            userAgent: ua,
+            dismissed,
+            viewportWidth,
+            hasFinePointer,
+          })
       );
     };
 
@@ -131,6 +179,8 @@ export default function AppDeepLinkBanner() {
     origin,
     userAgent,
     androidStoreUrl: process.env.NEXT_PUBLIC_ANDROID_APP_URL || "",
+    iosStoreUrl: process.env.NEXT_PUBLIC_IOS_APP_URL || "",
+    preferUniversalLink: true,
   });
 
   const dismiss = () => {
@@ -150,7 +200,7 @@ export default function AppDeepLinkBanner() {
     >
       <div className={styles.headerRow}>
         <div className={styles.brandGroup}>
-          <div className={styles.appIcon}>
+          <div className={styles.appIcon} aria-hidden="true">
             <Smartphone size={18} strokeWidth={2} />
           </div>
           <div className={styles.textGroup}>

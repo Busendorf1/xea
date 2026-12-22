@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
-import { getAuthenticatedEmail, revokeUserTokensLocally } from "@/lib/authHelper";
+import {
+  getAuthenticatedEmail,
+  invalidateAuthStatusCache,
+  revokeUserTokensLocally,
+} from "@/lib/authHelper";
+import supabaseAdmin from "@/lib/utils/dbAdmin";
+import { revokeAuth0SessionsByEmail } from "@/lib/security/auth0Management";
 
 export const dynamic = "force-dynamic";
 
@@ -77,34 +83,62 @@ async function revokeSessionAndCaches(req: NextRequest): Promise<void> {
     const authHeader = req.headers.get("Authorization") || "";
     const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.substring(7).trim() : "";
 
+    const revokedCutoffMs = Date.now();
+    const revokedIso = new Date(revokedCutoffMs).toISOString();
+
     const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
+    const tasks: Promise<unknown>[] = [];
+
     if (bearerToken && isRedisReady()) {
       const digest = crypto.createHash("sha256").update(bearerToken).digest("hex");
-      await Promise.allSettled([
+      tasks.push(
         redisConnection.del(`auth:bearer:${digest}`),
-        // Explicitly blacklist the exact logged-out token (covers opaque tokens & same-second re-login)
-        redisConnection.set(`auth:revoked_token:${digest}`, "1", "EX", 604800),
-      ]);
+        // Blacklist exact logged-out token for 30 days (covers opaque tokens & same-second re-login)
+        redisConnection.set(`auth:revoked_token:${digest}`, "1", "EX", 2592000)
+      );
     }
 
     if (email) {
       const emailLower = email.toLowerCase().trim();
       revokeUserTokensLocally(emailLower);
+
+      // 1. Durable global revocation epoch in Postgres (`public.users.sessions_revoked_at`)
+      tasks.push(
+        (async () => {
+          try {
+            const { error } = await supabaseAdmin
+              .from("users")
+              .update({ sessions_revoked_at: revokedIso })
+              .eq("email", emailLower);
+            if (error && error.code !== "42703" && !String(error.message || "").includes("sessions_revoked_at")) {
+              console.warn("⚠️ Failed to persist sessions_revoked_at on logout:", error.message);
+            }
+          } catch {}
+        })()
+      );
+
+      // 2. Redis multi-device revocation cutoff (30-day window) + wallet unlock revocation
       if (isRedisReady()) {
-        // Align revocation boundary to whole seconds with 2s clock-skew buffer so immediate re-login
-        // in the same second (JWT iat is second-resolution) is never falsely locked out.
-        const revokedCutoffMs = Math.floor(Date.now() / 1000) * 1000 - 2000;
-        await Promise.allSettled([
-          // 7-day revocation window ensures stale Bearer/session tokens cannot replay after logout
-          redisConnection.set(`revoked_before:${emailLower}`, String(revokedCutoffMs), "EX", 604800),
-          // Immediately revoke any active walletUnlockToken minted before logout
-          redisConnection.set(`wallet_unlock_revoked_before:${emailLower}`, String(Date.now()), "EX", 600),
-          redisConnection.del(`auth:status:${emailLower}`),
-        ]);
+        tasks.push(
+          redisConnection.set(`revoked_before:${emailLower}`, String(revokedCutoffMs), "EX", 2592000),
+          redisConnection.set(`wallet_unlock_revoked_before:${emailLower}`, String(revokedCutoffMs), "EX", 600),
+          redisConnection.del(`auth:status:${emailLower}`)
+        );
       }
-      const { invalidateCachedProfile } = await import("@/lib/utils/cache");
-      await invalidateCachedProfile(emailLower).catch(() => {});
+
+      // 3. Revoke Auth0 refresh tokens & sessions if Management API credentials are configured
+      tasks.push(revokeAuth0SessionsByEmail(emailLower).catch(() => false));
+
+      // 4. Purge L1/L2 auth status and profile caches
+      tasks.push(invalidateAuthStatusCache(emailLower).catch(() => {}));
+      tasks.push(
+        import("@/lib/utils/cache")
+          .then(({ invalidateCachedProfile }) => invalidateCachedProfile(emailLower))
+          .catch(() => {})
+      );
     }
+
+    await Promise.allSettled(tasks);
   } catch {
     // Best-effort revocation; never block logout flow
   }
@@ -168,6 +202,7 @@ function applyClearedSessionCookies(response: NextResponse, req: NextRequest): N
     "xea_session",
     "paayh_statement_cache",
     "paayh_active_tab",
+    "paayh_edit_ad_id",
   ]);
 
   for (let i = 0; i <= 4; i++) {
@@ -197,7 +232,7 @@ function applyClearedSessionCookies(response: NextResponse, req: NextRequest): N
   );
   response.headers.set("Pragma", "no-cache");
   response.headers.set("Expires", "0");
-  response.headers.set("Clear-Site-Data", '"cache", "cookies"');
+  response.headers.set("Clear-Site-Data", '"cache", "cookies", "storage"');
   return response;
 }
 

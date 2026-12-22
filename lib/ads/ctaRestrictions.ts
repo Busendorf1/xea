@@ -9,6 +9,7 @@
  */
 
 import { validatePhoneNumberInput } from "../utils/phoneFormat";
+import { isValidInternationalWhatsApp } from "../utils/adShare";
 
 export type AdActionButtonType =
   | "phone"
@@ -322,8 +323,7 @@ export function validateAdCtasForCategory(input: AdCtaValidationInput): AdCtaVal
 
   const rawWhatsapp = input.actionWhatsapp ?? (input.actionDetails && typeof input.actionDetails === "object" ? input.actionDetails.whatsapp : undefined);
   if (hasNonEmptyValue(rawWhatsapp)) {
-    const waCheck = validatePhoneNumberInput(rawWhatsapp, { label: "WhatsApp number" });
-    if (!waCheck.ok) {
+    if (!isValidInternationalWhatsApp(String(rawWhatsapp))) {
       return {
         ok: false,
         status: 400,

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import {
   extractEarningDetails,
@@ -20,6 +20,11 @@ describe("Statement Earnings, Currency Formatting & Admin User Statement Downloa
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    vi.stubEnv("ADMIN_EMAIL", "admin@paayh.com");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   // ===========================================================================
@@ -193,6 +198,7 @@ describe("Statement Earnings, Currency Formatting & Admin User Statement Downloa
               return builder;
             }),
             order: vi.fn(() => builder),
+            maybeSingle: vi.fn(async () => ({ data: null, error: null })),
             limit: vi.fn(async () => {
               dbCalls.push({ table, filters: { ...filters } });
               if (table === "users") {

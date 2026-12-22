@@ -43,6 +43,18 @@ export const AdminBookmarkMessagesTab = React.memo(function AdminBookmarkMessage
 }: AdminBookmarkMessagesTabProps) {
   const state = useAdminBookmarkMessages(BOOKMARK_MESSAGES_CONFIG);
 
+  const handleRefreshRef = React.useRef(state.handleRefresh);
+  handleRefreshRef.current = state.handleRefresh;
+  React.useEffect(() => {
+    const onAdminRefresh = (e: Event) => {
+      if ((e as CustomEvent<{ tab?: string }>).detail?.tab === "bookmark-messages") {
+        handleRefreshRef.current();
+      }
+    };
+    window.addEventListener("paayh:admin-refresh", onAdminRefresh);
+    return () => window.removeEventListener("paayh:admin-refresh", onAdminRefresh);
+  }, []);
+
   return (
     <>
       <BookmarkMessagesToolbar

@@ -1,17 +1,3 @@
-export interface AtwTierDef {
-  code: string;
-  minScore: number;
-  maxScore: number;
-  name: string;
-  badgeColor: string;
-}
-
-export const ATW_TIERS: AtwTierDef[] = [
-  { code: "ATW1", minScore: 100, maxScore: 1000, name: "Entry", badgeColor: "#9ca3af" },
-  { code: "ATW2", minScore: 1000, maxScore: 5000, name: "Bronze", badgeColor: "#d97706" },
-  { code: "ATW3", minScore: 5000, maxScore: Infinity, name: "Silver", badgeColor: "#94a3b8" },
-];
-
 export const STAR_RATING_INCREMENTS: Record<number, number> = {
   1: 0.01,
   2: 0.02,
@@ -41,12 +27,6 @@ export function computeRatingBonusClicks(attentionWorthScore?: number | null): n
     Math.round((safeScore - DEFAULT_ATTENTION_WORTH_SCORE) * 10000)
   );
   return Math.floor((deltaTenThousandths * CLICKS_PER_ATW_STEP) / 10000);
-}
-
-export function resolveAtwTier(score: number): AtwTierDef {
-  const normalizedScore = Number(score) || 0.1;
-  const matched = ATW_TIERS.slice().reverse().find((tier) => normalizedScore >= tier.minScore);
-  return matched || ATW_TIERS[0];
 }
 
 export function getScoreIncrementForStars(stars: number): number {

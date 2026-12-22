@@ -85,8 +85,18 @@ export default function SendMoneyModal({
   const formRef = useRef<HTMLFormElement | null>(null);
   const beneficiariesRowRef = useRef<HTMLDivElement | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
   const submittingSendRef = useRef<boolean>(false);
   const transferIdempotencyRef = useRef<{ sig: string; key: string } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const loadBeneficiaries = useCallback(async (forceRefresh = false) => {
     beneficiariesAbortRef.current?.abort();
@@ -200,7 +210,10 @@ export default function SendMoneyModal({
       } catch {}
     };
     scrollTarget();
-    window.setTimeout(scrollTarget, 180);
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+    }
+    focusTimerRef.current = window.setTimeout(scrollTarget, 180);
   }, []);
 
   const isSyntacticallyResolvableRecipient = useCallback((rawValue: string): boolean => {
@@ -420,7 +433,10 @@ export default function SendMoneyModal({
       }
       setSendMoneyError("");
       setActiveHistoryBeneficiary(null);
-      window.setTimeout(() => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+      focusTimerRef.current = window.setTimeout(() => {
         try {
           amountInputRef.current?.focus();
         } catch {}
@@ -921,8 +937,16 @@ export default function SendMoneyModal({
                     className={styles.formInput}
                   />
                   <span className={styles.formHintSmall}>
-                    Security Rules: Max 20% of your total balance at a time. Max 6 recipient users
-                    per day.
+                    Security Rules: Max 20% of your total balance per transfer. Limit of 6 total
+                    transfers per day.
+                  </span>
+                </div>
+
+                <div className={styles.balanceWarningBox} role="note">
+                  <span>
+                    <strong>Irreversible transfer:</strong> Transfers settle instantly and cannot be
+                    undone or reversed. Please double-check the recipient&apos;s @username or email
+                    and amount before sending. Total transfer limit is <strong>6 per day</strong>.
                   </span>
                 </div>
 

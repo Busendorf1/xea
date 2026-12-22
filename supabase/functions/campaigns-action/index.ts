@@ -7,6 +7,20 @@ import {
   jsonResponse,
   withCors,
 } from "../_shared/cors.ts";
+import { checkEdgeRateLimit } from "../_shared/rateLimit.ts";
+
+function getCampaignClientIp(req: Request): string {
+  const cfIp = (req.headers.get("cf-connecting-ip") || "").trim();
+  if (cfIp) return cfIp;
+  const realIp = (req.headers.get("x-real-ip") || "").trim();
+  if (realIp) return realIp;
+  const xff = (req.headers.get("x-forwarded-for") || "").trim();
+  if (xff) {
+    const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  return "unknown";
+}
 import {
   handlePauseOrCancel,
   handleRateListeners,
@@ -57,9 +71,29 @@ serve(async (req: Request) => {
     const action = String(body?.action || "list_campaigns").toLowerCase().trim();
 
     if (action === "get_feed") {
+      const ip = getCampaignClientIp(req);
+      const feedRl = await checkEdgeRateLimit(`campaigns:ip:get_feed:${ip}`, 120, 60);
+      if (!feedRl.allowed) {
+        return withCors(
+          errorResponse("Too many feed requests. Please wait a moment.", 429, {
+            retryAfter: feedRl.retryAfter,
+          }),
+          req,
+        );
+      }
       return withCors(await handleGetFeed(supabaseReadOnly, req, body), req);
     }
     if (action === "get_highlights") {
+      const ip = getCampaignClientIp(req);
+      const hlRl = await checkEdgeRateLimit(`campaigns:ip:get_highlights:${ip}`, 120, 60);
+      if (!hlRl.allowed) {
+        return withCors(
+          errorResponse("Too many highlight requests. Please wait a moment.", 429, {
+            retryAfter: hlRl.retryAfter,
+          }),
+          req,
+        );
+      }
       return withCors(await handleGetHighlights(supabase, req, body), req);
     }
 
@@ -90,7 +124,10 @@ serve(async (req: Request) => {
     }
 
     if (verifiedEmail !== "service_role") {
-      const blockStatus = await checkAccountBlockedEdge(supabase, cleanEmail);
+      const [blockStatus, actionRl] = await Promise.all([
+        checkAccountBlockedEdge(supabase, cleanEmail),
+        checkEdgeRateLimit(`campaigns:${action}:${cleanEmail}`, 90, 60),
+      ]);
       if (blockStatus.blocked) {
         return withCors(
           errorResponse(
@@ -104,6 +141,14 @@ serve(async (req: Request) => {
               reason: blockStatus.reason ?? null,
             },
           ),
+          req,
+        );
+      }
+      if (!actionRl.allowed) {
+        return withCors(
+          errorResponse("Too many requests. Please wait a moment.", 429, {
+            retryAfter: actionRl.retryAfter,
+          }),
           req,
         );
       }

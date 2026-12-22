@@ -1,12 +1,21 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
-import { deactivationSchema } from "@/lib/validationSchemas";
+import { useState, useRef, useEffect, useCallback } from "react";
+import { MIN_WITHDRAWAL_NGN } from "@/lib/utils/currency";
 import styles from "./page.module.css";
-import { useRouter } from "next/navigation";
 import { CheckCircle2, ShieldAlert, AlertCircle, X, AlertTriangle } from "lucide-react";
 import Button from "@/components/ui/Button";
 import { motion, AnimatePresence } from "framer-motion";
+
+const MIN_WALLET_RESERVE_NGN = 100;
+const MIN_BALANCE_TO_WITHDRAW_NGN = MIN_WITHDRAWAL_NGN + MIN_WALLET_RESERVE_NGN;
+
+function makeIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `deact_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+}
 
 interface Session {
   user?: {
@@ -21,18 +30,26 @@ type DeactivateAccountProps = {
 };
 
 export default function DeactivateAccount({ session }: DeactivateAccountProps) {
-  const router = useRouter();
-
   const [step, setStep] = useState<"confirm" | "done">("confirm");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [confirmEmailInput, setConfirmEmailInput] = useState("");
   const [walletPin, setWalletPin] = useState("");
   const [hasWalletPin, setHasWalletPin] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [holdProgress, setHoldProgress] = useState(0);
-  const holdIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const holdIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const redirectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightRef = useRef(false);
+  const idempotencyKeyRef = useRef<string | null>(null);
   const email = session?.user?.email;
+
+  const cancelHold = useCallback(() => {
+    if (holdIntervalRef.current) {
+      clearInterval(holdIntervalRef.current);
+      holdIntervalRef.current = null;
+    }
+    setHoldProgress(0);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -46,16 +63,33 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
       .catch(() => {});
     return () => {
       active = false;
+      cancelHold();
+      if (redirectTimeoutRef.current) {
+        clearTimeout(redirectTimeoutRef.current);
+        redirectTimeoutRef.current = null;
+      }
     };
-  }, []);
+  }, [cancelHold]);
+
+  useEffect(() => {
+    if (!showModal) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !loading && !inFlightRef.current) {
+        cancelHold();
+        setShowModal(false);
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [showModal, loading, cancelHold]);
 
   const startHold = () => {
-    if (loading) return;
+    if (loading || inFlightRef.current) return;
     if (hasWalletPin && !/^\d{4}$/.test(walletPin.trim())) {
       setError("Please enter your 4-digit Wallet PIN before holding to delete.");
       return;
     }
-    setHoldProgress(0);
+    cancelHold();
     const startTime = Date.now();
     const duration = 2000;
 
@@ -68,17 +102,9 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
           clearInterval(holdIntervalRef.current);
           holdIntervalRef.current = null;
         }
-        handleFinalDelete();
+        void handleFinalDelete();
       }
     }, 25);
-  };
-
-  const cancelHold = () => {
-    if (holdIntervalRef.current) {
-      clearInterval(holdIntervalRef.current);
-      holdIntervalRef.current = null;
-    }
-    setHoldProgress(0);
   };
 
   const handleOpenConfirmation = () => {
@@ -87,17 +113,26 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
       return;
     }
     setError("");
+    idempotencyKeyRef.current = makeIdempotencyKey();
     setShowModal(true);
   };
 
   const handleFinalDelete = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoading(true);
     setError("");
+
+    const idemKey = idempotencyKeyRef.current || makeIdempotencyKey();
+    idempotencyKeyRef.current = idemKey;
 
     try {
       const res = await fetch("/api/profile/deactivate", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-idempotency-key": idemKey,
+        },
         body: JSON.stringify({
           confirmEmail: (email || "").trim().toLowerCase(),
           forfeitConfirmed: true,
@@ -122,11 +157,12 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
       setStep("done");
 
       // Redirect to Auth0 logout to clear session
-      setTimeout(() => {
+      redirectTimeoutRef.current = setTimeout(() => {
         window.location.href = "/user/logout";
       }, 2000);
     } catch (err: any) {
       console.error("❌ Deactivation error:", err);
+      inFlightRef.current = false;
       setError(err.message || "An unexpected error occurred during deactivation.");
       setShowModal(false);
     } finally {
@@ -149,7 +185,10 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
             </div>
 
             <p className={styles.subtitle}>
-              This action is irreversible and will permanently delete all associated data:
+              ALL account deactivation (self-deletion, 60-day dormancy, or admin removal) is immediate and permanent with
+              no recovery trash or 30-day restore window. Accounts holding ₦10,000 or more must withdraw funds first
+              (NGN withdrawals start at ₦{MIN_BALANCE_TO_WITHDRAW_NGN} available balance: ₦{MIN_WITHDRAWAL_NGN} minimum
+              withdrawal plus a ₦{MIN_WALLET_RESERVE_NGN} unwithdrawable reserve). This deletes all associated data:
             </p>
 
             <ul className={styles.list}>
@@ -231,6 +270,9 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
               onClick={() => !loading && setShowModal(false)}
             >
               <motion.div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="deactivate-modal-title"
                 initial={{ opacity: 0, scale: 0.95, y: 15 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -244,8 +286,14 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                   </div>
                   <button
                     type="button"
+                    aria-label="Close confirmation dialog"
                     className={styles.modalCloseBtn}
-                    onClick={() => !loading && setShowModal(false)}
+                    onClick={() => {
+                      if (!loading) {
+                        cancelHold();
+                        setShowModal(false);
+                      }
+                    }}
                     disabled={loading}
                   >
                     <X size={18} />
@@ -253,9 +301,9 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                 </div>
 
                 <div className={styles.modalBody}>
-                  <h3 className={styles.modalTitle}>Irreversible Account Deletion</h3>
+                  <h3 id="deactivate-modal-title" className={styles.modalTitle}>Irreversible Account Deletion</h3>
                   <p className={styles.modalDescription}>
-                    You are about to permanently delete <strong>{email}</strong>. All remaining wallet balances (forfeited to the Paayh Platform Payment Rail &amp; Maintenance Fee), campaign credits, and user data will be permanently wiped from the ledger.
+                    You are about to permanently delete <strong>{email}</strong> with no recovery trash or 30-day restore window. All remaining wallet balances under ₦10,000 (forfeited to the Paayh Platform Payment Rail &amp; Maintenance Fee), campaign credits, and user data will be permanently purged.
                   </p>
                   <p className={styles.modalWarningNote}>
                     This action cannot be undone. Are you absolutely certain?
@@ -302,6 +350,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
 
                     return (
                       <motion.button
+                        type="button"
                         whileTap={{ scale: 0.98 }}
                         onMouseDown={startHold}
                         onMouseUp={cancelHold}

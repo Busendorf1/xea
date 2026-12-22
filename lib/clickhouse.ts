@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { createClient, ClickHouseClient, ClickHouseLogLevel } from "@clickhouse/client";
 
 let clickhouseClientInstance: ClickHouseClient | null = null;
@@ -72,6 +73,17 @@ export interface ClickHouseImpressionEvent {
 const MAX_EVENT_QUEUE_SIZE = 10_000;
 const MAX_RETRY_ATTEMPTS = 3;
 const MAX_WEIGHTED_ROW_EXPANSION = 1000;
+const MAX_EXPANDED_ROWS = 50_000;
+
+function pseudonymizeClickHouseEmail(email: string): string {
+  const normalized = String(email || "").toLowerCase().trim();
+  if (!normalized) return "";
+  const salt = (process.env.PSEUDONYM_SALT || process.env.CLICKHOUSE_EMAIL_SALT || "").trim();
+  const digest = salt
+    ? crypto.createHmac("sha256", salt).update(normalized).digest("hex")
+    : crypto.createHash("sha256").update(normalized).digest("hex");
+  return `u_${digest.slice(0, 32)}`;
+}
 
 // In-memory micro-batch queue:
 // Merges rapid concurrent requests into unified bulk HTTP inserts (ClickHouse native design)
@@ -88,26 +100,32 @@ export async function flushClickHouseQueue(): Promise<boolean> {
     flushTimer = null;
   }
 
-  const batchSize = eventQueue.length;
-  const batch = eventQueue.slice(0, batchSize);
   const client = getClickHouseClient();
   if (!client) {
     isFlushing = false;
     return false;
   }
 
-  // Expand weighted batch deltas into ClickHouse rows (preserving exact delta counts cleanly)
+  // Drain/splice BEFORE awaiting client.insert so concurrent events pushed mid-flight are NEVER dropped
+  const batch = eventQueue.splice(0, eventQueue.length);
+
+  // Expand weighted batch deltas into ClickHouse rows with hard total expansion ceiling (<=50k)
   const insertValues: Array<Record<string, unknown>> = [];
   for (const e of batch) {
+    if (insertValues.length >= MAX_EXPANDED_ROWS) break;
     const baseRow = {
       ad_id: e.ad_id,
-      user_email: e.user_email.toLowerCase().trim(),
+      user_email: pseudonymizeClickHouseEmail(e.user_email),
       cost_per_impression: Number(e.cost_per_impression) || 0,
       interaction_type: e.interaction_type,
       device_type: e.device_type || "unknown",
       country: e.country || "NG",
     };
-    const weight = Math.max(1, Math.min(MAX_WEIGHTED_ROW_EXPANSION, Math.floor(Number(e.count_delta) || 1)));
+    const remainingRoom = MAX_EXPANDED_ROWS - insertValues.length;
+    const weight = Math.max(
+      1,
+      Math.min(MAX_WEIGHTED_ROW_EXPANSION, remainingRoom, Math.floor(Number(e.count_delta) || 1))
+    );
     for (let i = 0; i < weight; i++) {
       insertValues.push(baseRow);
     }
@@ -119,13 +137,10 @@ export async function flushClickHouseQueue(): Promise<boolean> {
       values: insertValues,
       format: "JSONEachRow",
     });
-    // Splice ONLY after client.insert succeeds so failed inserts are never silently lost
-    eventQueue.splice(0, batchSize);
     return true;
   } catch (err: any) {
     handleClickHouseOfflineError("batch ingestion", err);
-    // Remove processed slice and re-queue only events within bounded retry cap
-    eventQueue.splice(0, batchSize);
+    // Re-queue only failed events within bounded retry cap and queue size
     const retryable: ClickHouseImpressionEvent[] = [];
     for (const item of batch) {
       const nextRetries = (item._retryCount ?? 0) + 1;
@@ -146,11 +161,32 @@ export async function flushClickHouseQueue(): Promise<boolean> {
   }
 }
 
+export async function deleteClickHouseUserData(email: string): Promise<boolean> {
+  const normalized = String(email || "").toLowerCase().trim();
+  if (!normalized) return true;
+  const hashed = pseudonymizeClickHouseEmail(normalized);
+  const client = getClickHouseClient();
+  if (!client) return false;
+  try {
+    await client.command({
+      query: "ALTER TABLE default.ad_impressions DELETE WHERE user_email IN ({emails:Array(String)})",
+      query_params: { emails: [normalized, hashed] },
+    });
+    return true;
+  } catch (err: any) {
+    handleClickHouseOfflineError("user erasure delete", err);
+    return false;
+  }
+}
+
 function scheduleFlush() {
   if (flushTimer) return;
   flushTimer = setTimeout(() => {
     flushClickHouseQueue().catch(() => {});
   }, 1000); // 1-second debounce buffer for high-throughput batching
+  if (typeof flushTimer.unref === "function") {
+    flushTimer.unref();
+  }
 }
 
 /**

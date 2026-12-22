@@ -68,6 +68,16 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
     void loadInsights();
   }, [loadInsights]);
 
+  useEffect(() => {
+    const onAdminRefresh = (e: Event) => {
+      if ((e as CustomEvent<{ tab?: string }>).detail?.tab === "campaign-insights") {
+        void loadInsights();
+      }
+    };
+    window.addEventListener("paayh:admin-refresh", onAdminRefresh);
+    return () => window.removeEventListener("paayh:admin-refresh", onAdminRefresh);
+  }, [loadInsights]);
+
   const handleAction = async (rowId: string, action: "archive" | "delete") => {
     if (busyId) return;
     setBusyId(rowId);

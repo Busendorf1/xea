@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
-import { verifyAdminUser } from "@/lib/authHelper";
 import redisConnection, { scanDeletePattern } from "@/lib/redis";
 import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
 import { dispatchNotificationWebhook } from "@/lib/webhookDispatcher";
@@ -27,12 +26,12 @@ async function invalidateTicketCaches() {
   } catch {}
 }
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const { searchParams } = new URL(req.url);
     const page = Math.max(0, parseSafeInt(searchParams.get("page"), 0));
@@ -61,7 +60,10 @@ export async function GET(req: NextRequest) {
     const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
     let query = dbClient
       .from("help_tickets")
-      .select("*", { count: "exact" });
+      .select(
+        "id, user_email, username, category, subject, message, status, admin_reply, replied_at, resolved_at, created_at",
+        { count: "estimated" }
+      );
 
     if (search) {
       const lower = search.toLowerCase();
@@ -112,10 +114,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-    }
+    const gate = await requireAdminAccess(req, "tickets:manage");
+    if (gate.response) return gate.response;
+    const admin = gate.admin;
 
     const adminEmail = admin.email.toLowerCase();
     const body = await req.json();

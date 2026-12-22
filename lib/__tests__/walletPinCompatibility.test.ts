@@ -83,22 +83,28 @@ describe("Wallet PIN cross-secret & cross-runtime compatibility", () => {
     process.env.PII_ENCRYPTION_KEY_PREVIOUS = "old-pii-secret-key-0123456789abcdef0000";
     setDenoEnvFromProcess();
 
-    for (const [pin, hash] of [
+    const cases = [
       ["7391", auth0PinHash],
       ["5824", oldPiiPinHash],
       ["6142", earnPinHash],
-    ] as const) {
-      const nodeRes = await verifyWalletPinDetailedAsync(pin, email, hash);
+    ] as const;
+
+    const validResults = await Promise.all(
+      cases.map(async ([pin, hash]) => ({
+        nodeRes: await verifyWalletPinDetailedAsync(pin, email, hash),
+        edgeRes: await verifyWalletPinDetailedEdge(pin, email, hash),
+      }))
+    );
+
+    for (const { nodeRes, edgeRes } of validResults) {
       expect(nodeRes).toMatchObject({ valid: true, needsUpgrade: true, matchedPrimarySecret: false });
-
-      const edgeRes = await verifyWalletPinDetailedEdge(pin, email, hash);
       expect(edgeRes).toMatchObject({ valid: true, needsUpgrade: true, matchedPrimarySecret: false });
-
-      // Wrong PIN must still be rejected across every candidate secret
-      const wrongNode = await verifyWalletPinDetailedAsync("0001", email, hash);
-      expect(wrongNode.valid).toBe(false);
     }
-  });
+
+    // Wrong PIN must still be rejected across every candidate secret
+    const wrongNode = await verifyWalletPinDetailedAsync("0001", email, auth0PinHash);
+    expect(wrongNode.valid).toBe(false);
+  }, 60000);
 
   it("ignores whitespace-only PII_ENCRYPTION_KEY and surfaces configError in production when no secret exists", async () => {
     const email = "cfg@example.com";

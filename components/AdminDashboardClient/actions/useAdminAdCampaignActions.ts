@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { v4 as uuidv4 } from "uuid";
 import type { AdminTab } from "../AdminLayoutAndCampaignTabs";
 import type { DirectAdFormState } from "../AdminDirectPostTab";
 import { uploadAdminMediaAsset } from "../adminDirectUploadHelper";
@@ -378,7 +377,7 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
     }
 
     setUploading(true);
-    const adId = uuidv4();
+    const adId = crypto.randomUUID();
 
     try {
       let mediaUrlString: string | null = null;

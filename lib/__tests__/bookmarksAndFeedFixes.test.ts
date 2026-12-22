@@ -9,12 +9,27 @@ import {
 } from "../bookmarks/messageValidation";
 
 describe("Bookmark sales message strict validation", () => {
-  it("accepts plain sales follow-up text with fullstops, commas, and question marks up to 180 chars", () => {
+  it("accepts normal sales copy punctuation and currency symbols while blocking links, XSS, SQLi, and emojis", () => {
     const validMsg =
       "Hello, our offer you saved is still available today. Have any questions, or want to message us on WhatsApp using the ad button?";
     const res = validateBookmarkSalesMessage(validMsg);
     expect(res.valid).toBe(true);
     expect(res.sanitized).toBe(validMsg);
+
+    for (const copy of [
+      "Save 50%!",
+      "20% off today!",
+      "₦5,000 only",
+      "$10.50 only",
+      "Don't miss out",
+      "Don’t miss out",
+      "Ends 6:00 PM",
+      "5-day flash sale (limited stock)",
+      "Buy 1 / get 2nd half off",
+      "Data: 10GB for ₦2,000!",
+    ]) {
+      expect(validateBookmarkSalesMessage(copy).valid).toBe(true);
+    }
   });
 
   it("rejects empty, oversized (>180 chars), URLs, HTML/XSS, SQL injection, CTAs, and emojis", () => {
@@ -24,11 +39,16 @@ describe("Bookmark sales message strict validation", () => {
     expect(validateBookmarkSalesMessage("Check https://evil.com now").valid).toBe(false);
     expect(validateBookmarkSalesMessage("Visit www.example.ng today").valid).toBe(false);
     expect(validateBookmarkSalesMessage("Ping wa.me/2348000000").valid).toBe(false);
+    expect(validateBookmarkSalesMessage("Open //evil/path now").valid).toBe(false);
     expect(validateBookmarkSalesMessage("<script>alert(1)</script>").valid).toBe(false);
+    expect(validateBookmarkSalesMessage("javascript:alert(1)").valid).toBe(false);
+    expect(validateBookmarkSalesMessage("data:text/html,hi").valid).toBe(false);
     expect(validateBookmarkSalesMessage("Offer'; DROP TABLE users; --").valid).toBe(false);
+    expect(validateBookmarkSalesMessage("Offer -- comment").valid).toBe(false);
+    expect(validateBookmarkSalesMessage("Offer /* comment */").valid).toBe(false);
+    expect(validateBookmarkSalesMessage("Offer' OR '1'='1").valid).toBe(false);
     expect(validateBookmarkSalesMessage("UNION SELECT password FROM users").valid).toBe(false);
     expect(validateBookmarkSalesMessage("Limited deal 🔥").valid).toBe(false);
-    expect(validateBookmarkSalesMessage("Save 50%!").valid).toBe(false);
   });
 
   it("exposes exact explanation text required by My Ads", () => {
@@ -397,7 +417,7 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
       "utf8"
     );
     expect(feedAdsSrc).toContain("user:last_viewed:${viewerEmail}");
-    expect(modalSrc).toContain("Plain text with . , ? only");
+    expect(modalSrc).toContain("Basic punctuation (. , ? ! &apos; - : / ( ) % $ ₦) only");
   });
 
   it("does not permanently burn Bookmark unique CTA slot when 8h feed quota is already exhausted", async () => {

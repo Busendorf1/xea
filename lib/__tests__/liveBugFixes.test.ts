@@ -53,6 +53,10 @@ describe("5 Live Bug Fixes Regression (Earn HMAC, Security Hold, Client Logout)"
   });
 
   it("2. Security hold helper prevents false phone-change holds and purges stale/expired Redis holds", async () => {
+    vi.doMock("@/lib/redis", () => ({
+      default: {},
+      isRedisReady: () => true,
+    }));
     const {
       isPhoneNumberEquivalent,
       detectGenuinePhoneChange,

@@ -119,7 +119,7 @@ export async function resolveActiveSecurityHold(params: {
   const canUseRedis =
     redisConnection &&
     typeof redisConnection.get === "function" &&
-    (isRedisReady() || typeof redisConnection.get === "function");
+    isRedisReady();
 
   let redisHoldRaw: string | null = null;
   if (canUseRedis) {

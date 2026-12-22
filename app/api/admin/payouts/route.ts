@@ -305,6 +305,12 @@ export async function POST(req: NextRequest) {
 
     // Read-only security inspection and 24h expired balance restoration are allowed even during emergency pause
     if (action === "security_check") {
+      if (!hasAdminPermission(postAccess.role, "payouts:inspect")) {
+        return NextResponse.json(
+          { error: "Forbidden: payouts:inspect permission required." },
+          { status: 403 }
+        );
+      }
       if (!reference) {
         return NextResponse.json({ error: "Transaction reference is required." }, { status: 400 });
       }
@@ -359,6 +365,13 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "restore_expired") {
+      if (!hasAdminPermission(postAccess.role, "payouts:restore_expired")) {
+        return NextResponse.json(
+          { error: "Forbidden: L2 Payout Officer or higher required to restore expired payouts." },
+          { status: 403 }
+        );
+      }
+      await monitorCompromisedAdminAction({ adminEmail: admin.email, action, req });
       const sweep = await sweepExpiredWithdrawalsForAutoRestore({
         limit: 100,
         actorEmail: admin.email,

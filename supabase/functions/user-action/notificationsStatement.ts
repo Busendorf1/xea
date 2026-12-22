@@ -1,4 +1,16 @@
 import { jsonResponse } from "../_shared/cors.ts";
+import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
+
+function maskAccountNumberEdge(rawAcct: string, explicitLast4?: unknown): string {
+  const last4FromMeta =
+    typeof explicitLast4 === "string" || typeof explicitLast4 === "number"
+      ? String(explicitLast4).replace(/\D/g, "").slice(-4)
+      : "";
+  const digits = String(rawAcct || "").replace(/\D/g, "");
+  const last4 = last4FromMeta || digits.slice(-4);
+  if (!last4) return "****";
+  return `******${last4}`;
+}
 
 export async function fetchUnreadNotificationsCount(
   // deno-lint-ignore no-explicit-any
@@ -308,16 +320,75 @@ export async function handleGetStatement(
   const safePayments = (paymentsRows || []).filter(
     (r: Record<string, unknown>) => r.type !== "withdrawal",
   );
-  const safeWithdrawals =
-    withdrawalRows && withdrawalRows.length > 0
-      ? withdrawalRows.map((w: Record<string, unknown>) => ({
-          ...w,
+
+  const paymentWithdrawals = await Promise.all(
+    (paymentsRows || [])
+      .filter((r: Record<string, unknown>) => r.type === "withdrawal")
+      .map(async (r: Record<string, unknown>) => {
+        const meta = (r.metadata && typeof r.metadata === "object"
+          ? { ...(r.metadata as Record<string, unknown>) }
+          : {}) as Record<string, unknown>;
+        const rawMetaAcct = String(
+          meta.accountNumber || meta.account_number_enc || meta.account_number || "",
+        ).trim();
+        let plainMetaAcct = rawMetaAcct;
+        if (rawMetaAcct && /^enc:v[12]:/i.test(rawMetaAcct)) {
+          plainMetaAcct = (await decryptSensitiveFieldEdge(rawMetaAcct).catch(() => "")) || "";
+        }
+        const maskedMetaAcct = maskAccountNumberEdge(plainMetaAcct, meta.account_last4);
+        const last4 = maskedMetaAcct.slice(-4);
+        delete meta.accountNumber;
+        delete meta.account_number;
+        delete meta.account_number_enc;
+        meta.account_last4 = last4;
+        meta.account_number_masked = maskedMetaAcct;
+        const bankLabel = String(meta.bank_name || meta.bankName || "Bank");
+        return {
+          ...r,
           type: "withdrawal",
-          description:
-            w.description ||
-            `Withdrawal to ${w.bank_name || "Bank"} (${w.account_number || ""})`,
-        }))
-      : (paymentsRows || []).filter((r: Record<string, unknown>) => r.type === "withdrawal");
+          account_number: maskedMetaAcct,
+          account_last4: last4,
+          description: r.description || `Withdrawal to ${bankLabel} (${maskedMetaAcct})`,
+          metadata: meta,
+        };
+      }),
+  );
+
+  const legacyWithdrawals = await Promise.all(
+    (withdrawalRows || []).map(async (w: Record<string, unknown>) => {
+      const rawAcct = String(w.account_number || "").trim();
+      let plainAcct = rawAcct;
+      if (rawAcct && /^enc:v[12]:/i.test(rawAcct)) {
+        plainAcct = (await decryptSensitiveFieldEdge(rawAcct).catch(() => "")) || "";
+      }
+      const maskedAcct = maskAccountNumberEdge(plainAcct);
+      return {
+        ...w,
+        type: "withdrawal",
+        account_number: maskedAcct,
+        account_last4: maskedAcct.slice(-4),
+        description:
+          w.description ||
+          `Withdrawal to ${w.bank_name || "Bank"} (${maskedAcct})`,
+      };
+    }),
+  );
+
+  // Merge payments withdrawals AND legacy withdrawals without dropping newer rows
+  const seenWdRefs = new Set<string>();
+  const safeWithdrawals: Record<string, unknown>[] = [];
+  for (const row of [...paymentWithdrawals, ...legacyWithdrawals]) {
+    const ref = String((row as Record<string, unknown>).reference || "").trim();
+    const dedupKey = ref || `id:${String((row as Record<string, unknown>).id || "")}`;
+    if (seenWdRefs.has(dedupKey)) continue;
+    seenWdRefs.add(dedupKey);
+    safeWithdrawals.push(row as Record<string, unknown>);
+  }
+  safeWithdrawals.sort(
+    (a: Record<string, unknown>, b: Record<string, unknown>) =>
+      new Date(String(b.created_at || 0)).getTime() -
+      new Date(String(a.created_at || 0)).getTime(),
+  );
 
   const all = [...safePayments, ...safeWithdrawals].sort(
     (a: Record<string, unknown>, b: Record<string, unknown>) =>

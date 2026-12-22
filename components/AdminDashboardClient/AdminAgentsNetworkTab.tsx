@@ -178,6 +178,28 @@ export const AdminAgentsNetworkTab = React.memo(function AdminAgentsNetworkTab({
     return () => clearTimeout(timer);
   }, [fetchAffiliatesList, affiliatesPage, affiliatesSearch]);
 
+  React.useEffect(() => {
+    const onAdminRefresh = (e: Event) => {
+      if ((e as CustomEvent<{ tab?: string }>).detail?.tab === "agents-network") {
+        void fetchAgentsList(agentsSearch, true);
+        void fetchFollowersList(followersPage, followersSearch, followersAgentFilter);
+        void fetchAffiliatesList(affiliatesPage, affiliatesSearch, true);
+      }
+    };
+    window.addEventListener("paayh:admin-refresh", onAdminRefresh);
+    return () => window.removeEventListener("paayh:admin-refresh", onAdminRefresh);
+  }, [
+    fetchAgentsList,
+    fetchFollowersList,
+    fetchAffiliatesList,
+    agentsSearch,
+    followersPage,
+    followersSearch,
+    followersAgentFilter,
+    affiliatesPage,
+    affiliatesSearch,
+  ]);
+
   const handleSwitchToAgentFollowers = (agentEmail: string) => {
     setFollowersAgentFilter(agentEmail);
     setFollowersPage(0);

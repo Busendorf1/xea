@@ -255,7 +255,10 @@ export async function POST(req: NextRequest) {
         }
         const { error: updErr } = await query;
         if (updErr) {
-          let fbQuery = supabaseAdmin.from("news").update(baseHighlightRow).eq("id", editingId);
+          let fbQuery = supabaseAdmin
+            .from("news")
+            .update({ ...baseHighlightRow, is_ai_content: resolvedIsAiContent })
+            .eq("id", editingId);
           if (!isAdmin) fbQuery = fbQuery.eq("user_email", emailLower);
           const { error: fallbackErr } = await fbQuery;
           if (fallbackErr) throw fallbackErr;
@@ -270,7 +273,9 @@ export async function POST(req: NextRequest) {
           ...(parsedScheduledStart ? { scheduled_start_at: parsedScheduledStart } : {}),
         });
         if (insErr) {
-          const { error: fallbackErr } = await supabaseAdmin.from("news").insert(baseHighlightRow);
+          const { error: fallbackErr } = await supabaseAdmin
+            .from("news")
+            .insert({ ...baseHighlightRow, is_ai_content: resolvedIsAiContent });
           if (fallbackErr) throw fallbackErr;
         }
       }
@@ -361,6 +366,14 @@ export async function POST(req: NextRequest) {
     ]);
     const { dispatchNotificationWebhook } = await import("@/lib/webhookDispatcher");
     dispatchNotificationWebhook(notifRow).catch(() => {});
+    const { recordUserConsent } = await import("@/lib/security/consentLog");
+    void recordUserConsent({
+      email: emailLower,
+      policyType: "advertiser_guidelines",
+      source: "highlight_submit",
+      req,
+      metadata: { highlightId: String(inserted?.id || "") },
+    });
 
     return NextResponse.json({
       success: true,

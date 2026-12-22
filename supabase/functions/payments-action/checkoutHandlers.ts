@@ -26,12 +26,12 @@ function isProductionRuntime(): boolean {
 
 function isSafeCallbackUrl(url: unknown): string {
   const raw = String(url || "").trim();
-  if (!raw) return "xea-auth://payment-callback";
+  if (!raw || raw.includes("\\")) return "xea-auth://payment-callback";
   const isProd = isProductionRuntime();
-  if (raw.startsWith("xea-auth://") || raw.startsWith("xea://") || raw.startsWith("paayh://")) {
+  if (/^(?:xea-auth|xea|paayh):\/\/[a-zA-Z0-9._\-/:?=&%#]+$/.test(raw)) {
     return raw;
   }
-  if (!isProd && raw.startsWith("exp://")) {
+  if (!isProd && /^exp:\/\/[a-zA-Z0-9._\-/:?=&%#]+$/.test(raw)) {
     return raw;
   }
   const checked = validateSafeUrl(raw, { allowRelativePath: false });
@@ -58,7 +58,7 @@ function preserveCheckoutMetadata(
   metadata: Record<string, unknown>,
   validatedMeta?: Record<string, unknown>,
 ): Record<string, unknown> {
-  const src = validatedMeta ? { ...metadata, ...validatedMeta } : metadata;
+  const src = validatedMeta ?? metadata;
   const cleanMeta: Record<string, unknown> = {
     type: payType,
     user_email: cleanEmail,
@@ -99,31 +99,36 @@ function preserveCheckoutMetadata(
     cleanMeta.validated_server_cost = Number(validatedMeta.validated_server_cost);
   }
 
-  const newBid = metadata.newBidPrice ?? metadata.new_bid_price;
+  const newBid = src.newBidPrice ?? src.new_bid_price;
   if (newBid !== undefined && newBid !== null && newBid !== "") {
     cleanMeta.newBidPrice = Number(newBid);
   }
 
-  const hlType = metadata.highlight_type ?? metadata.highlightType;
+  const hlType = src.highlight_type ?? src.highlightType;
   if (hlType !== undefined && hlType !== null && hlType !== "") {
     cleanMeta.highlight_type = String(hlType);
     cleanMeta.highlightType = String(hlType);
   }
 
-  const retargetCap = metadata.daily_retarget_cap ?? metadata.dailyRetargetCap;
+  const retargetCap = src.daily_retarget_cap ?? src.dailyRetargetCap;
   if (retargetCap !== undefined && retargetCap !== null && retargetCap !== "") {
     cleanMeta.daily_retarget_cap = Number(retargetCap);
     cleanMeta.dailyRetargetCap = Number(retargetCap);
   }
 
-  const customPriority = metadata.customPriorityBid ?? metadata.custom_priority_bid;
+  const customPriority = src.customPriorityBid ?? src.custom_priority_bid;
   if (customPriority !== undefined && customPriority !== null && customPriority !== "") {
     cleanMeta.customPriorityBid = Number(customPriority);
   }
 
-  const freqCap = metadata.user_frequency_cap ?? metadata.userFrequencyCap;
+  const freqCap = src.user_frequency_cap ?? src.userFrequencyCap;
   if (freqCap !== undefined && freqCap !== null && freqCap !== "") {
     cleanMeta.user_frequency_cap = Number(freqCap);
+  }
+
+  const currencyRaw = src.currency;
+  if (typeof currencyRaw === "string" && currencyRaw.trim()) {
+    cleanMeta.currency = currencyRaw.trim().toUpperCase() === "USD" ? "USD" : "NGN";
   }
 
   const targetingKeys = [
@@ -144,8 +149,8 @@ function preserveCheckoutMetadata(
     "personality",
   ];
   for (const key of targetingKeys) {
-    if (metadata[key] !== undefined && metadata[key] !== null) {
-      cleanMeta[key] = metadata[key];
+    if (src[key] !== undefined && src[key] !== null) {
+      cleanMeta[key] = src[key];
     }
   }
 
@@ -208,7 +213,7 @@ export async function handleInitialize(
             ? ` (about ${h}h remaining)`
             : ` (about ${m}m remaining)`;
       return errorResponse(
-        `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Payments are restricted until the hold expires${remLabel}.`,
+        `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Withdrawals, outgoing and incoming transfers, and wallet payments are restricted until the hold expires${remLabel}.`,
         403,
         { securityHoldUntil: holdRow.security_hold_until },
       );
@@ -347,8 +352,8 @@ export async function handleVerify(
       // Optional column
     }
     const [{ data: d3 }, { data: d4 }] = await Promise.all([
-      supabase.from("payments").select("*").contains("metadata", { kora_reference: cand }).maybeSingle(),
-      supabase.from("payments").select("*").contains("metadata", { gateway_reference: cand }).maybeSingle(),
+      supabase.from("payments").select("*").contains("metadata", { kora_reference: cand }).limit(1).maybeSingle(),
+      supabase.from("payments").select("*").contains("metadata", { gateway_reference: cand }).limit(1).maybeSingle(),
     ]);
     if (d3 || d4) {
       existingPayment = d3 || d4;
@@ -376,6 +381,17 @@ export async function handleVerify(
       message: "Payment has already been verified and applied.",
     });
   }
+  if (currentStatus === "activating") {
+    return jsonResponse(
+      {
+        success: false,
+        status: "activating",
+        reference: canonicalRef,
+        message: "Payment verified. Campaign activation is currently in progress.",
+      },
+      202,
+    );
+  }
 
   const storedGatewayRef = String(
     existingPayment.metadata?.gateway_reference ||
@@ -401,8 +417,9 @@ export async function handleVerify(
       .from("payments")
       .select("reference")
       .eq("gateway_reference", targetGatewayRef)
-      .in("status", ["success", "completed"])
+      .in("status", ["success", "completed", "activating"])
       .neq("reference", canonicalRef)
+      .limit(1)
       .maybeSingle();
     if (priorSettled) {
       return errorResponse(
@@ -459,7 +476,7 @@ export async function handleVerify(
   const { data: claimed, error: claimErr } = await supabase
     .from("payments")
     .update({
-      status: "success",
+      status: "activating",
       verified_at: new Date().toISOString(),
     })
     .eq("reference", canonicalRef)
@@ -468,17 +485,25 @@ export async function handleVerify(
     .maybeSingle();
 
   if (claimErr || !claimed) {
-    return jsonResponse({
-      success: true,
-      status: "success",
-      alreadyProcessed: true,
-      reference: canonicalRef,
-      message: "Payment already claimed and processed.",
-    });
+    return jsonResponse(
+      {
+        success: false,
+        status: "activating",
+        alreadyProcessed: true,
+        reference: canonicalRef,
+        message: "Payment verification is already in progress.",
+      },
+      202,
+    );
   }
 
   const payType = String(claimed.type || claimed.metadata?.type || "").toLowerCase().trim();
   if (!payType || payType === "wallet_fund") {
+    await supabase
+      .from("payments")
+      .update({ status: "activation_failed" })
+      .eq("reference", canonicalRef)
+      .eq("status", "activating");
     return errorResponse("Unsupported payment type for activation.", 400);
   }
 
@@ -516,6 +541,24 @@ export async function handleVerify(
     );
   }
 
+  const { error: settleErr } = await supabase
+    .from("payments")
+    .update({
+      status: "success",
+      metadata: {
+        ...(claimed.metadata || {}),
+        activated_id: activation.activatedId || null,
+        activated_at: new Date().toISOString(),
+      },
+    })
+    .eq("reference", canonicalRef)
+    .eq("status", "activating");
+  if (settleErr) {
+    console.error("handleVerify failed to mark activating payment as success:", settleErr.message || settleErr, {
+      canonicalRef,
+    });
+  }
+
   return jsonResponse({
     success: true,
     status: "success",
@@ -523,6 +566,7 @@ export async function handleVerify(
     reference: canonicalRef,
     amount: expectedAmount,
     activatedId: activation.activatedId,
+    ...(settleErr ? { ledgerSyncPending: true } : {}),
     message: activation.message || "Payment verified and applied successfully.",
   });
 }

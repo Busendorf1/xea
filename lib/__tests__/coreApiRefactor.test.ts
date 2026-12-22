@@ -207,8 +207,8 @@ describe("Core API Security & Architecture Hardening", () => {
     const { getEarnTokenSecret, signAdViewStartToken } = await import("../targetingEngine");
     const secret = getEarnTokenSecret();
     const adId = "11111111-1111-1111-1111-111111111111";
-    const servedAt = Date.now() - 20000;
-    const viewStartedAt = Date.now() - 17000;
+    const servedAt = Date.now() - 25000;
+    const viewStartedAt = Date.now() - 21000;
     const token = crypto.createHmac("sha256", secret).update(`${adId}:user@paayh.com:${servedAt}`).digest("hex");
     const viewToken = signAdViewStartToken(adId, "user@paayh.com", viewStartedAt, servedAt);
 
@@ -303,8 +303,8 @@ describe("Core API Security & Architecture Hardening", () => {
 
     const { getEarnTokenSecret, signAdViewStartToken } = await import("../targetingEngine");
     const adId = "22222222-2222-2222-2222-222222222222";
-    const servedAt = Date.now() - 20000;
-    const viewStartedAt = Date.now() - 17000;
+    const servedAt = Date.now() - 25000;
+    const viewStartedAt = Date.now() - 21000;
     const token = crypto
       .createHmac("sha256", getEarnTokenSecret())
       .update(`${adId}:user@paayh.com:${servedAt}`)

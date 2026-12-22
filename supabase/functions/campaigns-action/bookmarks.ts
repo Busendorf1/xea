@@ -28,6 +28,9 @@ const BOOKMARK_MSG_COOLDOWN_SEC = 86_400;
 export const BOOKMARK_MSG_SHARD_COUNT = 16;
 export const BOOKMARK_MSG_SHARD_CAP = 100_000;
 export const BOOKMARK_MSG_BUCKET_MS = 10_000;
+export const BOOKMARK_MSG_PENDING_BUCKET_COUNT = 18; // 3m read-your-writes overlay across worker stalls
+const BOOKMARK_MSG_PENDING_TTL_SEC =
+  (BOOKMARK_MSG_BUCKET_MS / 1000) * BOOKMARK_MSG_PENDING_BUCKET_COUNT + 10; // 190s
 
 const bookmarkSummaryCacheKey = (email: string) => `bookmark:summary:${email}`;
 const bookmarkLastViewedCacheKey = (email: string) => `bookmark:last_viewed:${email}`;
@@ -90,7 +93,7 @@ if not ok then
 end
 local newLen = redis.call('RPUSH', KEYS[2], ARGV[4])
 redis.call('HSET', KEYS[3], ARGV[5], ARGV[6])
-redis.call('EXPIRE', KEYS[3], tonumber(ARGV[7]) or 30)
+redis.call('EXPIRE', KEYS[3], tonumber(ARGV[7]) or 190)
 redis.call('DEL', KEYS[4])
 redis.call('DEL', KEYS[5])
 return {1, 'OK', tostring(newLen)}
@@ -129,11 +132,11 @@ function parsePendingBookmarkMessageEdge(
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SAFE_CHAR_WHITELIST_REGEX = /^[A-Za-z0-9\s.,?]+$/;
+const SAFE_CHAR_WHITELIST_REGEX = /^[A-Za-z0-9\s.,?!'\u2019\-:/()%$\u20A6]+$/;
 const URL_OR_DOMAIN_REGEX =
-  /\b(?:https?|ftp|www|wa\.me|t\.me|bit\.ly|tinyurl|goo\.gl|youtu\.be|linktr\.ee)\b|\b[a-z0-9-]{2,}\.[a-z]{2,}\b/i;
+  /\/\/|\b(?:https?|ftp|www|wa\.me|t\.me|bit\.ly|tinyurl|goo\.gl|youtu\.be|linktr\.ee)\b|\b[a-z0-9-]{2,}\.[a-z]{2,}\b/i;
 const SCRIPT_OR_SQL_PATTERN_REGEX =
-  /(?:<\s*script|javascript\s*:|onerror\s*=|onload\s*=|union\s+select|drop\s+table|insert\s+into|delete\s+from|alter\s+table|truncate\s+table|select\s+\*\s+from)/i;
+  /(?:<\s*script|javascript\s*:|vbscript\s*:|data\s*:\s*(?:text|image|application|video|audio|xml|multipart)(?:\s*[\/;,]|$)|onerror\s*=|onload\s*=|--|\/\*|\*\/|union\s+select|drop\s+table|insert\s+into|delete\s+from|alter\s+table|truncate\s+table|select\s+\*\s+from)/i;
 
 function validateBookmarkMessageEdge(raw: unknown): { valid: boolean; sanitized: string; error?: string } {
   if (typeof raw !== "string") return { valid: false, sanitized: "", error: "Please enter a message." };
@@ -146,7 +149,7 @@ function validateBookmarkMessageEdge(raw: unknown): { valid: boolean; sanitized:
     return {
       valid: false,
       sanitized: normalized,
-      error: "Only plain letters, numbers, spaces, fullstops, commas, and question marks are allowed.",
+      error: "Only letters, numbers, spaces, and basic sales punctuation (. , ? ! ' - : / ( ) % $ ₦) are allowed. Links, scripts, and emojis are blocked.",
     };
   }
   if (URL_OR_DOMAIN_REGEX.test(normalized) || SCRIPT_OR_SQL_PATTERN_REGEX.test(normalized)) {
@@ -516,7 +519,9 @@ export async function handleGetBookmarks(
         .order("ad_id", { ascending: false })
         .limit(limit + 1);
       if (decodedCursor) {
-        fallbackQuery = fallbackQuery.lt("created_at", decodedCursor.sortTs);
+        fallbackQuery = fallbackQuery.or(
+          `created_at.lt.${decodedCursor.sortTs},and(created_at.eq.${decodedCursor.sortTs},ad_id.lt.${decodedCursor.adId})`,
+        );
       }
       const { data: fbRows, error: fbErr } = await fallbackQuery;
       if (fbErr) {
@@ -566,11 +571,13 @@ export async function handleGetBookmarks(
 
     const candidateIds = rows.map((r) => String(r.ad_id || "")).filter(Boolean);
     const nowBucket = Math.floor(Date.now() / BOOKMARK_MSG_BUCKET_MS);
+    const pendingBucketCmds: Array<Array<string | number>> = Array.from(
+      { length: BOOKMARK_MSG_PENDING_BUCKET_COUNT },
+      (_, idx) => ["HMGET", `pending:bm_msg:${nowBucket - idx}`, ...candidateIds],
+    );
     const pipelineCmds: Array<Array<string | number>> = [
       ["MGET", ...candidateIds.map(adDetailCacheKey)],
-      ["HMGET", `pending:bm_msg:${nowBucket}`, ...candidateIds],
-      ["HMGET", `pending:bm_msg:${nowBucket - 1}`, ...candidateIds],
-      ["HMGET", `pending:bm_msg:${nowBucket - 2}`, ...candidateIds],
+      ...pendingBucketCmds,
       ["MGET", ...candidateIds.map(bookmarkMsgPendingKey)],
       ...candidateIds.map((id) => ["SISMEMBER", `seen:ads:${cleanEmail}`, id]),
       ...candidateIds.map((id) => ["SISMEMBER", `earned:ads:${cleanEmail}`, id]),
@@ -582,14 +589,20 @@ export async function handleGetBookmarks(
     const upstashOk = Array.isArray(pipeRes) && pipeRes.length === pipelineCmds.length;
 
     const adDetailArray = upstashOk && Array.isArray(pipeRes[0]?.result) ? (pipeRes[0].result as unknown[]) : [];
-    const bucket0Array = upstashOk && Array.isArray(pipeRes[1]?.result) ? (pipeRes[1].result as unknown[]) : [];
-    const bucket1Array = upstashOk && Array.isArray(pipeRes[2]?.result) ? (pipeRes[2].result as unknown[]) : [];
-    const bucket2Array = upstashOk && Array.isArray(pipeRes[3]?.result) ? (pipeRes[3].result as unknown[]) : [];
-    const pendingMsgArray = upstashOk && Array.isArray(pipeRes[4]?.result) ? (pipeRes[4].result as unknown[]) : [];
-    const seenOffset = 5;
-    const earnedOffset = 5 + candidateIds.length;
-    const deltaIdx = 5 + candidateIds.length * 2;
-    const summaryIdx = 6 + candidateIds.length * 2;
+    const pendingBucketArrays: Array<unknown[]> = [];
+    for (let b = 0; b < BOOKMARK_MSG_PENDING_BUCKET_COUNT; b++) {
+      const bucketRes = upstashOk ? pipeRes[1 + b]?.result : null;
+      pendingBucketArrays.push(Array.isArray(bucketRes) ? (bucketRes as unknown[]) : []);
+    }
+    const pendingMsgIdx = 1 + BOOKMARK_MSG_PENDING_BUCKET_COUNT;
+    const pendingMsgArray =
+      upstashOk && Array.isArray(pipeRes[pendingMsgIdx]?.result)
+        ? (pipeRes[pendingMsgIdx].result as unknown[])
+        : [];
+    const seenOffset = pendingMsgIdx + 1;
+    const earnedOffset = seenOffset + candidateIds.length;
+    const deltaIdx = earnedOffset + candidateIds.length;
+    const summaryIdx = deltaIdx + 1;
     const deltaArray =
       upstashOk && Array.isArray(pipeRes[deltaIdx]?.result)
         ? (pipeRes[deltaIdx].result as unknown[])
@@ -692,9 +705,7 @@ export async function handleGetBookmarks(
     for (let i = 0; i < candidateIds.length; i++) {
       const id = candidateIds[i];
       const rawCandidates = [
-        bucket0Array[i],
-        bucket1Array[i],
-        bucket2Array[i],
+        ...pendingBucketArrays.map((arr) => arr[i]),
         pendingMsgArray[i],
       ];
       let bestPending: { message: string; sentAt: string; ms: number } | null = null;
@@ -996,7 +1007,8 @@ export async function handleToggleBookmark(
         .maybeSingle();
       if (existingErr) {
         recordEdgeDbFailure(existingErr);
-        return errorResponse(existingErr.message || "Unable to verify bookmark.", 500);
+        console.error("bookmarks toggle lookup error:", existingErr.message || existingErr);
+        return errorResponse("Unable to verify bookmark.", 500);
       }
 
       if (action === "remove" || (action === "toggle" && existing)) {
@@ -1008,7 +1020,8 @@ export async function handleToggleBookmark(
             .eq("ad_id", adId);
           if (delErr) {
             recordEdgeDbFailure(delErr);
-            return errorResponse(delErr.message || "Unable to remove bookmark.", 500);
+            console.error("bookmarks delete error:", delErr.message || delErr);
+            return errorResponse("Unable to remove bookmark.", 500);
           }
           changed = true;
         } else {
@@ -1045,7 +1058,8 @@ export async function handleToggleBookmark(
           .upsert([{ user_email: cleanEmail, ad_id: adId }], { onConflict: "user_email,ad_id" });
         if (upsertErr) {
           recordEdgeDbFailure(upsertErr);
-          return errorResponse(upsertErr.message || "Unable to save bookmark.", 500);
+          console.error("bookmarks upsert error:", upsertErr.message || upsertErr);
+          return errorResponse("Unable to save bookmark.", 500);
         }
         isBookmarked = true;
         changed = !existing;
@@ -1217,7 +1231,7 @@ async function atomicEnqueueBookmarkMessageEdge(params: {
       packed,
       adId,
       pendingVal,
-      "30",
+      String(BOOKMARK_MSG_PENDING_TTL_SEC),
     ],
   ]).catch(() => null);
 
@@ -1287,7 +1301,7 @@ async function atomicEnqueueBookmarkMessageEdge(params: {
   const enqueuePipe = await upstashPipeline([
     ["RPUSH", shardKey, packed],
     ["HSET", bucketKey, adId, pendingVal],
-    ["EXPIRE", bucketKey, "30"],
+    ["EXPIRE", bucketKey, String(BOOKMARK_MSG_PENDING_TTL_SEC)],
     ["DEL", detailKey],
     ["DEL", campaignsKey],
   ]).catch(() => null);
@@ -1557,12 +1571,41 @@ export async function handleSendBookmarkMessage(
           Number(adRow.bookmark_count || 0) + (Number.isFinite(pendingDelta) ? pendingDelta : 0),
         );
         if (recipientCount <= 0) {
-          const { data: anyBm } = await supabaseReadOnly
-            .from("ad_bookmarks")
-            .select("ad_id")
-            .eq("ad_id", adId)
-            .limit(1);
-          if (!Array.isArray(anyBm) || anyBm.length === 0) {
+          const releaseProbe = !isEdgeDbCircuitOpen() ? tryAcquireEdgeDbSlot("read") : null;
+          if (!releaseProbe) {
+            return jsonResponse(
+              {
+                success: false,
+                code: "DB_BUSY",
+                error: "Unable to verify campaign bookmarks right now. Please try again.",
+              },
+              503,
+              { "Retry-After": "15", "X-Guard": "DB-SHED" },
+            );
+          }
+          let realCount: number | null = null;
+          let probeErr: unknown = null;
+          try {
+            const probeRes = await supabaseReadOnly
+              .from("ad_bookmarks")
+              .select("ad_id", { count: "exact", head: true })
+              .eq("ad_id", adId);
+            realCount = probeRes?.count ?? null;
+            probeErr = probeRes?.error ?? null;
+          } finally {
+            releaseProbe();
+          }
+          if (probeErr) {
+            recordEdgeDbFailure(probeErr);
+            return jsonResponse(
+              { success: false, error: "Unable to verify campaign bookmarks right now." },
+              503,
+              { "Retry-After": "15" },
+            );
+          }
+          recordEdgeDbSuccess();
+          const actualCount = Math.max(0, Number(realCount || 0));
+          if (actualCount <= 0) {
             return jsonResponse(
               {
                 success: false,
@@ -1572,7 +1615,7 @@ export async function handleSendBookmarkMessage(
               400,
             );
           }
-          recipientCount = 1;
+          recipientCount = actualCount;
         }
 
         const sentAt = new Date(nowMs).toISOString();

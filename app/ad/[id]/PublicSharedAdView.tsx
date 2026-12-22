@@ -69,11 +69,13 @@ export default function PublicSharedAdView({
 
   const advertiserProfiles = useMemo<Record<string, AdvertiserProfileData>>(() => {
     if (!ad || !profile) return {};
-    const key = ad.user_email?.toLowerCase();
-    if (!key) return {};
+    const publisherKey =
+      (ad as { publisher_key?: string | null }).publisher_key?.trim().toLowerCase() ||
+      ad.user_email?.trim().toLowerCase();
+    if (!publisherKey) return {};
     return {
-      [key]: {
-        email: profile.email || key,
+      [publisherKey]: {
+        email: profile.email || publisherKey,
         username: profile.username,
         firstName: profile.firstName,
         lastName: profile.lastName,

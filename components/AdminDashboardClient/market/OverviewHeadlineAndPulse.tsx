@@ -5,6 +5,7 @@ import { ArrowRight } from "lucide-react";
 import styles from "../adminStyles";
 import localStyles from "../AdminMarketIntelligence.module.css";
 import AdminStockChart from "../AdminStockChart";
+import ErrorBoundary from "@/components/ui/ErrorBoundary";
 import { GraphTriggerButton } from "../AdminMetricChartModal";
 import {
   AT_A_GLANCE_METRICS,
@@ -219,16 +220,18 @@ export default function OverviewHeadlineAndPulse({
             ))}
           </div>
 
-          <AdminStockChart
-            data={pulseData}
-            metric={pulseMetric}
-            loading={pulseLoading}
-            height={196}
-            formatCurrency={formatCurrency}
-            showAdminBalance={showAdminBalance}
-            granularity={pulseGranularity}
-            onSelectGranularity={setPulseGranularity}
-          />
+          <ErrorBoundary label="Market pulse chart">
+            <AdminStockChart
+              data={pulseData}
+              metric={pulseMetric}
+              loading={pulseLoading}
+              height={196}
+              formatCurrency={formatCurrency}
+              showAdminBalance={showAdminBalance}
+              granularity={pulseGranularity}
+              onSelectGranularity={setPulseGranularity}
+            />
+          </ErrorBoundary>
         </div>
       </section>
 

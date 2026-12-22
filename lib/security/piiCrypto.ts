@@ -355,6 +355,7 @@ export interface WalletPinVerifyDetails {
   needsUpgrade: boolean;
   matchedPrimarySecret: boolean;
   configError?: boolean;
+  legacyFormat?: "pin:v1" | "hash:v1";
 }
 
 /**
@@ -505,6 +506,12 @@ export async function verifyWalletPinDetailedAsync(
         }
       }
     } else if (rawStored.startsWith(ONE_WAY_HASH_PREFIX_V1)) {
+      // Deprecated unsalted SHA-256 format: disabled when DISABLE_LEGACY_PIN_HASH_V1=true,
+      // otherwise flags mandatory upgrade to CNSA 2.0 PBKDF2-SHA-512 `pin:v2:`.
+      if (String(process.env.DISABLE_LEGACY_PIN_HASH_V1 || "").toLowerCase() === "true") {
+        console.warn("[piiCrypto] Rejected deprecated hash:v1: PIN (DISABLE_LEGACY_PIN_HASH_V1=true); reset required.");
+        return { valid: false, needsUpgrade: true, matchedPrimarySecret: false, legacyFormat: "hash:v1" };
+      }
       const expectedHex = rawStored.slice(ONE_WAY_HASH_PREFIX_V1.length);
       const candidateHex = crypto
         .createHash("sha256")
@@ -518,6 +525,10 @@ export async function verifyWalletPinDetailedAsync(
       isMatch = crypto.timingSafeEqual(a, b);
       matchedPrimarySecret = isMatch;
       needsUpgrade = isMatch;
+      if (isMatch) {
+        console.warn("[piiCrypto] Matched deprecated unsalted hash:v1: Wallet PIN; forcing upgrade to pin:v2:.");
+        return { valid: true, needsUpgrade: true, matchedPrimarySecret: true, legacyFormat: "hash:v1" };
+      }
     }
 
     if (isMatch && matchedPrimarySecret) {

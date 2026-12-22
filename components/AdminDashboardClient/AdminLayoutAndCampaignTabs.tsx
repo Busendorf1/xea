@@ -52,6 +52,28 @@ export type AdminTab =
   | "reconciliation"
   | "campaign-insights";
 
+export const VALID_ADMIN_TABS: readonly AdminTab[] = [
+  "overview",
+  "market-intelligence",
+  "accounts",
+  "agents-network",
+  "ad-approvals",
+  "highlight-approvals",
+  "active-ads",
+  "active-highlights",
+  "direct-post",
+  "help-center",
+  "send-notifications",
+  "reported-ads",
+  "bookmark-messages",
+  "recovery",
+  "queues",
+  "payout-management",
+  "master-statement",
+  "reconciliation",
+  "campaign-insights",
+];
+
 export const AdminHeader = React.memo(function AdminHeader({
   email,
   theme,
@@ -87,11 +109,9 @@ export const AdminHeader = React.memo(function AdminHeader({
             {mounted && theme === "white" ? <Sun size={16} /> : <Moon size={16} />}
           </button>
 
-          <Link href="/">
-            <button type="button" className={styles.btnExit}>
-              <LogOut size={15} />
-              <span>Exit Admin</span>
-            </button>
+          <Link href="/" className={styles.btnExit}>
+            <LogOut size={15} />
+            <span>Exit Admin</span>
           </Link>
         </div>
       </div>

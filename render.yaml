@@ -9,7 +9,13 @@ services:
     # for `next build` even when NODE_ENV=production is set.
     buildCommand: yarn install --frozen-lockfile --production=false && yarn build
     startCommand: yarn start
-    healthCheckPath: /api/health
+    healthCheckPath: /api/livez
+    numInstances: 3
+    scaling:
+      minInstances: 3
+      maxInstances: 20
+      targetCPUPercent: 70
+      targetMemoryPercent: 75
     envVars:
       - key: NODE_ENV
         value: production
@@ -41,9 +47,27 @@ services:
         sync: false
       - key: NEXT_PUBLIC_SUPABASE_URL
         sync: false
+      - key: SUPABASE_READONLY_URL
+        sync: false
+      - key: SUPABASE_READONLY_SERVICE_ROLE_KEY
+        sync: false
       - key: NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: LEDGER_HMAC_SECRET
+        sync: false
+      - key: PSEUDONYM_SALT
+        sync: false
+      - key: R2_PUBLIC_URL
+        sync: false
+      - key: AUTH0_MGMT_CLIENT_ID
+        sync: false
+      - key: AUTH0_MGMT_CLIENT_SECRET
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+      - key: NEXT_PUBLIC_SENTRY_DSN
         sync: false
       - key: PAYOUT_PROVIDER
         sync: false
@@ -204,4 +228,75 @@ services:
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
       - key: AUTH0_SECRET
+        sync: false
+
+  # Scheduled background cron jobs (single authoritative scheduler — disable duplicate Vercel crons if using Render crons)
+  - type: cron
+    name: xea-cron-flush-impressions
+    env: node
+    region: oregon
+    schedule: "*/5 * * * *"
+    buildCommand: "true"
+    startCommand: >-
+      node -e 'fetch(process.env.APP_BASE_URL + "/api/cron/flush-impressions", { method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET } }).then(r => { if (!r.ok) process.exit(1); })'
+    envVars:
+      - key: APP_BASE_URL
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+
+  - type: cron
+    name: xea-cron-process-payouts
+    env: node
+    region: oregon
+    schedule: "*/10 * * * *"
+    buildCommand: "true"
+    startCommand: >-
+      node -e 'fetch(process.env.APP_BASE_URL + "/api/cron/process-payouts", { method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET } }).then(r => { if (!r.ok) process.exit(1); })'
+    envVars:
+      - key: APP_BASE_URL
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+
+  - type: cron
+    name: xea-cron-process-rollover
+    env: node
+    region: oregon
+    schedule: "0 * * * *"
+    buildCommand: "true"
+    startCommand: >-
+      node -e 'fetch(process.env.APP_BASE_URL + "/api/cron/process-rollover", { method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET } }).then(r => { if (!r.ok) process.exit(1); })'
+    envVars:
+      - key: APP_BASE_URL
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+
+  - type: cron
+    name: xea-cron-reconcile-ledger
+    env: node
+    region: oregon
+    schedule: "15 * * * *"
+    buildCommand: "true"
+    startCommand: >-
+      node -e 'fetch(process.env.APP_BASE_URL + "/api/cron/reconcile-ledger", { method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET } }).then(r => { if (!r.ok) process.exit(1); })'
+    envVars:
+      - key: APP_BASE_URL
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+
+  - type: cron
+    name: xea-cron-database-cleanup
+    env: node
+    region: oregon
+    schedule: "0 6 * * *"
+    buildCommand: "true"
+    startCommand: >-
+      node -e 'fetch(process.env.APP_BASE_URL + "/api/cron/database-cleanup", { method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET } }).then(r => { if (!r.ok) process.exit(1); })'
+    envVars:
+      - key: APP_BASE_URL
+        sync: false
+      - key: CRON_SECRET
         sync: false

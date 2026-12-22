@@ -170,7 +170,7 @@ export async function verifySignedFeedTokenEdge(params: {
     if (
       await verifyEdgeFeedHmac(
         parsedScope.signature,
-        `${adId}:${cleanEmail}:${servedAtRaw}${parsedScope.payloadSuffix}`,
+        `${parsedScope.payloadPrefix}${adId}:${cleanEmail}:${servedAtRaw}`,
         secret,
       )
     ) {

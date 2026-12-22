@@ -65,10 +65,10 @@ export function BecomeAgentPage({
 
         <ul className={styles.agentLinesList}>
           <li>
-            Invite people with your link and earn <strong>1%</strong> from their account lifetime earnings.
+            Invite people with your link and earn <strong>1%</strong> from their earnings (deducted from the earner&apos;s share).
           </li>
           <li>
-            When someone you invited becomes an Agent, you earn <strong>2%</strong> from their earnings.
+            When someone you invited becomes an Agent, you earn <strong>2%</strong> from their earnings (deducted from the earner&apos;s share).
           </li>
           <li>
             An asterisk (<strong>*</strong>) is used to identify Agents.

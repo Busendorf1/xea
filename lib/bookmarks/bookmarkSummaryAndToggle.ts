@@ -355,24 +355,20 @@ export async function getBookmarkSummaryForUser(
           recordBookmarkDbFailure(bookmarksRes.error);
           return buildDegradedSummaryResponse(emailLower);
         }
+        if (userRes?.error) {
+          recordBookmarkDbFailure(userRes.error);
+          return buildDegradedSummaryResponse(emailLower);
+        }
 
         const rows = Array.isArray(bookmarksRes.data) ? bookmarksRes.data : [];
         const candidateIds = rows.map((r: any) => String(r.ad_id)).filter(Boolean);
         if (candidateIds.length > 0) {
-          const [activeRes, msgRes] = await Promise.all([
-            db
-              .from("addsactive")
-              .select(
-                "id, user_email, is_admin_post, post_style, cost_per_impression, created_at, completed_at, is_paused, impressions, impression_count, campaign_days"
-              )
-              .in("id", candidateIds),
-            db
-              .from("ad_bookmark_messages")
-              .select("ad_id, created_at")
-              .in("ad_id", candidateIds)
-              .order("created_at", { ascending: false })
-              .limit(500),
-          ]);
+          const activeRes = await db
+            .from("addsactive")
+            .select(
+              "id, user_email, is_admin_post, post_style, cost_per_impression, created_at, completed_at, is_paused, impressions, impression_count, campaign_days"
+            )
+            .in("id", candidateIds);
 
           if (activeRes.error) {
             recordBookmarkDbFailure(activeRes.error);
@@ -411,13 +407,52 @@ export async function getBookmarkSummaryForUser(
             Number.isFinite(bufLastViewedMs) ? bufLastViewedMs : 0
           );
 
-          for (const m of msgRes.data || []) {
-            const adId = String(m.ad_id || "");
-            if (!activeIdSet.has(adId)) continue;
-            const msgMs = new Date(m.created_at || 0).getTime();
-            const bmMs = bookmarkCreatedMap.get(adId) || 0;
-            if (msgMs > Math.max(bmMs, lastViewedMs)) {
-              unreadCount += 1;
+          if (bookmarkedAdIds.length > 0) {
+            const MSG_PAGE_SIZE = 500;
+            const MAX_MSG_PAGES = 20;
+            const lastViewedIso = lastViewedMs > 0 ? new Date(lastViewedMs).toISOString() : null;
+            let offset = 0;
+
+            for (let page = 0; page < MAX_MSG_PAGES; page++) {
+              let msgQuery: any = db
+                .from("ad_bookmark_messages")
+                .select("ad_id, created_at")
+                .in("ad_id", bookmarkedAdIds);
+              if (lastViewedIso && typeof msgQuery.gt === "function") {
+                msgQuery = msgQuery.gt("created_at", lastViewedIso);
+              }
+              msgQuery = msgQuery.order("created_at", { ascending: false });
+              if (typeof msgQuery.order === "function") {
+                msgQuery = msgQuery.order("id", { ascending: false });
+              }
+              const canRange = typeof msgQuery.range === "function";
+              const msgRes = canRange
+                ? await msgQuery.range(offset, offset + MSG_PAGE_SIZE - 1)
+                : await msgQuery.limit(MSG_PAGE_SIZE);
+
+              if (msgRes?.error) {
+                recordBookmarkDbFailure(msgRes.error);
+                return buildDegradedSummaryResponse(emailLower);
+              }
+
+              const batch = Array.isArray(msgRes?.data) ? msgRes.data : [];
+              let oldestInBatchMs = Infinity;
+              for (const m of batch) {
+                const adId = String(m.ad_id || "");
+                if (!activeIdSet.has(adId)) continue;
+                const msgMs = new Date(m.created_at || 0).getTime();
+                if (Number.isFinite(msgMs) && msgMs < oldestInBatchMs) {
+                  oldestInBatchMs = msgMs;
+                }
+                const bmMs = bookmarkCreatedMap.get(adId) || 0;
+                if (msgMs > Math.max(bmMs, lastViewedMs)) {
+                  unreadCount += 1;
+                }
+              }
+
+              if (!canRange || batch.length < MSG_PAGE_SIZE) break;
+              if (lastViewedMs > 0 && oldestInBatchMs <= lastViewedMs) break;
+              offset += batch.length;
             }
           }
           totalBookmarks = bookmarkedAdIds.length;

@@ -54,39 +54,68 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
     );
   });
 
-  it("POST /auth/logout sets 7-day revocation TTL and GET /auth/logout emits Clear-Site-Data header", async () => {
+  it("POST /auth/logout sets 30-day revocation TTL, persists sessions_revoked_at, and GET /auth/logout emits Clear-Site-Data header", async () => {
     const setSpy = vi.fn(async () => "OK");
     const delSpy = vi.fn(async () => 1);
+    const dbUpdateEqSpy = vi.fn(async () => ({ error: null }));
+    const dbUpdateSpy = vi.fn(() => ({ eq: dbUpdateEqSpy }));
     vi.doMock("@/lib/authHelper", () => ({
       getAuthenticatedEmail: vi.fn(async () => "user@paayh.com"),
       revokeUserTokensLocally: vi.fn(),
+      invalidateAuthStatusCache: vi.fn(async () => {}),
     }));
     vi.doMock("@/lib/redis", () => ({
       default: { set: setSpy, del: delSpy },
       isRedisReady: () => true,
+    }));
+    vi.doMock("@/lib/utils/dbAdmin", () => ({
+      default: {
+        from: vi.fn(() => ({ update: dbUpdateSpy })),
+      },
+    }));
+    vi.doMock("@/lib/security/auth0Management", () => ({
+      revokeAuth0SessionsByEmail: vi.fn(async () => false),
     }));
     vi.doMock("@/lib/utils/cache", () => ({
       invalidateCachedProfile: vi.fn(async () => {}),
     }));
 
     const { POST, GET } = await import("../../app/auth/logout/route");
+    const token = "test-bearer-token";
+    const expectedDigest = crypto.createHash("sha256").update(token).digest("hex");
     const postRes = await POST(
       new NextRequest("https://paayh.com/auth/logout", {
         method: "POST",
-        headers: { Authorization: "Bearer test-bearer-token" },
+        headers: { Authorization: `Bearer ${token}` },
       })
     );
     expect(postRes.status).toBe(200);
     expect(setSpy).toHaveBeenCalledWith(
+      `auth:revoked_token:${expectedDigest}`,
+      "1",
+      "EX",
+      2592000
+    );
+    expect(setSpy).toHaveBeenCalledWith(
       "revoked_before:user@paayh.com",
       expect.any(String),
       "EX",
-      604800
+      2592000
     );
+    expect(setSpy).toHaveBeenCalledWith(
+      "wallet_unlock_revoked_before:user@paayh.com",
+      expect.any(String),
+      "EX",
+      600
+    );
+    expect(dbUpdateSpy).toHaveBeenCalledWith({
+      sessions_revoked_at: expect.any(String),
+    });
+    expect(dbUpdateEqSpy).toHaveBeenCalledWith("email", "user@paayh.com");
 
     const getRes = await GET(new NextRequest("https://paayh.com/auth/logout?returnTo=/"));
     expect(getRes.status).toBe(307);
-    expect(getRes.headers.get("Clear-Site-Data")).toBe('"cache", "cookies"');
+    expect(getRes.headers.get("Clear-Site-Data")).toBe('"cache", "cookies", "storage"');
   });
 
   it("POST /api/campaigns/report falls back to 24h DB rate-limit when Redis is down & rejects missing advertiser target", async () => {
@@ -233,6 +262,7 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
       vi.doMock("@/lib/redis", () => ({
         default: { get: vi.fn(async () => null), set: vi.fn(async () => "OK"), del: vi.fn(async () => 1) },
         isRedisReady: () => false,
+        isRedisQuotaExceeded: () => false,
       }));
       vi.doMock("@/lib/payment/processPayment", () => ({
         processSuccessfulPayment: vi.fn(async () => ({ success: true })),
@@ -307,16 +337,27 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
     expect(bufferSpy).not.toHaveBeenCalled();
   });
 
-  it("POST /auth/logout blacklists exact bearer digest & applies skew-safe revoked_before boundary", async () => {
+  it("POST /auth/logout blacklists exact bearer digest for 30 days & persists exact revoked_before boundary", async () => {
     const setSpy = vi.fn(async (..._args: unknown[]) => "OK");
     const delSpy = vi.fn(async () => 1);
+    const dbUpdateEqSpy = vi.fn(async () => ({ error: null }));
+    const dbUpdateSpy = vi.fn((_payload: { sessions_revoked_at: string }) => ({ eq: dbUpdateEqSpy }));
     vi.doMock("@/lib/authHelper", () => ({
       getAuthenticatedEmail: vi.fn(async () => "relogin@paayh.com"),
       revokeUserTokensLocally: vi.fn(),
+      invalidateAuthStatusCache: vi.fn(async () => {}),
     }));
     vi.doMock("@/lib/redis", () => ({
       default: { set: setSpy, del: delSpy },
       isRedisReady: () => true,
+    }));
+    vi.doMock("@/lib/utils/dbAdmin", () => ({
+      default: {
+        from: vi.fn(() => ({ update: dbUpdateSpy })),
+      },
+    }));
+    vi.doMock("@/lib/security/auth0Management", () => ({
+      revokeAuth0SessionsByEmail: vi.fn(async () => false),
     }));
     vi.doMock("@/lib/utils/cache", () => ({
       invalidateCachedProfile: vi.fn(async () => {}),
@@ -332,13 +373,20 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
         headers: { Authorization: `Bearer ${token}` },
       })
     );
+    const afterMs = Date.now();
     expect(res.status).toBe(200);
-    expect(setSpy).toHaveBeenCalledWith(`auth:revoked_token:${expectedDigest}`, "1", "EX", 604800);
+    expect(setSpy).toHaveBeenCalledWith(`auth:revoked_token:${expectedDigest}`, "1", "EX", 2592000);
     const revokedCall = setSpy.mock.calls.find((c: any[]) => c[0] === "revoked_before:relogin@paayh.com");
     expect(revokedCall).toBeTruthy();
+    expect(revokedCall![2]).toBe("EX");
+    expect(revokedCall![3]).toBe(2592000);
     const cutoff = Number(revokedCall![1]);
-    // Cutoff must be <= current whole-second minus 1.5s so a same-second re-login JWT (sec-resolution iat) is not falsely rejected
-    expect(cutoff).toBeLessThanOrEqual(Math.floor((beforeMs + 1000) / 1000) * 1000 - 1500);
+    expect(cutoff).toBeGreaterThanOrEqual(beforeMs);
+    expect(cutoff).toBeLessThanOrEqual(afterMs);
+    expect(dbUpdateSpy).toHaveBeenCalledWith({
+      sessions_revoked_at: new Date(cutoff).toISOString(),
+    });
+    expect(dbUpdateEqSpy).toHaveBeenCalledWith("email", "relogin@paayh.com");
   });
 
   it("POST /api/highlights/delete deletes owned highlight without 405 Method Not Allowed", async () => {

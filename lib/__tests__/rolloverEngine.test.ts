@@ -184,7 +184,7 @@ describe("Ad Rollover Mode: Correctness, Cap Expansion & 500M+ Scale", () => {
           {
             view_count: 1,
             today_view_count: 0,
-            last_viewed_at: new Date(now - 6 * 3600_000).toISOString(),
+            last_viewed_at: new Date(now - 9 * 3600_000).toISOString(),
           },
         ],
       ]);

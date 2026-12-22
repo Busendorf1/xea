@@ -105,7 +105,7 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
     ).toBe(3);
   });
 
-  it("4. /api/campaigns/click runs feed clicks without 8h rule, enforces 2*X per 8h strictly on bookmark actions, and skips seen/monetization credit on bookmarks", async () => {
+  it("4. /api/campaigns/click enforces 2*X per 8h across ALL clicks (feed & bookmark), rolls back bookmark unique slot when 8h-capped, and skips seen/monetization credit on bookmarks", async () => {
     vi.useFakeTimers();
     let fakeNow = Date.now();
     vi.setSystemTime(fakeNow);
@@ -148,9 +148,18 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
         }
         return kv.has(k) ? String(kv.get(k)) : null;
       }),
-      set: vi.fn(async (k: string) => {
+      set: vi.fn(async (k: string, _v: string, ...args: string[]) => {
+        if (args.includes("NX") && kv.has(k)) return null;
+        if (k.startsWith("ad:bm_click:")) {
+          kv.set(k, 1);
+          return "OK";
+        }
         if (k.startsWith("used:feed_progress:")) return "OK";
         return "OK";
+      }),
+      del: vi.fn(async (k: string) => {
+        kv.delete(k);
+        return 1;
       }),
       incr: vi.fn(async (k: string) => {
         const next = (kv.get(k) || 0) + 1;
@@ -226,29 +235,39 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
         }),
       }) as any;
 
-    // 1. Normal feed clicks (website) bypass 8h cap (3 consecutive feed clicks after 15s lock all succeed)
-    for (let i = 0; i < 3; i++) {
+    // 1. Feed clicks enforce 2*X per 8h (X=1 -> 2 allowed, 3rd capped at 2)
+    for (let i = 0; i < 2; i++) {
       const feedRes = await (await POST(makeClickReq("website", "feed"))).json();
       expect(feedRes.success).toBe(true);
       expect(feedRes.windowCapped).toBeUndefined();
       fakeNow += 16_000;
       vi.setSystemTime(fakeNow);
     }
-    expect(clickSpy).toHaveBeenCalledTimes(3);
+    const cappedFeedRes = await (await POST(makeClickReq("website", "feed"))).json();
+    expect(cappedFeedRes.success).toBe(true);
+    expect(cappedFeedRes.windowCapped).toBe(true);
+    expect(cappedFeedRes.windowCap).toBe(2);
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+    fakeNow += 16_000;
+    vi.setSystemTime(fakeNow);
 
-    // 2. Bookmark click #1 records click #4, does NOT record seen or monetization progress
-    const bmRes1 = await (await POST(makeClickReq("website", "bookmark"))).json();
-    expect(bmRes1.success).toBe(true);
-    expect(bmRes1.windowCapped).toBeUndefined();
-    expect(clickSpy).toHaveBeenCalledTimes(4);
-    expect(seenSpy).toHaveBeenCalledTimes(1); // only from the feed view; bookmark click never calls seenSpy
+    // 2. Bookmark click on the same 8h-capped channel is also capped and rolls back unique bookmark lock
+    const bmCappedWebsite = await (await POST(makeClickReq("website", "bookmark"))).json();
+    expect(bmCappedWebsite.success).toBe(true);
+    expect(bmCappedWebsite.windowCapped).toBe(true);
+    expect(bmCappedWebsite.windowCap).toBe(2);
+    expect(kv.has(`ad:bm_click:viewer@paayh.com:${adId}:website`)).toBe(false);
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+    expect(seenSpy).toHaveBeenCalledTimes(1); // only from the first valid feed view token
     expect(progressSpy).toHaveBeenCalledTimes(1); // only from the first valid feed view token
 
-    // 3. Simulate 2nd bookmark click slot consumed in 8h window -> bookmark channel cap = 2
+    // 3. Bookmark click on phone with 1 slot used in 8h succeeds without recording seen or monetization credit
     kv.set(`ad:8h_win:viewer@paayh.com:${adId}:phone`, 1);
     const phoneBm1 = await (await POST(makeClickReq("phone", "bookmark"))).json();
     expect(phoneBm1.windowCapped).toBeUndefined();
-    expect(clickSpy).toHaveBeenCalledTimes(5);
+    expect(clickSpy).toHaveBeenCalledTimes(3);
+    expect(seenSpy).toHaveBeenCalledTimes(1);
+    expect(progressSpy).toHaveBeenCalledTimes(1);
 
     fakeNow += 16_000;
     vi.setSystemTime(fakeNow);
@@ -257,7 +276,7 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
     expect(whatsappBmCapped.success).toBe(true);
     expect(whatsappBmCapped.windowCapped).toBe(true);
     expect(whatsappBmCapped.windowCap).toBe(2);
-    expect(clickSpy).toHaveBeenCalledTimes(5);
+    expect(clickSpy).toHaveBeenCalledTimes(3);
     vi.useRealTimers();
   });
 
@@ -423,6 +442,7 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
       "utf8"
     );
     const faqSrc = fs.readFileSync(path.join(process.cwd(), "components/FaqAccordion.tsx"), "utf8");
+    const faqDataSrc = fs.readFileSync(path.join(process.cwd(), "components/faqData.ts"), "utf8");
     const myAdsSrc = fs.readFileSync(path.join(process.cwd(), "components/MyAds/page.tsx"), "utf8");
     const myAdCardSrc = fs.readFileSync(path.join(process.cwd(), "components/MyAds/MyAdCard.tsx"), "utf8");
     const specsDrawerSrc = fs.readFileSync(
@@ -454,7 +474,8 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
     expect(termsSrc).toContain("do not grant attention rewards, seen credits");
     expect(policySrc).toContain("bookmark view farming");
     expect(guidelinesSrc).toContain("8-Hour Click &amp; Seen Caps");
-    expect(faqSrc).toContain("8-hour click caps");
+    expect(faqSrc).toContain('from "./faqData"');
+    expect(faqDataSrc).toContain("8-hour click caps");
     expect(myAdsSrc).toContain("Bookmarks &amp; 8h Attention Protection");
     expect(myAdCardSrc).toContain("Detailed Click Type Breakdown");
     expect(specsDrawerSrc).toContain("Detailed Click Type Breakdown");

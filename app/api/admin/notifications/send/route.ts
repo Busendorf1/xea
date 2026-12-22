@@ -1,7 +1,6 @@
 // app/api/admin/notifications/send/route.ts
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { adminNotificationSchema } from "@/lib/validationSchemas";
 import redisConnection, { isRedisReady } from "@/lib/redis";
@@ -72,13 +71,10 @@ export async function POST(req: NextRequest) {
     return rateLimit.response;
   }
 
-  const admin = await verifyAdminUser(req);
-  if (!admin) {
-    return NextResponse.json(
-      { error: "Forbidden: Admin access required" },
-      { status: 403, headers: NO_STORE_HEADERS }
-    );
-  }
+  const { requireAdminAccess } = await import("@/lib/security/adminRbac");
+  const gate = await requireAdminAccess(req, "notifications:send");
+  if (gate.response) return gate.response;
+  const admin = gate.admin;
 
   let acquiredRedisDedupKey: string | null = null;
   let acquiredL1IdemKey: string | null = null;

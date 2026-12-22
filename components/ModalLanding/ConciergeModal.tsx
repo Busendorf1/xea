@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { RotateCcw, X } from "lucide-react";
@@ -55,23 +55,70 @@ export default function ConciergeModal({
   onTermsBack,
   onTermsSubmit,
 }: ConciergeModalProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (!isRedirecting) {
+          event.preventDefault();
+          onClose();
+        }
+        return;
+      }
+
+      if (event.key !== "Tab" || !dialogRef.current) return;
+      const focusable = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null);
+      if (focusable.length === 0) return;
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      if (previouslyFocused && typeof previouslyFocused.focus === "function") {
+        previouslyFocused.focus();
+      }
+    };
+  }, [isRedirecting, onClose]);
+
   return (
     <div
       className={`${styles.modalBackdrop} ${isClosing ? styles.closing : ""}`}
-      onClick={onClose}
+      onClick={() => {
+        if (!isRedirecting) onClose();
+      }}
     >
       <div
+        ref={dialogRef}
         className={`${styles.modalDialog} ${isClosing ? styles.closing : ""}`}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="Paayh Dialogue Concierge"
+        aria-labelledby="concierge-modal-title"
       >
         {/* Modal Header */}
         <header className={styles.modalHeader}>
           <div className={styles.modalHeaderLeft}>
             <div className={styles.headerTitles}>
-              <h2 className={styles.modalTitle}>Paayh Concierge</h2>
+              <h2 id="concierge-modal-title" className={styles.modalTitle}>Paayh Concierge</h2>
               <span className={styles.stepBadge}>
                 Step {stepCount} · {visitedCount} explored
               </span>
@@ -88,6 +135,7 @@ export default function ConciergeModal({
               <RotateCcw size={14} />
             </button>
             <button
+              ref={closeBtnRef}
               type="button"
               onClick={onClose}
               className={styles.iconBtn}

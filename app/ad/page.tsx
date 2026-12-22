@@ -1,9 +1,15 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { auth0 } from "@/lib/auth0";
-import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
+import { decodeSharedAdParam, extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
 import PublicSharedAdView from "./[id]/PublicSharedAdView";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Shared Ad | Paayh",
+  robots: { index: false, follow: false },
+};
 
 /**
  * Fallback handler for /ad (without a path segment) so shared or malformed links
@@ -21,15 +27,19 @@ export default async function SharedAdIndexPage({
     else if (Array.isArray(v) && v.length > 0 && typeof v[0] === "string") urlParams.set(k, v[0]);
   }
 
-  const sharedAdId = extractSharedAdIdFromSearchParams(urlParams) || urlParams.get("id");
-  if (sharedAdId) {
-    redirect(`/ad/${encodeURIComponent(sharedAdId)}`);
+  const extractedId = extractSharedAdIdFromSearchParams(urlParams);
+  const rawFallbackId = urlParams.get("id");
+  const validatedId = extractedId || decodeSharedAdParam(rawFallbackId);
+  if (validatedId) {
+    redirect(`/ad/${encodeURIComponent(validatedId)}`);
   }
 
   let isAuthenticated = false;
   try {
     const session = await auth0.getSession();
-    isAuthenticated = Boolean(session?.user?.email);
+    isAuthenticated = Boolean(
+      session?.user?.email && session.user.email_verified !== false
+    );
   } catch {
     isAuthenticated = false;
   }

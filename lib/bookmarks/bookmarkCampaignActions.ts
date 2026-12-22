@@ -207,11 +207,10 @@ export async function sendBookmarkSalesMessage(
             status: 503,
           };
         }
-        const { data: hasAnyRow, error: probeErr } = await supabaseReadOnly
+        const { count: realCount, error: probeErr } = await supabaseReadOnly
           .from("ad_bookmarks")
-          .select("ad_id")
-          .eq("ad_id", cleanAdId)
-          .limit(1);
+          .select("ad_id", { count: "exact", head: true })
+          .eq("ad_id", cleanAdId);
 
         if (probeErr) {
           recordBookmarkDbFailure(probeErr);
@@ -223,7 +222,8 @@ export async function sendBookmarkSalesMessage(
           };
         }
         recordBookmarkDbSuccess();
-        if (!Array.isArray(hasAnyRow) || hasAnyRow.length === 0) {
+        const actualCount = Math.max(0, Number(realCount || 0));
+        if (actualCount <= 0) {
           return {
             success: false,
             code: "NO_BOOKMARKS",
@@ -231,7 +231,7 @@ export async function sendBookmarkSalesMessage(
             status: 400,
           };
         }
-        recipientCount = 1;
+        recipientCount = actualCount;
       }
     }
 

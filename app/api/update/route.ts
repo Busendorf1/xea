@@ -483,14 +483,18 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Sanitize and validate 18+ dob if present
+    // Sanitize and validate 18+ DOB using exact UTC calendar comparison
     let sanitizedDob: string | null = null;
     if (updateData.dob && updateData.dob !== "PLACEHOLDER" && String(updateData.dob).trim() !== "") {
       const parsedDate = new Date(updateData.dob);
       if (!isNaN(parsedDate.getTime())) {
-        const ageDiffMs = Date.now() - parsedDate.getTime();
-        const ageYears = ageDiffMs / (365.25 * 24 * 60 * 60 * 1000);
-        if (ageYears < 18) {
+        const now = new Date();
+        let age = now.getUTCFullYear() - parsedDate.getUTCFullYear();
+        const monthDiff = now.getUTCMonth() - parsedDate.getUTCMonth();
+        if (monthDiff < 0 || (monthDiff === 0 && now.getUTCDate() < parsedDate.getUTCDate())) {
+          age -= 1;
+        }
+        if (age < 18) {
           return NextResponse.json(
             { error: "You must be at least 18 years old to use this platform." },
             { status: 400 }
@@ -683,7 +687,7 @@ export async function POST(req: NextRequest) {
             user_email: emailLower,
             title: welcome.notificationTitle,
             message: welcome.notificationBody,
-            is_read: false,
+            read: false,
             created_at: new Date().toISOString(),
           };
           await supabaseAdmin.from("notifications").insert(welcomeRow);
@@ -745,7 +749,8 @@ export async function POST(req: NextRequest) {
           user_email: emailLower,
           title: "Security Alert: Phone Number Updated",
           message:
-            "Your phone number was updated. For your protection, withdrawals and P2P transfers are temporarily placed on a 24-hour security hold.",
+            "Your phone number was updated. For your protection, outgoing transfers, incoming transfers, wallet-pay payments, and withdrawals are temporarily placed on a 24-hour security hold.",
+          read: false,
           created_at: new Date().toISOString(),
         };
         await supabaseAdmin.from("notifications").insert(notifRow);
@@ -783,6 +788,14 @@ export async function POST(req: NextRequest) {
         ]).catch(() => {});
       }
     } catch {}
+
+    const { recordUserConsent } = await import("@/lib/security/consentLog");
+    void recordUserConsent({
+      email: emailLower,
+      policyType: "bundle",
+      source: "profile_update",
+      req,
+    });
 
     return NextResponse.json({ success: true, message: "Profile updated successfully" }, { status: 200 });
   } catch (err: any) {

@@ -157,6 +157,16 @@ export const AdminRecoveryTab = React.memo(function AdminRecoveryTab() {
     void fetchItems(page, status, actionGroup, debouncedSearch);
   }, [page, status, actionGroup, debouncedSearch, fetchItems]);
 
+  useEffect(() => {
+    const onAdminRefresh = (e: Event) => {
+      if ((e as CustomEvent<{ tab?: string }>).detail?.tab === "recovery") {
+        void fetchItems(page, status, actionGroup, debouncedSearch, true);
+      }
+    };
+    window.addEventListener("paayh:admin-refresh", onAdminRefresh);
+    return () => window.removeEventListener("paayh:admin-refresh", onAdminRefresh);
+  }, [page, status, actionGroup, debouncedSearch, fetchItems]);
+
   const handleOpenInspect = async (row: RecoveryTrashRow) => {
     setInspectItem(row);
     setInspectDetail(null);

@@ -76,9 +76,10 @@ export async function fetchMonetizationData(
     }
   }
 
-  let wasReset = false;
-  let dormantForfeited = false;
-  let clicks = Math.max(0, Number(user.monetization_clicks || 0));
+  const wasReset = false;
+  const dormantForfeited = false;
+  const dormancyForfeiturePending = !isExempt && daysInactive >= 60;
+  const clicks = Math.max(0, Number(user.monetization_clicks || 0));
   const isExplicitlyDisabledByAdmin =
     String(user.monetized ?? "").trim().toLowerCase() === "no";
   const dbMonetizedFlag =
@@ -88,95 +89,12 @@ export async function fetchMonetizationData(
     !user.has_cancelled_monetization &&
     !isExplicitlyDisabledByAdmin &&
     (isExempt || dbMonetizedFlag || clicks >= 500);
-  let balance = Number(user.balance || 0);
-  let score = Number(user.attention_worth_score ?? 0.1);
-  let currentTier = user.atw_tier;
+  const balance = Number(user.balance || 0);
+  const score = Number(user.attention_worth_score ?? 0.1);
+  const currentTier = user.atw_tier;
 
-  // Only invoke the locking DB RPC if inactivity threshold (>=30d) is reached;
-  // active users (<30d inactive) do not need a FOR UPDATE row lock on read.
-  if (!isExempt && daysInactive >= 30 && daysInactive < 60 && (isMonetized || clicks > 0)) {
-    const { data: rpcStatus } = await Promise.resolve(
-      supabase.rpc("check_and_update_monetization_status", { user_email_param: cleanEmail }),
-    ).catch(() => ({ data: null }));
-
-    if (rpcStatus) {
-      clicks = Number(rpcStatus.clicks ?? clicks);
-      wasReset = Boolean(rpcStatus.was_reset);
-      isMonetized =
-        !user.has_cancelled_monetization &&
-        !isExplicitlyDisabledByAdmin &&
-        (Boolean(rpcStatus.is_monetized) || isExempt || (!wasReset && dbMonetizedFlag) || clicks >= 500);
-      if (typeof rpcStatus.days_inactive === "number") {
-        daysInactive = Math.max(daysInactive, Number(rpcStatus.days_inactive));
-      }
-    }
-  }
-
-  if (!isExempt && daysInactive >= 60) {
-    const { data: forfeitRpc, error: forfeitErr } = await Promise.resolve(
-      supabase.rpc("forfeit_single_dormant_user_60_days", { p_email: cleanEmail }),
-    ).catch(() => ({ data: null, error: { message: "rpc unavailable" } }));
-
-    if (forfeitErr || !forfeitRpc) {
-      if (balance > 0) {
-        await supabase.from("forfeited_balances").insert({
-          user_email: cleanEmail,
-          username: user.username || null,
-          amount: balance,
-          currency: "NGN",
-          reason: "60-day dormant inactivity forfeiture",
-          status: "PENDING",
-        });
-        await supabase.from("system_reconciliation_logs").insert({
-          status: "RESOLVED",
-          total_credits_kobo: 0,
-          total_debits_kobo: Math.round(balance * 100),
-          variance_kobo: -Math.round(balance * 100),
-          notes: "60-day dormancy balance forfeiture executed.",
-        });
-      }
-
-      await supabase
-        .from("users")
-        .update({
-          balance: 0,
-          monetized: "false",
-          monetized_at: null,
-          monetization_clicks: 0,
-          atw_tier: "ATW1",
-          attention_worth_score: 0.1,
-        })
-        .eq("id", user.id);
-    }
-
-    balance = 0;
-    clicks = 0;
-    isMonetized = false;
-    score = 0.1;
-    currentTier = "ATW1";
-    wasReset = true;
-    dormantForfeited = true;
-    await invalidateMonetizationCachesEdge(cleanEmail);
-  } else if (!isExempt && daysInactive >= 30 && (isMonetized || clicks > 0)) {
-    await supabase
-      .from("users")
-      .update({
-        monetized: "false",
-        monetized_at: null,
-        monetization_clicks: 0,
-        atw_tier: "ATW1",
-        attention_worth_score: 0.1,
-      })
-      .eq("id", user.id);
-
-    clicks = 0;
-    isMonetized = false;
-    score = 0.1;
-    currentTier = "ATW1";
-    wasReset = true;
-    await invalidateMonetizationCachesEdge(cleanEmail);
-  }
-
+  // Read-only path: NEVER execute destructive dormancy resets or balance forfeiture here.
+  // Scheduled cron jobs own 30-day resets and 60-day dormancy forfeiture.
   const atw = computeAtwTierDetails({
     email: cleanEmail,
     clicks,
@@ -186,44 +104,8 @@ export async function fetchMonetizationData(
     isCareer: user.is_career,
   });
 
-  const dbWasMonetized = ["true", "yes", "1", "t"].includes(String(user.monetized || "").toLowerCase());
-  const prevLevel = parseNumericAtwLevel(user.atw_tier);
-  if (!wasReset && !user.has_cancelled_monetization && !isExplicitlyDisabledByAdmin && (isMonetized || atw.effectiveClicks >= 500)) {
-    const finalMonetized = isExempt || isMonetized || atw.effectiveClicks >= 500;
-    if ((finalMonetized && !dbWasMonetized) || atw.tier !== user.atw_tier) {
-      await supabase
-        .from("users")
-        .update({
-          monetized: finalMonetized ? "true" : "false",
-          atw_tier: atw.tier,
-          ...(finalMonetized && !dbWasMonetized ? { monetized_at: new Date().toISOString() } : {}),
-        })
-        .eq("id", user.id);
-    }
-
-    const monetizedAtMs = user.monetized_at ? new Date(user.monetized_at).getTime() : 0;
-    const unlockedRecently = monetizedAtMs > 0 && Date.now() - monetizedAtMs <= 7 * 86400_000;
-    if (
-      !isExempt &&
-      finalMonetized &&
-      atw.effectiveClicks >= 500 &&
-      (!dbWasMonetized || atw.tierLevel > prevLevel || unlockedRecently)
-    ) {
-      await checkAndInsertEdgeMilestoneNotifications(supabase, {
-        email: cleanEmail,
-        prevClicks: Number(user.monetization_clicks || 0),
-        prevMonetized: dbWasMonetized,
-        prevAtwTier: user.atw_tier,
-        nextClicks: clicks,
-        nextMonetized: finalMonetized,
-        nextAtwTier: atw.tier,
-        attentionWorthScore: score,
-        isExempt,
-        hasCancelled: Boolean(user.has_cancelled_monetization),
-        checkRecentUnlock: unlockedRecently,
-      });
-    }
-    isMonetized = finalMonetized;
+  if (!user.has_cancelled_monetization && !isExplicitlyDisabledByAdmin && (isMonetized || atw.effectiveClicks >= 500)) {
+    isMonetized = isExempt || isMonetized || atw.effectiveClicks >= 500;
   }
 
   const hasCancelled = Boolean(user.has_cancelled_monetization);
@@ -255,6 +137,7 @@ export async function fetchMonetizationData(
       daysInactive,
       wasReset,
       dormantForfeited,
+      dormancyForfeiturePending,
       balance,
       atwLevel: atw.tierLevel,
       holdingCap: atw.isUnlimited ? null : atw.holdingCap,

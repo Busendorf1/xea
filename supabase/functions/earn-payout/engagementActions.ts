@@ -119,12 +119,16 @@ export async function handleMutualAction(
 
   const { token } = extractFeedTokenParams(body);
   const tokenHash = token ? await hashEdgeToken(token).catch(() => "") : "";
+  let acquiredMutualLock = false;
   if (tokenHash) {
     const gateRes = await upstashPipeline([
       ["SET", `used:mutual_token:${tokenHash}`, "1", "EX", 1800, "NX"],
     ]);
-    if (gateRes && gateRes[0]?.result !== "OK") {
-      return jsonResponse({ success: true, duplicate: true, progressAlreadyRecorded: true });
+    if (gateRes && !gateRes[0]?.error) {
+      if (gateRes[0]?.result !== "OK") {
+        return jsonResponse({ success: true, duplicate: true, progressAlreadyRecorded: true });
+      }
+      acquiredMutualLock = true;
     }
   }
 
@@ -144,6 +148,9 @@ export async function handleMutualAction(
   }
 
   if (rpcErr || !rpcRes || (typeof rpcRes === "object" && (rpcRes as Record<string, unknown>).success === false)) {
+    if (acquiredMutualLock && tokenHash) {
+      await upstashPipeline([["DEL", `used:mutual_token:${tokenHash}`]]).catch(() => {});
+    }
     const rpcErrObj = rpcRes && typeof rpcRes === "object" ? (rpcRes as Record<string, unknown>) : null;
     return errorResponse(
       String(rpcErrObj?.error || rpcErr?.message || "Unable to add mutual right now."),
@@ -467,11 +474,8 @@ export async function handleViewStartAction(
     );
   }
 
-  const rawDebounce = Number(body?.debounceMs ?? body?.debounce_ms ?? 0);
-  const clampedDebounceMs = Number.isFinite(rawDebounce)
-    ? Math.min(2500, Math.max(0, Math.round(rawDebounce)))
-    : 0;
-  const viewStartedAt = Math.max(parsedServedAt, nowMs - clampedDebounceMs);
+  // Server-authoritative view start timestamp — never allow client debounceMs backdating
+  const viewStartedAt = nowMs;
   const viewToken = await signHmacToken(
     `view:${adId}:${cleanEmail}:${viewStartedAt}:${servedAtRaw}`,
     secret,

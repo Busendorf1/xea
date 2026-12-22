@@ -223,14 +223,66 @@ export async function bufferAdImpressionTelemetry(
   }
 }
 
-async function hdelFields(key: string, fields: string[]): Promise<void> {
+const LUA_RESTORE_SUBSET_INT_HASH = `
+  local src = KEYS[1]
+  local dst = KEYS[2]
+  local restored = 0
+  for i = 1, #ARGV do
+    local f = ARGV[i]
+    local val = redis.call('HGET', src, f)
+    if val then
+      redis.call('HINCRBY', dst, f, tonumber(val))
+      redis.call('HDEL', src, f)
+      restored = restored + 1
+    end
+  end
+  return restored
+`;
+
+const LUA_RESTORE_SUBSET_FLOAT_HASH = `
+  local src = KEYS[1]
+  local dst = KEYS[2]
+  local restored = 0
+  for i = 1, #ARGV do
+    local f = ARGV[i]
+    local val = redis.call('HGET', src, f)
+    if val then
+      redis.call('HINCRBYFLOAT', dst, f, tonumber(val))
+      redis.call('HDEL', src, f)
+      restored = restored + 1
+    end
+  end
+  return restored
+`;
+
+function isAmbiguousTimeoutError(err: any): boolean {
+  const msg = String(err?.message || err || "").toLowerCase();
+  return /timeout|timed out|abort|econnreset|etimedout|502|503|504|network|fetch failed/.test(msg);
+}
+
+async function hdelFields(key: string, fields: string[]): Promise<boolean> {
   if (
-    fields.length > 0 &&
-    redisConnection &&
-    typeof (redisConnection as any).hdel === "function"
+    fields.length === 0 ||
+    !redisConnection ||
+    typeof (redisConnection as any).hdel !== "function"
   ) {
-    await (redisConnection as any).hdel(key, ...fields).catch(() => {});
+    return true;
   }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await (redisConnection as any).hdel(key, ...fields);
+      return true;
+    } catch {
+      if (attempt === 2) {
+        console.error(
+          `[marketTelemetryBuffer] CRITICAL: Failed to HDEL ${fields.length} committed field(s) from ${key} after 3 attempts; leaving isolated to prevent double-count restore.`
+        );
+        return false;
+      }
+      await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+    }
+  }
+  return false;
 }
 
 /**
@@ -266,6 +318,8 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
   // 1. Flush CTA Clicks
   // --------------------------------------------------------------------------
   const procClickKey = `${REDIS_KEY_CTA_CLICKS}:processing:${batchId}`;
+  const committedClickFields = new Set<string>();
+  let clickAmbiguousOrHdelFail = false;
   try {
     const rawClicks = await (redisConnection as any).eval(
       LUA_RENAME_HASH_TO_PROCESSING,
@@ -304,7 +358,11 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
         }
 
         if (adIds.length === 0) {
-          await hdelFields(procClickKey, chunkKeys);
+          const removed = await hdelFields(procClickKey, chunkKeys);
+          if (!removed) {
+            clickAmbiguousOrHdelFail = true;
+            break;
+          }
           continue;
         }
 
@@ -334,37 +392,69 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
 
         if (!rpcErr) {
           flushedCtaClicks += deltas.reduce((s, d) => s + d, 0);
-          await hdelFields(procClickKey, chunkKeys);
+          chunkKeys.forEach((k) => committedClickFields.add(k));
+          const removed = await hdelFields(procClickKey, chunkKeys);
           await clearPendingForChunk();
+          if (!removed) {
+            clickAmbiguousOrHdelFail = true;
+            break;
+          }
         } else if (isMissingRpcError(rpcErr)) {
-          // Graceful fallback when 20261205040000 migration is not yet deployed
+          let fallbackHadError = false;
           for (let j = 0; j < adIds.length; j++) {
             for (let c = 0; c < Math.min(deltas[j], 20); c++) {
-              await (supabaseAdmin as any)
-                .rpc("record_ad_cta_click_atomic", {
+              const fbRes = await Promise.resolve(
+                (supabaseAdmin as any).rpc("record_ad_cta_click_atomic", {
                   p_ad_id: adIds[j],
                   p_user_email: userEmails[j],
                   p_click_type: clickTypes[j],
                 })
-                .catch(() => {});
+              ).catch((e: any) => ({ error: e }));
+              if (fbRes?.error) {
+                fallbackHadError = true;
+                break;
+              }
             }
+            if (fallbackHadError) break;
             flushedCtaClicks += deltas[j];
           }
-          await hdelFields(procClickKey, chunkKeys);
+          if (fallbackHadError) {
+            clickAmbiguousOrHdelFail = true;
+            break;
+          }
+          chunkKeys.forEach((k) => committedClickFields.add(k));
+          const removed = await hdelFields(procClickKey, chunkKeys);
           await clearPendingForChunk();
+          if (!removed) {
+            clickAmbiguousOrHdelFail = true;
+            break;
+          }
+        } else if (isAmbiguousTimeoutError(rpcErr)) {
+          // Do NOT restore on ambiguous timeout (avoids double-counting if DB committed)
+          clickAmbiguousOrHdelFail = true;
+          console.error("[marketTelemetryBuffer] Ambiguous RPC timeout flushing CTA clicks; skipping restore:", rpcErr?.message || rpcErr);
+          break;
         } else {
-          await (redisConnection as any)
-            .eval(LUA_RESTORE_INT_HASH, 2, procClickKey, REDIS_KEY_CTA_CLICKS)
-            .catch(() => {});
+          // Restore ONLY uncommitted chunk keys from this point forward
+          const uncommitted = clickEntries.slice(i).map(([k]) => k).filter((k) => !committedClickFields.has(k));
+          if (uncommitted.length > 0) {
+            await (redisConnection as any)
+              .eval(LUA_RESTORE_SUBSET_INT_HASH, 2, procClickKey, REDIS_KEY_CTA_CLICKS, ...uncommitted)
+              .catch(() => {});
+          }
           break;
         }
       }
-      await (redisConnection as any).del?.(procClickKey).catch(() => {});
+      if (!clickAmbiguousOrHdelFail) {
+        await (redisConnection as any).del?.(procClickKey).catch(() => {});
+      }
     }
-  } catch {
-    await (redisConnection as any)
-      .eval(LUA_RESTORE_INT_HASH, 2, procClickKey, REDIS_KEY_CTA_CLICKS)
-      .catch(() => {});
+  } catch (err) {
+    if (!clickAmbiguousOrHdelFail && committedClickFields.size === 0 && !isAmbiguousTimeoutError(err)) {
+      await (redisConnection as any)
+        .eval(LUA_RESTORE_INT_HASH, 2, procClickKey, REDIS_KEY_CTA_CLICKS)
+        .catch(() => {});
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -374,6 +464,8 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
   const procEarnedKey = `${REDIS_KEY_IMP_EARNED}:processing:${batchId}`;
   const procViewsKey = `${REDIS_KEY_IMP_VIEWS}:processing:${batchId}`;
   const procRetainedKey = `${REDIS_KEY_IMP_RETAINED}:processing:${batchId}`;
+  const committedImpFields = new Set<string>();
+  let impAmbiguousOrHdelFail = false;
 
   try {
     const [rawFocus, rawEarned, rawViews, rawRetained] = await Promise.all([
@@ -427,12 +519,16 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
         }
 
         if (adIds.length === 0) {
-          await Promise.all([
+          const delOk = await Promise.all([
             hdelFields(procFocusKey, chunkKeys),
             hdelFields(procEarnedKey, chunkKeys),
             hdelFields(procViewsKey, chunkKeys),
             hdelFields(procRetainedKey, chunkKeys),
           ]);
+          if (delOk.some((ok) => !ok)) {
+            impAmbiguousOrHdelFail = true;
+            break;
+          }
           continue;
         }
 
@@ -463,55 +559,85 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
 
         if (!impErr) {
           flushedImpressions += adIds.length;
-          await Promise.all([
+          chunkKeys.forEach((k) => committedImpFields.add(k));
+          const delOk = await Promise.all([
             hdelFields(procFocusKey, chunkKeys),
             hdelFields(procEarnedKey, chunkKeys),
             hdelFields(procViewsKey, chunkKeys),
             hdelFields(procRetainedKey, chunkKeys),
           ]);
+          if (delOk.some((ok) => !ok)) {
+            impAmbiguousOrHdelFail = true;
+            break;
+          }
         } else if (isMissingRpcError(impErr)) {
+          let fbErr = false;
           for (let j = 0; j < adIds.length; j++) {
-            await (supabaseAdmin as any)
-              .rpc("record_ad_impression_telemetry", {
+            const fbRes = await Promise.resolve(
+              (supabaseAdmin as any).rpc("record_ad_impression_telemetry", {
                 p_ad_id: adIds[j],
                 p_user_email: userEmails[j],
                 p_focus_seconds: Math.min(120, focusDeltas[j]),
                 p_earned_delta: earnedDeltas[j],
               })
-              .catch(() => {});
+            ).catch((e: any) => ({ error: e }));
+            if (fbRes?.error) {
+              fbErr = true;
+              break;
+            }
             flushedImpressions += 1;
           }
-          await Promise.all([
+          if (fbErr) {
+            impAmbiguousOrHdelFail = true;
+            break;
+          }
+          chunkKeys.forEach((k) => committedImpFields.add(k));
+          const delOk = await Promise.all([
             hdelFields(procFocusKey, chunkKeys),
             hdelFields(procEarnedKey, chunkKeys),
             hdelFields(procViewsKey, chunkKeys),
             hdelFields(procRetainedKey, chunkKeys),
           ]);
+          if (delOk.some((ok) => !ok)) {
+            impAmbiguousOrHdelFail = true;
+            break;
+          }
+        } else if (isAmbiguousTimeoutError(impErr)) {
+          impAmbiguousOrHdelFail = true;
+          console.error("[marketTelemetryBuffer] Ambiguous RPC timeout flushing impressions; skipping restore:", impErr?.message || impErr);
+          break;
         } else {
-          await Promise.all([
-            (redisConnection as any).eval(LUA_RESTORE_INT_HASH, 2, procFocusKey, REDIS_KEY_IMP_FOCUS).catch(() => {}),
-            (redisConnection as any).eval(LUA_RESTORE_FLOAT_HASH, 2, procEarnedKey, REDIS_KEY_IMP_EARNED).catch(() => {}),
-            (redisConnection as any).eval(LUA_RESTORE_INT_HASH, 2, procViewsKey, REDIS_KEY_IMP_VIEWS).catch(() => {}),
-            (redisConnection as any).eval(LUA_RESTORE_FLOAT_HASH, 2, procRetainedKey, REDIS_KEY_IMP_RETAINED).catch(() => {}),
-          ]);
+          const uncommitted = allCompositeKeys.slice(i).filter((k) => !committedImpFields.has(k));
+          if (uncommitted.length > 0) {
+            await Promise.all([
+              (redisConnection as any).eval(LUA_RESTORE_SUBSET_INT_HASH, 2, procFocusKey, REDIS_KEY_IMP_FOCUS, ...uncommitted).catch(() => {}),
+              (redisConnection as any).eval(LUA_RESTORE_SUBSET_FLOAT_HASH, 2, procEarnedKey, REDIS_KEY_IMP_EARNED, ...uncommitted).catch(() => {}),
+              (redisConnection as any).eval(LUA_RESTORE_SUBSET_INT_HASH, 2, procViewsKey, REDIS_KEY_IMP_VIEWS, ...uncommitted).catch(() => {}),
+              (redisConnection as any).eval(LUA_RESTORE_SUBSET_FLOAT_HASH, 2, procRetainedKey, REDIS_KEY_IMP_RETAINED, ...uncommitted).catch(() => {}),
+            ]);
+          }
           break;
         }
       }
 
+      if (!impAmbiguousOrHdelFail) {
+        await Promise.all([
+          (redisConnection as any).del?.(procFocusKey).catch(() => {}),
+          (redisConnection as any).del?.(procEarnedKey).catch(() => {}),
+          (redisConnection as any).del?.(procViewsKey).catch(() => {}),
+          (redisConnection as any).del?.(procRetainedKey).catch(() => {}),
+        ]);
+      }
+    }
+  } catch (err) {
+    if (!impAmbiguousOrHdelFail && committedImpFields.size === 0 && !isAmbiguousTimeoutError(err)) {
       await Promise.all([
-        (redisConnection as any).del?.(procFocusKey).catch(() => {}),
-        (redisConnection as any).del?.(procEarnedKey).catch(() => {}),
-        (redisConnection as any).del?.(procViewsKey).catch(() => {}),
-        (redisConnection as any).del?.(procRetainedKey).catch(() => {}),
+        (redisConnection as any).eval(LUA_RESTORE_INT_HASH, 2, procFocusKey, REDIS_KEY_IMP_FOCUS).catch(() => {}),
+        (redisConnection as any).eval(LUA_RESTORE_FLOAT_HASH, 2, procEarnedKey, REDIS_KEY_IMP_EARNED).catch(() => {}),
+        (redisConnection as any).eval(LUA_RESTORE_INT_HASH, 2, procViewsKey, REDIS_KEY_IMP_VIEWS).catch(() => {}),
+        (redisConnection as any).eval(LUA_RESTORE_FLOAT_HASH, 2, procRetainedKey, REDIS_KEY_IMP_RETAINED).catch(() => {}),
       ]);
     }
-  } catch {
-    await Promise.all([
-      (redisConnection as any).eval(LUA_RESTORE_INT_HASH, 2, procFocusKey, REDIS_KEY_IMP_FOCUS).catch(() => {}),
-      (redisConnection as any).eval(LUA_RESTORE_FLOAT_HASH, 2, procEarnedKey, REDIS_KEY_IMP_EARNED).catch(() => {}),
-      (redisConnection as any).eval(LUA_RESTORE_INT_HASH, 2, procViewsKey, REDIS_KEY_IMP_VIEWS).catch(() => {}),
-      (redisConnection as any).eval(LUA_RESTORE_FLOAT_HASH, 2, procRetainedKey, REDIS_KEY_IMP_RETAINED).catch(() => {}),
-    ]);
   }
 
   return { flushedCtaClicks, flushedImpressions };

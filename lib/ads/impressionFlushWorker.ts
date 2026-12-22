@@ -40,7 +40,7 @@ const LUA_RESTORE_PROCESSING_BUFFER = `
   return true
 `;
 
-const ORPHAN_PROCESSING_AGE_MS = 120_000;
+const ORPHAN_PROCESSING_AGE_MS = 300_000; // 5m (> lock TTL + worst-case RPC latency)
 
 /**
  * Recovers orphaned `*:processing:*` keys older than 2 minutes from crashed/timed-out workers.
@@ -94,13 +94,26 @@ export async function recoverOrphanedProcessingKeys(
   return recovered;
 }
 
-async function hdelCommittedChunk(processingKey: string, fields: string[]): Promise<void> {
-  if (
-    fields.length > 0 &&
-    redisConnection &&
-    typeof (redisConnection as any).hdel === "function"
-  ) {
-    await (redisConnection as any).hdel(processingKey, ...fields).catch(() => {});
+async function hdelCommittedChunk(processingKey: string, fields: string[]): Promise<boolean> {
+  if (fields.length === 0) return true;
+  if (!redisConnection || typeof (redisConnection as any).hdel !== "function") {
+    return false;
+  }
+  try {
+    await (redisConnection as any).hdel(processingKey, ...fields);
+    return true;
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        level: "critical",
+        event: "impression_flush_hdel_failed",
+        processingKey,
+        fieldCount: fields.length,
+        error: err instanceof Error ? err.message : String(err),
+        timestamp: new Date().toISOString(),
+      })
+    );
+    return false;
   }
 }
 
@@ -143,11 +156,15 @@ async function archiveExhaustedFallbackAd(adId: string, delta: number): Promise<
       ...(completedIso ? { completed_at: completedIso } : {}),
     })
     .eq("id", adId)
+    .eq("impression_count", current.impression_count)
     .select("*")
     .maybeSingle();
 
   if (updErr) {
     throw updErr;
+  }
+  if (!updatedRow) {
+    throw new Error(`CAS conflict while updating impression_count for ad ${adId}`);
   }
 
   await supabaseAdmin
@@ -363,53 +380,62 @@ export async function runTwoPhaseImpressionAndClickFlush(params: {
             for (const u of chunk) {
               flushedImpressions += u.delta;
             }
-          } else {
-            // Safe per-item fallback if set-based RPC is unavailable or mocked
+          } else if (batchOut?.error) {
+            const errMsg = String((batchOut.error as any)?.message || "").toLowerCase();
+            // Do NOT fall back to RMW on ambiguous timeout/network error (prevents double counting!)
+            if (errMsg.includes("timeout") || errMsg.includes("timed out") || errMsg.includes("fetch failed") || errMsg.includes("connection")) {
+              throw batchOut.error;
+            }
+            // Safe per-item fallback only when RPC is missing/unsupported
             const LEGACY_CHUNK_SIZE = 10;
             for (let j = 0; j < chunk.length; j += LEGACY_CHUNK_SIZE) {
               const subChunk = chunk.slice(j, j + LEGACY_CHUNK_SIZE);
               await Promise.all(
                 subChunk.map(async ({ adId, delta }) => {
-                  try {
-                    let rpcOut = await supabaseAdmin.rpc("increment_ad_impressions_bulk", {
+                  let rpcOut = await supabaseAdmin.rpc("increment_ad_impressions_bulk", {
+                    p_ad_id: adId,
+                    p_count: delta,
+                  });
+                  if (rpcOut.error) {
+                    const retryOut = await supabaseAdmin.rpc("increment_ad_impressions_bulk", {
                       p_ad_id: adId,
-                      p_count: delta,
+                      p_delta: delta,
                     });
-                    if (rpcOut.error) {
-                      const retryOut = await supabaseAdmin.rpc("increment_ad_impressions_bulk", {
-                        p_ad_id: adId,
-                        p_delta: delta,
-                      });
-                      if (!retryOut.error) {
-                        rpcOut = retryOut;
-                      } else {
+                    if (!retryOut.error) {
+                      rpcOut = retryOut;
+                    } else {
+                      const rMsg = String((retryOut.error as any)?.message || "").toLowerCase();
+                      if (rMsg.includes("timeout") || rMsg.includes("timed out") || rMsg.includes("fetch failed")) {
                         throw retryOut.error;
                       }
+                      if (await archiveExhaustedFallbackAd(adId, delta)) {
+                        flushedImpressions += delta;
+                      }
+                      return;
                     }
-                    const rawRpcRes = rpcOut.data;
-                    const rpcRes = Array.isArray(rawRpcRes) ? rawRpcRes[0] : rawRpcRes;
-                    flushedImpressions += delta;
-                    if (
-                      rpcRes &&
-                      typeof rpcRes === "object" &&
-                      ((rpcRes as any).completed || (rpcRes as any).is_exhausted)
-                    ) {
-                      await evictExhaustedAdCaches(adId);
-                    }
-                  } catch {
-                    if (await archiveExhaustedFallbackAd(adId, delta)) {
-                      flushedImpressions += delta;
-                    }
+                  }
+                  const rawRpcRes = rpcOut.data;
+                  const rpcRes = Array.isArray(rawRpcRes) ? rawRpcRes[0] : rawRpcRes;
+                  flushedImpressions += delta;
+                  if (
+                    rpcRes &&
+                    typeof rpcRes === "object" &&
+                    ((rpcRes as any).completed || (rpcRes as any).is_exhausted)
+                  ) {
+                    await evictExhaustedAdCaches(adId);
                   }
                 })
               );
             }
           }
 
-          await hdelCommittedChunk(
+          const impHdelOk = await hdelCommittedChunk(
             processingImpKey,
             chunk.map((u) => u.adId)
           );
+          if (!impHdelOk) {
+            throw new Error(`Committed chunk HDEL failed for ${processingImpKey}; aborting rollback/del to avoid double-count`);
+          }
         }
 
         await redisConnection.del(processingImpKey);

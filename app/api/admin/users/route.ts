@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import redisConnection from "@/lib/redis";
-import { verifyAdminUser } from "@/lib/authHelper";
 import { z } from "zod";
 import {
   overlayPendingCampaignMetrics,
@@ -84,14 +83,11 @@ function withNoStoreHeader(response: NextResponse): NextResponse {
   return response;
 }
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 export async function GET(req: NextRequest) {
-  const admin = await verifyAdminUser(req);
-  if (!admin) {
-    return NextResponse.json(
-      { error: "Forbidden: Admin access required" },
-      { status: 403, headers: { "Cache-Control": NO_STORE_HEADER_VALUE } }
-    );
-  }
+  const gate = await requireAdminAccess(req, "admin:read");
+  if (gate.response) return gate.response;
 
   try {
     const searchParams = req.nextUrl.searchParams;
@@ -216,10 +212,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const admin = await verifyAdminUser(req);
-  if (!admin) {
-    return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-  }
+  const gate = await requireAdminAccess(req, "users:manage");
+  if (gate.response) return gate.response;
+  const admin = gate.admin;
 
   try {
     const rawBody = await req.json();

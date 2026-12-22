@@ -15,18 +15,34 @@ import {
 
 const PIN_ATTEMPT_BURST_LIMIT = PIN_MAX_FAILED_ATTEMPTS;
 const PIN_ATTEMPT_BURST_WINDOW_SECONDS = 60;
-const PIN_VERIFY_MUTEX_TTL_SECONDS = 5;
+const PIN_VERIFY_MUTEX_TTL_SECONDS = 15;
+const MAX_LOCAL_PIN_LOCKS = 2000;
 const activeLocalPinLocks = new Map<string, { token: string; expiresAt: number }>();
 
 async function acquirePinVerifyLock(
   cleanEmail: string,
-): Promise<{ acquired: true; token: string; lockKey: string } | { acquired: false }> {
+): Promise<{ acquired: true; token: string; lockKey: string } | { acquired: false; unavailable?: boolean }> {
   const now = Date.now();
   const existingLocal = activeLocalPinLocks.get(cleanEmail);
   if (existingLocal && existingLocal.expiresAt > now) {
     return { acquired: false };
   }
+  if (existingLocal && existingLocal.expiresAt <= now) {
+    activeLocalPinLocks.delete(cleanEmail);
+  }
+  if (activeLocalPinLocks.size >= MAX_LOCAL_PIN_LOCKS) {
+    for (const [k, v] of activeLocalPinLocks.entries()) {
+      if (v.expiresAt <= now) activeLocalPinLocks.delete(k);
+    }
+    if (activeLocalPinLocks.size >= MAX_LOCAL_PIN_LOCKS) {
+      return { acquired: false, unavailable: true };
+    }
+  }
 
+  const hasRedisConfig = Boolean(
+    (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim() &&
+      (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
+  );
   const token = crypto.randomUUID();
   const lockKey = `lock:wallet_pin:${cleanEmail}`;
   activeLocalPinLocks.set(cleanEmail, {
@@ -38,14 +54,18 @@ async function acquirePinVerifyLock(
     ["SET", lockKey, token, "NX", "EX", PIN_VERIFY_MUTEX_TTL_SECONDS],
   ]);
 
-  if (pipeRes !== null) {
-    const setResult = pipeRes[0]?.result;
-    if (setResult !== "OK") {
+  if (pipeRes === null || pipeRes[0]?.error) {
+    if (hasRedisConfig) {
       if (activeLocalPinLocks.get(cleanEmail)?.token === token) {
         activeLocalPinLocks.delete(cleanEmail);
       }
-      return { acquired: false };
+      return { acquired: false, unavailable: true };
     }
+  } else if (pipeRes[0]?.result !== "OK") {
+    if (activeLocalPinLocks.get(cleanEmail)?.token === token) {
+      activeLocalPinLocks.delete(cleanEmail);
+    }
+    return { acquired: false };
   }
 
   return { acquired: true, token, lockKey };
@@ -149,21 +169,13 @@ function computeLockoutFromUserRow(userRow: Record<string, unknown> | null) {
 }
 
 async function syncResetSecurityHoldAndClearRedis(emailLower: string, holdUntilIso: string) {
-  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
-  const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !token) return;
-  try {
-    await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify([
-        ["SET", `security:hold:${emailLower}`, holdUntilIso, "EX", 86400],
-        ["DEL", `wallet_pin_fail:${emailLower}`, `wallet_pin_reset_fail:${emailLower}`],
-      ]),
-    });
-  } catch {
-    // Best-effort cache sync; DB users.security_hold_until is authoritative
-  }
+  await upstashPipeline(
+    [
+      ["SET", `security:hold:${emailLower}`, holdUntilIso, "EX", 86400],
+      ["DEL", `wallet_pin_fail:${emailLower}`, `wallet_pin_reset_fail:${emailLower}`],
+    ],
+    2000,
+  ).catch(() => null);
 }
 
 async function persistResetFailLockout(
@@ -174,20 +186,37 @@ async function persistResetFailLockout(
   // Persist lockout in Postgres via recordPinAttemptDb (users.wallet_pin_failed_attempts / locked_until)
   // and mirror wallet_pin_reset_fail bucket to Upstash REST if configured.
   const nextLock = await recordPinAttemptDb(supabase, cleanEmail, false);
-  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
-  const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (url && token) {
-    const bucketKey = `wallet_pin_reset_fail:${cleanEmail}`;
-    await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify([
-        ["INCR", bucketKey],
-        ["EXPIRE", bucketKey, PIN_LOCKOUT_MINUTES * 60],
-      ]),
-    }).catch(() => {});
-  }
+  const bucketKey = `wallet_pin_reset_fail:${cleanEmail}`;
+  await upstashPipeline(
+    [
+      ["INCR", bucketKey],
+      ["EXPIRE", bucketKey, PIN_LOCKOUT_MINUTES * 60],
+    ],
+    2000,
+  ).catch(() => null);
   return nextLock;
+}
+
+function getStepUpAuthTimeMs(req?: Request): number | null {
+  if (!req) return null;
+  const authHeader =
+    req.headers.get("x-user-authorization") ||
+    req.headers.get("authorization") ||
+    req.headers.get("Authorization") ||
+    "";
+  if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
+  const token = authHeader.slice(7).trim();
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const claims = JSON.parse(atob(padded));
+    const authTime = Number(claims?.auth_time ?? claims?.iat ?? NaN);
+    return Number.isFinite(authTime) && authTime > 0 ? authTime * 1000 : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function handleWalletPinStatus(
@@ -214,6 +243,7 @@ export async function handleWalletPinAction(
   cleanEmail: string,
   action: string,
   body: Record<string, unknown>,
+  req?: Request,
 ): Promise<Response> {
   const pinAction = String(
     body?.pinAction || body?.subAction || (action === "wallet_pin_action" ? body?.mode : action) || "",
@@ -255,6 +285,12 @@ export async function handleWalletPinAction(
 
     const pinLock = await acquirePinVerifyLock(cleanEmail);
     if (!pinLock.acquired) {
+      if (pinLock.unavailable) {
+        return errorResponse(
+          "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+          503,
+        );
+      }
       return errorResponse(
         "PIN check in progress. Try again.",
         429,
@@ -477,8 +513,7 @@ export async function handleWalletPinAction(
           user_email: cleanEmail,
           title: "Security Alert: Wallet PIN Changed",
           message:
-            "Your 4-digit Wallet PIN was recently changed. For your protection, transfers, payments, and withdrawals are temporarily placed on a 24-hour security hold.",
-          is_read: false,
+            "Your 4-digit Wallet PIN was recently changed. For your protection, withdrawals, outgoing and incoming transfers, and wallet payments are temporarily placed on a 24-hour security hold.",
           read: false,
         }),
       ).catch(() => {}),
@@ -503,6 +538,26 @@ export async function handleWalletPinAction(
         } before trying again.`,
         429,
         { retryAfter: resetRl.retryAfter },
+      );
+    }
+
+    // Step-up auth parity: require recent re-authentication (auth_time / iat within 5m) when configured or present
+    const requireStepUp =
+      (Deno.env.get("PIN_RESET_REQUIRE_STEP_UP") || "").trim().toLowerCase() === "true";
+    const authTimeMs = getStepUpAuthTimeMs(req);
+    const hasStepUpOtp = typeof body?.stepUpOtp === "string" && body.stepUpOtp.trim().length >= 6;
+    if (requireStepUp && !hasStepUpOtp && (!authTimeMs || Date.now() - authTimeMs > 5 * 60 * 1000)) {
+      return errorResponse(
+        "Please sign in again to verify your identity before resetting your Wallet PIN.",
+        401,
+        { code: "STEP_UP_REQUIRED" },
+      );
+    }
+    if (authTimeMs !== null && Date.now() - authTimeMs > 15 * 60 * 1000 && !hasStepUpOtp) {
+      return errorResponse(
+        "Your session is too old for a sensitive PIN reset. Please sign in again and retry.",
+        401,
+        { code: "STEP_UP_REQUIRED" },
       );
     }
 
@@ -564,8 +619,7 @@ export async function handleWalletPinAction(
           user_email: cleanEmail,
           title: "Security Alert: Wallet PIN Reset",
           message:
-            "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your protection, transfers, payments, and withdrawals are temporarily placed on a 24-hour security hold.",
-          is_read: false,
+            "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your protection, withdrawals, outgoing and incoming transfers, and wallet payments are temporarily placed on a 24-hour security hold.",
           read: false,
         }),
       ).catch(() => {}),

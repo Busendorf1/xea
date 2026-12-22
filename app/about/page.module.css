@@ -68,4 +68,8 @@
   .sectionTitle {
     font-size: 1.15rem;
   }
+
+  .sectionText {
+    text-align: left;
+  }
 }

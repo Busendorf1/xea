@@ -3,6 +3,7 @@ import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { getCachedProfile } from "@/lib/utils/cache";
 import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,15 @@ export async function GET(req: NextRequest) {
   }
 
   const emailLower = email.toLowerCase().trim();
+  const rl = await checkRateLimit(req, {
+    limit: 60,
+    windowSeconds: 60,
+    identifier: emailLower,
+    identifierPrefix: "live_balance",
+  });
+  if (!rl.allowed && rl.response) {
+    return rl.response;
+  }
   const [cachedProfile, liveClicksRaw] = await Promise.all([
     getCachedProfile<any>(emailLower).catch(() => null),
     isRedisReady()

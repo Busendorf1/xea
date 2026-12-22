@@ -57,6 +57,10 @@
   will-change: opacity, transform;
 }
 
+.bottomRightQuote:empty {
+  display: none;
+}
+
 .quoteHidden {
   opacity: 0 !important;
   visibility: hidden !important;

@@ -276,12 +276,20 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
       const currentSrc = video.currentSrc || video.src || "";
       const currentBase = currentSrc.split("#")[0];
       const expectedBase = (baseDirectSrc || "").split("#")[0];
+      let resolvedSameHref = false;
+      if (directSrc && typeof window !== "undefined") {
+        try {
+          resolvedSameHref = currentSrc === new URL(directSrc, window.location.href).href;
+        } catch {
+          resolvedSameHref = false;
+        }
+      }
       const isSameSrc =
         currentSrc === directSrc ||
         currentSrc === baseDirectSrc ||
         (directSrc && currentSrc.endsWith(directSrc)) ||
         (expectedBase && currentBase === expectedBase) ||
-        (directSrc && typeof window !== "undefined" && currentSrc === new URL(directSrc, window.location.href).href);
+        resolvedSameHref;
 
       if (!isSameSrc) {
         video.src = directSrc;

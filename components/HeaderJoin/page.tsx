@@ -3,35 +3,52 @@
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useUser } from "@auth0/nextjs-auth0";
-import styles from "../HeaderJoin/page.module.css";
-import { useTheme } from "../ThemeProvider";
 import { Sun, Moon, Bookmark } from "lucide-react";
 import { useBookmarkSummary } from "@/lib/hooks/useBookmarks";
+import { decodeSharedAdParam } from "@/lib/utils/adShare";
+import { useTheme } from "../ThemeProvider";
 import SidebarMenu from "../SidebarToggle/page";
 import SignInModal from "@/components/ui/SignInModal";
+import styles from "../HeaderJoin/page.module.css";
+
+function persistActiveTab(tab: "feed" | "bookmarks") {
+  try {
+    sessionStorage.setItem("paayh_active_tab", tab);
+    document.cookie = `paayh_active_tab=${tab}; path=/; max-age=604800; SameSite=Lax`;
+    window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab } }));
+  } catch {
+    // Ignore storage/cookie errors in restricted WebViews
+  }
+}
 
 export default function HeaderJoin() {
   const [menuActive, setMenuActive] = useState(false);
   const [isSmallScreen, setIsSmallScreen] = useState(false);
   const [isSignInOpen, setIsSignInOpen] = useState(false);
   const { user, isLoading } = useUser();
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, isHydrated } = useTheme();
   const [showHeader, setShowHeader] = useState(true);
-  const headerRef = useRef<HTMLHeadingElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
   const { unreadCount: bookmarkUnreadCount } = useBookmarkSummary();
 
-  // Close hamburger dropdown on click outside
+  // Close hamburger dropdown on click outside or Escape
   useEffect(() => {
+    if (!menuActive) return;
     const handleClickOutside = (event: MouseEvent) => {
       if (headerRef.current && !headerRef.current.contains(event.target as Node)) {
         setMenuActive(false);
       }
     };
-    if (menuActive) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenuActive(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
     };
   }, [menuActive]);
 
@@ -62,25 +79,18 @@ export default function HeaderJoin() {
 
     window.addEventListener("scroll", handleScroll, { passive: true });
 
-    if (typeof window !== "undefined") {
+    try {
       const urlParams = new URLSearchParams(window.location.search);
-      const earnAdsPaayh = urlParams.get("Earn Ads by Paayh");
-      const blurb = urlParams.get("blurb");
-      const adId = urlParams.get("adId");
-      
-      const targetParam = earnAdsPaayh || blurb;
-      if (targetParam) {
-        try {
-          const decodedId = atob(targetParam);
-          localStorage.setItem("sharedAdId", decodedId);
-          console.log("Captured and decoded sharedAdId (HeaderJoin) from Earn Ads by Paayh / blurb:", decodedId);
-        } catch (e) {
-          console.error("Failed to decode parameter:", e);
-        }
-      } else if (adId) {
-        localStorage.setItem("sharedAdId", adId);
-        console.log("Captured sharedAdId (HeaderJoin):", adId);
+      const rawParam =
+        urlParams.get("Earn Ads by Paayh") ||
+        urlParams.get("blurb") ||
+        urlParams.get("adId");
+      const decodedId = decodeSharedAdParam(rawParam);
+      if (decodedId) {
+        localStorage.setItem("sharedAdId", decodedId);
       }
+    } catch {
+      // Ignore invalid query parameters or storage restrictions
     }
 
     return () => {
@@ -97,22 +107,29 @@ export default function HeaderJoin() {
 
   const renderThemeSwitcher = () => {
     const cycleTheme = () => {
-      if (theme === "white") {
-        setTheme("dark");
-      } else {
-        setTheme("white");
-      }
+      setTheme(theme === "white" ? "dark" : "white");
     };
 
     return (
       <div className={styles.themeSwitcher}>
         <button
+          type="button"
           onClick={cycleTheme}
           className={`${styles.themeBtn} ${styles.themeBtnActive}`}
-          title={theme === "white" ? "Switch to Dark Mode" : "Switch to Light Mode"}
+          title={
+            !isHydrated
+              ? "Toggle Theme"
+              : theme === "white"
+                ? "Switch to Dark Mode"
+                : "Switch to Light Mode"
+          }
           aria-label="Toggle Theme"
         >
-          {theme === "white" ? <Sun size={15} /> : <Moon size={15} />}
+          {isHydrated ? (
+            theme === "white" ? <Sun size={15} /> : <Moon size={15} />
+          ) : (
+            <span style={{ display: "inline-block", width: 15, height: 15 }} aria-hidden="true" />
+          )}
         </button>
       </div>
     );
@@ -120,14 +137,11 @@ export default function HeaderJoin() {
 
   return (
     <header ref={headerRef} className={`${styles.header} ${showHeader ? "" : styles.headerHidden}`}>
-      <Link 
+      <Link
         href={user ? "/logged-in" : "/"}
         onClick={() => {
           if (user) {
-            sessionStorage.setItem("paayh_active_tab", "feed");
-            if (typeof window !== "undefined") {
-              window.dispatchEvent(new Event("paayh_tab_change"));
-            }
+            persistActiveTab("feed");
           }
         }}
       >
@@ -141,36 +155,40 @@ export default function HeaderJoin() {
           <div className={styles.mobileActions}>
             {renderThemeSwitcher()}
             {!isLoading && !user && (
-            <div className={styles.create}>
-              <button type="button" onClick={() => setIsSignInOpen(true)} className={styles.signInBtn}>Sign In</button>
-            </div>
-          )}
-          {!isLoading && user && <SidebarMenu />}
+              <div className={styles.create}>
+                <button type="button" onClick={() => setIsSignInOpen(true)} className={styles.signInBtn}>
+                  Sign In
+                </button>
+              </div>
+            )}
+            {!isLoading && user && <SidebarMenu />}
             <div className={styles.menu}>
-              <div
+              <button
+                type="button"
                 className={styles.hamburger}
                 onClick={toggleMenu}
+                aria-label="Toggle Navigation Menu"
+                aria-expanded={menuActive}
+                aria-controls="header-join-mobile-menu"
               >
-                <div className={styles.bar}></div>
-                <div className={styles.bar}></div>
-                <div className={styles.bar}></div>
-              </div>
+                <span className={styles.bar} aria-hidden="true"></span>
+                <span className={styles.bar} aria-hidden="true"></span>
+                <span className={styles.bar} aria-hidden="true"></span>
+              </button>
             </div>
           </div>
-          <div
-            className={`${styles.end} ${
-              menuActive ? styles.showMenu : ""
-            } ${styles.mobileDropdown}`}
+          <nav
+            id="header-join-mobile-menu"
+            aria-label="Mobile navigation"
+            className={`${styles.end} ${menuActive ? styles.showMenu : ""} ${styles.mobileDropdown}`}
           >
             <div className={styles.create}>
               <Link
                 href={user ? "/logged-in?view=feed" : "/"}
                 onClick={() => {
                   setMenuActive(false);
-                  if (typeof window !== "undefined") {
-                    sessionStorage.setItem("paayh_active_tab", "feed");
-                    document.cookie = "paayh_active_tab=feed; path=/; max-age=604800; SameSite=Lax";
-                    window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "feed" } }));
+                  if (user) {
+                    persistActiveTab("feed");
                   }
                 }}
               >
@@ -183,42 +201,47 @@ export default function HeaderJoin() {
                   href="/logged-in?view=bookmarks"
                   onClick={() => {
                     setMenuActive(false);
-                    if (typeof window !== "undefined") {
-                      sessionStorage.setItem("paayh_active_tab", "bookmarks");
-                      document.cookie = "paayh_active_tab=bookmarks; path=/; max-age=604800; SameSite=Lax";
-                      window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "bookmarks" } }));
-                    }
+                    persistActiveTab("bookmarks");
                   }}
                   className={styles.bookmarkLinkMobile}
                 >
                   <Bookmark size={14} strokeWidth={2} />
-                  <span>Bookmark{bookmarkUnreadCount > 0 ? ` (${bookmarkUnreadCount > 99 ? "99+" : bookmarkUnreadCount})` : ""}</span>
+                  <span>
+                    Bookmark{bookmarkUnreadCount > 0 ? ` (${bookmarkUnreadCount > 99 ? "99+" : bookmarkUnreadCount})` : ""}
+                  </span>
                 </Link>
               </div>
             )}
             <div className={styles.create}>
-              <Link href={"/../privacy"} onClick={() => setMenuActive(false)}>Policies</Link>
+              <Link href="/privacy" onClick={() => setMenuActive(false)}>Policies</Link>
             </div>
             <div className={styles.create}>
-              <Link href={"/../faq"} onClick={() => setMenuActive(false)}>Faq</Link>
+              <Link href="/faq" onClick={() => setMenuActive(false)}>Faq</Link>
             </div>
             {!isLoading && !user && (
               <div className={styles.create}>
-                <button type="button" onClick={() => { setMenuActive(false); setIsSignInOpen(true); }} className={styles.signInBtn}>Sign In</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuActive(false);
+                    setIsSignInOpen(true);
+                  }}
+                  className={styles.signInBtn}
+                >
+                  Sign In
+                </button>
               </div>
             )}
-          </div>
+          </nav>
         </>
       ) : (
-        <div className={styles.end}>
+        <nav className={styles.end} aria-label="Primary navigation">
           <div className={styles.create}>
             <Link
               href={user ? "/logged-in?view=feed" : "/"}
               onClick={() => {
-                if (typeof window !== "undefined") {
-                  sessionStorage.setItem("paayh_active_tab", "feed");
-                  document.cookie = "paayh_active_tab=feed; path=/; max-age=604800; SameSite=Lax";
-                  window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "feed" } }));
+                if (user) {
+                  persistActiveTab("feed");
                 }
               }}
             >
@@ -230,35 +253,28 @@ export default function HeaderJoin() {
               <Link
                 href="/logged-in?view=bookmarks"
                 onClick={() => {
-                  if (typeof window !== "undefined") {
-                    sessionStorage.setItem("paayh_active_tab", "bookmarks");
-                    document.cookie = "paayh_active_tab=bookmarks; path=/; max-age=604800; SameSite=Lax";
-                    window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "bookmarks" } }));
-                  }
+                  persistActiveTab("bookmarks");
                 }}
                 className={styles.bookmarkLinkDesktop}
               >
                 <Bookmark size={14} strokeWidth={2} />
-                <span>Bookmark{bookmarkUnreadCount > 0 ? ` (${bookmarkUnreadCount > 99 ? "99+" : bookmarkUnreadCount})` : ""}</span>
+                <span>
+                  Bookmark{bookmarkUnreadCount > 0 ? ` (${bookmarkUnreadCount > 99 ? "99+" : bookmarkUnreadCount})` : ""}
+                </span>
               </Link>
             </div>
           )}
           <div className={styles.create}>
-            <Link href={"/../privacy"}>Policies</Link>
+            <Link href="/privacy">Policies</Link>
           </div>
           <div className={styles.create}>
-            <Link href={"/../faq"}>Faq</Link>
+            <Link href="/faq">Faq</Link>
           </div>
           {!isLoading && user && <SidebarMenu />}
           {renderThemeSwitcher()}
-        </div>
+        </nav>
       )}
       <SignInModal isOpen={isSignInOpen} onClose={() => setIsSignInOpen(false)} />
     </header>
   );
 }
-
-
-
-
-

@@ -28,10 +28,12 @@ describe("1. /api/admin/bookmark-messages GET dedup, exact filters, POST moderat
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    vi.stubEnv("ADMIN_EMAIL", "admin@paayh.com");
   });
 
   afterEach(() => {
     vi.doUnmock("@/lib/bookmarks/bookmarkRestrictionGuard");
+    vi.unstubAllEnvs();
     vi.resetModules();
     vi.clearAllMocks();
   });
@@ -487,7 +489,7 @@ describe("1. /api/admin/bookmark-messages GET dedup, exact filters, POST moderat
     ]);
     expect(delKeys).toContain(`ad:detail:${adId}`);
     expect(delKeys).toContain(`bookmark:msg_pending:${adId}`);
-    expect(hdelCalls.length).toBe(3);
+    expect(hdelCalls.length).toBe(18);
     expect(scanPatterns).toContain("admin:bookmark_messages:*");
     expect(auditLogs.at(-1)?.action).toBe("delete_bookmark_message");
     expect(
@@ -998,10 +1000,12 @@ describe("3. Hardened /api/campaigns/report, /api/admin/reports (zero feed:ads:*
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    vi.stubEnv("ADMIN_EMAIL", "admin@paayh.com");
   });
 
   afterEach(() => {
     vi.doUnmock("@/lib/bookmarks/bookmarkRestrictionGuard");
+    vi.unstubAllEnvs();
     vi.resetModules();
     vi.clearAllMocks();
   });
@@ -1163,6 +1167,7 @@ describe("3. Hardened /api/campaigns/report, /api/admin/reports (zero feed:ads:*
           limitCalls.push(n);
           return Promise.resolve({ data: [{ id: "ad-1" }], error: null });
         }),
+        maybeSingle: vi.fn(async () => ({ data: null, error: null })),
         update: vi.fn(() => chain),
         delete: vi.fn(() => chain),
         upsert: vi.fn(async () => ({ error: null })),
@@ -1190,6 +1195,7 @@ describe("3. Hardened /api/campaigns/report, /api/admin/reports (zero feed:ads:*
         set: vi.fn(async () => "OK"),
         del: vi.fn(async () => 1),
       },
+      isRedisReady: vi.fn(() => true),
       scanDeletePattern: vi.fn(async (p: string) => {
         scanPatterns.push(p);
         return 1;
@@ -1207,13 +1213,13 @@ describe("3. Hardened /api/campaigns/report, /api/admin/reports (zero feed:ads:*
 
     const getAllRes = await GET(new NextRequest("http://localhost:3000/api/admin/reports?page=0&fresh=true"));
     expect(getAllRes.status).toBe(200);
-    expect(selectCountModes[0]).toBe("planned");
+    expect(selectCountModes[0]).toBe("estimated");
 
     const getSearchRes = await GET(
       new NextRequest("http://localhost:3000/api/admin/reports?page=0&search=user@example.com&fresh=true")
     );
     expect(getSearchRes.status).toBe(200);
-    expect(selectCountModes[1]).toBe("exact");
+    expect(selectCountModes[1]).toBe("estimated");
     expect(orCalls).toContain("reporter_email.eq.user@example.com,advertiser_email.eq.user@example.com");
 
     const deactRes = await POST(
@@ -1322,10 +1328,10 @@ describe("5. Legal copy verification (Abuja arbitration, AI/SI 100% disclaimer, 
     expect(advGuidelinesNorm).toContain("immediate deletion");
     expect(advGuidelinesNorm).toContain("temporary suspension or permanent ban");
 
-    // 4. Effective dates updated (Terms updated December 20, 2026; Policy & Guidelines December 8, 2026)
-    expect(termsPageSrc).toContain("December 20, 2026");
-    expect(policySrc).toContain("December 8, 2026");
-    expect(advGuidelinesSrc).toContain("December 8, 2026");
+    // 4. Effective dates updated (Terms, Policy & Guidelines updated December 21, 2026)
+    expect(termsPageSrc).toContain("December 21, 2026");
+    expect(policySrc).toContain("December 21, 2026");
+    expect(advGuidelinesSrc).toContain("December 21, 2026");
   });
 });
 

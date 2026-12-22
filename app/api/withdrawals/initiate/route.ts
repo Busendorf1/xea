@@ -9,6 +9,7 @@ import {
   getPaayhPlatformFee,
   KORA_MAX_PAYOUT_NGN,
   KORA_MIN_PAYOUT_NGN,
+  MIN_WALLET_RESERVE_NGN,
 } from "@/lib/utils/currency";
 import { captureApiException } from "@/lib/logger";
 import { initiateWithdrawalApiSchema } from "@/lib/validationSchemas";
@@ -87,10 +88,17 @@ async function encryptAccountNumberForLedger(accountNumber: string): Promise<str
   return accountNumber;
 }
 
+function computeBankAccountHash(bankCode: string, plainAccountNumber: string): string {
+  return crypto
+    .createHash("sha256")
+    .update(`${bankCode.trim()}:${plainAccountNumber.trim()}`)
+    .digest("hex");
+}
+
 async function detectIsNewBankAccount(
   emailLower: string,
   bankCode: string,
-  accountLast4: string,
+  accountHash: string,
   plainAccountNumber: string
 ): Promise<boolean> {
   try {
@@ -112,8 +120,9 @@ async function detectIsNewBankAccount(
       const meta = (row?.metadata || {}) as Record<string, any>;
       const priorBankCode = String(meta.bankCode || meta.bank_code || "").trim();
       if (priorBankCode !== bankCode) continue;
-      if (meta.account_last4 && String(meta.account_last4) === accountLast4) {
-        return false;
+      if (typeof meta.account_hash === "string" && meta.account_hash.length >= 32) {
+        if (meta.account_hash === accountHash) return false;
+        continue;
       }
       const rawPriorAcct = [
         meta.accountNumber,
@@ -228,6 +237,7 @@ export async function POST(req: NextRequest) {
     } = parsed.data;
     withdrawAmount = parsedAmount;
     const accountLast4 = accountNumber.slice(-4);
+    const accountHash = computeBankAccountHash(bankCode, accountNumber);
 
     // 0c. Strict Per-Submission Idempotency Key Enforcement
     const idemRes = await acquireWithdrawalIdempotency({
@@ -364,19 +374,20 @@ export async function POST(req: NextRequest) {
         : minWithdrawal.formatted;
 
     const isAdmin = isAdminEmail(email) || isExemptFromBarriers(emailLower, user as any);
+    const minStartingBalanceNgn = minWithdrawalNgn + MIN_WALLET_RESERVE_NGN;
 
-    // Rule 1: Localized minimum balance requirement (₦120 NGN / $1 = ₦1,500 USD; bypassed for Admins)
-    if (!isAdmin && currentBalance < minWithdrawalNgn) {
+    // Rule 1: Minimum starting balance = localized withdrawal min (₦165 NGN) + ₦100 unwithdrawable reserve = ₦265 NGN (bypassed for Admins)
+    if (!isAdmin && currentBalance < minStartingBalanceNgn) {
       await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
         {
-          error: `Minimum wallet balance required to initiate a withdrawal is ${minWithdrawalDisplay}. Your current balance is ₦${currentBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
+          error: `Minimum wallet balance required to initiate a withdrawal is ₦${minStartingBalanceNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })} (${minWithdrawalDisplay} minimum withdrawal plus ₦${MIN_WALLET_RESERVE_NGN.toFixed(2)} minimum remaining balance). Your current balance is ₦${currentBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
         },
         { status: 400 }
       );
     }
 
-    // Rule 2: Localized minimum withdrawal amount per transaction (Bypassed for Admins)
+    // Rule 2: Localized minimum withdrawal amount per transaction (₦165 NGN / $1 = ₦1,500 USD; bypassed for Admins)
     if (!isAdmin && (!Number.isFinite(withdrawAmount) || withdrawAmount < minWithdrawalNgn)) {
       await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
@@ -392,12 +403,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid withdrawal amount." }, { status: 400 });
     }
 
-    // Rule 3: Users can withdraw ANY amount up to their full available balance (can empty account to ₦0)
-    if (withdrawAmount > currentBalance) {
+    // Rule 3: Users MUST leave at least ₦100 unwithdrawable reserve in their wallet (balance_after_total_debit >= 100)
+    const maxWithdrawableBalance = isAdmin
+      ? currentBalance
+      : Math.max(0, Number((currentBalance - MIN_WALLET_RESERVE_NGN).toFixed(2)));
+    if (withdrawAmount > currentBalance || (!isAdmin && currentBalance - withdrawAmount < MIN_WALLET_RESERVE_NGN)) {
       await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
         {
-          error: `Insufficient available balance. Your total available balance is ₦${currentBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
+          error: isAdmin
+            ? `Insufficient available balance. Your total available balance is ₦${currentBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`
+            : `A minimum reserve of ₦${MIN_WALLET_RESERVE_NGN.toFixed(2)} must remain in your wallet after withdrawal. Maximum withdrawable right now: ₦${maxWithdrawableBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
         },
         { status: 400 }
       );
@@ -493,7 +509,7 @@ export async function POST(req: NextRequest) {
       gateMod && typeof gateMod.evaluateWithdrawalSecurityGate === "function"
     );
     const isNewBankPromise = shouldCheckSecurityGate
-      ? detectIsNewBankAccount(emailLower, bankCode, accountLast4, accountNumber)
+      ? detectIsNewBankAccount(emailLower, bankCode, accountHash, accountNumber)
       : Promise.resolve(false);
     const clearPhonePromise =
       gateMod && typeof gateMod.clearFailedPhoneAttempts === "function"
@@ -792,6 +808,7 @@ export async function POST(req: NextRequest) {
       bankCode,
       bankName,
       accountNumber: encryptedAccountNumber,
+      account_hash: accountHash,
       account_last4: accountLast4,
       accountName,
       phone_verified: true,

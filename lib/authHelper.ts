@@ -18,7 +18,53 @@ const AUTH_STATUS_L1_TTL_MS = 60_000; // 60s L1 negative/positive auth status ca
 const AUTH_STATUS_REDIS_TTL_S = 300; // 5m L2 Redis cache (explicitly invalidated on block/unblock/ban/deactivation)
 const TOKEN_REVOCATION_L1_TTL_MS = 10_000; // 10s bounded L1 negative cache for token revocation checks
 const authStatusCache = new Map<string, { status: AccountAccessStatus; expiresAt: number }>();
+const authStatusVersion = new Map<string, number>();
+const inFlightAuthStatus = new Map<string, Promise<AccountAccessStatus>>();
 const tokenRevocationNegCache = new Map<string, number>();
+
+function getAuthStatusVersion(cleanEmail: string): number {
+  return authStatusVersion.get(cleanEmail) || 0;
+}
+
+function bumpAuthStatusVersion(cleanEmail: string): number {
+  if (authStatusVersion.size >= MAX_CACHE_SIZE && !authStatusVersion.has(cleanEmail)) {
+    const oldest = authStatusVersion.keys().next().value;
+    if (oldest) authStatusVersion.delete(oldest);
+  }
+  const next = getAuthStatusVersion(cleanEmail) + 1;
+  authStatusVersion.set(cleanEmail, next);
+  return next;
+}
+
+async function getDbSessionsRevokedAtMs(
+  cleanEmail: string
+): Promise<{ checked: boolean; revokedAtMs: number; columnMissing?: boolean }> {
+  try {
+    const { default: supabaseAdmin } = await import("./utils/dbAdmin");
+    const { data, error } = await supabaseAdmin
+      .from("users")
+      .select("sessions_revoked_at")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+
+    if (error) {
+      const msg = String(error.message || "").toLowerCase();
+      if (error.code === "42703" || msg.includes("sessions_revoked_at")) {
+        return { checked: false, revokedAtMs: 0, columnMissing: true };
+      }
+      return { checked: false, revokedAtMs: 0 };
+    }
+
+    const rawIso = (data as any)?.sessions_revoked_at;
+    const ms = rawIso ? Date.parse(String(rawIso)) : 0;
+    return {
+      checked: true,
+      revokedAtMs: Number.isFinite(ms) && ms > 0 ? ms : 0,
+    };
+  } catch {
+    return { checked: false, revokedAtMs: 0 };
+  }
+}
 
 const PERMANENT_BAN_REASONS = new Set(["admin_perm_banned", "perm_banned"]);
 
@@ -70,7 +116,9 @@ function setL1TokenRevocationNegCache(negKey: string, now: number) {
 export function revokeUserTokensLocally(email: string) {
   const cleanEmail = email.toLowerCase().trim();
   if (!cleanEmail) return;
+  bumpAuthStatusVersion(cleanEmail);
   authStatusCache.delete(cleanEmail);
+  inFlightAuthStatus.delete(cleanEmail);
   const negPrefix = `${cleanEmail}|`;
   for (const k of tokenRevocationNegCache.keys()) {
     if (k.startsWith(negPrefix)) {
@@ -175,96 +223,118 @@ export async function getAccountAccessStatus(email: string): Promise<AccountAcce
     }
   } catch {}
 
-  // 3. Cache miss -> single parallel DB lookup
-  try {
-    const { default: supabaseAdmin } = await import("./utils/dbAdmin");
-    const [{ data: deact }, { data: userRow }] = await Promise.all([
-      supabaseAdmin
-        .from("deactivated_users")
-        .select("email, reason")
-        .eq("email", cleanEmail)
-        .maybeSingle(),
-      supabaseAdmin
-        .from("users")
-        .select("id, ad_account_status, suspended_until, ad_ban_reason")
-        .eq("email", cleanEmail)
-        .maybeSingle(),
-    ]);
+  // 3. Cache miss -> bounded singleflight DB lookup with version guard (prevents stale `active` overwriting newer block)
+  const existingFlight = inFlightAuthStatus.get(cleanEmail);
+  if (existingFlight) {
+    return existingFlight;
+  }
 
-    const deactReason = String((deact as any)?.reason || "").toLowerCase().trim();
-    const userStatus = String((userRow as any)?.ad_account_status || "").toLowerCase().trim();
-    const banReason = (userRow as any)?.ad_ban_reason
-      ? String((userRow as any).ad_ban_reason).trim()
-      : null;
+  const capturedVersion = getAuthStatusVersion(cleanEmail);
+  const lookupPromise: Promise<AccountAccessStatus> = (async (): Promise<AccountAccessStatus> => {
+    try {
+      const { default: supabaseAdmin } = await import("./utils/dbAdmin");
+      const [{ data: deact }, { data: userRow }] = await Promise.all([
+        supabaseAdmin
+          .from("deactivated_users")
+          .select("email, reason")
+          .eq("email", cleanEmail)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("users")
+          .select("id, ad_account_status, suspended_until, ad_ban_reason")
+          .eq("email", cleanEmail)
+          .maybeSingle(),
+      ]);
 
-    let resolved: AccountAccessStatus = { state: "active", blocked: false };
+      const deactReason = String((deact as any)?.reason || "").toLowerCase().trim();
+      const userStatus = String((userRow as any)?.ad_account_status || "").toLowerCase().trim();
+      const banReason = (userRow as any)?.ad_ban_reason
+        ? String((userRow as any).ad_ban_reason).trim()
+        : null;
 
-    if (PERMANENT_BAN_REASONS.has(deactReason) || userStatus === "perm_banned" || userStatus === "banned") {
-      resolved = {
-        state: "perm_banned",
-        blocked: true,
-        blockType: "permanent",
-        blockedUntil: null,
-        reason: banReason,
-        message: formatAccountBlockedMessage({ blockType: "permanent", reason: banReason }),
-      };
-    } else if (userStatus === "temp_blocked" || userStatus === "suspended") {
-      const rawUntil = (userRow as any)?.suspended_until || null;
-      const untilMs = rawUntil ? new Date(rawUntil).getTime() : NaN;
-      if (Number.isFinite(untilMs) && untilMs <= now) {
-        if ((userRow as any)?.id) {
-          supabaseAdmin
-            .from("users")
-            .update({ ad_account_status: "active", suspended_until: null, ad_ban_reason: null })
-            .eq("id", (userRow as any).id)
-            .then(() => {}, () => {});
-        }
-        resolved = { state: "active", blocked: false };
-      } else {
+      let resolved: AccountAccessStatus = { state: "active", blocked: false };
+
+      if (PERMANENT_BAN_REASONS.has(deactReason) || userStatus === "perm_banned" || userStatus === "banned") {
         resolved = {
-          state: "temp_blocked",
+          state: "perm_banned",
           blocked: true,
-          blockType: "temporary",
-          blockedUntil: rawUntil,
+          blockType: "permanent",
+          blockedUntil: null,
           reason: banReason,
-          message: formatAccountBlockedMessage({
+          message: formatAccountBlockedMessage({ blockType: "permanent", reason: banReason }),
+        };
+      } else if (userStatus === "temp_blocked" || userStatus === "suspended") {
+        const rawUntil = (userRow as any)?.suspended_until || null;
+        const untilMs = rawUntil ? new Date(rawUntil).getTime() : NaN;
+        if (Number.isFinite(untilMs) && untilMs <= now) {
+          if ((userRow as any)?.id) {
+            supabaseAdmin
+              .from("users")
+              .update({ ad_account_status: "active", suspended_until: null, ad_ban_reason: null })
+              .eq("id", (userRow as any).id)
+              .then(() => {}, () => {});
+          }
+          resolved = { state: "active", blocked: false };
+        } else {
+          resolved = {
+            state: "temp_blocked",
+            blocked: true,
             blockType: "temporary",
             blockedUntil: rawUntil,
             reason: banReason,
-          }),
+            message: formatAccountBlockedMessage({
+              blockType: "temporary",
+              blockedUntil: rawUntil,
+              reason: banReason,
+            }),
+          };
+        }
+      } else if (deact || userStatus === "deactivated") {
+        resolved = { state: "deactivated", blocked: false };
+      }
+
+      // Only commit to L1/L2 if no invalidation/block occurred while this DB lookup was in flight
+      if (getAuthStatusVersion(cleanEmail) === capturedVersion) {
+        setL1AuthStatus(cleanEmail, resolved);
+        try {
+          const { default: redisConnection, isRedisReady } = await import("./redis");
+          if (isRedisReady()) {
+            await redisConnection
+              .set(`auth:status:${cleanEmail}`, JSON.stringify(resolved), "EX", AUTH_STATUS_REDIS_TTL_S)
+              .catch(() => {});
+            if (resolved.state === "perm_banned") {
+              await redisConnection.set(`perm_banned:${cleanEmail}`, "1", "EX", 315360000).catch(() => {});
+            }
+          }
+        } catch {}
+      }
+
+      return resolved;
+    } catch {
+      if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+        return {
+          state: "temp_blocked",
+          blocked: true,
+          blockType: "temporary",
+          blockedUntil: null,
+          reason: "Account verification temporarily unavailable.",
+          message: "Account verification is temporarily unavailable. Please try again shortly.",
         };
       }
-    } else if (deact || userStatus === "deactivated") {
-      resolved = { state: "deactivated", blocked: false };
+      return { state: "active", blocked: false };
     }
-
-    setL1AuthStatus(cleanEmail, resolved);
-    try {
-      const { default: redisConnection, isRedisReady } = await import("./redis");
-      if (isRedisReady()) {
-        await redisConnection
-          .set(`auth:status:${cleanEmail}`, JSON.stringify(resolved), "EX", AUTH_STATUS_REDIS_TTL_S)
-          .catch(() => {});
-        if (resolved.state === "perm_banned") {
-          await redisConnection.set(`perm_banned:${cleanEmail}`, "1", "EX", 315360000).catch(() => {});
-        }
-      }
-    } catch {}
-
-    return resolved;
-  } catch {
-    if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
-      return {
-        state: "temp_blocked",
-        blocked: true,
-        blockType: "temporary",
-        blockedUntil: null,
-        reason: "Account verification temporarily unavailable.",
-        message: "Account verification is temporarily unavailable. Please try again shortly.",
-      };
+  })().finally(() => {
+    if (inFlightAuthStatus.get(cleanEmail) === lookupPromise) {
+      inFlightAuthStatus.delete(cleanEmail);
     }
-    return { state: "active", blocked: false };
+  });
+
+  if (inFlightAuthStatus.size >= MAX_CACHE_SIZE) {
+    const oldest = inFlightAuthStatus.keys().next().value;
+    if (oldest) inFlightAuthStatus.delete(oldest);
   }
+  inFlightAuthStatus.set(cleanEmail, lookupPromise);
+  return lookupPromise;
 }
 
 export async function isSessionRevokedByLogout(
@@ -273,17 +343,48 @@ export async function isSessionRevokedByLogout(
 ): Promise<boolean> {
   const cleanEmail = String(email || "").toLowerCase().trim();
   if (!cleanEmail) return true;
+
+  let redisChecked = false;
   try {
     const { default: redisConnection, isRedisReady } = await import("./redis");
-    if (!isRedisReady()) return false;
-    const rawRevoked = await redisConnection.get(`revoked_before:${cleanEmail}`).catch(() => null);
-    const revokedBeforeMs = rawRevoked ? Number(rawRevoked) : 0;
-    if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0) {
-      if (!loginAtMs || !Number.isFinite(loginAtMs) || loginAtMs < revokedBeforeMs) {
-        return true;
+    if (isRedisReady()) {
+      let redisErrored = false;
+      const rawRevoked = await redisConnection
+        .get(`revoked_before:${cleanEmail}`)
+        .catch(() => {
+          redisErrored = true;
+          return null;
+        });
+      if (!redisErrored) {
+        redisChecked = true;
+        const revokedBeforeMs = rawRevoked ? Number(rawRevoked) : 0;
+        if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0) {
+          if (!loginAtMs || !Number.isFinite(loginAtMs) || loginAtMs < revokedBeforeMs) {
+            return true;
+          }
+        }
       }
     }
   } catch {}
+
+  // Always check durable Postgres `users.sessions_revoked_at` when Redis is unavailable or returned no cutoff
+  const dbRev = await getDbSessionsRevokedAtMs(cleanEmail);
+  if (dbRev.checked) {
+    if (dbRev.revokedAtMs > 0) {
+      if (!loginAtMs || !Number.isFinite(loginAtMs) || loginAtMs < dbRev.revokedAtMs) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // If Redis succeeded cleanly and DB column simply isn't migrated yet, honor Redis result
+  if (redisChecked) return false;
+
+  // Fail closed when neither Redis nor Postgres can verify revocation state in production
+  if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+    return true;
+  }
   return false;
 }
 
@@ -387,6 +488,9 @@ async function evaluateBearerOrSessionAccess(
     }
   }
 
+  const capturedStatusVersion = getAuthStatusVersion(cleanEmail);
+  let revocationCheckedByRedis = false;
+
   // Pipeline revoked_before + auth:revoked_token + auth:status (+ perm_banned/deactivated) in 1 Redis RTT
   if (!hasRevNegHit || !status) {
     try {
@@ -405,6 +509,7 @@ async function evaluateBearerOrSessionAccess(
         }
 
         const results: Record<string, string | null> = {};
+        let redisPipelineOk = readKeys.length === 0;
         if (readKeys.length > 0) {
           if (typeof (redisConnection as any).pipeline === "function") {
             const pipe = (redisConnection as any).pipeline();
@@ -413,22 +518,33 @@ async function evaluateBearerOrSessionAccess(
             }
             const pipeOut = (await pipe.exec().catch(() => null)) as Array<[Error | null, string | null]> | null;
             if (Array.isArray(pipeOut)) {
+              let anyErr = false;
               readKeys.forEach((item, idx) => {
                 const tuple = pipeOut[idx];
+                if (tuple && tuple[0]) anyErr = true;
                 results[item.field] = tuple && !tuple[0] ? (tuple[1] ?? null) : null;
               });
+              redisPipelineOk = !anyErr;
             }
           } else {
+            let anyErr = false;
             const vals = await Promise.all(
-              readKeys.map((item) => redisConnection.get(item.key).catch(() => null))
+              readKeys.map((item) =>
+                redisConnection.get(item.key).catch(() => {
+                  anyErr = true;
+                  return null;
+                })
+              )
             );
             readKeys.forEach((item, idx) => {
               results[item.field] = vals[idx] ?? null;
             });
+            redisPipelineOk = !anyErr;
           }
         }
 
-        if (!hasRevNegHit) {
+        if (!hasRevNegHit && redisPipelineOk) {
+          revocationCheckedByRedis = true;
           if (results.revokedToken) {
             return { allowed: false };
           }
@@ -439,10 +555,12 @@ async function evaluateBearerOrSessionAccess(
               return { allowed: false };
             }
           }
-          setL1TokenRevocationNegCache(negKey, now);
+          if (getAuthStatusVersion(cleanEmail) === capturedStatusVersion) {
+            setL1TokenRevocationNegCache(negKey, now);
+          }
         }
 
-        if (!status) {
+        if (!status && getAuthStatusVersion(cleanEmail) === capturedStatusVersion) {
           if (results.authStatus) {
             try {
               const parsed = JSON.parse(results.authStatus) as AccountAccessStatus;
@@ -482,6 +600,19 @@ async function evaluateBearerOrSessionAccess(
         }
       }
     } catch {}
+  }
+
+  // Fallback to durable Postgres `sessions_revoked_at` whenever Redis couldn't verify revocation
+  if (!hasRevNegHit && !revocationCheckedByRedis) {
+    const dbRev = await getDbSessionsRevokedAtMs(cleanEmail);
+    if (dbRev.checked) {
+      if (dbRev.revokedAtMs > 0 && (!iatMs || !Number.isFinite(iatMs) || iatMs < dbRev.revokedAtMs)) {
+        return { allowed: false };
+      }
+    } else if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+      // Fail closed when revocation state cannot be verified against Redis or Postgres in production
+      return { allowed: false };
+    }
   }
 
   if (!status) {

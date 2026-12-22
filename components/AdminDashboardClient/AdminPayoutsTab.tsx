@@ -44,13 +44,14 @@ export default function AdminPayoutsTab() {
   const [capUsage, setCapUsage] = useState<PayoutCapUsage>(DEFAULT_CAP_USAGE);
   const [capSaving, setCapSaving] = useState(false);
   const [checkingRef, setCheckingRef] = useState<string | null>(null);
-  const [showBalance, setShowBalance] = useState(() => {
-    if (typeof window !== "undefined") {
+  const [showBalance, setShowBalance] = useState(true);
+
+  useEffect(() => {
+    try {
       const saved = localStorage.getItem("admin_show_balance");
-      if (saved !== null) return saved === "true";
-    }
-    return true;
-  });
+      if (saved !== null) setShowBalance(saved === "true");
+    } catch {}
+  }, []);
 
   const actionLockRef = useRef(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -431,6 +432,18 @@ export default function AdminPayoutsTab() {
     fetchPayouts(page, statusFilter, appliedSearch, true);
     fetchCapStatus();
   };
+
+  const handleRefreshRef = useRef(handleRefresh);
+  handleRefreshRef.current = handleRefresh;
+  useEffect(() => {
+    const onAdminRefresh = (e: Event) => {
+      if ((e as CustomEvent<{ tab?: string }>).detail?.tab === "payout-management") {
+        handleRefreshRef.current();
+      }
+    };
+    window.addEventListener("paayh:admin-refresh", onAdminRefresh);
+    return () => window.removeEventListener("paayh:admin-refresh", onAdminRefresh);
+  }, []);
 
   const handleUpdateCap = async (payload: UpdateCapPayload): Promise<boolean> => {
     if (capSaving) return false;

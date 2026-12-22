@@ -4,6 +4,7 @@ import {
   errorResponse,
   isAdminEmail,
   jsonResponse,
+  RESERVED_USERNAMES,
   sanitizeCsvArray,
 } from "../_shared/cors.ts";
 import {
@@ -22,12 +23,6 @@ const l1CurrencyTierCooldown = new Map<string, number>();
 
 const PROFILE_COOLDOWN_MS = 15 * 24 * 60 * 60 * 1000;
 const CURRENCY_TIER_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
-const RESERVED_USERNAMES = new Set([
-  "admin", "administrator", "paayh", "paayh_official", "paayh_support", "paayh_admin",
-  "support", "help", "helpcenter", "moderator", "mod", "staff", "official", "system",
-  "security", "billing", "payments", "finance", "treasury", "root", "xea", "xea_admin",
-  "xea_support", "noreply", "no-reply", "postmaster", "abuse",
-]);
 
 async function computePhoneHashCandidatesEdge(rawPhone: string): Promise<string[]> {
   const trimmed = rawPhone.trim();
@@ -127,17 +122,41 @@ async function setCurrencyTierCooldownEdge(emailLower: string): Promise<void> {
 }
 
 async function syncSecurityHoldToRedis(emailLower: string, holdUntilIso: string) {
-  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
-  const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !token) return;
-  try {
-    await fetch(
-      `${url.replace(/\/+$/, "")}/set/${encodeURIComponent(`security:hold:${emailLower}`)}/${encodeURIComponent(holdUntilIso)}/EX/86400`,
-      { method: "POST", headers: { Authorization: `Bearer ${token}` } },
-    );
-  } catch {
-    // Best-effort cache sync
+  await upstashPipeline([
+    ["SET", `security:hold:${emailLower}`, holdUntilIso, "EX", 86400],
+  ]).catch(() => null);
+}
+
+function normalizeStringSetEqual(a: unknown, b: unknown): boolean {
+  const norm = (val: unknown) =>
+    Array.from(new Set(sanitizeCsvArray(val).map((s) => s.toLowerCase()))).sort().join("|");
+  return norm(a) === norm(b);
+}
+
+function parseExactUtcDobAge(rawDob: unknown): { valid: boolean; age: number; birthYear: number } {
+  const str = String(rawDob ?? "").trim();
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
+  const parsed = ymd
+    ? new Date(Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])))
+    : new Date(str);
+  if (Number.isNaN(parsed.getTime())) {
+    return { valid: false, age: -1, birthYear: 0 };
   }
+  if (
+    ymd &&
+    (parsed.getUTCFullYear() !== Number(ymd[1]) ||
+      parsed.getUTCMonth() !== Number(ymd[2]) - 1 ||
+      parsed.getUTCDate() !== Number(ymd[3]))
+  ) {
+    return { valid: false, age: -1, birthYear: 0 };
+  }
+  const now = new Date();
+  let age = now.getUTCFullYear() - parsed.getUTCFullYear();
+  const monthDiff = now.getUTCMonth() - parsed.getUTCMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && now.getUTCDate() < parsed.getUTCDate())) {
+    age -= 1;
+  }
+  return { valid: true, age, birthYear: parsed.getUTCFullYear() };
 }
 
 export async function handleUpdateProfile(
@@ -173,15 +192,37 @@ export async function handleUpdateProfile(
   }
 
   const adminUser = isAdminEmail(cleanEmail);
+  const incomingEmployment = body.employment !== undefined ? body.employment : (body.employmentStatus ?? body.employment_status);
+  const incomingBusinessName = body.business_name !== undefined ? body.business_name : body.businessName;
+  const incomingIntlTravel = body.intl_travel !== undefined ? body.intl_travel : body.intlTravel;
+  const incomingLocalTravel = body.local_travel !== undefined ? body.local_travel : body.localTravel;
+
+  const strChanged = (incoming: unknown, existing: unknown): boolean => {
+    if (incoming === undefined) return false;
+    return String(incoming ?? "").trim().toLowerCase() !== String(existing ?? "").trim().toLowerCase();
+  };
+  const dobChanged = (() => {
+    if (body.dob === undefined || String(body.dob ?? "").trim() === "") return false;
+    const parsedIncoming = parseExactUtcDobAge(body.dob);
+    const parsedExisting = existingUser.dob ? parseExactUtcDobAge(existingUser.dob) : null;
+    if (!parsedIncoming.valid) return true;
+    if (!parsedExisting?.valid) return true;
+    return parsedIncoming.birthYear !== parsedExisting.birthYear;
+  })();
   const demographicChanged = Boolean(
-    body.dob ||
-      body.country ||
-      body.state ||
-      body.location ||
-      body.gender ||
-      body.employment ||
-      body.industry ||
-      body.interest,
+    dobChanged ||
+      strChanged(body.country, existingUser.country) ||
+      strChanged(body.state, existingUser.state) ||
+      strChanged(body.location, existingUser.location) ||
+      strChanged(body.gender, existingUser.gender) ||
+      strChanged(incomingEmployment, existingUser.employment) ||
+      (body.industry !== undefined && !normalizeStringSetEqual(body.industry, existingUser.industry)) ||
+      (body.interest !== undefined && !normalizeStringSetEqual(body.interest, existingUser.interest)) ||
+      (body.lifestyle !== undefined && !normalizeStringSetEqual(body.lifestyle, existingUser.lifestyle)) ||
+      (body.behavior !== undefined && !normalizeStringSetEqual(body.behavior, existingUser.behavior)) ||
+      (body.personality !== undefined && !normalizeStringSetEqual(body.personality, existingUser.personality)) ||
+      (incomingIntlTravel !== undefined && Boolean(incomingIntlTravel) !== Boolean(existingUser.intl_travel)) ||
+      (incomingLocalTravel !== undefined && Boolean(incomingLocalTravel) !== Boolean(existingUser.local_travel)),
   );
   if (
     !adminUser &&
@@ -268,16 +309,14 @@ export async function handleUpdateProfile(
 
   let nextDob = existingUser.dob;
   if (body.dob !== undefined && String(body.dob).trim() !== "") {
-    const parsedDob = new Date(String(body.dob));
-    if (Number.isNaN(parsedDob.getTime())) {
+    const dobCheck = parseExactUtcDobAge(body.dob);
+    if (!dobCheck.valid) {
       return errorResponse("Invalid date of birth format.", 400);
     }
-    const birthYear = parsedDob.getUTCFullYear();
-    const age = new Date().getUTCFullYear() - birthYear;
-    if (age < 18 || age > 120) {
+    if (dobCheck.age < 18 || dobCheck.age > 120) {
       return errorResponse("You must be at least 18 years old to use this platform.", 400);
     }
-    nextDob = `${birthYear}-01-01`;
+    nextDob = `${dobCheck.birthYear}-01-01`;
   }
 
   let nextPhone = existingUser.phone;
@@ -476,8 +515,8 @@ export async function handleUpdateProfile(
     profileImage: safeProfileImage,
     bio: body.bio !== undefined ? String(body.bio).slice(0, 500) : existingUser.bio,
     business_name:
-      body.business_name !== undefined
-        ? String(body.business_name).slice(0, 120)
+      incomingBusinessName !== undefined
+        ? String(incomingBusinessName).slice(0, 120)
         : existingUser.business_name,
     dob: nextDob,
     phone: nextPhone,
@@ -488,16 +527,16 @@ export async function handleUpdateProfile(
     location: nextLocationVal,
     ...edgeLocHashes,
     gender: body.gender !== undefined ? String(body.gender).trim() : existingUser.gender,
-    employment: body.employment !== undefined ? String(body.employment).trim() : existingUser.employment,
+    employment: incomingEmployment !== undefined ? String(incomingEmployment).trim() : existingUser.employment,
     interest: nextTargeting.interest,
     industry: nextTargeting.industry,
     behavior: nextTargeting.behavior,
     lifestyle: nextTargeting.lifestyle,
     personality: nextTargeting.personality,
     intl_travel:
-      body.intl_travel !== undefined ? Boolean(body.intl_travel) : existingUser.intl_travel,
+      incomingIntlTravel !== undefined ? Boolean(incomingIntlTravel) : existingUser.intl_travel,
     local_travel:
-      body.local_travel !== undefined ? Boolean(body.local_travel) : existingUser.local_travel,
+      incomingLocalTravel !== undefined ? Boolean(incomingLocalTravel) : existingUser.local_travel,
     referred_by: nextReferredBy,
     has_updated_profile: true,
     lastUpdated: new Date().toISOString(),
@@ -528,7 +567,8 @@ export async function handleUpdateProfile(
   }
 
   if (updErr) {
-    return errorResponse(updErr.message || "Failed to update profile.", 400);
+    console.error("handleUpdateProfile db error:", updErr.message || updErr);
+    return errorResponse("Failed to update profile.", 400);
   }
 
   if (profileCurrencyTierChanged) {
@@ -552,7 +592,7 @@ export async function handleUpdateProfile(
           user_email: cleanEmail,
           title: "Welcome to Paayh",
           message: `Hold tight. When offers matched to your interests and location go live, you'll be among the first to see them. Own a business? Reach your first 100 people from ${priceLabel} to start selling.`,
-          is_read: false,
+          read: false,
         });
       }
     } catch {
@@ -567,8 +607,8 @@ export async function handleUpdateProfile(
         user_email: cleanEmail,
         title: "Security Alert: Phone Number Updated",
         message:
-          "Your phone number was updated. For your protection, withdrawals and P2P transfers are temporarily placed on a 24-hour security hold.",
-        is_read: false,
+          "Your phone number was updated. For your protection, withdrawals, outgoing and incoming transfers, and wallet payments are temporarily placed on a 24-hour security hold.",
+        read: false,
       });
     } catch {
       // Non-blocking security alert
@@ -633,7 +673,7 @@ export async function handleRecalibrateLocation(
 
   const { data: curUser } = await supabase
     .from("users")
-    .select("country")
+    .select("country, lastUpdated")
     .eq("email", cleanEmail)
     .maybeSingle();
 
@@ -679,6 +719,15 @@ export async function handleRecalibrateLocation(
         429,
       );
     }
+    if (curUser?.lastUpdated) {
+      const lastMs = new Date(String(curUser.lastUpdated)).getTime();
+      if (Number.isFinite(lastMs) && Date.now() - lastMs < CURRENCY_TIER_COOLDOWN_MS) {
+        return errorResponse(
+          "Pricing region changes between NGN and USD tiers are limited to once every 30 days.",
+          429,
+        );
+      }
+    }
   }
 
   const recalLocHashes = await buildUserLocationHashesEdge({
@@ -687,9 +736,16 @@ export async function handleRecalibrateLocation(
     location,
   }).catch(() => ({}));
 
+  const recalPayload: Record<string, unknown> = {
+    country,
+    state,
+    location,
+    ...recalLocHashes,
+    ...(isCurrencyTierSwitch ? { lastUpdated: new Date().toISOString() } : {}),
+  };
   const recalUpdRes = await supabase
     .from("users")
-    .update({ country, state, location, ...recalLocHashes })
+    .update(recalPayload)
     .eq("email", cleanEmail);
 
   if (
@@ -699,7 +755,12 @@ export async function handleRecalibrateLocation(
   ) {
     await supabase
       .from("users")
-      .update({ country, state, location })
+      .update({
+        country,
+        state,
+        location,
+        ...(isCurrencyTierSwitch ? { lastUpdated: new Date().toISOString() } : {}),
+      })
       .eq("email", cleanEmail);
   }
 

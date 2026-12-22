@@ -1,32 +1,27 @@
-"use client";
+import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 
-import { useEffect, Suspense } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+export const dynamic = "force-dynamic";
 
-function JoinRedirectInner() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
+export const metadata: Metadata = {
+  title: "Join Paayh",
+  robots: { index: false, follow: false },
+};
 
-  useEffect(() => {
-    const ref = searchParams.get("ref")?.trim();
-    if (ref) {
-      try {
-        localStorage.setItem("paayh_ref_code", ref);
-        document.cookie = `paayh_ref_code=${encodeURIComponent(ref)}; path=/; max-age=2592000; SameSite=Lax`;
-      } catch {}
-      router.replace(`/?ref=${encodeURIComponent(ref)}`);
-    } else {
-      router.replace("/");
-    }
-  }, [router, searchParams]);
+const REF_CODE_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
-  return null;
-}
+export default async function JoinPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const resolved = searchParams ? await searchParams : {};
+  const rawRef = Array.isArray(resolved.ref) ? resolved.ref[0] : resolved.ref;
+  const trimmedRef = typeof rawRef === "string" ? rawRef.trim() : "";
 
-export default function JoinPage() {
-  return (
-    <Suspense fallback={null}>
-      <JoinRedirectInner />
-    </Suspense>
-  );
+  if (trimmedRef && REF_CODE_REGEX.test(trimmedRef)) {
+    redirect(`/?ref=${encodeURIComponent(trimmedRef)}`);
+  }
+
+  redirect("/");
 }

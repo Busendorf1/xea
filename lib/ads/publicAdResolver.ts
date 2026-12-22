@@ -129,11 +129,21 @@ export function isAdRowActiveAndAvailable(row: {
 }
 
 function setL1(adId: string, res: PublicAdResolution) {
-  if (l1PublicAdCache.size >= L1_MAX_ENTRIES) {
+  if (l1PublicAdCache.has(adId)) l1PublicAdCache.delete(adId);
+  else if (l1PublicAdCache.size >= L1_MAX_ENTRIES) {
     const oldestKey = l1PublicAdCache.keys().next().value;
     if (oldestKey) l1PublicAdCache.delete(oldestKey);
   }
   l1PublicAdCache.set(adId, { res, expiresAt: Date.now() + L1_TTL_MS });
+}
+
+function setBoundedMap<V>(map: Map<string, V>, key: string, value: V, max = L1_MAX_ENTRIES) {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= max) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, value);
 }
 
 /**
@@ -210,7 +220,9 @@ export async function resolvePublicAdAvailability(rawId: string): Promise<Public
     }
   })();
 
-  inFlightChecks.set(adId, run);
+  if (inFlightChecks.size < L1_MAX_ENTRIES) {
+    inFlightChecks.set(adId, run);
+  }
   return run;
 }
 
@@ -284,11 +296,14 @@ export async function resolvePublicSharedAdDetail(
         }
 
         if (!isAdRowActiveAndAvailable(row as Record<string, any>)) {
+          if (isRedisReady()) {
+            redisConnection.set(`ad:unavailable:${adId}`, "1", "EX", L2_TTL_SECONDS).catch(() => {});
+          }
           return { available: false, reason: "expired" };
         }
 
         sharedAd = row as Ad;
-        l1AdDetailsCache.set(sharedAd.id, {
+        setBoundedMap(l1AdDetailsCache, sharedAd.id, {
           ad: sharedAd,
           expiresAt: Date.now() + AD_DETAIL_TTL_SECONDS * 1000,
         });
@@ -324,7 +339,7 @@ export async function resolvePublicSharedAdDetail(
           const pubRow = Array.isArray(pubRes?.data) ? pubRes.data[0] : pubRes?.data;
           if (!pubRes?.error && pubRow?.email) {
             profile = formatPublicPublisherProfile(pubRow);
-            l1PublisherProfilesCache.set(pubLower, {
+            setBoundedMap(l1PublisherProfilesCache, pubLower, {
               profile,
               expiresAt: Date.now() + 5 * 60 * 1000,
             });
@@ -362,6 +377,8 @@ export async function resolvePublicSharedAdDetail(
     }
   })();
 
-  inFlightDetailChecks.set(adId, run);
+  if (inFlightDetailChecks.size < L1_MAX_ENTRIES) {
+    inFlightDetailChecks.set(adId, run);
+  }
   return run;
 }

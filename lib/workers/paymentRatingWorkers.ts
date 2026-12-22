@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Worker } from "bullmq";
 import supabaseAdmin from "../utils/dbAdmin";
 import { invalidateCachedProfile } from "../utils/cache";
@@ -8,17 +9,45 @@ import {
   notifyUpgradedUsersFromLevelMap,
 } from "../notifications/milestoneNotifications";
 
+const RELEASE_LOCK_IF_OWNER_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
+async function releaseOwnedLock(redisClient: any, lockKey: string, ownerToken: string): Promise<void> {
+  if (!ownerToken) return;
+  if (typeof redisClient.eval === "function") {
+    try {
+      await redisClient.eval(RELEASE_LOCK_IF_OWNER_LUA, 1, lockKey, ownerToken);
+    } catch (err) {
+      console.warn(`⚠️ Payment Worker: Failed Lua lock release for [${lockKey}]:`, (err as Error)?.message || err);
+    }
+    return;
+  }
+  const cur = await redisClient.get(lockKey).catch(() => null);
+  if (cur === ownerToken) {
+    await redisClient.del(lockKey).catch(() => {});
+  }
+}
+
 export const paymentWorker = new Worker<PaymentJobData>(
   "payment-processing",
   async (job) => {
     const { type, senderEmail, recipientEmail, amount, reference, amountKobo } = job.data;
     const finalAmountKobo = amountKobo ?? Math.round(amount * 100);
-    console.log(`💳 Payment Worker: Processing ${type} job [${reference}] from ${senderEmail} to ${recipientEmail}...`);
-
     const transferRef = reference || job.id || `tx_${Date.now()}`;
+    console.log(`💳 Payment Worker: Processing ${type} job [${transferRef}]...`);
+
     const idempotencyKey = `idempotency:transfer:${transferRef}`;
     const lockKey = `lock:transfer:${transferRef}`;
-    const { default: redisClient } = await import("../redis");
+    const lockOwnerToken = crypto.randomUUID();
+    const { default: redisClient, isRedisReady } = await import("../redis");
+
+    if (!isRedisReady()) {
+      throw new Error(`Payment Worker lock guard unavailable for transfer [${transferRef}] (Redis offline/cooldown). Retrying.`);
+    }
 
     const alreadyCompleted = await redisClient.get(idempotencyKey);
     if (alreadyCompleted === "completed") {
@@ -26,10 +55,9 @@ export const paymentWorker = new Worker<PaymentJobData>(
       return;
     }
 
-    const lockAcquired = await redisClient.set(lockKey, "processing", "EX", 300, "NX");
+    const lockAcquired = await redisClient.set(lockKey, lockOwnerToken, "EX", 300, "NX");
     if (!lockAcquired) {
-      console.warn(`⚠️ Payment Worker: Transfer [${transferRef}] is currently in-flight by another worker instance. Skipping.`);
-      return;
+      throw new Error(`Payment Worker: Transfer [${transferRef}] lock unavailable or currently held by another worker. Retrying.`);
     }
 
     try {
@@ -128,12 +156,12 @@ export const paymentWorker = new Worker<PaymentJobData>(
         ]);
 
         await redisClient.set(idempotencyKey, "completed", "EX", 86400);
-        await redisClient.del(lockKey).catch(() => {});
+        await releaseOwnedLock(redisClient, lockKey, lockOwnerToken);
 
         console.log(`✅ Payment Worker: Completed P2P transfer audit and cache sync for reference [${transferRef}].`);
       }
     } catch (err: unknown) {
-      await redisClient.del(lockKey).catch(() => {});
+      await releaseOwnedLock(redisClient, lockKey, lockOwnerToken);
       console.error(`❌ Payment Worker: Error processing transfer job [${transferRef}]:`, (err as Error)?.message || err);
       throw err;
     }

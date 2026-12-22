@@ -13,7 +13,7 @@
 
 .title {
   font-size: 2.5rem;
-  font-weight: 850;
+  font-weight: 700;
   letter-spacing: -0.04em;
   margin-bottom: 1rem;
   color: var(--foreground);
@@ -38,7 +38,7 @@
 
 .heading {
   font-size: 1.5rem;
-  font-weight: 750;
+  font-weight: 600;
   margin-bottom: 1.25rem;
   color: var(--foreground);
   letter-spacing: -0.02em;
@@ -88,6 +88,10 @@
   .container {
     padding: 0;
     margin: 1.5rem auto;
+  }
+  .hero {
+    padding: 0 1.25rem;
+    margin-bottom: 2.25rem;
   }
   .card {
     padding: 1.5rem 1rem;

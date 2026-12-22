@@ -90,14 +90,15 @@ export async function checkOrCreatePayoutApproval(params: {
     if (fetchErr) {
       const msg = String(fetchErr.message || "").toLowerCase();
       if (fetchErr.code === "42P01" || msg.includes("does not exist")) {
-        // Table not yet migrated: allow L4 owner break-glass only; block others cleanly
-        if (params.makerRole === "L4_SUPER_ADMIN") {
+        // Fail closed in production runtime; allow break-glass L4 only in non-prod/test bootstrap
+        const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
+        if (!isStrictProd && params.makerRole === "L4_SUPER_ADMIN") {
           return { success: true, status: "migration_pending_l4", readyToExecute: true };
         }
         return {
           success: false,
           status: "approval_table_missing",
-          error: "Dual-approval table is not migrated yet. Apply the RBAC migration or escalate to L4 Super Admin.",
+          error: "Dual-approval table is not migrated yet. Apply the RBAC migration before executing gated payouts.",
           httpStatus: 503,
         };
       }
@@ -106,6 +107,21 @@ export async function checkOrCreatePayoutApproval(params: {
 
     if (existing) {
       if ((existing as any).status === "approved") {
+        // Enforce amount binding between approved request and live payout execution
+        const approvedGrossKobo = Math.round(Number((existing as any).gross_amount || 0) * 100);
+        const requestedGrossKobo = Math.round(Number(params.grossAmount || 0) * 100);
+        const approvedNetKobo = Math.round(Number((existing as any).net_amount || 0) * 100);
+        const requestedNetKobo = Math.round(Number(params.netAmount || 0) * 100);
+        if (approvedGrossKobo !== requestedGrossKobo || approvedNetKobo !== requestedNetKobo) {
+          return {
+            success: false,
+            status: "amount_mismatch",
+            requestId: (existing as any).id,
+            readyToExecute: false,
+            error: `Approved payout amount mismatch for [${params.reference}]. Create a fresh approval request.`,
+            httpStatus: 409,
+          };
+        }
         return {
           success: true,
           status: "approved",
@@ -207,8 +223,33 @@ export async function decidePayoutApprovalRequest(params: {
     };
   }
 
+  // Hard Maker != Checker enforcement in code for BOTH approve and reject
+  if (String(r.maker_email || "").toLowerCase().trim() === actorLower) {
+    return {
+      success: false,
+      status: String(r.status),
+      error:
+        params.decision === "reject"
+          ? "Dual-approval violation: Maker cannot reject their own payout request."
+          : "Dual-approval violation: Maker cannot approve their own payout request.",
+      httpStatus: 403,
+    };
+  }
+
   if (params.decision === "reject") {
-    const { error: rejErr } = await supabaseAdmin
+    if (
+      r.status === "pending_l4"
+        ? !hasAdminPermission(params.actorRole, "payouts:approve_l4")
+        : !hasAdminPermission(params.actorRole, "payouts:approve_l3")
+    ) {
+      return {
+        success: false,
+        status: String(r.status),
+        error: "Insufficient RBAC role to reject this payout approval request.",
+        httpStatus: 403,
+      };
+    }
+    const { data: rejectedRow, error: rejErr } = await supabaseAdmin
       .from("payout_approval_requests")
       .update({
         status: "rejected",
@@ -219,10 +260,21 @@ export async function decidePayoutApprovalRequest(params: {
         updated_at: new Date().toISOString(),
       })
       .eq("id", params.requestId)
-      .in("status", ["pending_checker", "pending_l4"]);
+      .in("status", ["pending_checker", "pending_l4"])
+      .neq("maker_email", actorLower)
+      .select("id")
+      .maybeSingle();
 
     if (rejErr) {
       return { success: false, status: "error", error: rejErr.message, httpStatus: 500 };
+    }
+    if (!rejectedRow) {
+      return {
+        success: false,
+        status: "conflict",
+        error: "Approval request was already decided or belongs to the maker.",
+        httpStatus: 409,
+      };
     }
     await recordAdminAuditTrail({
       adminEmail: actorLower,
@@ -232,16 +284,6 @@ export async function decidePayoutApprovalRequest(params: {
       reason: params.reason,
     });
     return { success: true, status: "rejected", requestId: params.requestId, readyToExecute: false };
-  }
-
-  // Hard Maker != Checker enforcement in code (also enforced by DB CHECK constraint)
-  if (String(r.maker_email || "").toLowerCase().trim() === actorLower) {
-    return {
-      success: false,
-      status: String(r.status),
-      error: "Dual-approval violation: Maker cannot approve their own payout request.",
-      httpStatus: 403,
-    };
   }
 
   const nowIso = new Date().toISOString();
@@ -330,4 +372,41 @@ export async function decidePayoutApprovalRequest(params: {
     newState: { nextStatus: "approved", requestId: params.requestId },
   });
   return { success: true, status: "approved", requestId: params.requestId, readyToExecute: true };
+}
+
+/**
+ * Transitions an approved payout request to `executed` atomically so an approval
+ * cannot be replayed across multiple payout dispatches.
+ */
+export async function markPayoutApprovalExecuted(
+  requestId: string | undefined,
+  actorEmail: string
+): Promise<boolean> {
+  if (!requestId) return true;
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("payout_approval_requests")
+      .update({
+        status: "executed",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", requestId)
+      .eq("status", "approved")
+      .select("id")
+      .maybeSingle();
+
+    if (error || !data) {
+      return false;
+    }
+    await recordAdminAuditTrail({
+      adminEmail: actorEmail.toLowerCase().trim(),
+      action: "payout_approval_executed",
+      targetId: requestId,
+      targetType: "payout_approval_requests",
+      reason: "Approval consumed upon payout execution",
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }

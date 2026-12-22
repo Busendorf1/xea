@@ -89,6 +89,55 @@ export async function deleteAuth0IdentitiesByEmail(email: string): Promise<boole
 }
 
 /**
+ * Revokes Auth0 sessions and refresh tokens for all identities registered to this email
+ * when Auth0 Management API credentials are configured (best-effort global sign-out).
+ */
+export async function revokeAuth0SessionsByEmail(email: string): Promise<boolean> {
+  const domain = resolveAuth0Domain();
+  if (!domain) return false;
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  if (!cleanEmail) return false;
+  // Only attempt if explicit Management API client is configured (avoids noisy 403s on regular apps)
+  if (!process.env.AUTH0_MGMT_CLIENT_ID || !process.env.AUTH0_MGMT_CLIENT_SECRET) {
+    return false;
+  }
+  try {
+    const token = await getManagementToken(domain);
+    if (!token) return false;
+
+    const lookup = await fetch(
+      `https://${domain}/api/v2/users-by-email?email=${encodeURIComponent(cleanEmail)}`,
+      { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(4000) }
+    );
+    if (!lookup.ok) return false;
+    const users: Array<{ user_id: string }> = await lookup.json();
+    if (!Array.isArray(users) || users.length === 0) return true;
+
+    const ops = await Promise.allSettled(
+      users.flatMap((u) => {
+        const uid = encodeURIComponent(u.user_id);
+        return [
+          fetch(`https://${domain}/api/v2/users/${uid}/sessions`, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(4000),
+          }),
+          fetch(`https://${domain}/api/v2/users/${uid}/refresh-tokens`, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(4000),
+          }),
+        ];
+      })
+    );
+    return ops.some((r) => r.status === "fulfilled" && (r.value.ok || r.value.status === 404));
+  } catch (err) {
+    console.warn("⚠️ Auth0 session revocation error:", err);
+    return false;
+  }
+}
+
+/**
  * Hide-my-Email relay addresses (privaterelay.appleid.com) are often the account's only
  * identifier. Since we keep no other contact address, deletion also cuts off the relay.
  */

@@ -1,20 +1,14 @@
+import { requireAdminAccess } from "@/lib/security/adminRbac";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getAuthenticatedEmail, verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import { recordSecuritySignal } from "@/lib/security/securitySignals";
 import {
   MAX_WITHDRAWAL_CAP_NGN,
   MIN_WITHDRAWAL_CAP_NGN,
   getWithdrawalCapConfig,
   updateWithdrawalCapConfig,
 } from "@/lib/security/withdrawalSecurityGate";
-import {
-  hasAdminPermission,
-  isAdminIpAllowed,
-  monitorCompromisedAdminAction,
-  resolveAdminRole,
-} from "@/lib/security/adminRbac";
+import { monitorCompromisedAdminAction } from "@/lib/security/adminRbac";
 
 export const dynamic = "force-dynamic";
 
@@ -44,8 +38,11 @@ const updateCapSchema = z.object({
 });
 
 async function requireAdmin(
-  req: NextRequest
-): Promise<{ email: string } | NextResponse> {
+  req: NextRequest,
+  permission: "payouts:read" | "caps:update"
+): Promise<{ email: string } | Response> {
+  const { getAuthenticatedEmail } = await import("@/lib/authHelper");
+  const { recordSecuritySignal } = await import("@/lib/security/securitySignals");
   const sessionEmail = await getAuthenticatedEmail(req);
   if (!sessionEmail) {
     return NextResponse.json(
@@ -53,19 +50,16 @@ async function requireAdmin(
       { status: 401, headers: NO_STORE_HEADERS }
     );
   }
-  const admin = await verifyAdminUser(req);
-  if (!admin) {
+  const gate = await requireAdminAccess(req, permission);
+  if (gate.response) {
     void recordSecuritySignal("admin_access_denied", {
       req,
       email: sessionEmail,
-      detail: "Non-admin access attempt on /api/admin/payouts/cap",
+      detail: `Denied access on /api/admin/payouts/cap (${permission})`,
     });
-    return NextResponse.json(
-      { error: "Forbidden: Admin privilege required." },
-      { status: 403, headers: NO_STORE_HEADERS }
-    );
+    return gate.response;
   }
-  return admin;
+  return gate.admin;
 }
 
 async function computeGlobalOutflowUsage(): Promise<{
@@ -116,8 +110,8 @@ async function computeGlobalOutflowUsage(): Promise<{
 }
 
 export async function GET(req: NextRequest) {
-  const adminOrRes = await requireAdmin(req);
-  if (adminOrRes instanceof NextResponse) return adminOrRes;
+  const adminOrRes = await requireAdmin(req, "payouts:read");
+  if (adminOrRes instanceof Response) return adminOrRes;
 
   try {
     const [config, usage] = await Promise.all([
@@ -152,8 +146,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const adminOrRes = await requireAdmin(req);
-  if (adminOrRes instanceof NextResponse) return adminOrRes;
+  const adminOrRes = await requireAdmin(req, "caps:update");
+  if (adminOrRes instanceof Response) return adminOrRes;
 
   try {
     const body = await req.json().catch(() => null);
@@ -173,19 +167,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const access = await resolveAdminRole(adminOrRes.email);
-    if (!access.isActive || !hasAdminPermission(access.role, "caps:update")) {
-      return NextResponse.json(
-        { error: "Forbidden: L3 Finance/Risk or L4 Super Admin role required to modify withdrawal caps." },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
-    if (!isAdminIpAllowed(access, req)) {
-      return NextResponse.json(
-        { error: "Forbidden: Request IP is not in this admin role's allowlist." },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
     await monitorCompromisedAdminAction({
       adminEmail: adminOrRes.email,
       action: "update_withdrawal_cap",

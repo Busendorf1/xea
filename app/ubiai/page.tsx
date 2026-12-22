@@ -42,6 +42,7 @@ export default function UbiAiPage() {
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const timeoutsRef = useRef<number[]>([]);
+  const intervalsRef = useRef<number[]>([]);
 
   useEffect(() => {
     try {
@@ -88,12 +89,16 @@ export default function UbiAiPage() {
     return () => {
       timeoutsRef.current.forEach((t) => window.clearTimeout(t));
       timeoutsRef.current = [];
+      intervalsRef.current.forEach((id) => window.clearInterval(id));
+      intervalsRef.current = [];
     };
   }, []);
 
   const clearTimers = () => {
     timeoutsRef.current.forEach((t) => window.clearTimeout(t));
     timeoutsRef.current = [];
+    intervalsRef.current.forEach((id) => window.clearInterval(id));
+    intervalsRef.current = [];
   };
 
   const addTimeout = (fn: () => void, ms: number) => {
@@ -192,13 +197,14 @@ export default function UbiAiPage() {
       index += chunkLength;
       if (index >= targetText.length) {
         window.clearInterval(intervalId);
+        intervalsRef.current = intervalsRef.current.filter((id) => id !== intervalId);
         setStreamingAiText(targetText);
         onDone();
       } else {
         setStreamingAiText(targetText.slice(0, index));
       }
     }, interval);
-    timeoutsRef.current.push(intervalId);
+    intervalsRef.current.push(intervalId);
   };
 
   const finishTurn = (res: Resolution, finalMessageText: string, phrase: string | null) => {
@@ -375,7 +381,15 @@ export default function UbiAiPage() {
             pageState={pageState}
             previewFlash={previewFlash}
             onResetBaseline={handleResetBaseline}
-            onGoHome={() => setView("start")}
+            onGoHome={() => {
+              clearTimers();
+              setIsAiThinking(false);
+              setStreamingAiText(null);
+              setActiveTools([]);
+              setActivePhrase(null);
+              setInterimNote(null);
+              setView("start");
+            }}
           />
           <SimulatorChatFeed
             chatScrollRef={chatScrollRef}

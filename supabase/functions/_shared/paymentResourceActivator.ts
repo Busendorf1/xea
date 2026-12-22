@@ -667,6 +667,8 @@ export async function activatePaidResource(
     const addDays = Math.max(0, Math.floor(Number(metadata.additional_days ?? metadata.addDays ?? metadata.additionalDays ?? 0)));
     const nextDays = Math.min(90, currentDays + addDays);
 
+    const explicitCurrency = String(metadata.currency ?? "").trim().toUpperCase();
+    const isExplicitUsdInput = explicitCurrency === "USD";
     const currentDaily = Number(hl.bid_price || 0) > 0 ? Number(hl.bid_price) : floorNgn;
     const canonicalCustomNgn = Number(metadata.custom_priority_bid_ngn ?? 0);
     const rawCustomPriority = Number(metadata.customPriorityBid ?? metadata.custom_priority_bid ?? 0);
@@ -674,7 +676,7 @@ export async function activatePaidResource(
       Number.isFinite(canonicalCustomNgn) && canonicalCustomNgn > 0
         ? canonicalCustomNgn
         : Number.isFinite(rawCustomPriority) && rawCustomPriority > 0
-          ? isUsdUser && rawCustomPriority < 2000
+          ? isExplicitUsdInput
             ? convertUsdToNgnEdge(rawCustomPriority)
             : rawCustomPriority
           : 0;
@@ -685,7 +687,7 @@ export async function activatePaidResource(
       : Math.round((baseDaily + customPriorityNgn / Math.max(1, nextDays)) * 100) / 100;
     if (!isHlAdminPost && customPriorityNgn <= 0 && rawNewBid !== undefined && rawNewBid !== null && Number.isFinite(Number(rawNewBid)) && Number(rawNewBid) > 0) {
       const parsedBid = Number(rawNewBid);
-      const normalizedBid = isUsdUser && parsedBid < 2000 ? convertUsdToNgnEdge(parsedBid) : parsedBid;
+      const normalizedBid = isExplicitUsdInput ? convertUsdToNgnEdge(parsedBid) : parsedBid;
       newBid = Math.max(baseDaily, normalizedBid);
     }
     if (!isHlAdminPost) {

@@ -1,5 +1,9 @@
 import React from "react";
+import { MIN_WITHDRAWAL_NGN, PAAYH_PLATFORM_FEE_NGN } from "@/lib/utils/currency";
 import styles from "./page.module.css";
+
+const MIN_WALLET_RESERVE_NGN = 100;
+const MIN_BALANCE_TO_WITHDRAW_NGN = MIN_WITHDRAWAL_NGN + MIN_WALLET_RESERVE_NGN;
 
 export default function TermsEligibilityAndEarnSections() {
   return (
@@ -91,10 +95,10 @@ export default function TermsEligibilityAndEarnSections() {
         <p>
           <strong>3.2 Verified Focus and Reward Share:</strong> Monetized Listeners who complete verified human focus
           on eligible campaigns receive a transparent share of the promotional value created, starting at a 49.2 percent
-          baseline share after 20 seconds of focus and scaling up to an 82 percent maximum share across the extended
-          focus window up to 40 seconds, with Paayh retaining a minimum 18 percent platform service charge. Reward
-          amounts depend on active campaign pricing, verified focus duration, and account standing, and Paayh does not
-          guarantee any fixed income or minimum earnings.
+          baseline share after 20 seconds of mandatory focus and scaling up to an 82 percent maximum share across the
+          optional extended focus window up to 40 seconds total, with Paayh retaining a minimum 18 percent charge on
+          promotional value created. Reward amounts depend on active campaign pricing, verified focus duration, and
+          account standing, and Paayh does not guarantee any fixed income or minimum earnings.
         </p>
         <p>
           <strong>3.3 Attention Worth Tiers and Holding Caps:</strong> As monetized Listeners accumulate verified
@@ -115,9 +119,11 @@ export default function TermsEligibilityAndEarnSections() {
         </p>
         <p>
           <strong>3.6 Direct Referral and Agent Rewards:</strong> Paayh offers a strictly single level direct referral
-          program. Eligible members earn a 1 percent promotional commission, and registered Agents earn a 2 percent
-          promotional commission, calculated solely on positive net attention earnings credited to users they directly
-          invited. There are no multi level commissions, downline payouts, or recruitment bonuses.
+          program. For each directly invited earner who unlocks monetization and receives positive campaign attention
+          earnings, a single-tier commission is deducted from the earner&apos;s share and credited to their direct
+          referrer: 1 percent if the earner is not a registered Agent, or 2 percent if the earner is a registered Agent.
+          There are no multi level commissions, downline payouts, or recruitment bonuses. The separate Affiliate Program
+          remains 1.8 percent of campaign impression value under its dedicated program terms.
         </p>
       </section>
 
@@ -143,8 +149,12 @@ export default function TermsEligibilityAndEarnSections() {
         <p>
           <strong>4.3 Bank Withdrawals and Rail Fees:</strong> Bank withdrawals require your Wallet PIN, your
           registered phone number, and a valid settlement bank account. Withdrawals are processed in Nigerian Naira
-          through our licensed payment partner, Korapay Technologies Limited, subject to applicable statutory transfer
-          fees and minimum withdrawal thresholds shown in your wallet before confirmation.
+          through our licensed payment partner, Korapay Technologies Limited. The minimum NGN withdrawal is ₦
+          {MIN_WITHDRAWAL_NGN} (or $1 USD equivalent), and a mandatory ₦{MIN_WALLET_RESERVE_NGN} unwithdrawable reserve
+          must remain in your wallet after every withdrawal—meaning NGN withdrawals begin at an available balance of ₦
+          {MIN_BALANCE_TO_WITHDRAW_NGN}. A ₦{PAAYH_PLATFORM_FEE_NGN} (or $0.01 USD) Paayh transaction fee applies
+          alongside applicable Korapay NUBAN transfer charges (currently ₦53.75 per payout, inclusive of 7.5% VAT), all
+          shown in your wallet before confirmation.
         </p>
       </section>
 

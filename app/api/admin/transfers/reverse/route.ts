@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import {
@@ -9,13 +8,13 @@ import {
   recordAdminAuditTrail,
 } from "@/lib/security/adminGuard";
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Unauthorized: Administrator access required" }, { status: 403 });
-    }
-    const adminEmail = admin.email;
+    const gate = await requireAdminAccess(req, "transfers:reverse");
+    if (gate.response) return gate.response;
+    const adminEmail = gate.admin.email;
 
     const body = await req.json();
     const { reference, reason } = body;

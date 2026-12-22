@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createHash, createHmac, timingSafeEqual } from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
-import redisConnection from "@/lib/redis";
+import redisConnection, { isRedisQuotaExceeded, isRedisReady } from "@/lib/redis";
 import { KoraService } from "@/lib/payment/kora";
 import { extractKoraFee } from "@/lib/payment/koraTypesAndUtils";
 import { processSuccessfulPayment } from "@/lib/payment/processPayment";
@@ -18,8 +18,16 @@ function safeCompareHex(a: string, b: string): boolean {
   return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
 }
 
+const RELEASE_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
 export async function POST(req: NextRequest) {
   let lockKey: string | null = null;
+  let lockOwnerToken = "";
   let dbEventKey: string | null = null;
   try {
     const signature = req.headers.get("x-korapay-signature");
@@ -112,7 +120,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ received: true, ignored: true, status: statusNorm || "pending" }, { status: 200 });
     }
 
-    // 2. Durable PostgreSQL Idempotency Lock (fail closed on duplicate even if Redis is offline)
+    // 2. Durable PostgreSQL Idempotency Lock (authoritative; works even when Redis is offline/quota-hit)
     const payloadHash = createHash("sha256").update(bodyText).digest("hex");
     const candidateEventKey = `${reference}:${event}:${statusNorm || "unknown"}`;
 
@@ -135,16 +143,26 @@ export async function POST(req: NextRequest) {
     }
     dbEventKey = candidateEventKey;
 
-    // Secondary fast Redis lock (scoped by terminal status too)
-    lockKey = `kora:webhook:lock:${reference}:${event}:${statusNorm}`;
-    try {
-      const acquired = await redisConnection.set(lockKey, "PROCESSED", "EX", 86400, "NX");
-      if (!acquired) {
-        console.warn(`⚠️ Duplicate Kora Webhook Event ignored (Redis Lock): ${event} [${reference}]`);
-        return NextResponse.json({ message: "Event already processed" }, { status: 200 });
+    // Secondary fast Redis lock (gated on isRedisReady; NEVER poisons webhook_events when Redis is offline/quota-hit)
+    if (isRedisReady() && !isRedisQuotaExceeded()) {
+      const candidateLockKey = `kora:webhook:lock:${reference}:${event}:${statusNorm}`;
+      const ownerToken = createHash("sha256").update(`${candidateEventKey}:${Date.now()}:${Math.random()}`).digest("hex").slice(0, 32);
+      try {
+        const acquired = await redisConnection.set(candidateLockKey, ownerToken, "EX", 86400, "NX");
+        if (acquired) {
+          lockKey = candidateLockKey;
+          lockOwnerToken = ownerToken;
+        } else if (isRedisReady() && !isRedisQuotaExceeded()) {
+          // Redis remained healthy and explicitly reported an active duplicate lock
+          console.warn(`⚠️ Duplicate Kora Webhook Event ignored (Redis Lock): ${event} [${reference}]`);
+          return NextResponse.json({ message: "Event already processed" }, { status: 200 });
+        } else {
+          // Redis dropped or tripped quota cooldown mid-flight — proceed under authoritative DB lock
+          console.warn(`⚠️ Kora Webhook Redis lock degraded mid-flight (continuing under DB lock): ${event} [${reference}]`);
+        }
+      } catch (redisErr) {
+        console.warn("⚠️ Kora Webhook Redis lock warning (DB lock active):", redisErr);
       }
-    } catch (redisErr) {
-      console.warn("⚠️ Kora Webhook Redis lock warning (DB lock active):", redisErr);
     }
 
     // 3. Await Deterministic Processing (with Kora API Cross-Verification) Before Returning 200 OK
@@ -152,8 +170,10 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ received: true }, { status: 200 });
   } catch (err: any) {
-    if (lockKey) {
-      await redisConnection.del(lockKey).catch(() => {});
+    if (lockKey && lockOwnerToken && isRedisReady()) {
+      if (typeof (redisConnection as any).eval === "function") {
+        await (redisConnection as any).eval(RELEASE_LOCK_LUA, 1, lockKey, lockOwnerToken).catch(() => {});
+      }
     }
     if (dbEventKey) {
       try {
@@ -222,7 +242,7 @@ async function executeKoraWebhook(
         ...(actualFee !== undefined ? { kora_fee: actualFee, gateway_fee: actualFee } : {}),
         kora_data: data,
       });
-      console.log(`✅ Kora Webhook: Withdrawal finalized successfully for ${payment.user_email} [${canonicalRef}]`);
+      console.log(`✅ Kora Webhook: Withdrawal finalized successfully [${canonicalRef}]`);
     } else if (isFailed && (verifiedStatus === "failed" || verifiedStatus === "reversed")) {
       const outcome = verifiedStatus === "reversed" || event === "transfer.reversed" ? "reversed" : "failed";
       await settleWithdrawalByReference(
@@ -231,7 +251,7 @@ async function executeKoraWebhook(
         data.message || "Payout rejected or reversed by bank",
         { kora_data: data }
       );
-      console.log(`⚠️ Kora Webhook: Withdrawal ${outcome} and refunded for ${payment.user_email} [${canonicalRef}]`);
+      console.log(`⚠️ Kora Webhook: Withdrawal ${outcome} and refunded [${canonicalRef}]`);
     } else {
       throw new Error(`Kora Webhook payout verification mismatch: webhook=${data?.status}, api=${verifiedStatus}`);
     }
@@ -263,12 +283,12 @@ async function executeKoraWebhook(
     if (userEmail) {
       await invalidateCachedProfile(String(userEmail).toLowerCase().trim());
     }
-    console.log(`✅ Kora Webhook: Inbound payment processed successfully for ${userEmail} [${canonicalRef}]`);
+    console.log(`✅ Kora Webhook: Inbound payment processed successfully [${canonicalRef}]`);
   } else if (isFailed) {
     if (verifiedChargeStatus !== "failed" && verifiedChargeStatus !== "expired" && verifiedChargeStatus !== "abandoned") {
       throw new Error(`Kora Webhook failed-charge verification mismatch: webhook=${data?.status}, api=${verifiedChargeStatus}`);
     }
-    if (payment && payment.status !== "failed" && payment.status !== "success") {
+    if (payment && (payment.status === "pending" || payment.status === "processing")) {
       await supabaseAdmin
         .from("payments")
         .update({
@@ -279,7 +299,8 @@ async function executeKoraWebhook(
             ...(payment.metadata || {}),
           },
         })
-        .eq("reference", canonicalRef);
+        .eq("reference", canonicalRef)
+        .in("status", ["pending", "processing"]);
     }
   }
 }

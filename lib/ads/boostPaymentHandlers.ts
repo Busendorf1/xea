@@ -35,6 +35,13 @@ export interface BoostPaymentContext {
   interest?: unknown;
 }
 
+const RELEASE_OWNED_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
 export async function executeBoostWalletPayment(ctx: BoostPaymentContext): Promise<NextResponse> {
   const {
     ad,
@@ -51,11 +58,12 @@ export async function executeBoostWalletPayment(ctx: BoostPaymentContext): Promi
   } = ctx;
 
   const walletLockKey = `lock:wallet:${emailLower}`;
+  const walletLockToken = crypto.randomUUID();
   let lockAcquired = false;
 
   try {
     if (isRedisReady()) {
-      const acquired = await redisConnection.set(walletLockKey, "1", "EX", 15, "NX").catch(() => null);
+      const acquired = await redisConnection.set(walletLockKey, walletLockToken, "EX", 60, "NX").catch(() => null);
       if (!acquired) {
         return NextResponse.json(
           { error: "Another wallet transaction is currently in progress. Please wait a moment." },
@@ -92,15 +100,36 @@ export async function executeBoostWalletPayment(ctx: BoostPaymentContext): Promi
       });
     } catch (dbApplyErr: any) {
       console.error("❌ Boost DB apply failed; rolling back wallet deduction:", dbApplyErr);
-      await refundWalletDeductionAtomic(emailLower, totalCost, "boost_db_apply_failed", reference).catch(() => {});
+      let refundSucceeded = false;
+      try {
+        await refundWalletDeductionAtomic(emailLower, totalCost, "boost_db_apply_failed", reference);
+        refundSucceeded = true;
+      } catch (refundErr) {
+        console.error(
+          JSON.stringify({
+            level: "critical",
+            event: "boost_refund_failed",
+            reference,
+            adId,
+            amount: totalCost,
+            error: refundErr instanceof Error ? refundErr.message : String(refundErr),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
       return NextResponse.json(
-        { error: "Failed to apply campaign boost. Your wallet balance has been restored." },
+        {
+          error: refundSucceeded
+            ? "Failed to apply campaign boost. Your wallet balance has been restored."
+            : "Failed to apply campaign boost. Your refund is queued for immediate reconciliation; please check your statement or contact support.",
+          ...(refundSucceeded ? {} : { needsReconciliation: true, reference }),
+        },
         { status: 500 }
       );
     }
 
     try {
-      await supabaseAdmin.from("payments").insert({
+      const { error: boostPayErr } = await supabaseAdmin.from("payments").insert({
         user_email: emailLower,
         reference,
         amount: totalCost,
@@ -120,6 +149,9 @@ export async function executeBoostWalletPayment(ctx: BoostPaymentContext): Promi
           non_refundable: true,
         },
       });
+      if (boostPayErr) {
+        console.error("❌ Boost payment log insert failed:", reference, boostPayErr);
+      }
     } catch (payLogErr) {
       console.warn("⚠️ Boost payment log notice:", payLogErr);
     }
@@ -162,8 +194,17 @@ export async function executeBoostWalletPayment(ctx: BoostPaymentContext): Promi
         : `Boosted with ₦${totalCost.toLocaleString()}! Priority feed delivery is now active.`,
     });
   } finally {
-    if (lockAcquired) {
-      await redisConnection.del(walletLockKey).catch(() => {});
+    if (lockAcquired && isRedisReady()) {
+      if (typeof (redisConnection as any).eval === "function") {
+        await (redisConnection as any)
+          .eval(RELEASE_OWNED_LOCK_LUA, 1, walletLockKey, walletLockToken)
+          .catch(() => {});
+      } else {
+        const cur = await redisConnection.get(walletLockKey).catch(() => null);
+        if (cur === walletLockToken) {
+          await redisConnection.del(walletLockKey).catch(() => {});
+        }
+      }
     }
   }
 }

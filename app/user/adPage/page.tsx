@@ -1,12 +1,17 @@
 import { redirect } from "next/navigation";
 
-export default async function AdPage(props: {
-  searchParams?: Promise<{ id?: string }>;
+export default async function AdPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const params = await props.searchParams;
-  const query = new URLSearchParams({ view: "adPage" });
-  if (typeof params?.id === "string" && params.id.trim()) {
-    query.set("id", params.id.trim());
+  const resolved = searchParams ? await searchParams : {};
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(resolved)) {
+    if (k === "view") continue;
+    if (typeof v === "string" && v.trim()) query.set(k, v.trim());
+    else if (Array.isArray(v)) v.forEach((item) => { if (typeof item === "string" && item.trim()) query.append(k, item.trim()); });
   }
+  query.set("view", "adPage");
   redirect(`/logged-in?${query.toString()}`);
 }

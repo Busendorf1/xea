@@ -6,7 +6,6 @@ export const HOLDING_CAP_PER_TIER = 30000;
 export const CLICKS_PER_ATW_STEP = 500;
 export const DEFAULT_ATTENTION_WORTH_SCORE = 0.1;
 export const MAX_ATTENTION_WORTH_SCORE = 1000000;
-export const EARNER_AD_SHARE_RATE = 0.6;
 
 export const STAR_RATING_INCREMENTS: Record<number, number> = {
   1: 0.01,

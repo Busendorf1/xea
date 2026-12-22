@@ -1,12 +1,48 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { checkAccountBlockedEdge, getVerifiedUserEmail } from "../_shared/auth.ts";
+import {
+  checkAccountBlockedEdge,
+  getVerifiedUserEmail,
+  invalidateEdgeAuthCacheForUser,
+} from "../_shared/auth.ts";
 import {
   errorResponse,
   handleCorsOptions,
   jsonResponse,
   withCors,
 } from "../_shared/cors.ts";
+import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+
+function getUserClientIp(req: Request): string {
+  const cfIp = (req.headers.get("cf-connecting-ip") || "").trim();
+  if (cfIp) return cfIp;
+  const realIp = (req.headers.get("x-real-ip") || "").trim();
+  if (realIp) return realIp;
+  const xff = (req.headers.get("x-forwarded-for") || "").trim();
+  if (xff) {
+    const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  return "unknown";
+}
+
+async function hashBearerForRevocation(req: Request): Promise<string> {
+  const raw =
+    req.headers.get("x-user-authorization") ||
+    req.headers.get("authorization") ||
+    "";
+  if (!raw.toLowerCase().startsWith("bearer ")) return "";
+  const token = raw.slice(7).trim();
+  if (!token) return "";
+  try {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+    return Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return "";
+  }
+}
 import {
   handleAgentNetwork,
   handleAgentOptOut,
@@ -53,6 +89,16 @@ serve(async (req: Request) => {
     }
 
     if (action === "member_count") {
+      const ip = getUserClientIp(req);
+      const countRl = await checkEdgeRateLimit(`user:ip:member_count:${ip}`, 60, 60);
+      if (!countRl.allowed) {
+        return withCors(
+          errorResponse("Too many requests. Please wait a moment.", 429, {
+            retryAfter: countRl.retryAfter,
+          }),
+          req,
+        );
+      }
       let count = 0;
       let updatedAt = new Date().toISOString();
       try {
@@ -124,7 +170,10 @@ serve(async (req: Request) => {
     }
 
     if (verifiedEmail !== "service_role") {
-      const blockStatus = await checkAccountBlockedEdge(supabase, cleanEmail);
+      const [blockStatus, actionRl] = await Promise.all([
+        checkAccountBlockedEdge(supabase, cleanEmail),
+        checkEdgeRateLimit(`user:${action}:${cleanEmail}`, 90, 60),
+      ]);
       if (blockStatus.blocked) {
         return withCors(
           errorResponse(
@@ -141,6 +190,44 @@ serve(async (req: Request) => {
           req,
         );
       }
+      if (!actionRl.allowed) {
+        return withCors(
+          errorResponse("Too many requests. Please wait a moment.", 429, {
+            retryAfter: actionRl.retryAfter,
+          }),
+          req,
+        );
+      }
+    }
+
+    if (action === "logout" || action === "sign_out") {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const tokenDigest = await hashBearerForRevocation(req);
+      const { error: revErr } = await supabase
+        .from("users")
+        .update({ sessions_revoked_at: nowIso })
+        .eq("email", cleanEmail);
+      if (revErr) {
+        console.error("user-action logout sessions_revoked_at update error:", revErr.message || revErr);
+      }
+      const cmds: Array<Array<string | number>> = [
+        ["SET", `revoked_before:${cleanEmail}`, String(nowMs), "EX", 604800],
+        ["SET", `wallet_unlock_revoked_before:${cleanEmail}`, String(nowMs), "EX", 600],
+        ["DEL", `auth:status:${cleanEmail}`],
+      ];
+      if (tokenDigest) {
+        cmds.push(["SET", `auth:revoked_token:${tokenDigest}`, "1", "EX", 604800]);
+      }
+      await upstashPipeline(cmds, 2500).catch(() => null);
+      invalidateEdgeAuthCacheForUser(cleanEmail);
+      if (revErr) {
+        return withCors(
+          errorResponse("Failed to complete global sign-out.", 500),
+          req,
+        );
+      }
+      return withCors(jsonResponse({ success: true, revokedAt: nowIso }), req);
     }
 
     if (action === "boot_bundle") {
@@ -199,7 +286,7 @@ serve(async (req: Request) => {
       action === "reset" ||
       action === "lock"
     ) {
-      return withCors(await handleWalletPinAction(supabase, cleanEmail, action, body), req);
+      return withCors(await handleWalletPinAction(supabase, cleanEmail, action, body, req), req);
     }
     if (action === "get_notifications") {
       return withCors(await handleGetNotifications(supabase, cleanEmail), req);

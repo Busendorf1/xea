@@ -32,15 +32,32 @@ export default function NewsletterForm() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ email: parseResult.data.email }),
           });
-          const data = await res.json();
-          if (data.error) {
+          let data: { error?: string; message?: string } | null = null;
+          try {
+            data = await res.json();
+          } catch {
+            data = null;
+          }
+          if (!res.ok) {
+            showAppleAlert(
+              data?.error || "Unable to subscribe right now. Please try again shortly.",
+              "error"
+            );
+          } else if (data?.error) {
             showAppleAlert(data.error, "error");
-          } else if (data.message) {
-            showAppleAlert(data.message, "success", "Subscribed");
+          } else {
+            showAppleAlert(
+              data?.message || "Thank you for subscribing to Paayh updates.",
+              "success",
+              "Subscribed"
+            );
             if (emailInput) emailInput.value = "";
           }
         } catch {
-          showAppleAlert("Subscribed to newsletter updates.", "success", "Subscribed");
+          showAppleAlert(
+            "Network error. Please check your connection and try again.",
+            "error"
+          );
         } finally {
           setNewsletterSubmitting(false);
         }

@@ -564,11 +564,11 @@ export async function validateAndComputeAdPricingEdge(
     : Math.round(convertUsdToNgnEdge(computedTotalCost));
 
   if (parsedClientTotal !== null) {
-    const tolLocal = comparisonCurrency === "USD" ? 0.51 : 1;
+    const tolLocal = comparisonCurrency === "USD" ? 0.015 : 1;
     const matchesDirect = Math.abs(parsedClientTotal - computedTotalCost) <= tolLocal;
     const matchesNgnFromUsd =
       currency === "USD" &&
-      Math.abs(convertUsdToNgnEdge(parsedClientTotal) - canonicalTotalCostNgn) <= Math.max(760, parsedImpressions * 0.75);
+      Math.abs(convertUsdToNgnEdge(parsedClientTotal) - canonicalTotalCostNgn) <= 16;
     const matchesCanonicalNgn = Math.abs(parsedClientTotal - canonicalTotalCostNgn) <= 1;
     if (!matchesDirect && !matchesNgnFromUsd && !matchesCanonicalNgn) {
       return { ok: false, status: 400, error: "Total cost validation mismatch." };

@@ -22,7 +22,10 @@ export function useLocationRecalibration({
     if (!enabled || typeof window === "undefined") return;
 
     const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
-    const lastCheckStr = localStorage.getItem("paayh_last_geo_recalibrate");
+    let lastCheckStr: string | null = null;
+    try {
+      lastCheckStr = localStorage.getItem("paayh_last_geo_recalibrate");
+    } catch {}
     const lastCheckTime = lastCheckStr ? Number(lastCheckStr) : 0;
     const now = Date.now();
 
@@ -30,14 +33,25 @@ export function useLocationRecalibration({
     if (now - lastCheckTime < TWENTY_FOUR_HOURS_MS || isExecutingRef.current) return;
 
     isExecutingRef.current = true;
+    let cancelled = false;
+    let delayTimer: number | null = null;
 
     const recalibrate = async () => {
       try {
         // Defer 5 seconds so initial feed, animations, and critical assets load with 0 network contention
-        await new Promise((r) => setTimeout(r, 5000));
+        await new Promise<void>((resolve) => {
+          delayTimer = window.setTimeout(() => {
+            delayTimer = null;
+            resolve();
+          }, 5000);
+        });
+        if (cancelled) return;
 
         const res = await detectGpsLocation();
-        localStorage.setItem("paayh_last_geo_recalibrate", String(Date.now()));
+        if (cancelled) return;
+        try {
+          localStorage.setItem("paayh_last_geo_recalibrate", String(Date.now()));
+        } catch {}
 
         if (!res.country) return;
 
@@ -77,7 +91,7 @@ export function useLocationRecalibration({
             }),
           });
 
-          if (apiRes.ok) {
+          if (!cancelled && apiRes.ok) {
             const data = await apiRes.json();
             if (data.updated) {
               window.dispatchEvent(
@@ -95,6 +109,14 @@ export function useLocationRecalibration({
       }
     };
 
-    recalibrate();
+    void recalibrate();
+    return () => {
+      cancelled = true;
+      if (delayTimer !== null) {
+        window.clearTimeout(delayTimer);
+        delayTimer = null;
+        isExecutingRef.current = false;
+      }
+    };
   }, [userCountry, userState, userLocation, enabled]);
 }

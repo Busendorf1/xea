@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { useTheme } from "../ThemeProvider";
 import { ALL_INDUSTRIES, ALL_INTERESTS } from "@/lib/categoryTargetingMap";
-import type { AdminTab } from "./AdminLayoutAndCampaignTabs";
+import { VALID_ADMIN_TABS, type AdminTab } from "./AdminLayoutAndCampaignTabs";
 import type { DirectAdFormState, DirectHighlightFormState } from "./AdminDirectPostTab";
 import { DEFAULT_DIRECT_AD_FORM } from "./actions/useAdminAdCampaignActions";
 import { DEFAULT_DIRECT_HIGHLIGHT_FORM } from "./actions/useAdminHighlightCampaignActions";
@@ -96,39 +96,30 @@ export function useAdminDashboardState() {
   const [inspectingMarketAd, setInspectingMarketAd] = useState<any | null>(null);
   const [inspectingMarketAdId, setInspectingMarketAdId] = useState<string | null>(null);
 
-  // Quick Stats State (hydrated synchronously from sessionStorage for 0ms Overview load)
-  const [stats, setStats] = useState(() => {
-    const fallback = {
-      totalUsers: 0,
-      monetizedUsers: 0,
-      suspendedUsers: 0,
-      totalBalance: 0,
-      totalWithdrawal: 0,
-      pendingAdsCount: 0,
-      activeAdsCount: 0,
-      pendingHighlightsCount: 0,
-      activeHighlightsCount: 0,
-      totalViews: 0,
-      totalSeen: 0,
-      totalCtaClicks: 0,
-      totalClicks: 0,
-      totalPollVotes: 0,
-      totalMutuals: 0,
-      clickRate: 0,
-      ctr: 0,
-      totalFraudIntercepted: 0,
-      totalAdSpend: 0,
-      reportedCount: 0,
-      helpTicketsCount: 0,
-      pausedAdsCount: 0,
-    };
-    if (typeof window !== "undefined") {
-      try {
-        const cached = sessionStorage.getItem("paayh_admin_stats_cache");
-        if (cached) return { ...fallback, ...JSON.parse(cached) };
-      } catch {}
-    }
-    return fallback;
+  // Quick Stats State (hydrated inside useEffect to prevent SSR/CSR hydration mismatch)
+  const [stats, setStats] = useState({
+    totalUsers: 0,
+    monetizedUsers: 0,
+    suspendedUsers: 0,
+    totalBalance: 0,
+    totalWithdrawal: 0,
+    pendingAdsCount: 0,
+    activeAdsCount: 0,
+    pendingHighlightsCount: 0,
+    activeHighlightsCount: 0,
+    totalViews: 0,
+    totalSeen: 0,
+    totalCtaClicks: 0,
+    totalClicks: 0,
+    totalPollVotes: 0,
+    totalMutuals: 0,
+    clickRate: 0,
+    ctr: 0,
+    totalFraudIntercepted: 0,
+    totalAdSpend: 0,
+    reportedCount: 0,
+    helpTicketsCount: 0,
+    pausedAdsCount: 0,
   });
 
   // DLQ Queues state
@@ -156,13 +147,39 @@ export function useAdminDashboardState() {
     try {
       const cached = sessionStorage.getItem("paayh_admin_stats_cache");
       if (cached) {
-        setOverviewLoaded(true);
+        const parsed = JSON.parse(cached);
+        if (parsed && typeof parsed === "object") {
+          setStats((prev) => ({ ...prev, ...parsed }));
+          setOverviewLoaded(true);
+        }
       }
     } catch {}
     try {
       const savedBalance = localStorage.getItem("admin_show_balance");
       if (savedBalance !== null) setShowAdminBalance(savedBalance === "true");
     } catch {}
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const urlTab = params.get("tab") as AdminTab | null;
+      if (urlTab && VALID_ADMIN_TABS.includes(urlTab)) {
+        setActiveTab(urlTab);
+      }
+    } catch {}
+
+    const handlePopState = () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const urlTab = params.get("tab") as AdminTab | null;
+        if (urlTab && VALID_ADMIN_TABS.includes(urlTab)) {
+          setActiveTab(urlTab);
+        } else {
+          setActiveTab("overview");
+        }
+      } catch {}
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
   const toggleAdminBalance = () => {

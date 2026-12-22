@@ -51,6 +51,138 @@ export async function checkEdgeEarnTokenReplay(
   return { ok: true, tokenHash };
 }
 
+export const ATTENTION_PACE_TTL_SEC = 12;
+
+const ACQUIRE_EARN_LOCK_AND_PACE_LUA = `
+if redis.call("EXISTS", KEYS[1]) == 1 or redis.call("EXISTS", KEYS[2]) == 1 then
+  return {0, "TOKEN_REPLAYED"}
+end
+if redis.call("EXISTS", KEYS[3]) == 1 then
+  return {0, "CLAIM_IN_PROGRESS"}
+end
+if redis.call("EXISTS", KEYS[4]) == 1 then
+  return {0, "RATE_PACING"}
+end
+redis.call("SET", KEYS[3], ARGV[1], "EX", 30, "NX")
+redis.call("SET", KEYS[4], ARGV[1], "EX", ${ATTENTION_PACE_TTL_SEC}, "NX")
+return {1, "OK"}
+`;
+
+const RELEASE_OWNER_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
+const BURN_AFTER_PACE_LUA = `
+if redis.call("EXISTS", KEYS[1]) == 1 or redis.call("EXISTS", KEYS[2]) == 1 then
+  return {0, "TOKEN_REPLAYED"}
+end
+if redis.call("EXISTS", KEYS[4]) == 1 then
+  return {0, "RATE_PACING"}
+end
+redis.call("SET", KEYS[1], ARGV[1], "EX", 7500, "NX")
+redis.call("SET", KEYS[2], ARGV[1], "EX", 7500, "NX")
+redis.call("SET", KEYS[3], "1", "EX", 7500, "NX")
+redis.call("SET", KEYS[4], "1", "EX", ${ATTENTION_PACE_TTL_SEC}, "NX")
+return {1, "OK"}
+`;
+
+export async function acquireEdgeEarnClaimLockAndPace(
+  cleanEmail: string,
+  tokenHash: string,
+): Promise<
+  | { ok: true; lockOwner: string; lockedInRedis: boolean }
+  | { ok: false; code: string; status: number; error: string }
+> {
+  if (!tokenHash) return { ok: true, lockOwner: "", lockedInRedis: false };
+  const hasRedisConfig = Boolean(
+    (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim() &&
+      (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
+  );
+  const lockOwner = crypto.randomUUID();
+  const res = await upstashPipeline([
+    [
+      "EVAL",
+      ACQUIRE_EARN_LOCK_AND_PACE_LUA,
+      4,
+      `used:feed_token:${tokenHash}`,
+      `used:earn_token:${tokenHash}`,
+      `lock:earn_claim:${tokenHash}`,
+      `lock:attention_pace:${cleanEmail}`,
+      lockOwner,
+    ],
+  ]);
+  if (!res || res[0]?.error) {
+    if (hasRedisConfig) {
+      return {
+        ok: false,
+        code: "REPLAY_GUARD_UNAVAILABLE",
+        status: 503,
+        error: "Replay verification temporarily unavailable. Please try again in a moment.",
+      };
+    }
+    return { ok: true, lockOwner: "", lockedInRedis: false };
+  }
+  const arr = res[0]?.result;
+  if (!Array.isArray(arr) || Number(arr[0]) !== 1) {
+    const reason = String((Array.isArray(arr) ? arr[1] : "") || "TOKEN_REPLAYED");
+    if (reason === "RATE_PACING") {
+      return {
+        ok: false,
+        code: "RATE_PACING",
+        status: 429,
+        error: "Please spend time viewing this campaign before claiming again.",
+      };
+    }
+    if (reason === "CLAIM_IN_PROGRESS") {
+      return {
+        ok: false,
+        code: "CONCURRENT_CLAIM",
+        status: 409,
+        error: "Reward claim already in progress. Please wait a moment.",
+      };
+    }
+    return {
+      ok: false,
+      code: "TOKEN_REPLAYED",
+      status: 409,
+      error: "Reward for this view session has already been claimed.",
+    };
+  }
+  return { ok: true, lockOwner, lockedInRedis: true };
+}
+
+export async function commitEdgeEarnTokens(
+  cleanEmail: string,
+  tokenHash: string,
+  lockOwner: string,
+): Promise<void> {
+  if (!tokenHash) return;
+  const cmds: Array<Array<string | number>> = [
+    ["SET", `used:feed_token:${tokenHash}`, cleanEmail, "EX", 7500, "NX"],
+    ["SET", `used:earn_token:${tokenHash}`, cleanEmail, "EX", 7500, "NX"],
+    ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 7500, "NX"],
+  ];
+  if (lockOwner) {
+    cmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `lock:earn_claim:${tokenHash}`, lockOwner]);
+  }
+  await upstashPipeline(cmds).catch(() => {});
+}
+
+export async function releaseEdgeEarnClaimLockAndPace(
+  cleanEmail: string,
+  tokenHash: string,
+  lockOwner: string,
+): Promise<void> {
+  if (!tokenHash || !lockOwner) return;
+  await upstashPipeline([
+    ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `lock:earn_claim:${tokenHash}`, lockOwner],
+    ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `lock:attention_pace:${cleanEmail}`, lockOwner],
+  ]).catch(() => {});
+}
+
 export async function burnEdgeEarnTokensAndPace(
   cleanEmail: string,
   tokenHash: string,
@@ -61,13 +193,19 @@ export async function burnEdgeEarnTokensAndPace(
       (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
   );
   const res = await upstashPipeline([
-    ["SET", `used:feed_token:${tokenHash}`, cleanEmail, "EX", 7500, "NX"],
-    ["SET", `used:earn_token:${tokenHash}`, cleanEmail, "EX", 7500, "NX"],
-    ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 7500, "NX"],
-    ["SET", `lock:attention_pace:${cleanEmail}`, "1", "EX", 12, "NX"],
+    [
+      "EVAL",
+      BURN_AFTER_PACE_LUA,
+      4,
+      `used:feed_token:${tokenHash}`,
+      `used:earn_token:${tokenHash}`,
+      `used:feed_progress:${tokenHash}`,
+      `lock:attention_pace:${cleanEmail}`,
+      cleanEmail,
+    ],
   ]);
   // Fail closed when replay store is configured but unreachable (prevents replay drains during Redis blips)
-  if (!res) {
+  if (!res || res[0]?.error) {
     if (hasRedisConfig) {
       return {
         ok: false,
@@ -78,22 +216,22 @@ export async function burnEdgeEarnTokensAndPace(
     }
     return { ok: true };
   }
-  const feedOk = res[0]?.result === "OK";
-  const earnOk = res[1]?.result === "OK";
-  if (!feedOk || !earnOk) {
+  const arr = res[0]?.result;
+  if (!Array.isArray(arr) || Number(arr[0]) !== 1) {
+    const reason = String((Array.isArray(arr) ? arr[1] : "") || "TOKEN_REPLAYED");
+    if (reason === "RATE_PACING") {
+      return {
+        ok: false,
+        code: "RATE_PACING",
+        status: 429,
+        error: "Please spend time viewing this campaign before claiming again.",
+      };
+    }
     return {
       ok: false,
       code: "TOKEN_REPLAYED",
       status: 409,
       error: "Reward for this view session has already been claimed.",
-    };
-  }
-  if (res[3]?.result !== "OK") {
-    return {
-      ok: false,
-      code: "RATE_PACING",
-      status: 429,
-      error: "Please spend time viewing this campaign before claiming again.",
     };
   }
   return { ok: true };
@@ -357,7 +495,21 @@ export async function verifyEarnDwellAndTokens(params: {
     };
   }
 
-  const viewDuration = nowMs - parsedViewStartedAt;
+  let lastEarnAtMs = 0;
+  try {
+    const lastRes = await upstashPipeline([["GET", `user:last_earn_at:${params.cleanEmail}`]]);
+    const rawLast = lastRes?.[0]?.result;
+    const parsedLast = rawLast ? Number.parseInt(String(rawLast), 10) : NaN;
+    if (Number.isFinite(parsedLast) && parsedLast > 0 && parsedLast <= nowMs) {
+      lastEarnAtMs = parsedLast;
+    }
+  } catch {
+    // Non-fatal read error; acquireEdgeEarnClaimLockAndPace remains fail-closed.
+  }
+
+  const effectiveStartMs = Math.max(parsedViewStartedAt, lastEarnAtMs);
+  const viewDuration = Math.max(0, nowMs - effectiveStartMs);
+  // Intentional 2s RTT/jitter grace below the 20s UI countdown (parity with web pohHmacChecks.ts and client 18_200ms guard).
   if (viewDuration < 18_000) {
     return {
       ok: false,

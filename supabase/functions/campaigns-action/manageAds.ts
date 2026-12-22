@@ -434,7 +434,8 @@ export async function handleSubmitAd(
   }
 
   if (error) {
-    return errorResponse(error.message || "Failed to submit campaign.", 400);
+    console.error("handleSubmitAd db error:", error.message || error);
+    return errorResponse("Failed to submit campaign.", 400);
   }
 
   if (!isActiveEdit && editingId) {

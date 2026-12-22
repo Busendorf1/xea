@@ -58,6 +58,11 @@ export interface NotificationWebhookPayload {
   };
 }
 
+function getUserRealtimeTopic(emailKey: string): string {
+  const hash = crypto.createHash("sha256").update(emailKey).digest("hex").slice(0, 32);
+  return `realtime:user:${hash}`;
+}
+
 /**
  * Signs an outgoing webhook payload using legacy HMAC-SHA256 (backward compatibility).
  */
@@ -109,7 +114,7 @@ export async function dispatchEarningWebhook(payload: EarningWebhookPayload): Pr
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (process.env.ENABLE_SUPABASE_REALTIME_BROADCAST === "true" && supabaseUrl && serviceKey && emailKey) {
-    const userTopic = `realtime:user:${emailKey.replace(/[^a-zA-Z0-9]/g, "_")}`;
+    const userTopic = getUserRealtimeTopic(emailKey);
     (async () => {
       try {
         const messages: any[] = [
@@ -177,7 +182,7 @@ export async function dispatchEarningWebhook(payload: EarningWebhookPayload): Pr
       clearTimeout(timeout);
 
       if (!response.ok) {
-        console.warn(`⚠️ Earning Webhook delivery returned status ${response.status} for user: ${payload.data.userEmail}`);
+        console.warn(`⚠️ Earning Webhook delivery returned status ${response.status}`);
       }
     } catch (err: any) {
       if (err.name !== "AbortError") {
@@ -212,7 +217,7 @@ export async function dispatchImpressionWebhook(payload: ImpressionWebhookPayloa
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (process.env.ENABLE_SUPABASE_REALTIME_BROADCAST === "true" && supabaseUrl && serviceKey && emailKey) {
-    const userTopic = `realtime:user:${emailKey.replace(/[^a-zA-Z0-9]/g, "_")}`;
+    const userTopic = getUserRealtimeTopic(emailKey);
     (async () => {
       try {
         const messages: any[] = [
@@ -459,7 +464,7 @@ export async function dispatchNotificationWebhook(notification: {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (supabaseUrl && serviceKey) {
-    const userTopic = `realtime:user:${emailKey.replace(/[^a-zA-Z0-9]/g, "_")}`;
+    const userTopic = getUserRealtimeTopic(emailKey);
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 3000);

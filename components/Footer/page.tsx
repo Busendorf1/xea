@@ -45,12 +45,12 @@ export default function Footer() {
           <h4 className={styles.heading}>Our Services</h4>
           <ul className={styles.linkList}>
             <li>
-              <Link href="/logged-in" className={styles.link}>
+              <Link href="/advert" className={styles.link}>
                 Advert
               </Link>
             </li>
             <li>
-              <Link href="/logged-in" className={styles.link}>
+              <Link href="/faq" className={styles.link}>
                 Monetization
               </Link>
             </li>
@@ -74,8 +74,8 @@ export default function Footer() {
             <li><Link href="/privacy" className={styles.link}>Privacy Policy</Link></li>
             <li><Link href="/cookies" className={styles.link}>Cookie Policy</Link></li>
             <li><Link href="/advertiser-guidelines" className={styles.link}>Advertising Guidelines</Link></li>
-            <li><Link href="/terms#inactivity-guidelines" className={styles.link}>Inactivity Guidelines</Link></li>
-            <li><Link href="/privacy#user-rights" className={styles.link}>User Rights (NDPA)</Link></li>
+            <li><Link href="/terms#inactivity" className={styles.link}>Inactivity Guidelines</Link></li>
+            <li><Link href="/privacy#section6" className={styles.link}>User Rights (NDPA)</Link></li>
             <li><Link href="/terms" className={styles.link}>AML &amp; Anti-Fraud</Link></li>
           </ul>
         </div>

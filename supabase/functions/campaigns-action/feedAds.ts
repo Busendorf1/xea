@@ -1,6 +1,7 @@
 import { evaluateAccountBlockRows, getVerifiedUserEmail } from "../_shared/auth.ts";
 import { isEdgeDbCircuitOpen } from "../_shared/bookmarkCostGuard.ts";
 import { jsonResponse } from "../_shared/cors.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
 import {
   type CampaignCandidate,
   computeCampaignBroadeningPlanEdge,
@@ -16,6 +17,35 @@ import {
   loadReservedSlotsByAdIdsEdge,
 } from "../_shared/retargetCohort.ts";
 
+const EDGE_AD_SELECT_FIELDS =
+  "id, user_email, title, ad_media, ad_media_type, hls_url, ad_content, ad_type, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, post_style, custom_brand_name, custom_logo_url, product_name, product_price, product_cta_type, product_cta_link, action_phone, action_whatsapp, action_email, action_website, action_ios, action_android, action_watch_now, ad_action_buttons, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, allow_bookmark, bookmark_count, cost_per_impression, bid_price, is_bidded, is_boosted, boosted_amount, boosted_at, display_mutual_button, mutual_targets, mutual_adds_count, mutual_impression_count, interest, industry, behavior, lifestyle, personality, country, state, province, gender, employment_status, age_range, targeting_all, is_paused, is_admin_post, admin_statement, user_frequency_cap, campaign_days, impressions, impression_count, completed_at, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_rollover, rollover_started_at, broadening_stage, rollover_balance, daily_impression_cap, daily_impression_count, last_reset_date, is_ai_content, target_behavior_segments, target_user_emails";
+
+function parseMutualTargetsArrayEdge(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((entry) => String(entry ?? "").toLowerCase().trim()).filter(Boolean);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed.map((entry) => String(entry ?? "").toLowerCase().trim()).filter(Boolean);
+        }
+      } catch {
+        // Fall through to Postgres array parsing
+      }
+    }
+    return trimmed
+      .replace(/^\{|\}$/g, "")
+      .split(",")
+      .map((s) => s.trim().replace(/^["']+|["']+$/g, "").toLowerCase())
+      .filter(Boolean);
+  }
+  return [];
+}
+
 async function fetchEdgeRedisViewerFreq(
   viewerEmail: string,
   todayDate: string,
@@ -27,35 +57,23 @@ async function fetchEdgeRedisViewerFreq(
   lastViewedMap: Record<string, number>;
 }> {
   const empty = { lifetimeMap: {}, todayMap: {}, seenSet: new Set<string>(), lastViewedMap: {} };
-  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
-  const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !token || !viewerEmail || candidateAdIds.length === 0) return empty;
+  if (!viewerEmail || candidateAdIds.length === 0) return empty;
 
   // Strictly O(M) HMGET + SMISMEMBER scoped to candidateAdIds instead of O(N) HGETALL/SMEMBERS over lifetime history
   const scopedIds = candidateAdIds.slice(0, 400);
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 800);
-    const res = await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify([
+    const rows = await upstashPipeline(
+      [
         ["HMGET", `user:freq_lifetime:${viewerEmail}`, ...scopedIds],
         ["HMGET", `user:freq:${viewerEmail}:${todayDate}`, ...scopedIds],
         ["HMGET", `user:pacing:${viewerEmail}:${todayDate}`, ...scopedIds],
         ["SMISMEMBER", `seen:ads:${viewerEmail}`, ...scopedIds],
         ["SMISMEMBER", `earned:ads:${viewerEmail}`, ...scopedIds],
         ["HMGET", `user:last_viewed:${viewerEmail}`, ...scopedIds],
-      ]),
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timer));
-
-    if (!res.ok) return empty;
-    const rows = await res.json().catch(() => null);
+      ],
+      800,
+    );
     if (!Array.isArray(rows)) return empty;
 
     const parseHmgetInt = (raw: unknown): Record<string, number> => {
@@ -185,7 +203,7 @@ export async function handleGetFeed(
   const buildPoolQuery = (sliceMode: "main" | "standard" | "rollover") => {
     let q = supabase
       .from("addsactive")
-      .select("*")
+      .select(EDGE_AD_SELECT_FIELDS)
       .is("completed_at", null)
       .or("is_paused.is.null,is_paused.eq.false");
 
@@ -233,7 +251,7 @@ export async function handleGetFeed(
     if (!viewerEmail) return Promise.resolve({ data: [], error: null });
     const q = supabase
       .from("addsactive")
-      .select("*")
+      .select(EDGE_AD_SELECT_FIELDS)
       .is("completed_at", null)
       .or("is_paused.is.null,is_paused.eq.false");
     if (typeof q?.contains !== "function") {
@@ -405,10 +423,7 @@ export async function handleGetFeed(
 
     const isMutualTargetViewer =
       Boolean(viewerEmail) &&
-      Array.isArray(ad.mutual_targets) &&
-      ad.mutual_targets.some(
-        (entry: unknown) => String(entry ?? "").toLowerCase().trim() === viewerEmail,
-      );
+      parseMutualTargetsArrayEdge(ad.mutual_targets).includes(viewerEmail);
 
     const dailyCap = Number(ad.daily_impression_cap || 0);
     if (!isMutualTargetViewer && dailyCap > 0 && String(ad.last_reset_date || "") === todayDate) {

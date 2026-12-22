@@ -365,9 +365,25 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
     }
   };
 
-  useEffect(() => {
-    fetchReconciliationData();
+  const refreshReconRef = React.useRef(() => {
     fetchPendingRequests();
+    fetchReconciliationData(true);
+  });
+  refreshReconRef.current = () => {
+    fetchPendingRequests();
+    fetchReconciliationData(true);
+  };
+  useEffect(() => {
+    refreshReconRef.current();
+  }, []);
+  useEffect(() => {
+    const onAdminRefresh = (e: Event) => {
+      if ((e as CustomEvent<{ tab?: string }>).detail?.tab === "reconciliation") {
+        refreshReconRef.current();
+      }
+    };
+    window.addEventListener("paayh:admin-refresh", onAdminRefresh);
+    return () => window.removeEventListener("paayh:admin-refresh", onAdminRefresh);
   }, []);
 
   return (

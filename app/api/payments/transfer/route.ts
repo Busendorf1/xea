@@ -1,7 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import redisConnection from "@/lib/redis";
+import redisConnection, * as redisMod from "@/lib/redis";
+
+function safeIsRedisReady(): boolean {
+  try {
+    return typeof redisMod.isRedisReady === "function" ? Boolean(redisMod.isRedisReady()) : false;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsRedisQuotaExceeded(): boolean {
+  try {
+    return typeof (redisMod as any).isRedisQuotaExceeded === "function"
+      ? Boolean((redisMod as any).isRedisQuotaExceeded())
+      : false;
+  } catch {
+    return false;
+  }
+}
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { resolveTransferRecipientAccount } from "@/lib/payments/recipientResolver";
 import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
@@ -12,6 +30,7 @@ import {
   checkRecipientRateLimit,
   reserveSenderBalance,
   acquireWalletLock,
+  acquireWalletLockWithToken,
   releaseWalletLock,
 } from "@/lib/security/rateLimiter";
 import {
@@ -27,10 +46,42 @@ import {
   resolveStoredWalletPinHash,
 } from "@/lib/security/walletPinHelper";
 
+const RELEASE_OWNED_KEY_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
+const ATOMIC_INCR_EXPIRE_LUA = `
+local c = redis.call("INCR", KEYS[1])
+if c == 1 then
+  redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1]))
+end
+return c
+`;
+
 export async function POST(req: NextRequest) {
   let senderEmail = "";
   let walletLockAcquired = false;
+  let walletLockToken: string | null = null;
   let clientKey = "";
+  let idempotencyRedisKey = "";
+  let idempotencyPayloadHash = "";
+  let idempotencyAcquiredInRedis = false;
+
+  const releaseIdempotencyIfOwned = async () => {
+    if (!idempotencyAcquiredInRedis || !idempotencyRedisKey) return;
+    idempotencyAcquiredInRedis = false;
+    if (!safeIsRedisReady()) return;
+    try {
+      if (typeof (redisConnection as any).eval === "function" && idempotencyPayloadHash) {
+        await (redisConnection as any).eval(RELEASE_OWNED_KEY_LUA, 1, idempotencyRedisKey, idempotencyPayloadHash);
+      } else if (typeof (redisConnection as any).del === "function") {
+        await redisConnection.del(idempotencyRedisKey);
+      }
+    } catch {}
+  };
   try {
     senderEmail = (await getAuthenticatedEmail(req)) || "";
     if (!senderEmail) {
@@ -190,7 +241,7 @@ export async function POST(req: NextRequest) {
     // Convert to Fixed-Point Integer Kobo (Prevents IEEE 754 precision rounding bugs)
     const amountKobo = Math.round(amountNum * 100);
 
-    // 3. Strict Mandatory Client Idempotency Lock Check (Replay Protection)
+    // 3. Strict Mandatory Client Idempotency Lock Check (Replay Protection + Payload Hash Binding)
     const reqHeaderKey = req.headers.get("x-idempotency-key");
     clientKey = (idempotencyKey || reqHeaderKey || "").trim();
     if (!clientKey || clientKey.length < 8) {
@@ -200,34 +251,75 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const cryptoMod = await import("crypto");
     const rawIdempotency = clientKey.trim();
-    const idempotencyRedisKey = `idempotency:transfer:${cleanSender}:${rawIdempotency}`;
+    idempotencyRedisKey = `idempotency:transfer:${cleanSender}:${rawIdempotency}`;
+    idempotencyPayloadHash = cryptoMod
+      .createHash("sha256")
+      .update(`${cleanSender}|${cleanRecipient}|${amountKobo}`)
+      .digest("hex");
 
-    try {
-      const isNew = await redisConnection.set(idempotencyRedisKey, "LOCKED", "EX", 86400, "NX");
-      if (!isNew) {
-        return NextResponse.json(
-          { error: "Duplicate transfer request detected. This operation has already been submitted." },
-          { status: 409 }
+    // Gate on isRedisReady() so Redis outage/quota-cooldown NEVER triggers false 409;
+    // Postgres wallet_atomic_ops provides authoritative durable idempotency in all modes.
+    if (safeIsRedisReady() && !safeIsRedisQuotaExceeded()) {
+      try {
+        const isNew = await redisConnection.set(
+          idempotencyRedisKey,
+          idempotencyPayloadHash,
+          "EX",
+          86400,
+          "NX"
         );
+        if (isNew) {
+          idempotencyAcquiredInRedis = true;
+          if (typeof (redisConnection as any).zadd === "function") {
+            await redisConnection.zadd("idempotency:transfer:zset", Date.now(), rawIdempotency).catch(() => {});
+          }
+        } else if (safeIsRedisReady() && !safeIsRedisQuotaExceeded()) {
+          const existingVal =
+            typeof (redisConnection as any).get === "function"
+              ? await redisConnection.get(idempotencyRedisKey).catch(() => null)
+              : null;
+          if (existingVal && existingVal !== "LOCKED" && existingVal !== idempotencyPayloadHash) {
+            return NextResponse.json(
+              { error: "Idempotency key reuse detected with different transfer parameters." },
+              { status: 409 }
+            );
+          }
+          return NextResponse.json(
+            { error: "Duplicate transfer request detected. This operation has already been submitted." },
+            { status: 409 }
+          );
+        } else {
+          console.warn("⚠️ Redis dropped/quota-hit during transfer idempotency check; falling back to Postgres wallet_atomic_ops.");
+        }
+      } catch (redisErr) {
+        console.warn("⚠️ Idempotency key Redis check warning (DB wallet_atomic_ops enforces idempotency):", redisErr);
       }
-      if (typeof (redisConnection as any).zadd === "function") {
-        await redisConnection.zadd("idempotency:transfer:zset", Date.now(), rawIdempotency).catch(() => {});
-      }
-    } catch (redisErr) {
-      console.warn("⚠️ Idempotency key Redis check warning (DB wallet_atomic_ops enforces idempotency):", redisErr);
     }
 
-    // 4. Acquire Distributed Wallet Mutex Lock (Prevents Concurrency Double-Spending)
-    walletLockAcquired = await acquireWalletLock(cleanSender);
+    // 4. Acquire Distributed Wallet Mutex Lock (60s TTL >= DB timeout; UUID owner token; prevents double-spending)
+    if (typeof acquireWalletLockWithToken === "function") {
+      walletLockToken = await acquireWalletLockWithToken(cleanSender, 60);
+      walletLockAcquired = Boolean(walletLockToken);
+    } else {
+      walletLockAcquired = await acquireWalletLock(cleanSender, 60);
+    }
     if (!walletLockAcquired) {
+      await releaseIdempotencyIfOwned();
       const collisionKey = `ratelimit:collisions:${cleanSender}`;
-      const collisions =
-        typeof (redisConnection as any).incr === "function"
-          ? await redisConnection.incr(collisionKey).catch(() => 1)
-          : 1;
-      if (collisions === 1 && typeof (redisConnection as any).expire === "function") {
-        await redisConnection.expire(collisionKey, 10).catch(() => {});
+      let collisions = 1;
+      if (safeIsRedisReady()) {
+        if (typeof (redisConnection as any).eval === "function") {
+          collisions = Number(
+            await (redisConnection as any).eval(ATOMIC_INCR_EXPIRE_LUA, 1, collisionKey, 10).catch(() => 1)
+          );
+        } else if (typeof (redisConnection as any).incr === "function") {
+          collisions = Number(await redisConnection.incr(collisionKey).catch(() => 1));
+          if (collisions === 1 && typeof (redisConnection as any).expire === "function") {
+            await redisConnection.expire(collisionKey, 10).catch(() => {});
+          }
+        }
       }
       if (collisions >= 5) {
         await freezeUserAccount(cleanSender, "Automated Security Hold: Repeated concurrent wallet mutex collision attack detected", 24);
@@ -246,17 +338,20 @@ export async function POST(req: NextRequest) {
     // 5. Rate Limits (Sender Velocity, Recipient Velocity, Daily Recipient Limit)
     const senderLimit = await checkSenderRateLimit(cleanSender, cleanRecipient);
     if (!senderLimit.allowed) {
+      await releaseIdempotencyIfOwned();
       return NextResponse.json({ error: senderLimit.reason }, { status: senderLimit.statusCode || 429 });
     }
 
     const recipientLimit = await checkRecipientRateLimit(cleanRecipient);
     if (!recipientLimit.allowed) {
+      await releaseIdempotencyIfOwned();
       return NextResponse.json({ error: recipientLimit.reason }, { status: recipientLimit.statusCode || 429 });
     }
 
     // 6. Pre-check Sender Balance (Enforces 20% Limit & Sufficient Balance before RPC)
     const balanceRes = await reserveSenderBalance(cleanSender, amountNum);
     if (!balanceRes.success) {
+      await releaseIdempotencyIfOwned();
       return NextResponse.json({ error: balanceRes.error || "Balance check failed" }, { status: 400 });
     }
 
@@ -308,12 +403,17 @@ export async function POST(req: NextRequest) {
           : code === "SECURITY_HOLD" || code === "ACCOUNT_RESTRICTED" || code === "ACCOUNT_FROZEN"
           ? 403
           : 400;
-      if (status !== 409 && typeof (redisConnection as any).del === "function") {
-        await redisConnection.del(idempotencyRedisKey).catch(() => {});
+      if (status !== 409) {
+        await releaseIdempotencyIfOwned();
       }
+      const rawRpcErr = String(rpcResult?.error || "Transfer execution failed. Operation rejected.");
+      const safeErrMsg =
+        status === 403 || /security\s*hold|frozen|suspended|deactivated|banned/i.test(rawRpcErr)
+          ? "This account is temporarily unavailable. Please try again later."
+          : rawRpcErr;
       return NextResponse.json(
         {
-          error: rpcResult?.error || "Transfer execution failed. Operation rejected.",
+          error: safeErrMsg,
           ...(code ? { code } : {}),
         },
         { status }
@@ -427,7 +527,7 @@ export async function POST(req: NextRequest) {
     );
   } finally {
     if (walletLockAcquired && senderEmail) {
-      await releaseWalletLock(senderEmail).catch(() => {});
+      await releaseWalletLock(senderEmail, walletLockToken).catch(() => {});
     }
   }
 }

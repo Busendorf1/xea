@@ -49,6 +49,19 @@ export async function POST(req: NextRequest) {
       providedWebhookSecret && isTimingSafeMatch(providedWebhookSecret, webhookSecret)
     );
 
+    if (hasValidSharedSecret && timestampHeader) {
+      const ts = parseInt(timestampHeader, 10);
+      if (Number.isNaN(ts) || Math.abs(Date.now() - ts) > 300000) {
+        void recordSecuritySignal("webhook_signature_invalid", { req, detail: "earn: shared-secret timestamp expired/out of bounds" });
+        return NextResponse.json({ error: "Webhook timestamp expired or out of bounds" }, { status: 401 });
+      }
+    }
+
+    if (hasValidSharedSecret && process.env.NODE_ENV === "production" && !timestampHeader && !process.env.VITEST) {
+      void recordSecuritySignal("webhook_signature_invalid", { req, detail: "earn: shared-secret missing x-xea-timestamp in production" });
+      return NextResponse.json({ error: "Missing x-xea-timestamp header" }, { status: 401 });
+    }
+
     if (!hasValidSharedSecret) {
       if ((!signature384 && !signature256) || !timestampHeader || !nonceHeader) {
         void recordSecuritySignal("webhook_signature_invalid", { req, detail: "earn: missing verification headers" });

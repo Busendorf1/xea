@@ -292,4 +292,27 @@ describe("Withdrawal live bank list, koraFetch proxy pairing, and resolve modal 
     expect(modalSrc).toContain('cache: "no-store"');
     expect(modalSrc).toContain("res.status === 502");
   });
+
+  it("Edge koraDisbursement matches web hardening (proxy circuit breaker, direct fallback, banks cache/cooldown, single-flight, negative cache, retry jitter)", () => {
+    const edgeSrc = fs.readFileSync(
+      path.join(process.cwd(), "supabase/functions/_shared/koraDisbursement.ts"),
+      "utf8"
+    );
+
+    expect(edgeSrc).toContain("EDGE_PROXY_FAIL_THRESHOLD");
+    expect(edgeSrc).toContain("EDGE_PROXY_OPEN_MS");
+    expect(edgeSrc).toContain("EDGE_RESOLVE_PROXY_TIMEOUT_MS");
+    expect(edgeSrc).toContain("allowDirectFallback: true");
+    expect(edgeSrc).toContain("edgeBanksCache");
+    expect(edgeSrc).toContain("edgeBanksFallbackUntil");
+    expect(edgeSrc).toContain("inFlightBanksPromise");
+    expect(edgeSrc).toContain("inFlightResolveMap");
+    expect(edgeSrc).toContain("resolveNegCache");
+    expect(edgeSrc).toContain("retryDelayWithJitter");
+    // Disbursement must keep strict proxy options (allowDirectFallback: false)
+    expect(edgeSrc).toMatch(
+      /proxyOpts\s*=\s*getKoraProxyFetchOptions\(koraKey,\s*\{\s*allowDirectFallback:\s*false\s*\}\)/
+    );
+    expect(edgeSrc).toMatch(/transactions\/disburse[\s\S]*\.\.\.proxyOpts/);
+  });
 });

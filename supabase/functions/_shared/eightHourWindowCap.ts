@@ -75,7 +75,8 @@ export async function consumeEightHourWindowQuotaEdge(params: {
     const evalRes = await upstashPipeline([
       ["EVAL", luaScript, 1, key, String(limit), String(EIGHT_HOUR_WINDOW_SECONDS)],
     ]);
-    const rawArr = evalRes?.[0]?.result;
+    const entry = evalRes?.[0];
+    const rawArr = entry && !entry.error ? entry.result : null;
     if (Array.isArray(rawArr) && rawArr.length >= 2) {
       return {
         allowed: Number(rawArr[0]) === 1,
@@ -107,8 +108,8 @@ export async function consumeEightHourWindowQuotaEdge(params: {
       };
     }
   } catch {
-    // Allow graceful degradation only if DB RPC fails completely
+    // Fail closed when both Redis and DB quota enforcement are unavailable
   }
 
-  return { allowed: true, count: 1, limit, resetInSeconds: EIGHT_HOUR_WINDOW_SECONDS };
+  return { allowed: false, count: limit, limit, resetInSeconds: 60 };
 }

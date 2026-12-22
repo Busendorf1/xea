@@ -25,10 +25,10 @@ export interface JobDefinition {
 }
 
 const JOBS: Record<string, JobDefinition> = {
-  "flush-impression-buffer": {
-    name: "flush-impression-buffer",
-    maxIntervalSeconds: 10, // 10 seconds fail-safe
-    lockTtlMs: 8000,
+  "impressions": {
+    name: "impressions",
+    maxIntervalSeconds: 10, // 10 seconds fail-safe (aligned lock key: lock:flush:impressions)
+    lockTtlMs: 30_000,
     run: async () => {
       const [
         { flushImpressionBuffersToDB },
@@ -105,6 +105,7 @@ const JOBS: Record<string, JobDefinition> = {
 
 let lastLocalCheckEpoch = 0;
 const LOCAL_CHECK_THROTTLE_SECONDS = 60;
+const inFlightCronJobs = new Set<string>();
 
 function scheduleBackgroundTask(task: () => Promise<void>): void {
   try {
@@ -130,6 +131,7 @@ export async function triggerSelfHealingJobsIfDue(): Promise<void> {
   if (!isRedisAvailable()) return;
 
   for (const [jobKey, job] of Object.entries(JOBS)) {
+    if (inFlightCronJobs.has(jobKey)) continue;
     try {
       const lastRunKey = `cron:last_run:${jobKey}`;
       const lockKey = `lock:flush:${jobKey}`;
@@ -144,6 +146,7 @@ export async function triggerSelfHealingJobsIfDue(): Promise<void> {
           .set(lockKey, lockOwner, "PX", job.lockTtlMs, "NX")
           .catch(() => null);
         if (locked) {
+          inFlightCronJobs.add(jobKey);
           scheduleBackgroundTask(async () => {
             try {
               console.log(`⚡ Self-healing Cron Orchestrator: Running overdue job [${jobKey}]...`);
@@ -153,12 +156,16 @@ export async function triggerSelfHealingJobsIfDue(): Promise<void> {
             } catch (err: any) {
               console.error(`❌ Self-healing job [${jobKey}] failed:`, err);
             } finally {
+              inFlightCronJobs.delete(jobKey);
               if (typeof (redisConnection as any).eval === "function") {
                 await (redisConnection as any)
                   .eval(RELEASE_LOCK_IF_OWNER_LUA, 1, lockKey, lockOwner)
                   .catch(() => {});
               } else {
-                await redisConnection.del(lockKey).catch(() => {});
+                const cur = await redisConnection.get(lockKey).catch(() => null);
+                if (cur === lockOwner) {
+                  await redisConnection.del(lockKey).catch(() => {});
+                }
               }
             }
           });

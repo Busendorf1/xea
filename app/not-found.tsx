@@ -1,32 +1,13 @@
-"use client";
-
-import React, { useState, useEffect } from "react";
+import React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { FileQuestion, ArrowLeft } from "lucide-react";
 import styles from "./not-found.module.css";
 
 export default function NotFound() {
-  const router = useRouter();
-  const [countdown, setCountdown] = useState(5);
-
-  useEffect(() => {
-    if (countdown <= 0) {
-      router.push("/");
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      setCountdown((prev) => prev - 1);
-    }, 1000);
-
-    return () => clearTimeout(timer);
-  }, [countdown, router]);
-
   return (
     <main className={styles.container}>
       <div className={styles.content}>
-        <div className={styles.iconCircle}>
+        <div className={styles.iconCircle} aria-hidden="true">
           <FileQuestion size={28} strokeWidth={1.75} />
         </div>
 
@@ -38,13 +19,9 @@ export default function NotFound() {
           The link you followed may be broken or the page may have been removed.
         </p>
 
-        <p className={styles.countdownNotice}>
-          Returning to home in {countdown} seconds
-        </p>
-
         <div className={styles.actionGroup}>
           <Link href="/" className={styles.homeButton}>
-            <ArrowLeft size={16} strokeWidth={2} />
+            <ArrowLeft size={16} strokeWidth={2} aria-hidden="true" />
             <span>Return to Home</span>
           </Link>
         </div>

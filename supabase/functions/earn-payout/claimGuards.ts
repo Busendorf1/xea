@@ -19,6 +19,13 @@ local nextRem = redis.call("DECR", KEYS[1])
 return {1, nextRem}
 `;
 
+const RELEASE_BUDGET_LUA = `
+if redis.call("EXISTS", KEYS[1]) == 1 then
+  return redis.call("INCR", KEYS[1])
+end
+return -1
+`;
+
 export async function reserveEdgeAdBudgetSlot(
   adId: string,
   // deno-lint-ignore no-explicit-any
@@ -32,7 +39,7 @@ export async function reserveEdgeAdBudgetSlot(
   const firstRes = await upstashPipeline([
     ["EVAL", RESERVE_BUDGET_LUA, 1, budgetKey],
   ]);
-  if (!firstRes) {
+  if (!firstRes || firstRes[0]?.error) {
     return { reserved: false, exhausted: false, skipAdCounter: false };
   }
   let evalVal = firstRes[0]?.result as unknown;
@@ -41,13 +48,14 @@ export async function reserveEdgeAdBudgetSlot(
   if (code === -1) {
     // Subtract unflushed buffered impressions before re-seeding ad:budget_rem so 30m TTL expiry cannot over-deliver
     const bufRes = await upstashPipeline([["HGET", "buffer:ad_impressions", adId]]);
-    const bufferedCount = Math.max(0, Number(bufRes?.[0]?.result || 0) || 0);
+    const bufferedCount =
+      bufRes && !bufRes[0]?.error ? Math.max(0, Number(bufRes[0]?.result || 0) || 0) : 0;
     const remaining = Math.max(0, target - Number(adRow.impression_count || 0) - bufferedCount);
     const initRes = await upstashPipeline([
       ["SET", budgetKey, String(remaining), "EX", 1800, "NX"],
       ["EVAL", RESERVE_BUDGET_LUA, 1, budgetKey],
     ]);
-    evalVal = initRes?.[1]?.result;
+    evalVal = initRes && !initRes[1]?.error ? initRes[1]?.result : null;
     code = Array.isArray(evalVal) ? Number(evalVal[0]) : -2;
   }
 
@@ -58,7 +66,10 @@ export async function reserveEdgeAdBudgetSlot(
 
 export async function releaseEdgeAdBudgetSlot(adId: string): Promise<void> {
   if (!adId) return;
-  await upstashPipeline([["INCR", `ad:budget_rem:${adId}`]]).catch(() => {});
+  // Use Lua EXISTS+INCR so an expired key is never resurrected as TTL-less "1"
+  await upstashPipeline([
+    ["EVAL", RELEASE_BUDGET_LUA, 1, `ad:budget_rem:${adId}`],
+  ]).catch(() => {});
 }
 
 export async function incrementEdgePerAdPohRetry(cleanEmail: string, adId: string): Promise<number> {
@@ -120,22 +131,11 @@ export async function checkPollVoteSatisfiedEdge(
   if (pollOpts.length < 2) return true;
 
   let hasVoted = false;
-  const redisUrl = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
-  const redisTok = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
   const pollKey = `poll:voted:${adId}:${cleanEmail}`;
-
-  if (redisUrl && redisTok) {
-    try {
-      const rRes = await fetch(`${redisUrl.replace(/\/+$/, "")}/get/${encodeURIComponent(pollKey)}`, {
-        headers: { Authorization: `Bearer ${redisTok}` },
-      });
-      if (rRes.ok) {
-        const rJson = await rRes.json().catch(() => null);
-        if (rJson && rJson.result !== null && rJson.result !== undefined && rJson.result !== "") {
-          hasVoted = true;
-        }
-      }
-    } catch {}
+  const rRes = await upstashPipeline([["GET", pollKey]]).catch(() => null);
+  const pollVal = rRes && !rRes[0]?.error ? rRes[0]?.result : null;
+  if (pollVal !== null && pollVal !== undefined && pollVal !== "") {
+    hasVoted = true;
   }
 
   if (!hasVoted) {

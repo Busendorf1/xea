@@ -70,6 +70,8 @@ export default function BookmarkReminderModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const isMountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const idempotencyRef = useRef<{ sig: string; key: string } | null>(null);
   const activeAdIdRef = useRef<string | null>(ad?.id ?? null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryCancelRef = useRef<(() => void) | null>(null);
@@ -104,6 +106,8 @@ export default function BookmarkReminderModal({
   useEffect(() => {
     activeAdIdRef.current = currentAdId;
     clearPendingRetry();
+    inFlightRef.current = false;
+    idempotencyRef.current = null;
     setRetryAttempt(0);
     setSubmitting(false);
     if (currentAdId) {
@@ -127,7 +131,7 @@ export default function BookmarkReminderModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ad || submitting) return;
+    if (!ad || submitting || inFlightRef.current) return;
     if (isBookmarkRestricted && restrictionBanner) {
       setErrorMsg(`${restrictionBanner.title}: ${restrictionBanner.reason}`);
       return;
@@ -149,9 +153,20 @@ export default function BookmarkReminderModal({
     const sendToken = ad.bookmark_send_token || undefined;
     const sanitizedMessage = validation.sanitized;
 
+    inFlightRef.current = true;
     setSubmitting(true);
     setRetryAttempt(0);
     setErrorMsg(null);
+
+    const intentSig = `${targetAdId}|${sanitizedMessage}`;
+    if (!idempotencyRef.current || idempotencyRef.current.sig !== intentSig) {
+      const freshKey =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? `bkm_msg_${crypto.randomUUID()}`
+          : `bkm_msg_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+      idempotencyRef.current = { sig: intentSig, key: freshKey };
+    }
+    const idempotencyKey = idempotencyRef.current.key;
 
     try {
       for (let attempt = 0; attempt <= MAX_QUEUE_RETRIES; attempt++) {
@@ -162,13 +177,17 @@ export default function BookmarkReminderModal({
 
         const res = await fetch("/api/campaigns/bookmark-message", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-idempotency-key": idempotencyKey,
+          },
           credentials: "same-origin",
           signal: controller.signal,
           body: JSON.stringify({
             adId: targetAdId,
             message: sanitizedMessage,
             sendToken,
+            idempotencyKey,
           }),
         });
 
@@ -207,6 +226,7 @@ export default function BookmarkReminderModal({
           return;
         }
 
+        idempotencyRef.current = null;
         onSent(
           targetAdId,
           data.message || sanitizedMessage,
@@ -223,6 +243,7 @@ export default function BookmarkReminderModal({
         setErrorMsg("Network error. Please try again.");
       }
     } finally {
+      inFlightRef.current = false;
       if (isMountedRef.current && activeAdIdRef.current === targetAdId) {
         setSubmitting(false);
         setRetryAttempt(0);
@@ -353,7 +374,7 @@ export default function BookmarkReminderModal({
 
                 <div className={styles.bookmarkMetaRow}>
                   <span className={styles.bookmarkHintInline}>
-                    <span>Plain text with . , ? only</span>
+                    <span>Basic punctuation (. , ? ! &apos; - : / ( ) % $ ₦) only</span>
                   </span>
                   <span className={styles.bookmarkCharCount}>
                     {message.trim().length}/{MAX_BOOKMARK_MESSAGE_LENGTH}

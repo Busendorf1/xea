@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Info, XCircle } from "lucide-react";
 import { HighlightItem } from "./types";
@@ -42,6 +42,8 @@ export default function PublishHighlightPaymentModal({
   const [walletPin, setWalletPin] = useState<string>("");
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const inFlightRef = useRef<boolean>(false);
+  const idempotencyRef = useRef<{ sig: string; key: string } | null>(null);
 
   const calculateCost = (hl: HighlightItem) => {
     if (isAdmin || hl.is_admin_post) return 0;
@@ -61,6 +63,8 @@ export default function PublishHighlightPaymentModal({
     if (isOpen && item) {
       setStep("options");
       setWalletPin("");
+      inFlightRef.current = false;
+      idempotencyRef.current = null;
       setIsSubmitting(false);
       setErrorMsg(null);
       const cost = calculateCost(item);
@@ -96,7 +100,7 @@ export default function PublishHighlightPaymentModal({
   const isWalletPinReady = !requiresWalletPin || /^\d{4}$/.test(walletPin);
 
   const handlePublish = async () => {
-    if (isSubmitting) return;
+    if (isSubmitting || inFlightRef.current) return;
 
     if (!isFree && hasInsufficientWallet) {
       setErrorMsg("Insufficient wallet balance. Please choose Card / Bank Transfer to pay.");
@@ -108,17 +112,33 @@ export default function PublishHighlightPaymentModal({
       return;
     }
 
+    inFlightRef.current = true;
     setErrorMsg(null);
     setIsSubmitting(true);
+
+    const methodTag = isFree || paymentMethod === "wallet" ? "wallet" : "card";
+    const intentSig = `publish_highlight|${item.id}|${methodTag}|${isFree ? 0 : totalCost}`;
+    if (!idempotencyRef.current || idempotencyRef.current.sig !== intentSig) {
+      const freshKey =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? `pub_hl_${crypto.randomUUID()}`
+          : `pub_hl_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+      idempotencyRef.current = { sig: intentSig, key: freshKey };
+    }
+    const idempotencyKey = idempotencyRef.current.key;
 
     try {
       if (isFree || paymentMethod === "wallet") {
         const res = await fetch("/api/payments/wallet-pay", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-idempotency-key": idempotencyKey,
+          },
           body: JSON.stringify({
             type: "publish_highlight",
             amount: isFree ? 0 : totalCost,
+            idempotencyKey,
             ...(requiresWalletPin ? { pin: walletPin } : {}),
             metadata: {
               type: "publish_highlight",
@@ -136,6 +156,7 @@ export default function PublishHighlightPaymentModal({
           throw new Error(data.error || `Failed to publish highlight (${res.status}).`);
         }
 
+        idempotencyRef.current = null;
         try {
           sessionStorage.removeItem("paayh_statement_cache");
           window.dispatchEvent(new CustomEvent("paayh:balance_updated"));
@@ -146,10 +167,14 @@ export default function PublishHighlightPaymentModal({
       } else {
         const res = await fetch("/api/payments/initialize", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-idempotency-key": idempotencyKey,
+          },
           body: JSON.stringify({
             type: "publish_highlight",
             amount: totalCost,
+            idempotencyKey,
             metadata: {
               type: "publish_highlight",
               highlightId: item.id,
@@ -166,6 +191,7 @@ export default function PublishHighlightPaymentModal({
 
         const authUrl = data.authorization_url || data.data?.authorization_url;
         if (authUrl) {
+          idempotencyRef.current = null;
           window.location.href = authUrl;
         } else {
           throw new Error("Missing gateway authorization URL.");
@@ -173,6 +199,7 @@ export default function PublishHighlightPaymentModal({
       }
     } catch (err: any) {
       setErrorMsg(err.message || "An unexpected error occurred during publishing.");
+      inFlightRef.current = false;
       setIsSubmitting(false);
     }
   };

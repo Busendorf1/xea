@@ -98,6 +98,7 @@ function AdCard({
   const [interactionStage, setInteractionStage] = useState<"countdown" | "challenge" | "unlocked">("countdown");
   const [activeAction, setActiveAction] = useState<"seen" | "earn" | "mutual" | null>(null);
   const [successAction, setSuccessAction] = useState<"seen" | "earn" | "mutual" | null>(null);
+  const activeActionRef = useRef<"seen" | "earn" | "mutual" | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -190,7 +191,8 @@ function AdCard({
 
   const handleAction = useCallback(
     async (type: "seen" | "earn" | "mutual", fn: () => Promise<boolean>) => {
-      if (activeAction) return;
+      if (activeActionRef.current) return;
+      activeActionRef.current = type;
       if (type === "seen") {
         autoSeenDispatchedRef.current = true;
       }
@@ -209,11 +211,12 @@ function AdCard({
         }
         console.error("Action error:", err);
       } finally {
+        activeActionRef.current = null;
         setActiveAction(null);
         setSuccessAction(null);
       }
     },
-    [activeAction]
+    []
   );
 
   const normalizedPostStyle = useMemo(

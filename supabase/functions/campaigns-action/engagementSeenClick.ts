@@ -368,43 +368,40 @@ export async function handleRecordClick(
     }
   }
 
-  // Enforce 8-hour anti-farming window cap (`2 * X`) STRICTLY on Bookmark CTA clicks.
-  // Normal feed CTA clicks run without the 8h rule.
-  if (isBookmarkSource) {
-    const dailyRetargetMultiplier = resolveDailyRetargetMultiplierEdge(activeAd);
-    const clickWindowQuota = await consumeEightHourWindowQuotaEdge({
-      supabase,
-      adId,
-      userEmail: cleanEmail,
-      channel: canonicalClickType,
-      dailyRetargetMultiplier,
-    });
-    if (!clickWindowQuota.allowed) {
-      if (acquiredBmRedisLock || acquiredBmDbLock) {
-        if (acquiredBmRedisLock) {
-          await upstashPipeline([["DEL", bmUniqueKey]]).catch(() => null);
-        }
-        if (acquiredBmDbLock) {
-          try {
-            await supabase
-              .from("ad_8h_engagement_windows")
-              .delete()
-              .eq("user_email", cleanEmail)
-              .eq("ad_id", adId)
-              .eq("channel", `bm:${canonicalClickType}`);
-          } catch {}
-        }
+  // Enforce 8-hour anti-farming window cap (`2 * X`) across BOTH normal feed and bookmark CTA clicks.
+  const dailyRetargetMultiplier = resolveDailyRetargetMultiplierEdge(activeAd);
+  const clickWindowQuota = await consumeEightHourWindowQuotaEdge({
+    supabase,
+    adId,
+    userEmail: cleanEmail,
+    channel: canonicalClickType,
+    dailyRetargetMultiplier,
+  });
+  if (!clickWindowQuota.allowed) {
+    if (acquiredBmRedisLock || acquiredBmDbLock) {
+      if (acquiredBmRedisLock) {
+        await upstashPipeline([["DEL", bmUniqueKey]]).catch(() => null);
       }
-      return jsonResponse({
-        success: true,
-        duplicate: true,
-        windowCapped: true,
-        clickType: canonicalClickType,
-        windowCap: clickWindowQuota.limit,
-        windowCount: clickWindowQuota.count,
-        resetInSeconds: clickWindowQuota.resetInSeconds,
-      });
+      if (acquiredBmDbLock) {
+        try {
+          await supabase
+            .from("ad_8h_engagement_windows")
+            .delete()
+            .eq("user_email", cleanEmail)
+            .eq("ad_id", adId)
+            .eq("channel", `bm:${canonicalClickType}`);
+        } catch {}
+      }
     }
+    return jsonResponse({
+      success: true,
+      duplicate: true,
+      windowCapped: true,
+      clickType: canonicalClickType,
+      windowCap: clickWindowQuota.limit,
+      windowCount: clickWindowQuota.count,
+      resetInSeconds: clickWindowQuota.resetInSeconds,
+    });
   }
 
   // Record click counter + per-user engagement telemetry via Redis write-behind (zero extra round-trips)
@@ -415,7 +412,7 @@ export async function handleRecordClick(
     ["HINCRBY", "buffer:user_cta_clicks_pending", cleanEmail, "1"],
   ]).catch(() => null);
   const bufferedInRedis = Boolean(
-    Array.isArray(pipeRes) && pipeRes.length === 3 && !pipeRes[0]?.error,
+    Array.isArray(pipeRes) && pipeRes.length === 3 && pipeRes.every((r) => !r?.error),
   );
 
   // Fall back to DB RPCs ONLY when Redis write-behind failed/unavailable

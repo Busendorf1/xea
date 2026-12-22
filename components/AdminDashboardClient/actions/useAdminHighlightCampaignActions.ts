@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { v4 as uuidv4 } from "uuid";
 import type { AdminTab } from "../AdminLayoutAndCampaignTabs";
 import type { DirectHighlightFormState } from "../AdminDirectPostTab";
 import { uploadAdminMediaAsset } from "../adminDirectUploadHelper";
@@ -274,7 +273,7 @@ export function useAdminHighlightCampaignActions(params: AdminHighlightCampaignP
     }
 
     setUploading(true);
-    const highlightId = uuidv4();
+    const highlightId = crypto.randomUUID();
     const isPlain = highlightForm.postStyle === "plain";
 
     try {

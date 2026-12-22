@@ -4,6 +4,7 @@ import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
 import { normalizeReceiptTransaction } from "@/lib/payment/historyHelpers";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,15 @@ export async function GET(req: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
+    const rl = await checkRateLimit(req, {
+      limit: 60,
+      windowSeconds: 60,
+      identifier: emailLower,
+      identifierPrefix: "withdrawals_history",
+    });
+    if (!rl.allowed && rl.response) {
+      return rl.response;
+    }
     const forceRefresh = url.searchParams.get("refresh") === "true";
     const versionKey = `statement:ver:${emailLower}`;
 

@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import supabaseAdmin from "./dbAdmin";
 
 export interface PurgedStorageObjectRef {
@@ -9,6 +10,8 @@ const BUCKET_ALIAS_MAP: Record<string, string> = {
   adds: "ad-media",
   avatars: "dp",
 };
+
+const ALLOWED_STORAGE_BUCKETS = new Set(["ad-media", "news", "dp"]);
 
 const STORAGE_OWNERSHIP_TABLES: ReadonlyArray<{
   table: string;
@@ -27,12 +30,17 @@ const STORAGE_OWNERSHIP_TABLES: ReadonlyArray<{
   { table: "users", column: "profileImage", emailColumn: "email", buckets: ["dp"] },
 ];
 
+export function getOwnerSha256StoragePrefix(email: string): string {
+  const clean = String(email || "").toLowerCase().trim();
+  if (!clean) return "";
+  return crypto.createHash("sha256").update(clean).digest("hex");
+}
+
 export function getCleanEmailStoragePrefix(email: string): string {
   return String(email || "")
     .toLowerCase()
     .trim()
-    .replace(/[^a-z0-9]/g, "_")
-    .slice(0, 24);
+    .replace(/[^a-z0-9]/g, "_");
 }
 
 function escapeRegex(value: string): string {
@@ -43,17 +51,32 @@ function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
-function pathMatchesOwnerPrefix(storagePath: string, cleanEmailPrefix: string): boolean {
-  if (!cleanEmailPrefix || cleanEmailPrefix.length < 3) return false;
+const UUID_PREFIX_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\/|_)/i;
+
+function pathMatchesOwnerPrefix(
+  storagePath: string,
+  sha256Prefix: string,
+  ownerUserId?: string
+): boolean {
   const lowerPath = storagePath.toLowerCase();
   const basename = lowerPath.split("/").pop() || lowerPath;
-  const escaped = escapeRegex(cleanEmailPrefix);
-  return (
-    lowerPath.startsWith(`${cleanEmailPrefix}/`) ||
-    lowerPath.startsWith(`${cleanEmailPrefix}_`) ||
-    new RegExp(`^\\d+_${escaped}_`).test(basename) ||
-    basename.startsWith(`${cleanEmailPrefix}_`)
-  );
+  if (sha256Prefix && sha256Prefix.length === 64) {
+    if (
+      lowerPath.startsWith(`${sha256Prefix}/`) ||
+      lowerPath.startsWith(`${sha256Prefix}_`) ||
+      basename.startsWith(`${sha256Prefix}_`) ||
+      new RegExp(`^\\d+_${escapeRegex(sha256Prefix)}_`).test(basename)
+    ) {
+      return true;
+    }
+  }
+  if (ownerUserId && UUID_PREFIX_RE.test(lowerPath)) {
+    const cleanUid = ownerUserId.toLowerCase().trim();
+    if (lowerPath.startsWith(`${cleanUid}/`) || lowerPath.startsWith(`${cleanUid}_`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function isStoragePathReferencedByAnotherUser(
@@ -182,10 +205,15 @@ export function extractStoragePaths(
 export async function purgeStorageMedia(
   mediaUrls: string | string[] | null | undefined,
   bucketName: string,
-  ownerEmail?: string
+  ownerEmail?: string,
+  ownerUserId?: string
 ): Promise<PurgedStorageObjectRef[]> {
   try {
     const targetBucket = normalizeStorageBucketName(bucketName);
+    if (!ALLOWED_STORAGE_BUCKETS.has(targetBucket)) {
+      console.warn(`🛡️ Blocked storage deletion for disallowed bucket: ${targetBucket}`);
+      return [];
+    }
     const paths = extractStoragePaths(mediaUrls, targetBucket);
     if (paths.length === 0) return [];
 
@@ -195,10 +223,11 @@ export async function purgeStorageMedia(
       if (!ownerEmailLower) {
         return [];
       }
-      const cleanEmailPrefix = getCleanEmailStoragePrefix(ownerEmailLower);
+      const ownerSha256Prefix = getOwnerSha256StoragePrefix(ownerEmailLower);
       const checked = await Promise.all(
         paths.map(async (storagePath) => {
-          if (pathMatchesOwnerPrefix(storagePath, cleanEmailPrefix)) {
+          // Only bypass DB cross-user check on full 64-char SHA-256 hash or exact UUID prefix (never truncated email)
+          if (pathMatchesOwnerPrefix(storagePath, ownerSha256Prefix, ownerUserId)) {
             return storagePath;
           }
           const referencedByOther = await isStoragePathReferencedByAnotherUser(

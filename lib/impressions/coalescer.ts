@@ -29,6 +29,24 @@ import {
 import { recordL1UserAdImpression } from "./l1UserCache";
 import { bufferAdClick, bufferAdImpression, bufferAdMutualImpression } from "./bufferWrites";
 
+const OWNER_CAMPAIGN_INVALIDATE_MIN_INTERVAL_MS = 15_000;
+const MAX_OWNER_INVALIDATE_ENTRIES = 5_000;
+const l1OwnerInvalidatedAt = new Map<string, number>();
+
+function invalidateOwnerCampaignsThrottled(ownerEmail?: string | null): void {
+  const key = String(ownerEmail || "").toLowerCase().trim();
+  if (!key) return;
+  const now = Date.now();
+  const last = l1OwnerInvalidatedAt.get(key) || 0;
+  if (now - last < OWNER_CAMPAIGN_INVALIDATE_MIN_INTERVAL_MS) return;
+  if (!l1OwnerInvalidatedAt.has(key) && l1OwnerInvalidatedAt.size >= MAX_OWNER_INVALIDATE_ENTRIES) {
+    const oldest = l1OwnerInvalidatedAt.keys().next().value;
+    if (oldest !== undefined) l1OwnerInvalidatedAt.delete(oldest);
+  }
+  l1OwnerInvalidatedAt.set(key, now);
+  invalidateCachedUserCampaigns(key).catch(() => {});
+}
+
 async function drainMutualSeenBufferForAd(adId: string): Promise<number | undefined> {
   const batch = l1PendingMutualSeen.get(adId);
   if (!batch || batch.delta <= 0) return l1LastKnownMutualImpCount.get(adId)?.count;
@@ -184,7 +202,7 @@ export async function recordCoalescedAdSeen(
       const optimisticMutualCount = cap > 0 ? Math.min(cap, baseKnown + 1) : baseKnown + 1;
       setL1LastKnownMutualImpCount(adId, optimisticMutualCount);
       if (meta.adOwnerEmail) {
-        invalidateCachedUserCampaigns(meta.adOwnerEmail).catch(() => {});
+        invalidateOwnerCampaignsThrottled(meta.adOwnerEmail);
       }
       return optimisticMutualCount;
     }
@@ -192,7 +210,7 @@ export async function recordCoalescedAdSeen(
     const optimisticCount = baseKnown + 1;
     setL1LastKnownImpCount(adId, optimisticCount);
     if (meta.adOwnerEmail) {
-      invalidateCachedUserCampaigns(meta.adOwnerEmail).catch(() => {});
+      invalidateOwnerCampaignsThrottled(meta.adOwnerEmail);
     }
     return optimisticCount;
   }
@@ -206,6 +224,10 @@ export async function recordCoalescedAdSeen(
         existingMutualBatch.adOwnerEmail = meta.adOwnerEmail;
       }
     } else {
+      if (l1PendingMutualSeen.size >= 5000) {
+        const oldest = l1PendingMutualSeen.keys().next().value;
+        if (oldest !== undefined) l1PendingMutualSeen.delete(oldest);
+      }
       l1PendingMutualSeen.set(adId, {
         delta: 1,
         adOwnerEmail: meta.adOwnerEmail,
@@ -255,6 +277,10 @@ export async function recordCoalescedAdSeen(
     }
     existingBatch.isPlatformPost = existingBatch.isPlatformPost || meta.isPlatformPost;
   } else {
+    if (l1PendingSeen.size >= 5000) {
+      const oldest = l1PendingSeen.keys().next().value;
+      if (oldest !== undefined) l1PendingSeen.delete(oldest);
+    }
     l1PendingSeen.set(adId, {
       delta: 1,
       adOwnerEmail: meta.adOwnerEmail,
@@ -311,7 +337,7 @@ async function applyBatchedMutualSeenDeltaToAd(
       const row = Array.isArray(rpcOut.data) ? rpcOut.data[0] : rpcOut.data;
       const newCount = Number((row as any)?.new_mutual_impression_count ?? 0);
       if (adOwnerEmail) {
-        invalidateCachedUserCampaigns(adOwnerEmail).catch(() => {});
+        invalidateOwnerCampaignsThrottled(adOwnerEmail);
       }
       return newCount;
     }
@@ -362,7 +388,7 @@ async function applyBatchedMutualSeenDeltaToAd(
   }
 
   if (resolvedOwner) {
-    invalidateCachedUserCampaigns(resolvedOwner).catch(() => {});
+    invalidateOwnerCampaignsThrottled(resolvedOwner);
   }
 
   return nextMutualCount;
@@ -398,7 +424,7 @@ async function applyBatchedSeenDeltaToAd(
         }
       }
       if (adOwnerEmail) {
-        invalidateCachedUserCampaigns(adOwnerEmail).catch(() => {});
+        invalidateOwnerCampaignsThrottled(adOwnerEmail);
       }
       return newCount;
     }
@@ -496,7 +522,7 @@ async function applyBatchedSeenDeltaToAd(
   }
 
   if (resolvedOwner) {
-    invalidateCachedUserCampaigns(resolvedOwner).catch(() => {});
+    invalidateOwnerCampaignsThrottled(resolvedOwner);
   }
 
   return nextImpCount;
@@ -515,11 +541,18 @@ export async function recordCoalescedAdClick(
   if (isRedisAvailable()) {
     await bufferAdClick(adId, clickType);
     if (adOwnerEmail) {
-      invalidateCachedUserCampaigns(adOwnerEmail).catch(() => {});
+      invalidateOwnerCampaignsThrottled(adOwnerEmail);
     }
     return;
   }
 
+  if (!l1PendingClicks.has(adId) && l1PendingClicks.size >= 5000) {
+    const oldest = l1PendingClicks.keys().next().value;
+    if (oldest !== undefined) {
+      l1PendingClicks.delete(oldest);
+      l1ClickOwnerEmails.delete(oldest);
+    }
+  }
   const existing = l1PendingClicks.get(adId) || {};
   existing[clickType] = (existing[clickType] || 0) + 1;
   l1PendingClicks.set(adId, existing);
@@ -614,11 +647,11 @@ async function drainClickBufferForAd(adId: string): Promise<void> {
           })
         );
         if (resolvedOwner) {
-          invalidateCachedUserCampaigns(resolvedOwner).catch(() => {});
+          invalidateOwnerCampaignsThrottled(resolvedOwner);
         }
       } catch {}
     } else if (knownOwnerEmail) {
-      invalidateCachedUserCampaigns(knownOwnerEmail).catch(() => {});
+      invalidateOwnerCampaignsThrottled(knownOwnerEmail);
     }
   } finally {
     removeL1InFlightClicks(adId, entries);

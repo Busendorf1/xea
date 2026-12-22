@@ -227,15 +227,14 @@ export async function saveUserPinHashWithSecurityHold(params: {
     reason === "change" ? "Security Alert: Wallet PIN Changed" : "Security Alert: Wallet PIN Reset";
   const notificationMessage =
     reason === "change"
-      ? "Your 4-digit Wallet PIN was recently changed. For your security, transfers, payments, and withdrawals are placed on a 24-hour security hold."
-      : "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your security, transfers, payments, and withdrawals are placed on a 24-hour security hold.";
+      ? "Your 4-digit Wallet PIN was recently changed. For your security, outgoing transfers, incoming transfers, wallet-pay payments, and withdrawals are placed on a 24-hour security hold."
+      : "Your 4-digit Wallet PIN was recently reset after recent re-authentication. For your security, outgoing transfers, incoming transfers, wallet-pay payments, and withdrawals are placed on a 24-hour security hold.";
 
   const notificationPromise = Promise.resolve(
     supabaseAdmin.from("notifications").insert({
       user_email: emailLower,
       title: notificationTitle,
       message: notificationMessage,
-      is_read: false,
       read: false,
       is_global: false,
     })
@@ -282,6 +281,82 @@ export async function handleWalletPinReset(params: {
     return NextResponse.json(
       { error: "Too many PIN reset requests. Please try again in 15 minutes." },
       { status: 429 }
+    );
+  }
+
+  // Require recent step-up authentication (auth_time / loginAt / JWT iat within 5 minutes)
+  // before allowing a Wallet PIN reset (never rely solely on confirmEmail === emailLower).
+  const STEP_UP_MAX_AGE_MS = 5 * 60 * 1000;
+  let stepUpVerified = false;
+  let authChecked = false;
+  try {
+    const authHeader = req.headers.get("Authorization") || "";
+    if (authHeader.startsWith("Bearer ")) {
+      const token = authHeader.slice(7).trim();
+      const parts = token.split(".");
+      if (parts.length === 3) {
+        const payloadJson = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+        const authTimeSec = Number(payloadJson?.auth_time ?? payloadJson?.iat ?? 0);
+        if (Number.isFinite(authTimeSec) && authTimeSec > 0) {
+          authChecked = true;
+          stepUpVerified = Date.now() - authTimeSec * 1000 <= STEP_UP_MAX_AGE_MS;
+        }
+      }
+    } else {
+      const { auth0 } = await import("@/lib/auth0");
+      const session =
+        (await auth0.getSession().catch(() => null)) ||
+        (await (auth0 as any).getSession(req).catch(() => null));
+      const userObj = session?.user as Record<string, unknown> | undefined;
+      if (userObj) {
+        const loginAtMs = Number(userObj.loginAt ?? 0);
+        const authTimeSec = Number(userObj.auth_time ?? userObj.iat ?? 0);
+        const bestMs =
+          Number.isFinite(loginAtMs) && loginAtMs > 0
+            ? loginAtMs
+            : Number.isFinite(authTimeSec) && authTimeSec > 0
+            ? authTimeSec * 1000
+            : 0;
+        if (bestMs > 0) {
+          authChecked = true;
+          stepUpVerified = Date.now() - bestMs <= STEP_UP_MAX_AGE_MS;
+        }
+      }
+    }
+  } catch {
+    authChecked = false;
+  }
+
+  // Optional step-up OTP verification if configured
+  const otpSecret = (process.env.PIN_RESET_OTP_SECRET || "").trim();
+  if (!stepUpVerified && otpSecret && typeof body?.stepUpOtpToken === "string") {
+    try {
+      const crypto = await import("crypto");
+      const [expStr, sigHex] = body.stepUpOtpToken.trim().split(":");
+      const expMs = Number(expStr);
+      if (Number.isFinite(expMs) && expMs > Date.now() && sigHex?.length === 64) {
+        const expected = crypto
+          .createHmac("sha256", otpSecret)
+          .update(`pin_reset:${emailLower}:${expStr}`)
+          .digest();
+        const provided = Buffer.from(sigHex, "hex");
+        if (provided.length === expected.length && crypto.timingSafeEqual(provided, expected)) {
+          stepUpVerified = true;
+          authChecked = true;
+        }
+      }
+    } catch {}
+  }
+
+  const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
+  if (!stepUpVerified && (authChecked || isStrictProd)) {
+    return NextResponse.json(
+      {
+        error: "Recent re-authentication required. Please sign in again (within the last 5 minutes) to reset your Wallet PIN.",
+        code: "STEP_UP_AUTH_REQUIRED",
+        reauthUrl: "/auth/login?prompt=login&max_age=0&returnTo=%2Flogged-in",
+      },
+      { status: 403 }
     );
   }
 
@@ -342,6 +417,6 @@ export async function handleWalletPinReset(params: {
     verified: true,
     securityHoldUntil,
     message:
-      "Wallet PIN reset successfully. A 24-hour security hold applies to transfers, payments, and withdrawals.",
+      "Wallet PIN reset successfully. A 24-hour security hold applies to outgoing transfers, incoming transfers, wallet-pay payments, and withdrawals.",
   });
 }

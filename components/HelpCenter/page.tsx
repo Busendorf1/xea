@@ -28,10 +28,11 @@ const CATEGORIES = [
 
 export default function HelpCenter({ session }: HelpCenterProps) {
   const userEmail = session?.user?.email ?? null;
+  const [userHandle, setUserHandle] = useState<string>("");
 
   const [form, setForm] = useState({
     name: session?.user?.name ?? "",
-    email: userEmail ?? "",
+    email: "",
     category: CATEGORIES[0],
     subject: "",
     message: "",
@@ -47,13 +48,15 @@ export default function HelpCenter({ session }: HelpCenterProps) {
   // Fetch user profile username from DB
   useEffect(() => {
     if (!userEmail) return;
+    const controller = new AbortController();
     const fetchProfile = async () => {
       try {
-        const res = await fetch("/api/profile");
+        const res = await fetch("/api/profile", { signal: controller.signal });
         if (res.ok) {
           const data = await res.json();
           if (data.username) {
-            const formatted = `@${data.username.replace(/^@/, '')}`;
+            const formatted = `@${String(data.username).replace(/^@/, "")}`;
+            setUserHandle(formatted);
             setForm((prev) => ({
               ...prev,
               email: formatted,
@@ -61,20 +64,24 @@ export default function HelpCenter({ session }: HelpCenterProps) {
             }));
           }
         }
-      } catch (err) {
-        console.error("Failed to fetch profile for HelpCenter:", err);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.error("Failed to fetch profile for HelpCenter:", err);
+        }
       }
     };
     fetchProfile();
+    return () => controller.abort();
   }, [userEmail]);
 
   // Fetch existing tickets for logged-in user via secure API route
   useEffect(() => {
     if (!userEmail) return;
+    const controller = new AbortController();
     const fetchTickets = async () => {
       setLoadingTickets(true);
       try {
-        const res = await fetch("/api/helpcenter");
+        const res = await fetch("/api/helpcenter", { signal: controller.signal });
         if (res.ok) {
           const json = await res.json();
           const data = json?.tickets || [];
@@ -90,13 +97,18 @@ export default function HelpCenter({ session }: HelpCenterProps) {
           });
           setTickets(validTickets);
         }
-      } catch (err) {
-        console.error("Failed to fetch tickets:", err);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.error("Failed to fetch tickets:", err);
+        }
       } finally {
-        setLoadingTickets(false);
+        if (!controller.signal.aborted) {
+          setLoadingTickets(false);
+        }
       }
     };
     fetchTickets();
+    return () => controller.abort();
   }, [userEmail, success]);
 
   // Auto-select category and pre-fill report details from URL query parameters
@@ -134,12 +146,42 @@ export default function HelpCenter({ session }: HelpCenterProps) {
     }
   }, []);
 
+  const isPrefillOnlyMessage = (msg: string) => {
+    const trimmed = msg.trim();
+    return (
+      !trimmed ||
+      trimmed === "Reason for hiding this ad from my feed:" ||
+      trimmed.endsWith("Additional details:") ||
+      trimmed.endsWith("Reason for reporting this ad:") ||
+      trimmed.endsWith("Reason for reporting this advertiser:") ||
+      trimmed.endsWith("Reason for hiding this ad from my feed:")
+    );
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFieldErrors({});
     setError("");
 
-    const result = helpSchema.safeParse(form);
+    if (!userEmail) {
+      setError("Please sign in with Google or Apple to submit a ticket, or email support@paayh.com for locked-out account appeals.");
+      return;
+    }
+
+    const trimmedMsg = form.message.trim();
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("reportAdId") && isPrefillOnlyMessage(trimmedMsg)) {
+        setFieldErrors({ message: "Please add details about the issue before submitting." });
+        setError("Please describe the issue before submitting your report.");
+        return;
+      }
+    }
+
+    const submissionHandle = form.email.trim() || userHandle || "@member";
+    const payload = { ...form, email: submissionHandle };
+
+    const result = helpSchema.safeParse(payload);
     if (!result.success) {
       const errs: Record<string, string> = {};
       result.error.issues.forEach((issue) => {
@@ -159,7 +201,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(form),
+        body: JSON.stringify(payload),
       });
 
       const resData = await response.json();
@@ -171,11 +213,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
           const params = new URLSearchParams(window.location.search);
           const reportAdId = params.get("reportAdId");
           const alreadyReported = params.get("reported") === "1";
-          const trimmedReason = form.message.trim();
-          const hasCustomDetails =
-            !trimmedReason.endsWith("Additional details:") &&
-            !trimmedReason.endsWith("Reason for reporting this ad:") &&
-            !trimmedReason.endsWith("Reason for reporting this advertiser:");
+          const hasCustomDetails = !isPrefillOnlyMessage(trimmedMsg);
 
           if (reportAdId && (!alreadyReported || hasCustomDetails)) {
             await fetch("/api/campaigns/report", {
@@ -186,7 +224,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
                 adId: reportAdId,
                 advertiserEmail: params.get("advertiserEmail") || "",
                 reportType: params.get("type") || "ad",
-                reason: trimmedReason,
+                reason: trimmedMsg,
               }),
             }).catch((err) => console.error("Failed to update report reason:", err));
           }
@@ -195,7 +233,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
         setSuccess(true);
         setForm({
           name: session?.user?.name ?? "",
-          email: userEmail ?? "",
+          email: userHandle || "",
           category: CATEGORIES[0],
           subject: "",
           message: "",
@@ -245,39 +283,63 @@ export default function HelpCenter({ session }: HelpCenterProps) {
           <Send size={18} className={styles.headerPrimaryIcon} />
           Submit a Request
         </h2>
+        {!userEmail && (
+          <div className={styles.loginPrompt} style={{ marginBottom: "1.25rem" }}>
+            <p>
+              Sign in with{" "}
+              <a href="/auth/login?connection=google-oauth2&returnTo=%2Fhelp">Google</a>{" "}
+              or{" "}
+              <a href="/auth/login?connection=apple&returnTo=%2Fhelp">Apple</a>{" "}
+              to submit a tracked support ticket. Locked out or appealing a suspended account? Email{" "}
+              <a href="mailto:support@paayh.com">support@paayh.com</a> directly.
+            </p>
+          </div>
+        )}
         <form onSubmit={handleSubmit}>
           <div className={styles.formGrid}>
             <div className={styles.formGroup}>
-              <label className={styles.formLabel}>Your Name</label>
+              <label htmlFor="help-name" className={styles.formLabel}>Your Name</label>
               <input
+                id="help-name"
                 type="text"
                 className={styles.inputField}
                 placeholder="Full name"
                 maxLength={100}
                 value={form.name}
+                disabled={!userEmail || submitting}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
               />
             </div>
 
             <div className={styles.formGroup}>
-              <label className={styles.formLabel}>Username / Handle *</label>
+              <label htmlFor="help-handle" className={styles.formLabel}>Username / Handle *</label>
               <input
+                id="help-handle"
                 type="text"
                 required
                 className={styles.inputField}
-                placeholder="@username"
+                placeholder={userEmail ? "Loading @username..." : "@username"}
                 value={form.email}
+                aria-invalid={Boolean(fieldErrors.email)}
+                aria-describedby={fieldErrors.email ? "help-handle-error" : undefined}
+                disabled={!userEmail || submitting}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
                 readOnly={!!userEmail}
               />
-              {fieldErrors.email && <span className={styles.fieldError}>{fieldErrors.email}</span>}
+              {fieldErrors.email && (
+                <span id="help-handle-error" className={styles.fieldError}>
+                  {fieldErrors.email}
+                </span>
+              )}
             </div>
 
             <div className={styles.formGroup}>
-              <label className={styles.formLabel}>Category</label>
+              <label htmlFor="help-category" className={styles.formLabel}>Category</label>
               <select
+                id="help-category"
                 className={styles.selectField}
                 value={form.category}
+                disabled={!userEmail || submitting}
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
               >
                 {CATEGORIES.map((cat) => (
@@ -289,30 +351,46 @@ export default function HelpCenter({ session }: HelpCenterProps) {
             </div>
 
             <div className={styles.formGroup}>
-              <label className={styles.formLabel}>Subject *</label>
+              <label htmlFor="help-subject" className={styles.formLabel}>Subject *</label>
               <input
+                id="help-subject"
                 type="text"
                 required
                 maxLength={150}
                 className={styles.inputField}
                 placeholder="Brief description of your issue"
                 value={form.subject}
+                aria-invalid={Boolean(fieldErrors.subject)}
+                aria-describedby={fieldErrors.subject ? "help-subject-error" : undefined}
+                disabled={!userEmail || submitting}
                 onChange={(e) => setForm({ ...form, subject: e.target.value })}
               />
-              {fieldErrors.subject && <span className={styles.fieldError}>{fieldErrors.subject}</span>}
+              {fieldErrors.subject && (
+                <span id="help-subject-error" className={styles.fieldError}>
+                  {fieldErrors.subject}
+                </span>
+              )}
             </div>
 
             <div className={styles.formGroupFull}>
-              <label className={styles.formLabel}>Message *</label>
+              <label htmlFor="help-message" className={styles.formLabel}>Message *</label>
               <textarea
+                id="help-message"
                 required
                 maxLength={2000}
                 className={styles.textareaField}
                 placeholder="Describe your issue in detail..."
                 value={form.message}
+                aria-invalid={Boolean(fieldErrors.message)}
+                aria-describedby={fieldErrors.message ? "help-message-error" : undefined}
+                disabled={!userEmail || submitting}
                 onChange={(e) => setForm({ ...form, message: e.target.value })}
               />
-              {fieldErrors.message && <span className={styles.fieldError}>{fieldErrors.message}</span>}
+              {fieldErrors.message && (
+                <span id="help-message-error" className={styles.fieldError}>
+                  {fieldErrors.message}
+                </span>
+              )}
             </div>
           </div>
 
@@ -333,9 +411,9 @@ export default function HelpCenter({ session }: HelpCenterProps) {
             whileTap={{ scale: 0.97 }}
             type="submit"
             className={styles.submitBtn}
-            disabled={submitting}
+            disabled={!userEmail || submitting}
           >
-            {submitting ? "Sending..." : "Send Message"}
+            {submitting ? "Sending..." : userEmail ? "Send Message" : "Sign in to Submit"}
           </motion.button>
         </form>
       </div>
@@ -350,8 +428,11 @@ export default function HelpCenter({ session }: HelpCenterProps) {
         {!userEmail ? (
           <div className={styles.loginPrompt}>
             <p>
-              <a href="/auth/login?connection=google-oauth2">Sign in</a> to see
-              your submitted requests and replies.
+              Sign in with{" "}
+              <a href="/auth/login?connection=google-oauth2&returnTo=%2Fhelp">Google</a>{" "}
+              or{" "}
+              <a href="/auth/login?connection=apple&returnTo=%2Fhelp">Apple</a>{" "}
+              to see your submitted requests and replies.
             </p>
           </div>
         ) : loadingTickets ? (

@@ -131,9 +131,10 @@ export async function settleWithdrawalByReference(
   }
 
   // 2. Fallback path: Optimistic concurrency guard on payments.status IN ('processing', 'queued', 'pending')
+  // + compare-and-swap (CAS) retry loop on users balance/withdrawal (never blind RMW overwrite)
   const { data: payment, error: fetchErr } = await supabaseAdmin
     .from("payments")
-    .select("*")
+    .select("id, user_email, amount, status, metadata")
     .eq("reference", reference)
     .eq("type", "withdrawal")
     .maybeSingle();
@@ -192,32 +193,62 @@ export async function settleWithdrawalByReference(
     };
   }
 
-  const { data: user } = await supabaseAdmin
-    .from("users")
-    .select("balance, withdrawal")
-    .eq("email", userEmail)
-    .maybeSingle();
+  let userLedgerUpdated = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data: user, error: userFetchErr } = await supabaseAdmin
+      .from("users")
+      .select("balance, withdrawal")
+      .eq("email", userEmail)
+      .maybeSingle();
 
-  if (user) {
+    if (userFetchErr || !user) {
+      break;
+    }
+
     const currentBalance = Number(user.balance || 0);
     const currentWithdrawal = Number(user.withdrawal || 0);
     const newWithdrawal = Math.max(0, Number((currentWithdrawal - grossAmount).toFixed(2)));
+    const patch =
+      outcome === "success"
+        ? { withdrawal: newWithdrawal }
+        : {
+            balance: Number((currentBalance + grossAmount).toFixed(2)),
+            withdrawal: newWithdrawal,
+          };
 
-    if (outcome === "success") {
-      await supabaseAdmin
-        .from("users")
-        .update({ withdrawal: newWithdrawal })
-        .eq("email", userEmail);
-    } else {
-      const newBalance = Number((currentBalance + grossAmount).toFixed(2));
-      await supabaseAdmin
-        .from("users")
-        .update({
-          balance: newBalance,
-          withdrawal: newWithdrawal,
-        })
-        .eq("email", userEmail);
+    const { data: casUpdated, error: casErr } = await supabaseAdmin
+      .from("users")
+      .update(patch)
+      .eq("email", userEmail)
+      .eq("balance", user.balance)
+      .eq("withdrawal", user.withdrawal)
+      .select("email")
+      .maybeSingle();
+
+    if (!casErr && casUpdated) {
+      userLedgerUpdated = true;
+      break;
     }
+  }
+  if (!userLedgerUpdated) {
+    console.error(
+      JSON.stringify({
+        level: "critical",
+        event: "withdrawal_settlement_cas_exhausted",
+        reference,
+        outcome,
+        grossAmount,
+        timestamp: new Date().toISOString(),
+      })
+    );
+    return {
+      success: false,
+      alreadySettled: false,
+      status: "needs_reconciliation",
+      userEmail,
+      grossAmount,
+      error: "Concurrent balance update prevented atomic settlement fallback",
+    };
   }
 
   if (outcome === "success") {
@@ -386,17 +417,29 @@ export async function refundWalletDeductionAtomic(
     return;
   }
 
-  const { data: user } = await supabaseAdmin
-    .from("users")
-    .select("id, balance")
-    .eq("email", cleanEmail)
-    .maybeSingle();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data: user, error: userErr } = await supabaseAdmin
+      .from("users")
+      .select("id, balance")
+      .eq("email", cleanEmail)
+      .maybeSingle();
 
-  if (user) {
+    if (userErr || !user) {
+      throw new Error(`Refund failed: unable to read user balance for ref=${reference}`);
+    }
+
     const restored = Number((Number(user.balance || 0) + normalizedAmount).toFixed(2));
-    await supabaseAdmin
+    const { data: updated, error: updErr } = await supabaseAdmin
       .from("users")
       .update({ balance: restored })
-      .eq("id", user.id);
+      .eq("id", user.id)
+      .eq("balance", user.balance)
+      .select("id")
+      .maybeSingle();
+
+    if (!updErr && updated) {
+      return;
+    }
   }
+  throw new Error(`Refund failed after CAS retries for ref=${reference}`);
 }

@@ -3,6 +3,7 @@ import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.t
 import { evaluateKinematics } from "../_shared/kinematics.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+import { getFeedSigningCandidateSecrets } from "./engagementHelpers.ts";
 
 async function tryBurnEdgeFeedProgress(token: string): Promise<boolean> {
   let tokenHash = "";
@@ -14,19 +15,10 @@ async function tryBurnEdgeFeedProgress(token: string): Promise<boolean> {
     const res = await upstashPipeline([
       ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 1800, "NX"],
     ]);
-    if (res) return res[0]?.result === "OK";
+    if (res && !res[0]?.error) return res[0]?.result === "OK";
   } catch {}
   const rl = await checkEdgeRateLimit(`feed_progress_tok:${tokenHash || token}`, 1, 1800);
   return rl.allowed;
-}
-
-function getFeedSigningSecret(): string {
-  return (
-    Deno.env.get("EARN_TOKEN_SECRET") ||
-    Deno.env.get("NEXTAUTH_SECRET") ||
-    Deno.env.get("AUTH0_SECRET") ||
-    ""
-  );
 }
 
 async function verifyEdgeFeedHmac(token: string, payload: string, secret: string): Promise<boolean> {
@@ -96,21 +88,11 @@ function computePercentagesEdge(counts: number[], totalVotes: number): number[] 
 }
 
 async function persistPollVoteRedisEdge(adId: string, cleanEmail: string, optionIndex: number): Promise<void> {
-  const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
-  const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !token) return;
   const key = `poll:voted:${adId}:${cleanEmail}`;
-  await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify([
-      ["SET", key, String(optionIndex), "EX", 86400 * 30],
-      ["DEL", `ad:detail:${adId}`],
-    ]),
-  }).catch(() => {});
+  await upstashPipeline([
+    ["SET", key, String(optionIndex), "EX", 86400 * 30],
+    ["DEL", `ad:detail:${adId}`],
+  ]).catch(() => null);
 }
 
 export async function handleVotePoll(
@@ -159,7 +141,7 @@ export async function handleVotePoll(
   let tokenScope: "feed" | "bookmark" | "shared" = "feed";
 
   if (token && servedAtRaw !== undefined && servedAtRaw !== null) {
-    const secret = getFeedSigningSecret();
+    const candidateSecrets = getFeedSigningCandidateSecrets();
     const parsedServedAt = Number.parseInt(String(servedAtRaw), 10);
     const sigClean = token.startsWith("bm:")
       ? ((tokenScope = "bookmark"), token.slice(3))
@@ -169,16 +151,23 @@ export async function handleVotePoll(
     const scopePrefix =
       tokenScope === "bookmark" ? "bm:" : tokenScope === "shared" ? "sh:" : "";
     if (
-      secret &&
+      candidateSecrets.length > 0 &&
       Number.isFinite(parsedServedAt) &&
       parsedServedAt <= nowMs + 60_000 &&
       nowMs - parsedServedAt <= 1_800_000
     ) {
-      validSignedToken = await verifyEdgeFeedHmac(
-        sigClean,
-        `${scopePrefix}${adId}:${cleanEmail}:${servedAtRaw}`,
-        secret,
-      );
+      for (const secret of candidateSecrets) {
+        if (
+          await verifyEdgeFeedHmac(
+            sigClean,
+            `${scopePrefix}${adId}:${cleanEmail}:${servedAtRaw}`,
+            secret,
+          )
+        ) {
+          validSignedToken = true;
+          break;
+        }
+      }
     }
   }
 

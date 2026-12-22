@@ -605,6 +605,10 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
       }));
       vi.doMock("@/lib/clickhouse", () => ({
         getClickHouseClient: () => null,
+        flushClickHouseQueue: vi.fn(async () => true),
+      }));
+      vi.doMock("@/lib/queue", () => ({
+        closeAllQueues: vi.fn(async () => {}),
       }));
 
       return {
@@ -736,7 +740,7 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
       // Dedicated HLS worker service with WORKER_ROLE=hls and ffmpeg/startCommand setup
       expect(renderYaml).toContain("name: xea-hls-worker");
       expect(renderYaml).toMatch(/name:\s*xea-hls-worker[\s\S]*?ffmpeg/);
-      expect(renderYaml).toMatch(/name:\s*xea-hls-worker[\s\S]*?startCommand:\s*WORKER_ROLE=hls npm run worker/);
+      expect(renderYaml).toMatch(/name:\s*xea-hls-worker[\s\S]*?startCommand:\s*WORKER_ROLE=hls (?:npm run|yarn) worker/);
       expect(renderYaml).toMatch(/name:\s*xea-hls-worker[\s\S]*?key:\s*WORKER_ROLE[\s\S]*?value:\s*hls/);
     });
   });

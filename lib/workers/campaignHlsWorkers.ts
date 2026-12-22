@@ -54,7 +54,7 @@ export const hlsWorker = new Worker<HlsJobData>(
   "hls-transcode-events",
   async (job) => {
     const { sourceUrl, mediaId, bucketName, tableName, recordId } = job.data;
-    console.log(`🎥 HLS Worker: Transcoding video [${mediaId}] from ${sourceUrl}...`);
+    console.log(`🎥 HLS Worker: Transcoding video [${mediaId}]...`);
 
     const { transcodeVideoToHLS } = await import("../utils/transcoder");
     const result = await transcodeVideoToHLS(sourceUrl, mediaId, bucketName || "ad-media");
@@ -62,18 +62,25 @@ export const hlsWorker = new Worker<HlsJobData>(
     if (result.success && result.masterPlaylistUrl) {
       console.log(`✅ HLS Worker: Successfully generated HLS for [${mediaId}]. Updating DB table [${tableName}]...`);
       if (tableName && recordId) {
-        await supabaseAdmin
+        const { error: updateErr } = await supabaseAdmin
           .from(tableName)
           .update({ hls_url: result.masterPlaylistUrl })
           .eq("id", recordId);
+        if (updateErr) {
+          throw new Error(`HLS DB update failed for [${mediaId}]: ${updateErr.message}`);
+        }
       }
-    } else {
-      console.warn(`⚠️ HLS Worker: Transcoding did not produce HLS URL. Reason: ${result.error}`);
+      return { masterPlaylistUrl: result.masterPlaylistUrl };
     }
+
+    const reason = result.error || "Transcoding did not produce HLS URL";
+    console.error(`❌ HLS Worker: Transcoding failed for [${mediaId}]: ${reason}`);
+    throw new Error(reason);
   },
   {
     connection: connectionOptions,
     concurrency: 1,
+    lockDuration: 180_000,
     ...BULLMQ_IDLE_POLL_OPTIONS,
   }
 );

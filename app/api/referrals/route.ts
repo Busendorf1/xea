@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { calculateAtwTier } from "@/lib/referralEngine";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,15 @@ export async function GET(req: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
+    const rl = await checkRateLimit(req, {
+      limit: 30,
+      windowSeconds: 60,
+      identifier: emailLower,
+      identifierPrefix: "referrals_get",
+    });
+    if (!rl.allowed && rl.response) {
+      return rl.response;
+    }
 
     // 1. Fetch user referral stats
     const { data: user, error: uErr } = await supabaseReadOnly

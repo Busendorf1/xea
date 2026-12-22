@@ -31,6 +31,7 @@ export function useInteractionChallenges({
   const lastTapTime = useRef<number>(0);
   const isHolding = useRef(false);
   const holdInterval = useRef<NodeJS.Timeout | null>(null);
+  const successTimeout = useRef<NodeJS.Timeout | null>(null);
   const kinematicsRef = useRef<KinematicsCollector>(new KinematicsCollector());
   const recordedTelemetryRef = useRef<KinematicVector[]>([]);
   const holdCoords = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -42,8 +43,23 @@ export function useInteractionChallenges({
     }
   }, []);
 
+  useEffect(() => {
+    return () => {
+      clearHoldTimer();
+      isHolding.current = false;
+      if (successTimeout.current) {
+        clearTimeout(successTimeout.current);
+        successTimeout.current = null;
+      }
+    };
+  }, [clearHoldTimer]);
+
   const handleChallengeSuccess = useCallback(() => {
-    setTimeout(() => {
+    if (successTimeout.current) {
+      clearTimeout(successTimeout.current);
+    }
+    successTimeout.current = setTimeout(() => {
+      successTimeout.current = null;
       setStage("unlocked");
     }, 0);
   }, [setStage]);

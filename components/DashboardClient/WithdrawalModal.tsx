@@ -28,6 +28,8 @@ function estimateKoraFee(_amount: number): number {
   return 53.75;
 }
 
+const UNWITHDRAWABLE_RESERVE_NGN = 100;
+
 interface WithdrawalModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -109,25 +111,41 @@ export default function WithdrawalModal({
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+  const focusScrollTimerRef = useRef<number | null>(null);
   const submittingWithdrawalRef = useRef<boolean>(false);
   const withdrawalIdempotencyRef = useRef<{ sig: string; key: string } | null>(null);
   const isUSD = getUserCurrency(user?.country) === "USD";
   const minWithdrawal = getMinWithdrawalAmount(user?.country);
   const minWithdrawalNgn = minWithdrawal.amountNgn;
+  const minAvailableBalanceNgn = Number((minWithdrawalNgn + UNWITHDRAWABLE_RESERVE_NGN).toFixed(2));
+  const currentBalanceNgn = Number(user.balance ?? 0);
+  const maxWithdrawableNgn = Math.max(0, Number((currentBalanceNgn - UNWITHDRAWABLE_RESERVE_NGN).toFixed(2)));
   const minWithdrawalLabel = isUSD
     ? `${minWithdrawal.formatted} (₦${minWithdrawalNgn.toLocaleString("en-NG")})`
     : minWithdrawal.formatted;
+  const minBalanceLabel = isUSD
+    ? `₦${minAvailableBalanceNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })} (${minWithdrawal.formatted} min + ₦${UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} reserve)`
+    : `₦${minAvailableBalanceNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
 
   useEffect(() => {
     if (isOpen) {
-      setWithdrawAmount(user.balance.toString());
+      setWithdrawAmount(maxWithdrawableNgn >= minWithdrawalNgn ? String(maxWithdrawableNgn) : "");
       setWithdrawPhone("");
       setWithdrawalError("");
       if (formRef.current) {
         formRef.current.scrollTop = 0;
       }
     }
-  }, [isOpen, user.balance]);
+  }, [isOpen, maxWithdrawableNgn, minWithdrawalNgn]);
+
+  useEffect(() => {
+    return () => {
+      if (focusScrollTimerRef.current !== null) {
+        window.clearTimeout(focusScrollTimerRef.current);
+        focusScrollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen || typeof window === "undefined") {
@@ -184,7 +202,10 @@ export default function WithdrawalModal({
       } catch {}
     };
     scrollTarget();
-    window.setTimeout(scrollTarget, 180);
+    if (focusScrollTimerRef.current !== null) {
+      window.clearTimeout(focusScrollTimerRef.current);
+    }
+    focusScrollTimerRef.current = window.setTimeout(scrollTarget, 180);
   }, []);
 
   useEffect(() => {
@@ -339,8 +360,10 @@ export default function WithdrawalModal({
       return;
     }
 
-    if (user.balance < minWithdrawalNgn) {
-      setWithdrawalError(`Minimum wallet balance required to initiate a withdrawal is ${minWithdrawalLabel}.`);
+    if (currentBalanceNgn < minAvailableBalanceNgn) {
+      setWithdrawalError(
+        `Minimum wallet balance required to initiate a withdrawal is ${minBalanceLabel} (includes mandatory ₦${UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} unwithdrawable reserve).`
+      );
       return;
     }
 
@@ -349,8 +372,16 @@ export default function WithdrawalModal({
       return;
     }
 
-    if (amountNum > user.balance) {
+    const totalDebit = amountNum;
+    if (amountNum > currentBalanceNgn) {
       setWithdrawalError("Insufficient wallet balance for this withdrawal amount.");
+      return;
+    }
+
+    if (currentBalanceNgn - totalDebit < UNWITHDRAWABLE_RESERVE_NGN) {
+      setWithdrawalError(
+        `You must leave at least ₦${UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} in your wallet as an unwithdrawable reserve. Max withdrawable right now: ₦${maxWithdrawableNgn.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+      );
       return;
     }
 
@@ -662,14 +693,18 @@ export default function WithdrawalModal({
                 </label>
                 <input
                   type="number"
+                  step="0.01"
                   min={minWithdrawalNgn}
-                  max={user.balance}
+                  max={maxWithdrawableNgn > 0 ? maxWithdrawableNgn : 0}
                   placeholder={`Min ₦${minWithdrawalNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}${isUSD ? ` (${minWithdrawal.formatted} USD)` : ""}`}
                   value={withdrawAmount}
                   onChange={(e) => setWithdrawAmount(e.target.value)}
                   required
                   className={styles.formInput}
                 />
+                <p className={styles.usdDisbursementHint}>
+                  Minimum withdrawal: {minWithdrawalLabel}. A mandatory ₦{UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} unwithdrawable reserve must remain in your wallet, so withdrawals start at ₦{minAvailableBalanceNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })} available balance (max withdrawable now: ₦{maxWithdrawableNgn.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).
+                </p>
                 {isUSD && (
                   <p className={styles.usdDisbursementHint}>
                     Disbursements are cleared in Nigerian Naira (₦). Global reference: $1.00 USD = ₦1,500 NGN.
@@ -683,7 +718,7 @@ export default function WithdrawalModal({
                   type="tel"
                   inputMode="tel"
                   autoComplete="tel"
-                  maxLength={16}
+                  maxLength={24}
                   placeholder={PHONE_PLACEHOLDER}
                   value={withdrawPhone}
                   onChange={(e) => setWithdrawPhone(formatPhoneInputLive(e.target.value))}
@@ -699,11 +734,11 @@ export default function WithdrawalModal({
                 <p className={styles.usdDisbursementHint}>{PHONE_FORMAT_HINT}</p>
               </div>
 
-              {(user.balance ?? 0) < minWithdrawalNgn && (
+              {currentBalanceNgn < minAvailableBalanceNgn && (
                 <div className={styles.balanceWarningBox}>
                   <AlertCircle size={15} />
                   <span>
-                    Your wallet balance is below the minimum required limit of {minWithdrawalLabel}.
+                    Withdrawals require at least {minBalanceLabel} available balance ({minWithdrawalLabel} minimum withdrawal plus the mandatory ₦{UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} unwithdrawable wallet reserve).
                   </span>
                 </div>
               )}
@@ -714,6 +749,7 @@ export default function WithdrawalModal({
                 const paayhFeeSpec = getPaayhPlatformFee(user.country);
                 const totalFee = Number((koraFee + paayhFeeSpec.amountNgn).toFixed(2));
                 const netReceive = Math.max(0, Number((amt - totalFee).toFixed(2)));
+                const remainingBalance = Number((currentBalanceNgn - amt).toFixed(2));
                 return (
                   <div className={styles.feeSummaryCard}>
                     <div className={styles.feeSummaryRow}>
@@ -731,9 +767,15 @@ export default function WithdrawalModal({
                       </span>
                     </div>
                     <div className={styles.feeSummaryRow}>
-                      <span>Total Charges:</span>
+                      <span>Total Charges (deducted from amount):</span>
                       <span className={styles.feeSummaryValBold}>
                         ₦{totalFee.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className={styles.feeSummaryRow}>
+                      <span>Remaining Wallet Balance (min ₦{UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)}):</span>
+                      <span className={styles.feeSummaryValBold}>
+                        ₦{remainingBalance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
                     </div>
                     <div className={styles.feeSummaryRow}>
@@ -753,30 +795,43 @@ export default function WithdrawalModal({
 
               {withdrawalError && <div className={styles.errorText} role="alert">{withdrawalError}</div>}
 
-              <Button
-                type="submit"
-                variant="primary"
-                size="lg"
-                loading={submittingWithdrawal}
-                disabled={
-                  submittingWithdrawal ||
-                  !resolvedAccountName ||
-                  (user.balance ?? 0) < minWithdrawalNgn ||
-                  (parseFloat(withdrawAmount) || 0) < minWithdrawalNgn ||
-                  (parseFloat(withdrawAmount) || 0) > (user.balance ?? 0)
-                }
-                className={styles.brandSubmitBtn}
-              >
-                {submittingWithdrawal
-                  ? "Processing Withdrawal..."
-                  : (user.balance ?? 0) < minWithdrawalNgn
-                  ? `Min. ${minWithdrawal.formatted} Balance Required`
-                  : (parseFloat(withdrawAmount) || 0) > 0 && (parseFloat(withdrawAmount) || 0) < minWithdrawalNgn
-                  ? `Min. Withdrawal is ${minWithdrawal.formatted}`
-                  : (parseFloat(withdrawAmount) || 0) > (user.balance ?? 0)
-                  ? "Amount Exceeds Balance"
-                  : "Withdraw Funds"}
-              </Button>
+              {(() => {
+                const parsedAmt = parseFloat(withdrawAmount) || 0;
+                const totalDebit = parsedAmt;
+                const belowMinBalance = currentBalanceNgn < minAvailableBalanceNgn;
+                const belowMinAmount = parsedAmt < minWithdrawalNgn;
+                const violatesReserve = currentBalanceNgn - totalDebit < UNWITHDRAWABLE_RESERVE_NGN;
+                const exceedsBalance = parsedAmt > currentBalanceNgn;
+                return (
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    loading={submittingWithdrawal}
+                    disabled={
+                      submittingWithdrawal ||
+                      !resolvedAccountName ||
+                      belowMinBalance ||
+                      belowMinAmount ||
+                      exceedsBalance ||
+                      violatesReserve
+                    }
+                    className={styles.brandSubmitBtn}
+                  >
+                    {submittingWithdrawal
+                      ? "Processing Withdrawal..."
+                      : belowMinBalance
+                      ? `Min. ₦${minAvailableBalanceNgn.toLocaleString("en-NG")} Balance Required`
+                      : parsedAmt > 0 && belowMinAmount
+                      ? `Min. Withdrawal is ${minWithdrawal.formatted}`
+                      : exceedsBalance
+                      ? "Amount Exceeds Balance"
+                      : parsedAmt > 0 && violatesReserve
+                      ? `Must Leave ₦${UNWITHDRAWABLE_RESERVE_NGN} Reserve`
+                      : "Withdraw Funds"}
+                  </Button>
+                );
+              })()}
             </form>
           </motion.div>
         </motion.div>

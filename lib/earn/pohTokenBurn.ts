@@ -18,6 +18,8 @@ end
 return count
 `;
 
+export const ATTENTION_PACE_TTL_SEC = 12;
+
 export const ATOMIC_BURN_EARN_LUA = `
 if KEYS[1] ~= "" then
   local tOk = redis.call("SET", KEYS[1], "1", "EX", 7500, "NX")
@@ -28,7 +30,7 @@ if KEYS[1] ~= "" then
     return "TELEMETRY_REPLAY"
   end
 end
-local paceOk = redis.call("SET", KEYS[3], "1", "EX", 10, "NX")
+local paceOk = redis.call("SET", KEYS[3], "1", "EX", ${ATTENTION_PACE_TTL_SEC}, "NX")
 if not paceOk then
   return "PACE_LOCKED"
 end
@@ -229,9 +231,13 @@ export async function burnEarnTokensAndPace(
   try {
     if (type === "mutual") {
       if (typeof (redisConnection as any).eval === "function") {
-        const mutualRes = await (redisConnection as any)
-          .eval(ATOMIC_BURN_MUTUAL_LUA, 3, mutualPaceKey, mutualTokenBurnKey, progressBurnKey)
-          .catch(() => null);
+        const mutualRes = await (redisConnection as any).eval(
+          ATOMIC_BURN_MUTUAL_LUA,
+          3,
+          mutualPaceKey,
+          mutualTokenBurnKey,
+          progressBurnKey
+        );
         if (mutualRes === "PACE_LOCKED") {
           return NextResponse.json(
             { error: "Please view one ad at a time before claiming the next action." },
@@ -244,16 +250,43 @@ export async function burnEarnTokensAndPace(
             { status: 403 }
           );
         }
+        if (mutualRes !== "OK") {
+          return NextResponse.json(
+            {
+              error: "Replay protection service temporarily unavailable. Please retry shortly.",
+              code: "REPLAY_GUARD_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
       } else {
-        const paceAcquired = await redisConnection.set(mutualPaceKey, "1", "EX", 2, "NX").catch(() => null);
+        const paceAcquired = await redisConnection.set(mutualPaceKey, "1", "EX", 2, "NX");
         if (!paceAcquired) {
+          if (!isRedisReady()) {
+            return NextResponse.json(
+              {
+                error: "Replay protection service temporarily unavailable. Please retry shortly.",
+                code: "REPLAY_GUARD_UNAVAILABLE",
+              },
+              { status: 503 }
+            );
+          }
           return NextResponse.json(
             { error: "Please view one ad at a time before claiming the next action." },
             { status: 429 }
           );
         }
-        const tokenFresh = await redisConnection.set(mutualTokenBurnKey, "1", "EX", 7500, "NX").catch(() => null);
+        const tokenFresh = await redisConnection.set(mutualTokenBurnKey, "1", "EX", 7500, "NX");
         if (!tokenFresh) {
+          if (!isRedisReady()) {
+            return NextResponse.json(
+              {
+                error: "Replay protection service temporarily unavailable. Please retry shortly.",
+                code: "REPLAY_GUARD_UNAVAILABLE",
+              },
+              { status: 503 }
+            );
+          }
           return NextResponse.json(
             { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
             { status: 403 }
@@ -299,11 +332,29 @@ export async function burnEarnTokensAndPace(
           { status: 403 }
         );
       }
+      if (burnStatus !== "OK") {
+        return NextResponse.json(
+          {
+            error: "Replay protection service temporarily unavailable. Please retry shortly.",
+            code: "REPLAY_GUARD_UNAVAILABLE",
+          },
+          { status: 503 }
+        );
+      }
     } else {
       await redisConnection.del(retryKey).catch(() => {});
       if (telemetryReplayKey) {
         const isFreshTelemetry = await redisConnection.set(telemetryReplayKey, "1", "EX", 7500, "NX");
         if (!isFreshTelemetry) {
+          if (!isRedisReady()) {
+            return NextResponse.json(
+              {
+                error: "Replay protection service temporarily unavailable. Please retry shortly.",
+                code: "REPLAY_GUARD_UNAVAILABLE",
+              },
+              { status: 503 }
+            );
+          }
           console.warn("🚨 Telemetry replay attack blocked in /api/earn for user:", emailKey);
           const failRes = await buildPohFailureResult({
             adId,
@@ -315,8 +366,17 @@ export async function burnEarnTokensAndPace(
           return failRes.errorResponse || null;
         }
       }
-      const paceAcquired = await redisConnection.set(globalPaceKey, "1", "EX", 10, "NX");
+      const paceAcquired = await redisConnection.set(globalPaceKey, "1", "EX", ATTENTION_PACE_TTL_SEC, "NX");
       if (!paceAcquired) {
+        if (!isRedisReady()) {
+          return NextResponse.json(
+            {
+              error: "Replay protection service temporarily unavailable. Please retry shortly.",
+              code: "REPLAY_GUARD_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
         return NextResponse.json(
           { error: "Please view one ad at a time before claiming the next reward." },
           { status: 429 }
@@ -324,6 +384,15 @@ export async function burnEarnTokensAndPace(
       }
       const tokenFresh = await redisConnection.set(tokenBurnKey, "1", "EX", 7500, "NX");
       if (!tokenFresh) {
+        if (!isRedisReady()) {
+          return NextResponse.json(
+            {
+              error: "Replay protection service temporarily unavailable. Please retry shortly.",
+              code: "REPLAY_GUARD_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
         return NextResponse.json(
           { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
           { status: 403 }
@@ -334,6 +403,15 @@ export async function burnEarnTokensAndPace(
         redisConnection.set(progressBurnKey, "1", "EX", 7500, "NX").catch(() => {}),
       ]);
     }
-  } catch {}
+  } catch (burnErr) {
+    console.error("❌ Replay guard error in burnEarnTokensAndPace (fail-closed):", burnErr);
+    return NextResponse.json(
+      {
+        error: "Replay protection service temporarily unavailable. Please retry shortly.",
+        code: "REPLAY_GUARD_UNAVAILABLE",
+      },
+      { status: 503 }
+    );
+  }
   return null;
 }

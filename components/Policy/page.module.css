@@ -56,6 +56,11 @@
   text-justify: inter-word;
 }
 
+.main section[id],
+.heading[id] {
+  scroll-margin-top: 5.5rem;
+}
+
 .section {
   margin-bottom: 2rem;
 }

@@ -48,6 +48,72 @@ export async function isEmailPermanentlyBannedEdge(email: string): Promise<boole
   return false;
 }
 
+export async function isSessionRevokedEdge(
+  email: string,
+  loginAtMs?: number
+): Promise<boolean> {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  if (!cleanEmail) return true;
+
+  let checkedRedis = false;
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (url && token) {
+    try {
+      const res = await fetch(
+        `${url.replace(/\/+$/, "")}/get/${encodeURIComponent(`revoked_before:${cleanEmail}`)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(1500),
+        }
+      );
+      if (res.ok) {
+        checkedRedis = true;
+        const json = (await res.json()) as { result?: string | null };
+        const revokedBeforeMs = json?.result ? Number(json.result) : 0;
+        if (Number.isFinite(revokedBeforeMs) && revokedBeforeMs > 0) {
+          if (!loginAtMs || !Number.isFinite(loginAtMs) || loginAtMs < revokedBeforeMs) {
+            return true;
+          }
+          return false;
+        }
+      }
+    } catch {
+      // Fall through to Postgres sessions_revoked_at
+    }
+  }
+
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("users")
+      .select("sessions_revoked_at")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+
+    if (!error) {
+      const rawIso = (data as { sessions_revoked_at?: string | null } | null)?.sessions_revoked_at;
+      const dbRevokedMs = rawIso ? Date.parse(String(rawIso)) : 0;
+      if (Number.isFinite(dbRevokedMs) && dbRevokedMs > 0) {
+        if (!loginAtMs || !Number.isFinite(loginAtMs) || loginAtMs < dbRevokedMs) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    const msg = String(error.message || "").toLowerCase();
+    if (error.code === "42703" || msg.includes("sessions_revoked_at")) {
+      return false;
+    }
+  } catch {
+    // Both checks failed below
+  }
+
+  // If Redis was checked cleanly and found no cutoff, allow; otherwise fail closed in production
+  if (checkedRedis) return false;
+  return process.env.NODE_ENV === "production" && !process.env.VITEST;
+}
+
 /**
  * Edge-safe counterpart to clearSelfDeactivationForRejoin.
  * Never imports ioredis / Node built-ins so Next.js Edge Middleware compiles cleanly.

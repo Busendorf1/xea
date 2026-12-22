@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { invalidateAuthStatusCache, verifyAdminUser } from "@/lib/authHelper";
+import { invalidateAuthStatusCache } from "@/lib/authHelper";
 import { isAdminEmail } from "@/lib/adminHelper";
 import { getTrustedClientIp } from "@/lib/edgeRateLimit";
 import redisConnection, { isRedisReady } from "@/lib/redis";
@@ -24,15 +24,13 @@ const NO_STORE_HEADERS = {
  * suspicious events (1h / 24h) with thresholds + recommended actions, top offending IPs,
  * active IP blocks, circuit breaker state, and the most recent security events.
  */
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Forbidden: Admin access required" },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
+    const admin = gate.admin;
 
     const fresh = req.nextUrl.searchParams.get("fresh") === "true";
 
@@ -85,13 +83,9 @@ export async function GET(req: NextRequest) {
  */
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Forbidden: Admin access required" },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
+    const gate = await requireAdminAccess(req, "system:emergency_pause");
+    if (gate.response) return gate.response;
+    const admin = gate.admin;
 
     const adminEmail = String(admin.email || "").toLowerCase().trim();
     const body = await req.json().catch(() => ({}));
@@ -268,7 +262,14 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const revokedAt = String(Date.now());
+      const revokedAtMs = Date.now();
+      const revokedAt = String(revokedAtMs);
+      const { default: supabaseAdmin } = await import("@/lib/utils/dbAdmin");
+      await supabaseAdmin
+        .from("users")
+        .update({ sessions_revoked_at: new Date(revokedAtMs).toISOString() })
+        .eq("email", targetEmail)
+        .then(() => {}, () => {});
       if (isRedisReady()) {
         await redisConnection
           .set(`revoked_before:${targetEmail}`, revokedAt, "EX", 30 * 24 * 3600)

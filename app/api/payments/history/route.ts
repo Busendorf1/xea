@@ -4,6 +4,7 @@ import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
 import { computeWeakEtag, isIfNoneMatchHit } from "@/lib/notifications/notificationCache";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 import {
   normalizeReceiptTransaction,
   encodeStatementCursor as encodeCursor,
@@ -49,6 +50,15 @@ export async function GET(req: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
+    const rl = await checkRateLimit(req, {
+      limit: 60,
+      windowSeconds: 60,
+      identifier: emailLower,
+      identifierPrefix: "payments_history",
+    });
+    if (!rl.allowed && rl.response) {
+      return rl.response;
+    }
     const typeParam = url.searchParams.get("type") || "payments";
     const forceRefresh = url.searchParams.get("refresh") === "true";
     const cursorParam = url.searchParams.get("cursor");

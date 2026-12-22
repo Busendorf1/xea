@@ -133,9 +133,7 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
     const cleanProfile = matchedProfile
       ? sanitizePublicPublisherProfile(matchedProfile, pubKey || undefined)
       : null;
-    const hasCleanProfileName = Boolean(
-      cleanProfile?.business_name || cleanProfile?.firstName || cleanProfile?.username
-    );
+    const neutralLabel = isPlatformPost ? "Sponsor" : "Member";
     const resolvedName =
       cleanProfile?.business_name ||
       cleanProfile?.firstName ||
@@ -145,15 +143,14 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
       !/^enc:v[12]:/.test(item.author_name)
         ? item.author_name.trim()
         : "") ||
-      formatHandleAsDisplayName(deriveSafeHandleFromEmail(rawEmail));
+      neutralLabel;
     const resolvedHandle =
       cleanProfile?.username ||
       (typeof item?.author_handle === "string" &&
       !isEmailLikeString(item.author_handle) &&
       !/^enc:v[12]:/.test(item.author_handle)
         ? item.author_handle.trim().replace(/^@+/, "")
-        : "") ||
-      (!hasCleanProfileName ? deriveSafeHandleFromEmail(rawEmail) : "");
+        : "");
 
     if (resolvedName && !cloned.author_name) cloned.author_name = resolvedName;
     if (resolvedHandle && !cloned.author_handle) cloned.author_handle = resolvedHandle;
@@ -225,11 +222,10 @@ export function formatPublisherProfile(p: any): AdvertiserProfile {
   const rawBiz = typeof p.business_name === "string" ? p.business_name.trim() : "";
   const safeBiz = rawBiz && !isEmailLikeString(rawBiz) ? rawBiz : "";
   const decryptedFirst = rawFirst && !/^enc:v[12]:/.test(rawFirst) && !isEmailLikeString(rawFirst) ? rawFirst : "";
-  const fallbackHandle = !safeUsername && !safeBiz && !decryptedFirst ? deriveSafeHandleFromEmail(p.email) : "";
-  const safeFirst = decryptedFirst || formatHandleAsDisplayName(fallbackHandle);
+  const safeFirst = decryptedFirst || (safeUsername || safeBiz ? "" : "Member");
   return {
     publisher_key: getOpaquePublisherKey(p.email),
-    username: safeUsername || fallbackHandle,
+    username: safeUsername,
     business_name: safeBiz,
     firstName: safeFirst,
     profileImage: p.profileImage || "",

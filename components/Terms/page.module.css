@@ -75,6 +75,11 @@
   margin-bottom: 0.75rem;
 }
 
+.main section[id],
+.heading[id] {
+  scroll-margin-top: 5.5rem;
+}
+
 .heading {
   font-size: 1.25rem;
   font-weight: 700;
@@ -149,7 +154,7 @@
 }
 
 .inactivitySection {
-  scroll-margin-top: 2rem;
+  scroll-margin-top: 5.5rem;
 }
 
 .inactivitySubheading {

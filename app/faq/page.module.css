@@ -61,8 +61,7 @@
   color: var(--text-muted);
 }
 
-.faqItem.open .icon {
-  transform: rotate(180deg);
+.question[aria-expanded="true"] .icon {
   color: var(--foreground);
 }
 
@@ -71,9 +70,9 @@
   font-size: 1rem;
   line-height: 1.6;
   color: var(--text-muted);
-  text-align: justify;
-  text-justify: inter-word;
-  animation: fadeDown 0.3s ease-in-out;
+  white-space: pre-line;
+  text-align: left;
+  animation: fadeDown 0.25s ease-out;
 }
 
 /* Fade down animation */

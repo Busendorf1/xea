@@ -167,6 +167,16 @@ export default function AdminMasterStatementTab() {
     fetchTransactions(appliedFilters, page, limit);
   }, [appliedFilters, page, limit, fetchTransactions]);
 
+  useEffect(() => {
+    const onAdminRefresh = (e: Event) => {
+      if ((e as CustomEvent<{ tab?: string }>).detail?.tab === "master-statement") {
+        void fetchTransactions(appliedFilters, page, limit, true);
+      }
+    };
+    window.addEventListener("paayh:admin-refresh", onAdminRefresh);
+    return () => window.removeEventListener("paayh:admin-refresh", onAdminRefresh);
+  }, [appliedFilters, page, limit, fetchTransactions]);
+
   const scrollToTopSmooth = () => {
     containerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };

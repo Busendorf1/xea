@@ -650,7 +650,7 @@ describe("Web UI: Unmonetized Earn Removal, Poll Styling, Highlight Labels & 15%
       "components/AffiliateSystem/AffiliateYieldCard.tsx",
       "components/AffiliateSystem/AffiliateRoleEditorModal.tsx",
       "components/ModalLanding/flowPromoterNodes.ts",
-      "components/FaqAccordion.tsx",
+      "components/faqData.ts",
       "components/ui/RoleStarBadges.tsx",
     ];
 

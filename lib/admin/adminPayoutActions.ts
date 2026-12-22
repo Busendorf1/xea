@@ -130,23 +130,22 @@ export async function handleProcessAllQueuedPayouts(params: {
           );
           if (check.outcome === "already_settled") {
             reconciledCount++;
-          } else if (
-            check.outcome === "safe_to_dispatch" &&
-            reconRow?.metadata?.needs_reconciliation === true
-          ) {
-            // Kora confirmed 404 (never dispatched) — return to queued so this batch dispatches it cleanly
-            await supabaseAdmin
-              .from("payments")
-              .update({
-                status: "queued",
-                metadata: {
-                  ...(reconRow.metadata || {}),
-                  needs_reconciliation: false,
-                  reconciled_404_at: new Date().toISOString(),
-                },
-              })
-              .eq("id", reconRow.id)
-              .eq("status", "processing");
+          } else if (check.outcome === "safe_to_dispatch") {
+            if (reconRow?.metadata?.needs_reconciliation === true) {
+              // Kora confirmed 404 (never dispatched) — return to queued so this batch dispatches it cleanly
+              await supabaseAdmin
+                .from("payments")
+                .update({
+                  status: "queued",
+                  metadata: {
+                    ...(reconRow.metadata || {}),
+                    needs_reconciliation: false,
+                    reconciled_404_at: new Date().toISOString(),
+                  },
+                })
+                .eq("id", reconRow.id)
+                .eq("status", "processing");
+            }
           }
         } finally {
           await releasePayoutLock(refLockKey, refToken);
@@ -197,6 +196,21 @@ export async function handleProcessAllQueuedPayouts(params: {
     const rejectionReasons: string[] = [];
     let runningTotal = 0;
 
+    let approvalBlockedCount = 0;
+    let cachedCapCfg: { instantMaxNgn?: number } | null = null;
+    let cachedRoleAccess: { role: any } | null = null;
+    if (!isTestMode) {
+      const { getWithdrawalCapConfig } = await import("@/lib/security/withdrawalSecurityGate");
+      const { resolveAdminRole } = await import("@/lib/security/adminRbac");
+      [cachedCapCfg, cachedRoleAccess] = await Promise.all([
+        getWithdrawalCapConfig(),
+        resolveAdminRole(adminEmail),
+      ]);
+    }
+    const { checkOrCreatePayoutApproval, markPayoutApprovalExecuted } = await import(
+      "@/lib/security/payoutApprovals"
+    );
+
     for (const payment of queuedPayments) {
       if (payment?.metadata?.admin_paused === true) {
         skippedCount++;
@@ -219,6 +233,27 @@ export async function handleProcessAllQueuedPayouts(params: {
       }
 
       try {
+        // 1b. Enforce Maker-Checker dual approval on batch payouts before touching gateway
+        let approvalRequestId: string | undefined;
+        if (!isTestMode && cachedRoleAccess) {
+          const approvalRes = await checkOrCreatePayoutApproval({
+            reference: payment.reference,
+            requestType: "bulk_payout",
+            grossAmount: Number(payment.amount || 0),
+            netAmount: netDisburseAmount,
+            instantMaxNgn: Number(cachedCapCfg?.instantMaxNgn || 50_000),
+            riskScore: Number(payment.metadata?.risk_score || 0),
+            makerEmail: adminEmail,
+            makerRole: cachedRoleAccess.role,
+            reason: `Admin batch payout [${payment.reference}]`,
+          });
+          if (!approvalRes.readyToExecute) {
+            approvalBlockedCount++;
+            continue;
+          }
+          approvalRequestId = approvalRes.requestId;
+        }
+
         // 2. Mandatory Pre-Dispatch Security Gate (includes 24h auto-restore, deferred verify, ledger & cap check)
         const gateRes = await runPreDispatchSecurityGateForPayment(
           payment,
@@ -386,6 +421,10 @@ export async function handleProcessAllQueuedPayouts(params: {
             .eq("id", payment.id);
         }
 
+        if (approvalRequestId) {
+          await markPayoutApprovalExecuted(approvalRequestId, adminEmail);
+        }
+
         runningTotal += netDisburseAmount;
         processedCount++;
       } catch (payoutErr) {
@@ -420,6 +459,7 @@ export async function handleProcessAllQueuedPayouts(params: {
         autoRestoredCount,
         blockedBySecurityCount,
         heldForReviewCount,
+        approvalBlockedCount,
         needsReconciliationCount,
         heldCount,
         skippedCount,
@@ -442,6 +482,7 @@ export async function handleProcessAllQueuedPayouts(params: {
       autoRestoredCount,
       blockedBySecurityCount,
       heldForReviewCount,
+      approvalBlockedCount,
       needsReconciliationCount,
       heldCount,
       rejectedCount,

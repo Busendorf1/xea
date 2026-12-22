@@ -581,8 +581,15 @@ describe("GET / POST /api/admin/payouts/cap", () => {
   });
 
   it("validates bounds (10k..100M and daily >= hourly)", async () => {
+    process.env.ADMIN_EMAIL = "admin@paayh.com";
     mockAuth.getAuthenticatedEmail.mockResolvedValue("admin@paayh.com");
     mockAuth.verifyAdminUser.mockResolvedValue({ email: "admin@paayh.com" });
+    mockDb.from.mockImplementation((table: string) => {
+      if (table === "admin_roles") {
+        return makeChain({ data: null, error: null });
+      }
+      return makeChain({ data: [], error: null });
+    });
 
     const tooLow = new NextRequest("https://paayh.com/api/admin/payouts/cap", {
       method: "POST",
@@ -607,6 +614,7 @@ describe("GET / POST /api/admin/payouts/cap", () => {
   });
 
   it("updates cap, records audit trail, and emits withdrawal_cap_updated signal", async () => {
+    process.env.ADMIN_EMAIL = "admin@paayh.com";
     mockAuth.getAuthenticatedEmail.mockResolvedValue("admin@paayh.com");
     mockAuth.verifyAdminUser.mockResolvedValue({ email: "admin@paayh.com" });
     mockDb.rpc.mockResolvedValue({
@@ -617,6 +625,9 @@ describe("GET / POST /api/admin/payouts/cap", () => {
       error: null,
     });
     mockDb.from.mockImplementation((table: string) => {
+      if (table === "admin_roles") {
+        return makeChain({ data: null, error: null });
+      }
       if (table === "system_controls") {
         return makeChain({
           data: {

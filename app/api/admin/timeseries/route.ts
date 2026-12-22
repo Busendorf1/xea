@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { normalizeMarketCategorySlug } from "@/lib/admin/adminMarketMetrics";
@@ -44,6 +43,24 @@ const DB_GRANULARITY_MAP: Record<TimeseriesGranularity, string> = {
 };
 
 const L1_TS_CACHE = new Map<string, { payload: TimeseriesResponse; expiresAt: number }>();
+const MAX_L1_TS_CACHE = 500;
+
+function setBoundedTsCache(key: string, payload: TimeseriesResponse, expiresAt: number): void {
+  const now = Date.now();
+  if (L1_TS_CACHE.has(key)) {
+    L1_TS_CACHE.delete(key);
+  } else if (L1_TS_CACHE.size >= MAX_L1_TS_CACHE) {
+    for (const [k, v] of L1_TS_CACHE) {
+      if (now >= v.expiresAt) L1_TS_CACHE.delete(k);
+    }
+    while (L1_TS_CACHE.size >= MAX_L1_TS_CACHE) {
+      const oldest = L1_TS_CACHE.keys().next().value;
+      if (!oldest) break;
+      L1_TS_CACHE.delete(oldest);
+    }
+  }
+  L1_TS_CACHE.set(key, { payload, expiresAt });
+}
 
 function getCacheTtlMs(g: TimeseriesGranularity): number {
   if (g === "seconds") return 2000;
@@ -51,15 +68,12 @@ function getCacheTtlMs(g: TimeseriesGranularity): number {
   return 25000;
 }
 
+import { requireAdminAccess } from "@/lib/security/adminRbac";
+
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Forbidden: Admin access required" },
-        { status: 403, headers: NO_STORE_HEADERS }
-      );
-    }
+    const gate = await requireAdminAccess(req, "admin:read");
+    if (gate.response) return gate.response;
 
     const sp = req.nextUrl.searchParams;
     const metric = (String(sp.get("metric") || "gdp").trim() || "gdp") as TimeseriesMetricKey;
@@ -85,7 +99,7 @@ export async function GET(req: NextRequest) {
           const cached = await redisConnection.get(`admin:${cacheKey}`);
           if (cached) {
             const parsed = JSON.parse(cached) as TimeseriesResponse;
-            L1_TS_CACHE.set(cacheKey, { payload: parsed, expiresAt: nowMs + ttlMs });
+            setBoundedTsCache(cacheKey, parsed, nowMs + ttlMs);
             return NextResponse.json(parsed, { headers: NO_STORE_HEADERS });
           }
         } catch {}
@@ -241,7 +255,7 @@ export async function GET(req: NextRequest) {
       generatedAt: new Date(nowMs).toISOString(),
     };
 
-    L1_TS_CACHE.set(cacheKey, { payload, expiresAt: nowMs + ttlMs });
+    setBoundedTsCache(cacheKey, payload, nowMs + ttlMs);
     if (isRedisReady() && granularity !== "seconds") {
       redisConnection
         .set(`admin:${cacheKey}`, JSON.stringify(payload), "EX", Math.ceil(ttlMs / 1000))

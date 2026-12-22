@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminUser } from "@/lib/authHelper";
 import redisConnection from "@/lib/redis";
 import {
   feedQueue,
@@ -9,10 +8,40 @@ import {
   hlsQueue,
 } from "@/lib/queue";
 import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
+import { requireAdminAccess } from "@/lib/security/adminRbac";
 import { z } from "zod";
 import { Queue } from "bullmq";
 
 export const dynamic = "force-dynamic";
+
+const MAX_DLQ_SCAN_ITEMS = 500;
+
+async function scanDlqEntries(
+  dlqKey: string,
+  limit: number = MAX_DLQ_SCAN_ITEMS
+): Promise<Array<[string, string]>> {
+  const entries: Array<[string, string]> = [];
+  if (typeof (redisConnection as any)?.hscan === "function") {
+    let cursor = "0";
+    do {
+      const [nextCursor, flat] = await (redisConnection as any).hscan(
+        dlqKey,
+        cursor,
+        "COUNT",
+        100
+      );
+      cursor = String(nextCursor ?? "0");
+      if (Array.isArray(flat)) {
+        for (let i = 0; i + 1 < flat.length && entries.length < limit; i += 2) {
+          entries.push([String(flat[i]), String(flat[i + 1])]);
+        }
+      }
+    } while (cursor !== "0" && entries.length < limit);
+    return entries;
+  }
+  const fallback = await redisConnection.hgetall(dlqKey);
+  return Object.entries(fallback || {}).slice(0, limit);
+}
 
 const dlqActionSchema = z.object({
   action: z.enum(["retry_all", "clear_all", "retry_job"]),
@@ -54,16 +83,14 @@ function resolveTargetQueue(queueName?: unknown): Queue {
 }
 
 export async function GET(req: NextRequest) {
-  const adminUser = await verifyAdminUser(req);
-  if (!adminUser) {
-    return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-  }
+  const gate = await requireAdminAccess(req, "admin:read");
+  if (gate.response) return gate.response;
 
   try {
     const dlqKey = "queue:dlq:dead_letter_events";
-    const rawDlqJobs = await redisConnection.hgetall(dlqKey);
+    const entries = await scanDlqEntries(dlqKey, MAX_DLQ_SCAN_ITEMS);
 
-    const jobs = Object.entries(rawDlqJobs || {}).map(([id, payloadStr]) => {
+    const jobs = entries.map(([id, payloadStr]) => {
       try {
         return { id, ...JSON.parse(payloadStr) };
       } catch {
@@ -74,6 +101,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       count: jobs.length,
+      truncated: jobs.length >= MAX_DLQ_SCAN_ITEMS,
       jobs,
     });
   } catch (err) {
@@ -83,10 +111,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const adminUser = await verifyAdminUser(req);
-  if (!adminUser) {
-    return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-  }
+  const gate = await requireAdminAccess(req, "queues:manage");
+  if (gate.response) return gate.response;
+  const adminUser = gate.admin;
 
   try {
     const body = await req.json();
@@ -99,8 +126,7 @@ export async function POST(req: NextRequest) {
     const dlqKey = "queue:dlq:dead_letter_events";
 
     if (action === "retry_all") {
-      const rawDlqJobs = await redisConnection.hgetall(dlqKey);
-      const entries = Object.entries(rawDlqJobs || {});
+      const entries = await scanDlqEntries(dlqKey, MAX_DLQ_SCAN_ITEMS);
       const results = await Promise.all(
         entries.map(async ([id, payloadStr]) => {
           try {

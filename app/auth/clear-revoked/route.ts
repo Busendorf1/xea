@@ -12,6 +12,7 @@ function clearRevokedSessionCookies(response: NextResponse, request: NextRequest
     "auth0.is.authenticated",
     "paayh_statement_cache",
     "paayh_active_tab",
+    "paayh_edit_ad_id",
     "xea_session",
   ]);
   for (let i = 0; i <= 4; i++) {

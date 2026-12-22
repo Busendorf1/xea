@@ -127,13 +127,14 @@ describe("Apple Design System & Localized Welcome Flow (Web)", () => {
       "utf8"
     );
     expect(apiRouteSrc).toContain("updateData.country || existingUser?.country || null");
-    expect(apiRouteSrc).toContain("is_read: false");
+    expect(apiRouteSrc).toContain("read: false");
 
     const edgeSrc = fs.readFileSync(
       path.join(process.cwd(), "supabase/functions/user-action/profileUpdate.ts"),
       "utf8"
     );
     expect(edgeSrc).toContain("getUserCurrencyEdge");
+    expect(edgeSrc).toContain("read: false");
   });
 
   it("has zero UI emojis in Admin user network actions and zero box-shadow in FeedStateViews", () => {

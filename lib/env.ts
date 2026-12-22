@@ -30,7 +30,13 @@ export const getEnv = () => {
       const u = new URL(process.env.REDIS_URL);
       if (!redisHost || redisHost === "127.0.0.1") redisHost = u.hostname;
       if (!redisPort) redisPort = u.port || "6379";
-      if (!redisPassword) redisPassword = u.password || undefined;
+      if (!redisPassword && u.password) {
+        try {
+          redisPassword = decodeURIComponent(u.password) || undefined;
+        } catch {
+          redisPassword = u.password || undefined;
+        }
+      }
       if (redisTls === undefined && u.protocol === "rediss:") redisTls = "true";
     } catch {}
   }

@@ -363,9 +363,10 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
   const fallbackRate =
     NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 25;
 
-  const escapeCsvCell = (val: string) => {
-    const clean = String(val || "");
-    const safeFormula = /^[=+\-@\t\r]/.test(clean) ? `'${clean}` : clean;
+  const escapeCsvCell = (val: unknown) => {
+    const clean = String(val ?? "");
+    const trimmedStart = clean.replace(/^[\s\u00A0]+/, "");
+    const safeFormula = /^[=+\-@\t\r]/.test(trimmedStart) ? `'${clean}` : clean;
     return `"${safeFormula.replace(/"/g, '""')}"`;
   };
 
@@ -373,8 +374,8 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     escapeCsvCell(ad.id),
     escapeCsvCell(ad.created_at || ""),
     escapeCsvCell(ad.ad_type || "General"),
-    `"${ad.completed_at ? "Completed" : ad.is_paused ? "Paused" : "Active"}"`,
-    `"${daysInfo.isRollover ? "Yes" : "No"}"`,
+    escapeCsvCell(ad.completed_at ? "Completed" : ad.is_paused ? "Paused" : "Active"),
+    escapeCsvCell(daysInfo.isRollover ? "Yes" : "No"),
     daysInfo.rolloverDays,
     targetImpressions,
     seenCount,
@@ -384,9 +385,9 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     totalTarget,
     totalSeen,
     totalClicks,
-    `${ctr}%`,
+    escapeCsvCell(`${ctr}%`),
     ad.is_admin_post ? "0.00" : totalSpend.toFixed(2),
-    `"${effectiveCpc !== null ? effectiveCpc.toFixed(2) : "—"}"`,
+    escapeCsvCell(effectiveCpc !== null ? effectiveCpc.toFixed(2) : "—"),
     phoneClicks,
     whatsappClicks,
     websiteClicks,
@@ -401,14 +402,16 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     escapeCsvCell(ad.ad_content || ""),
   ];
 
-  const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), values.join(",")].join("\n");
-  const encodedUri = encodeURI(csvContent);
+  const csvContent = [headers.map(escapeCsvCell).join(","), values.join(",")].join("\n");
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  link.setAttribute("href", encodedUri);
-  link.setAttribute("download", `paayh_campaign_report_${ad.id.slice(0, 8)}.csv`);
+  link.setAttribute("href", url);
+  link.setAttribute("download", `paayh_campaign_report_${String(ad.id || "").slice(0, 8)}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
 
 export interface AdBookmarkModerationBanner {

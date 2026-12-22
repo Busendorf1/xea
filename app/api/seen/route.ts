@@ -15,6 +15,10 @@ import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgr
 import { bufferAdImpressionTelemetry } from "@/lib/admin/marketTelemetryBuffer";
 import { recordLiveTimeseriesTick } from "@/lib/admin/timeseriesBuffer";
 import { getMutualTargetCount, isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
+import {
+  consumeEightHourWindowQuota,
+  resolveDailyRetargetMultiplier,
+} from "@/lib/ads/eightHourWindowCap";
 
 export const dynamic = "force-dynamic";
 
@@ -94,7 +98,7 @@ export async function POST(request: NextRequest) {
         : [`${adId}:${emailKey}:${servedAt}`, `${adId}:${rawEmail}:${servedAt}`];
       const isValidToken = verifyHmacSignature(payloads, verifyHex, candidateKeys);
       if (!isValidToken) {
-        console.warn("🚨 Potential fraud: Invalid verification token on ad seen:", adId, "user:", emailKey);
+        console.warn("🚨 Potential fraud: Invalid verification token on ad seen:", adId);
         await recordFraudIntercepted(String(adId)).catch(() => {});
         import("@/lib/security/securitySignals")
           .then((m) =>
@@ -414,6 +418,32 @@ export async function POST(request: NextRequest) {
         views: currentLifetimeViews,
         cap: effectiveUserCap,
       });
+    }
+
+    // Enforce 8-hour anti-farming cap on /api/seen per (user, ad, "seen"):
+    // default X = 1 -> max 2 seen events per 8h; retargeted Xx/day -> max 2 * X per 8h.
+    if (!isAdminEmail(emailKey)) {
+      const seenRetargetMultiplier = resolveDailyRetargetMultiplier(adMetaForCap);
+      const seenQuota = await consumeEightHourWindowQuota({
+        adId,
+        userEmail: emailKey,
+        channel: "seen",
+        dailyRetargetMultiplier: seenRetargetMultiplier,
+        supabaseAdmin,
+      });
+      if (!seenQuota.allowed) {
+        return NextResponse.json(
+          {
+            success: true,
+            duplicate: true,
+            windowCapped: true,
+            windowCap: seenQuota.limit,
+            windowCount: seenQuota.count,
+            resetInSeconds: seenQuota.resetInSeconds,
+          },
+          { headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
+      }
     }
 
     // Token and dwell time soft verification for paid advertiser campaigns

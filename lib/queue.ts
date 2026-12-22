@@ -47,6 +47,21 @@ function getOrCreateQueue(name: string, defaultJobOptions: QueueOptions["default
   return q;
 }
 
+function emitQueueError(name: string, operation: string, err: unknown, reason: string) {
+  const errMsg = err instanceof Error ? err.message : err ? String(err) : reason;
+  console.error(
+    JSON.stringify({
+      level: "error",
+      event: "bullmq_enqueue_failed",
+      queue: name,
+      operation,
+      reason,
+      error: errMsg,
+      timestamp: new Date().toISOString(),
+    })
+  );
+}
+
 function createSafeLazyQueue(name: string, defaultJobOptions: QueueOptions["defaultJobOptions"]): Queue {
   const dummyTarget = { name } as unknown as Queue;
   return new Proxy(dummyTarget, {
@@ -56,10 +71,14 @@ function createSafeLazyQueue(name: string, defaultJobOptions: QueueOptions["defa
       if (prop === "add" || prop === "addBulk") {
         return async (...args: any[]) => {
           const q = getOrCreateQueue(name, defaultJobOptions);
-          if (!q) return null;
+          if (!q) {
+            emitQueueError(name, String(prop), null, "redis_unavailable");
+            return null;
+          }
           try {
             return await (q as any)[prop](...args);
-          } catch {
+          } catch (err) {
+            emitQueueError(name, String(prop), err, "enqueue_exception");
             return null;
           }
         };
@@ -70,6 +89,20 @@ function createSafeLazyQueue(name: string, defaultJobOptions: QueueOptions["defa
       return typeof val === "function" ? val.bind(q) : val;
     },
   });
+}
+
+export async function closeAllQueues(): Promise<void> {
+  const queues = Array.from(queueInstances.entries());
+  queueInstances.clear();
+  await Promise.allSettled(
+    queues.map(async ([name, q]) => {
+      try {
+        await q.close();
+      } catch (err) {
+        emitQueueError(name, "close", err, "close_exception");
+      }
+    })
+  );
 }
 
 export const feedQueue = createSafeLazyQueue("feed-events", {
