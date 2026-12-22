@@ -4,6 +4,9 @@ import { useState, useEffect, useRef } from "react";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { encodeAdBlurbToken, extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
 import { parseNormalizedSearchParams } from "@/lib/utils/searchParams";
+import { VALID_TABS, type TabKey } from "@/lib/utils/loggedInTabs";
+
+export { VALID_TABS, type TabKey };
 
 function safeSessionGet(key: string): string | null {
   try {
@@ -62,33 +65,6 @@ function hasValidEmailMatch(rawJson: string | null, expectedEmail: string): bool
     return false;
   }
 }
-
-export type TabKey =
-  | "feed"
-  | "bookmarks"
-  | "adPage"
-  | "monetize"
-  | "agent"
-  | "myads"
-  | "profile"
-  | "statement"
-  | "analytics"
-  | "news"
-  | "deactivate";
-
-export const VALID_TABS: TabKey[] = [
-  "feed",
-  "bookmarks",
-  "adPage",
-  "monetize",
-  "agent",
-  "myads",
-  "profile",
-  "statement",
-  "analytics",
-  "news",
-  "deactivate",
-];
 
 interface UseLoggedInNavigationParams {
   initialTab: TabKey;

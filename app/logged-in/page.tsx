@@ -2,7 +2,7 @@ import Link from "next/link";
 import { auth0 } from "@/lib/auth0";
 import { redirect } from "next/navigation";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import LoggedInClientContainer, { TabKey } from "@/app/user/logged-in/LoggedInClientContainer";
+import LoggedInClientContainer from "@/app/user/logged-in/LoggedInClientContainer";
 import AccountBlockedNotice from "@/components/ui/AccountBlockedNotice";
 import { getUserProfileForDashboard } from "@/lib/getUserProfileForDashboard";
 import { isAdminEmail, isSessionRevokedByLogout } from "@/lib/authHelper";
@@ -13,7 +13,7 @@ import { hydrateFeedPollAndStyleMetadata } from "@/lib/feed/pollVoteCache";
 import { signAdImpressionToken } from "@/lib/targetingEngine";
 import { transformMediaUrlsToCdn } from "@/lib/utils/cdnUrl";
 import { computeEffectiveMonetizationStatus } from "@/lib/utils/monetizationStatus";
-import { VALID_TABS } from "@/app/user/logged-in/_components/useLoggedInNavigation";
+import { VALID_TABS, type TabKey } from "@/lib/utils/loggedInTabs";
 
 import { cookies } from "next/headers";
 
