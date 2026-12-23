@@ -1,19 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
-  RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
-  ChevronDown,
-  ChevronRight,
-  Ban,
-  PauseCircle,
-  CheckCircle2,
-  UserX,
-  LogOut,
-  ExternalLink,
-} from "lucide-react";
+import { RefreshCw, ChevronDown, ChevronRight, Ban, PauseCircle, CheckCircle2, UserX, LogOut, ExternalLink } from "lucide-react";
 import styles from "./adminStyles";
 import s from "./AdminSecuritySignals.module.css";
 import Button from "@/components/ui/Button";
@@ -316,7 +304,6 @@ export default function AdminSecuritySignalsSection({
           </div>
           <div className={s.headerControls}>
             <span className={`${s.statusPill} ${error ? s.critical : data?.available ? statusClass(overall) : ""}`}>
-              {overall === "ok" && !error ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
               {error ? "Telemetry degraded" : data ? (data.available ? STATUS_LABEL[overall] : "Telemetry offline") : "Loading"}
             </span>
             <Button
@@ -340,15 +327,9 @@ export default function AdminSecuritySignalsSection({
           <div className={s.containmentMeta}>
             <span className={s.containmentTitle}>
               {transfersPaused ? (
-                <>
-                  <ShieldAlert size={15} className={s.critical} />
-                  <span className={s.critical}>EMERGENCY PAUSE ACTIVE — Transfers &amp; Withdrawals Halted</span>
-                </>
+                <span className={s.critical}>EMERGENCY PAUSE ACTIVE — Transfers &amp; Withdrawals Halted</span>
               ) : (
-                <>
-                  <ShieldCheck size={15} className={s.ok} />
-                  <span>Emergency Circuit Breaker Ready (Transfers &amp; Withdrawals Active)</span>
-                </>
+                <span>Emergency Circuit Breaker Ready (Transfers &amp; Withdrawals Active)</span>
               )}
             </span>
             <span className={s.mutedText}>
@@ -384,7 +365,6 @@ export default function AdminSecuritySignalsSection({
               size="sm"
               loading={actionBusyKey === "toggle_readonly_lockdown"}
               disabled={actionBusyKey !== null}
-              icon={<ShieldAlert size={14} />}
               onClick={() =>
                 void runContainmentAction(
                   "toggle_readonly_lockdown",

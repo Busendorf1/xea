@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Users, Network, RefreshCw, Sparkles } from "lucide-react";
+import { Users, Network, RefreshCw } from "lucide-react";
 import styles from "./adminStyles";
 import { AdminAgentsDirectoryTable } from "./AdminAgentsDirectoryTable";
 import {
@@ -252,7 +252,7 @@ export const AdminAgentsNetworkTab = React.memo(function AdminAgentsNetworkTab({
           onClick={() => setActiveSubTab("affiliates")}
           className={`${styles.btnAction} ${activeSubTab === "affiliates" ? styles.btnSuccess : ""} ${styles.subTabActionBtn}`}
         >
-          <Sparkles size={16} />
+          
           <span>Affiliates Registry ({affiliatesCount})</span>
         </button>
       </div>

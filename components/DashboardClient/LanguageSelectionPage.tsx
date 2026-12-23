@@ -52,11 +52,7 @@ export default function LanguageSelectionPage({ onBackToFeed }: LanguageSelectio
       const json = await res.json().catch(() => ({}));
       if (res.ok && json?.success) {
         setRequestedCodes((prev) => new Set([...prev, code]));
-        setFeedback(
-          json.alreadyRequested
-            ? `Your request for ${name} is already counted.`
-            : `Requested ${name}. Thank you. Our team tracks counts per language.`
-        );
+        setFeedback(json.alreadyRequested ? `${name} already requested.` : `Requested ${name}.`);
       } else {
         setFeedback(json?.error || `Could not submit request for ${name}. Please try again.`);
       }
@@ -83,7 +79,7 @@ export default function LanguageSelectionPage({ onBackToFeed }: LanguageSelectio
           next.delete(code);
           return next;
         });
-        setFeedback(`Removed your request for ${name}.`);
+        setFeedback(`Removed ${name} request.`);
       } else {
         setFeedback(json?.error || `Could not undo request for ${name}. Please try again.`);
       }
@@ -116,9 +112,7 @@ export default function LanguageSelectionPage({ onBackToFeed }: LanguageSelectio
 
       <div className={styles.safeguardBox} translate="no" lang="en" dir="ltr">
         <Lock size={14} className={styles.safeguardIcon} />
-        <div>
-          <strong>English-Only Safeguard:</strong> {t("language.englishNotice")}
-        </div>
+        <div>{t("language.englishNotice")}</div>
       </div>
 
       {feedback && (
@@ -147,12 +141,7 @@ export default function LanguageSelectionPage({ onBackToFeed }: LanguageSelectio
                     {lang.name}{" "}
                     {lang.nativeName !== lang.name ? `(${lang.nativeName})` : ""}
                   </div>
-                  <div className={styles.langSub}>
-                    {lang.regionLabel} ·{" "}
-                    {lang.status === "available"
-                      ? "Primary language"
-                      : "Offline UI dictionary"}
-                  </div>
+                  <div className={styles.langSub}>{lang.regionLabel}</div>
                 </div>
                 <div className={styles.badgeGroup}>
                   {lang.status === "beta" && (
@@ -206,13 +195,6 @@ export default function LanguageSelectionPage({ onBackToFeed }: LanguageSelectio
           );
         })}
       </div>
-
-      <p className={styles.footnote}>
-        Core UI labels switch offline using Paayh&apos;s built-in static dictionaries — no
-        third-party auto-translate touches your wallet, figures, statements, Terms, or Policies.
-        Requests for upcoming languages are counted once per account so our team can prioritize
-        future releases.
-      </p>
     </section>
   );
 }

@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { MIN_WITHDRAWAL_NGN } from "@/lib/utils/currency";
 import styles from "./page.module.css";
-import { CheckCircle2, ShieldAlert, AlertCircle, X, AlertTriangle } from "lucide-react";
+import { CheckCircle2, AlertCircle, X, AlertTriangle } from "lucide-react";
 import Button from "@/components/ui/Button";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -178,7 +178,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
         {step === "confirm" && (
           <div className={styles.card}>
             <div className={styles.warningHeader}>
-              <ShieldAlert size={28} className={styles.warningIcon} />
+              
               <p className={styles.warningText}>
                 Are you sure you want to <strong>permanently delete</strong> your account?
               </p>

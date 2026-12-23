@@ -248,7 +248,7 @@ describe("Core API Campaigns, Boost, Cron & Real-Time Buffers", () => {
       "boost_campaign",
       expect.any(String)
     );
-    expect(String(boostJson.error)).toContain("25,500");
+    expect(String(boostJson.error)).toBe("Insufficient fund");
   });
 
   it("Cron database-cleanup respects actual highlight expiry & creates forfeited_balances + deactivates in 60-day fallback", async () => {

@@ -2,23 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
-import {
-  Sun,
-  Moon,
-  Compass,
-  User,
-  Bell,
-  Coins,
-  Plus,
-  Trash2,
-  ArrowUpRight,
-  ArrowDownLeft,
-  Wallet,
-  ShieldAlert,
-  CheckCircle2,
-  Bookmark,
-  Rss,
-} from "lucide-react";
+import { Sun, Moon, Compass, User, Bell, Coins, Plus, Trash2, ArrowUpRight, ArrowDownLeft, Wallet, CheckCircle2, Bookmark, Rss } from "lucide-react";
 import headerStyles from "./DashboardHeader.module.css";
 import notifStyles from "./DashboardNotifications.module.css";
 import { useI18n } from "@/lib/i18n/I18nProvider";
@@ -77,7 +61,7 @@ const getNotificationIcon = (title: string, message: string) => {
     return <Wallet size={15} color="var(--primary)" />;
   }
   if (t.includes("limit") || t.includes("holding") || t.includes("suspended") || t.includes("alert")) {
-    return <ShieldAlert size={15} color="var(--danger)" />;
+    return <Bell size={15} color="var(--danger)" />;
   }
   if (t.includes("threshold") || t.includes("unlocked") || t.includes("completed") || t.includes("success")) {
     return <CheckCircle2 size={15} color="var(--success)" />;

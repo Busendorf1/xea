@@ -1,22 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import {
-  RefreshCw,
-  Play,
-  Pause,
-  RotateCw,
-  Search,
-  CheckCircle2,
-  X,
-  AlertTriangle,
-  FlaskConical,
-  Eye,
-  EyeOff,
-  ShieldAlert,
-  SlidersHorizontal,
-  History,
-} from "lucide-react";
+import { RefreshCw, Play, Pause, RotateCw, Search, CheckCircle2, X, AlertTriangle, FlaskConical, Eye, EyeOff, SlidersHorizontal, History } from "lucide-react";
 import Button from "@/components/ui/Button";
 import payoutStyles from "./AdminPayouts.module.css";
 
@@ -309,11 +294,7 @@ export function AdminPayoutsMetricsAndActions({
               {capUsage.withdrawalsPaused && (
                 <span className={payoutStyles.capPausedPill}>Paused</span>
               )}
-              <ShieldAlert
-                size={15}
-                className={capValueClass}
-                aria-hidden="true"
-              />
+              
             </div>
           </div>
           <span className={`${payoutStyles.metricValue} ${capValueClass}`}>

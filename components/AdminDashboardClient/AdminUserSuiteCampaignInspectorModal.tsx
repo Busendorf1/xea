@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { XCircle, Megaphone, Sparkles, Globe, ExternalLink } from "lucide-react";
+import { XCircle, Megaphone, Globe, ExternalLink } from "lucide-react";
 import styles from "./adminStyles";
 import suiteStyles from "./AdminUserSuiteExtras.module.css";
 import { AdminAdMediaBox } from "./AdminAdMediaBox";
@@ -70,9 +70,7 @@ export function AdminUserSuiteCampaignInspectorModal({
           <div className={styles.adminCls_172}>
             {type === "ad" ? (
               <Megaphone size={20} color="var(--primary)" />
-            ) : (
-              <Sparkles size={20} color="#f59e0b" />
-            )}
+            ) : null}
             <h3 className={styles.modalTitle}>
               {type === "ad" ? "Ad Campaign Details" : "Business Highlight Details"}
             </h3>

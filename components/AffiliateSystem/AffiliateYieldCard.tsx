@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { TrendingUp, ShieldCheck } from "lucide-react";
+import { TrendingUp } from "lucide-react";
 import styles from "./AffiliateSystem.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
 
@@ -34,7 +34,7 @@ export function AffiliateYieldCard({
           </div>
         </div>
         <div className={styles.titleGroup}>
-          <ShieldCheck size={16} className={styles.metricHighlight} />
+          
           <span className={styles.metricSubtext}>{shardCount}-Shard Atomic Engine</span>
         </div>
       </div>

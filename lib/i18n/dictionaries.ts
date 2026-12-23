@@ -79,14 +79,14 @@ export const ENGLISH_DICTIONARY: UiDictionary = {
   "sessions.changePin": "Change Wallet PIN",
   "sessions.logoutNow": "Log out immediately",
   "language.title": "Language",
-  "language.subtitle": "Choose the language you want to experience Paayh in.",
+  "language.subtitle": "Choose your display language.",
   "language.active": "Active",
   "language.beta": "Beta",
   "language.comingSoon": "Coming soon",
   "language.request": "Request",
   "language.saved": "Saved",
   "language.englishNotice":
-    "All Terms, Policies, legal disclosures, numeric figures, and financial statements remain strictly in English so their meaning and accuracy never change.",
+    "Terms, policies, figures, and statements stay in English.",
 };
 
 const BETA_DICTIONARIES: Partial<Record<LanguageCode, Partial<UiDictionary>>> = {

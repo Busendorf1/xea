@@ -606,6 +606,7 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
       vi.doMock("@/lib/clickhouse", () => ({
         getClickHouseClient: () => null,
         flushClickHouseQueue: vi.fn(async () => true),
+        flushAllClickHouseQueues: vi.fn(async () => true),
       }));
       vi.doMock("@/lib/queue", () => ({
         closeAllQueues: vi.fn(async () => {}),

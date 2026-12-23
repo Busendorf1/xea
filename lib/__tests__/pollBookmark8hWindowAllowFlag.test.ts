@@ -470,7 +470,7 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
     expect(modalsSrc).toContain("isBookmarkView");
     expect(step2Src).toContain("allowBookmark");
     expect(draftSrc).toContain("allowBookmark: true");
-    expect(termsSrc).toContain("3.4 Bookmarks and Fair Engagement Limits");
+    expect(termsSrc).toContain("3.4 Bookmarks, Pitch, and Fair Engagement Limits");
     expect(termsSrc).toContain("do not grant attention rewards, seen credits");
     expect(policySrc).toContain("bookmark view farming");
     expect(guidelinesSrc).toContain("8-Hour Click &amp; Seen Caps");

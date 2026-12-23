@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { XCircle, User, Wallet, Shield, Users } from "lucide-react";
+import { XCircle, User, Wallet, Users } from "lucide-react";
 import styles from "./adminStyles";
 import suiteStyles from "./AdminUserSuiteExtras.module.css";
 import RoleStarBadges from "@/components/ui/RoleStarBadges";
@@ -196,7 +196,7 @@ export function AdminUserSuiteHeader({
           onClick={() => setActiveTab("security")}
           className={`${styles.userSuiteTab} ${activeTab === "security" ? styles.userSuiteTabActive : ""}`}
         >
-          <Shield size={16} />
+          
           Security &amp; Ban Controls
         </button>
       </div>

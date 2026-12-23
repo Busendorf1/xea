@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Zap, CheckCircle, Trash2, Play, Pause, Edit3, Sparkles } from "lucide-react";
+import { Zap, CheckCircle, Trash2, Play, Pause, Edit3 } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import campaignStyles from "./AdminCampaignsExtras.module.css";
@@ -182,7 +182,7 @@ export const AdminHighlightCard = React.memo(function AdminHighlightCard({
           <h4 className={`${styles.cardTitle} ${styles.mZero}`}>{highlight.title}</h4>
           {styleInfo.isAdminPost ? (
             <span className={styles.adminDirectStyleBadge}>
-              <Sparkles size={10} />
+              
               <span>{styleInfo.postStyle === "plain" ? "Plain Free" : "Branded Free"}</span>
             </span>
           ) : (

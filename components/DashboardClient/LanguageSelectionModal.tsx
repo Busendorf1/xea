@@ -105,9 +105,7 @@ export default function LanguageSelectionModal({
                       {lang.name}{" "}
                       {lang.nativeName !== lang.name ? `(${lang.nativeName})` : ""}
                     </div>
-                    <div className={styles.langSub}>
-                      {lang.regionLabel} · {lang.status === "available" ? "Primary language" : "Offline UI dictionary"}
-                    </div>
+                    <div className={styles.langSub}>{lang.regionLabel}</div>
                   </div>
                   <div className={styles.soonGroup}>
                     {lang.status === "beta" && (
@@ -179,7 +177,7 @@ export default function LanguageSelectionModal({
 
         <p className={styles.infoBox} translate="no">
           <Lock size={12} className={styles.infoLockIcon} />
-          <strong>English-Only Safeguard:</strong> {t("language.englishNotice")}
+          <span>{t("language.englishNotice")}</span>
         </p>
 
         <div className={styles.footer}>

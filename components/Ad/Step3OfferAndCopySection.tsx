@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ShieldCheck } from "lucide-react";
+
 import CustomSelect from "@/components/ui/CustomSelect";
 import {
   AdFormSelections,
@@ -108,7 +108,7 @@ export default function Step3OfferAndCopySection({
         <div className={`${styles.modernSectionCard} ${styles.adminPrivilegeCard}`}>
           <div className={`${styles.modernSectionHeader} ${styles.adminPrivilegeHeader}`}>
             <span className={`${styles.modernSectionTitle} ${styles.adminPrivilegeTitle}`}>
-              <ShieldCheck size={16} color="var(--primary)" /> Admin Privilege: Custom Branding
+               Admin Privilege: Custom Branding
             </span>
             <span className={`${styles.modernSectionBadge} ${styles.adminPrivilegeBadge}`}>
               Free Publishing Active

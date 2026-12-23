@@ -1,16 +1,7 @@
 "use client";
 
 import React from "react";
-import {
-  Ban,
-  Bookmark,
-  Clock,
-  ExternalLink,
-  Eye,
-  ShieldCheck,
-  Trash2,
-  XCircle,
-} from "lucide-react";
+import { Ban, Bookmark, Clock, ExternalLink, Eye, Trash2, XCircle } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import {
@@ -295,7 +286,6 @@ export const BookmarkMessageDetailModal = React.memo(function BookmarkMessageDet
                   size="sm"
                   loading={actionLoading === "lift"}
                   disabled={Boolean(actionLoading)}
-                  icon={<ShieldCheck size={14} />}
                   onClick={onLiftRestriction}
                 >
                   Lift Restriction

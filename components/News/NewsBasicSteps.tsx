@@ -2,7 +2,7 @@
 
 import React from "react";
 import { motion } from "framer-motion";
-import { ShieldAlert, AlertCircle } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "./page.module.css";
 import basicStyles from "./NewsBasicSteps.module.css";
@@ -20,7 +20,7 @@ export function RestrictedAccountCard({ restriction }: { restriction: AdAccountR
   return (
     <div className={basicStyles.disabledAccountCard}>
       <div className={basicStyles.disabledAccountIcon}>
-        <ShieldAlert size={32} />
+        
       </div>
       <h2 className={basicStyles.disabledAccountTitle}>
         Advertising &amp; Highlight Account Disabled

@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import styles from "./updateStyles";
 import { ProfileSkeleton } from "@/components/ui/PageSkeletons";
 import Button from "@/components/ui/Button";
-import { CheckCircle2, AlertCircle, ShieldCheck, Clock } from "lucide-react";
+import { CheckCircle2, AlertCircle, Clock } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import FormStepProgress from "@/components/ui/FormStepProgress";
 import FairAttentionModal from "@/components/ui/FairAttentionModal";
@@ -146,7 +146,7 @@ export default function Update({ email }: Props) {
 
       {isAdmin && (
         <div className={styles.adminPrivilegeBanner}>
-          <ShieldCheck size={15} className={styles.flexShrink0} />
+          
           <span>Admin Privilege: Unlimited profile updates (15-day cooldown bypassed)</span>
         </div>
       )}

@@ -182,14 +182,12 @@
   font-weight: var(--font-weight-bold, 700);
   letter-spacing: -0.015em;
   cursor: pointer;
-  text-decoration: underline;
-  text-decoration-color: transparent;
-  text-underline-offset: 2px;
-  transition: text-decoration-color 0.15s ease;
+  text-decoration: none;
 }
 
 .buyerNameBtn:hover {
-  text-decoration-color: var(--text-muted);
+  text-decoration: none;
+  opacity: 0.8;
 }
 
 .buyerHandle {
@@ -227,35 +225,39 @@
 
 .coachingRow {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .coachingHint {
   flex: 1;
-  min-width: 220px;
+  min-width: 200px;
   margin: 0;
   font-size: 0.75rem;
-  line-height: 1.45;
+  line-height: 1.4;
   color: var(--text-muted);
 }
 
 .templateBtn {
-  border: none;
-  background: transparent;
-  padding: 0;
+  border: 1px solid var(--card-border);
+  border-radius: 9999px;
+  background-color: var(--primary-glow);
+  padding: 6px 12px;
   margin: 0;
   color: var(--foreground);
   font-family: inherit;
   font-size: 0.75rem;
   font-weight: var(--font-weight-semibold, 600);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.templateBtn:hover:not(:disabled) {
+  background-color: var(--card-border-hover);
 }
 
 .templateBtn:disabled {

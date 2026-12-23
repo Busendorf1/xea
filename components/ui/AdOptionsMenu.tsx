@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MoreVertical, ShieldAlert, UserX, EyeOff, X } from "lucide-react";
+import { MoreVertical, UserX, EyeOff, X } from "lucide-react";
 import Button from "./Button";
 import styles from "./ad-card/AdOptionsMenu.module.css";
 
@@ -239,7 +239,7 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
               disabled={submittingType !== null}
               onClick={() => handleOpenReportModal("ad")}
             >
-              <ShieldAlert size={14} className={styles.dropdownIconDanger} />
+              
               <span>Block &amp; report Ad</span>
             </button>
 
@@ -289,9 +289,7 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
                 <div className={styles.reportHeaderTitleGroup}>
                   {modalReportType === "advertiser" ? (
                     <UserX size={18} className={styles.reportHeaderIcon} />
-                  ) : (
-                    <ShieldAlert size={18} className={styles.reportHeaderIcon} />
-                  )}
+                  ) : null}
                   <h3 className={styles.reportTitle}>
                     {modalReportType === "advertiser"
                       ? "Block & Report Advertiser"

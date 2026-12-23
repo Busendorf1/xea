@@ -1,17 +1,7 @@
 "use client";
 
 import React from "react";
-import {
-  Globe,
-  CheckCircle2,
-  Phone,
-  MessageSquare,
-  Mail,
-  AlertTriangle,
-  Star,
-  Pencil,
-  Bookmark,
-} from "lucide-react";
+import { Globe, CheckCircle2, Phone, MessageSquare, Mail, AlertTriangle, Pencil, Bookmark } from "lucide-react";
 import { Ad } from "./types";
 import Button from "@/components/ui/Button";
 import { formatAdTimestamp, getActionHref, getBoostUnavailableReason } from "./adUtils";
@@ -109,7 +99,7 @@ export default function MyAdCardFooter({
               className={`${styles.rateBtn} ${styles.rateBtnGlow}`}
               title="Rate campaign conversion outcomes to boost top-performing listener Attention Scores"
             >
-              <Star size={12} fill="var(--primary)" color="var(--primary)" /> Rate Audience
+               Rate Audience
             </button>
           ))}
 

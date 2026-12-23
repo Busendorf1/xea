@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useUser } from "@auth0/nextjs-auth0";
-import { Sun, Moon, Bell, ArrowUpRight, ArrowDownLeft, Wallet, ShieldAlert, CheckCircle2, Trash2 } from "lucide-react";
+import { Sun, Moon, Bell, ArrowUpRight, ArrowDownLeft, Wallet, CheckCircle2, Trash2 } from "lucide-react";
 import baseStyles from "../Header/page.module.css";
 import notifStyles from "../Header/notifications.module.css";
 import { useTheme } from "../ThemeProvider";
@@ -79,7 +79,7 @@ export default function Header() {
       return <Wallet size={15} color="#3b82f6" />;
     }
     if (t.includes("limit") || t.includes("holding") || t.includes("suspended") || t.includes("alert")) {
-      return <ShieldAlert size={15} color="#ef4444" />;
+      return <Bell size={15} color="#ef4444" />;
     }
     if (t.includes("threshold") || t.includes("unlocked") || t.includes("completed") || t.includes("success")) {
       return <CheckCircle2 size={15} color="#10b981" />;

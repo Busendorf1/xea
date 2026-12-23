@@ -2,31 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import {
-  Sun,
-  Moon,
-  LogOut,
-  LayoutGrid,
-  Users,
-  FileCheck2,
-  Sparkles,
-  TrendingUp,
-  Compass,
-  PlusCircle,
-  MessageCircle,
-  Radio,
-  ShieldAlert,
-  AlertCircle,
-  Wallet,
-  BarChart3,
-  FolderLock,
-  RefreshCw,
-  CheckCircle,
-  Network,
-  Bookmark,
-  RotateCcw,
-  Globe,
-} from "lucide-react";
+import { Sun, Moon, LogOut, LayoutGrid, Users, FileCheck2, TrendingUp, Compass, PlusCircle, MessageCircle, Radio, AlertCircle, Wallet, BarChart3, FolderLock, RefreshCw, CheckCircle, Network, Bookmark, RotateCcw, Globe } from "lucide-react";
 import styles from "./adminStyles";
 import campaignStyles from "./AdminCampaignsExtras.module.css";
 import type { Theme } from "../ThemeProvider";
@@ -171,7 +147,7 @@ export const AdminSidebar = React.memo(function AdminSidebar({
       </button>
 
       <button onClick={() => handleTabChange("highlight-approvals")} className={`${styles.tabButton} ${activeTab === "highlight-approvals" ? styles.tabButtonActive : ""}`}>
-        <Sparkles size={16} />
+        
         <span suppressHydrationWarning>Highlight Approvals ({stats.pendingHighlightsCount})</span>
       </button>
 
@@ -229,7 +205,7 @@ export const AdminSidebar = React.memo(function AdminSidebar({
       </button>
 
       <button onClick={() => handleTabChange("reported-ads")} className={`${styles.tabButton} ${activeTab === "reported-ads" ? styles.tabButtonActive : ""}`}>
-        <ShieldAlert size={16} />
+        
         <span suppressHydrationWarning>Ad Guard ({reportedAdsCount})</span>
       </button>
 

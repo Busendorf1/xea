@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Star, XCircle } from "lucide-react";
+import { XCircle } from "lucide-react";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import Button from "@/components/ui/Button";
 import styles from "./CampaignDialogs.module.css";
@@ -43,7 +43,6 @@ export default function AudienceRatingModal({
           >
             <div className={styles.ratingModalHeader}>
               <div className={styles.ratingModalHeaderLeft}>
-                <Star size={20} fill="var(--primary)" color="var(--primary)" />
                 <h3 className={styles.ratingModalTitle}>Rate Audience Engagement</h3>
               </div>
               <button
@@ -90,12 +89,21 @@ export default function AudienceRatingModal({
                     whileTap={{ scale: 1.25 }}
                     transition={{ type: "spring", stiffness: 500, damping: 25 }}
                     className={`${styles.starBtn} ${isFilled ? styles.starSelected : ""}`}
+                    style={{
+                      width: 42,
+                      height: 42,
+                      borderRadius: "9999px",
+                      border: isFilled ? "1px solid var(--primary)" : "1px solid var(--card-border)",
+                      backgroundColor: isFilled ? "var(--primary)" : "transparent",
+                      color: isFilled ? "var(--background)" : "var(--foreground)",
+                      fontWeight: 700,
+                      fontSize: 15,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
                   >
-                    <Star
-                      size={32}
-                      fill={isFilled ? "var(--primary)" : "transparent"}
-                      color={isFilled ? "var(--primary)" : "var(--card-border)"}
-                    />
+                    {star}
                   </motion.button>
                 );
               })}

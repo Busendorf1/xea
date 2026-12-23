@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ChevronDown, ChevronUp, Send, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronUp, X } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
 import type { AdvertiserPitchRequestRow } from "@/lib/bookmarks/pitchService";
@@ -182,8 +182,7 @@ export default function PitchRequestsPage({ adId }: PitchRequestsPageProps) {
         <p className={styles.privacyNote}>
           Buyers who clicked Pitch appear below so you can send one tailored offer (up to 500
           characters). Once sent, a pitch cannot be unsent or sent again, and the buyer is notified
-          immediately. Only public names and monetization badges are visible. Emails and phone
-          numbers are never shared.
+          immediately. Good luck.
         </p>
 
         {feedback && <div className={styles.feedbackBar} role="status">{feedback}</div>}
@@ -275,12 +274,12 @@ export default function PitchRequestsPage({ adId }: PitchRequestsPageProps) {
                           setDrafts((prev) => ({ ...prev, [row.id]: e.target.value }));
                           if (errorMsg) setErrorMsg(null);
                         }}
-                        placeholder="Share your offer (price, warranty, or fast delivery) and urge them to tap WhatsApp, Call, or your main action button above so they do not miss out..."
+                        placeholder="Share your offer and invite them to send a WhatsApp message or call..."
                         className={styles.textarea}
                       />
                       <div className={styles.composerFooter}>
                         <span className={styles.charHint}>
-                          {draft.trim().length}/{MAX_PITCH_MESSAGE_LENGTH} · 1 pitch lifetime per ad
+                          {draft.trim().length}/{MAX_PITCH_MESSAGE_LENGTH}
                         </span>
                         <button
                           type="button"
@@ -288,7 +287,6 @@ export default function PitchRequestsPage({ adId }: PitchRequestsPageProps) {
                           onClick={() => void handleSendPitch(row)}
                           className={styles.sendBtn}
                         >
-                          <Send size={13} />
                           <span>{isBusy ? "Sending..." : "Send Pitch"}</span>
                         </button>
                       </div>

@@ -1,22 +1,7 @@
 "use client";
 
 import React from "react";
-import {
-  Video,
-  Image as ImageIcon,
-  Megaphone,
-  Clock,
-  AlertCircle,
-  Zap,
-  AlertTriangle,
-  CheckCircle,
-  Trash2,
-  Play,
-  Pause,
-  Edit3,
-  Sparkles,
-  Eye,
-} from "lucide-react";
+import { Video, Image as ImageIcon, Megaphone, Clock, AlertCircle, Zap, AlertTriangle, CheckCircle, Trash2, Play, Pause, Edit3, Eye } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import campaignStyles from "./AdminCampaignsExtras.module.css";
@@ -243,7 +228,7 @@ export const AdminAdCard = React.memo(function AdminAdCard({
 
           {styleInfo.badgeLabel && (
             <span className={styles.adminDirectStyleBadge}>
-              <Sparkles size={12} />
+              
               <span>{styleInfo.badgeLabel}</span>
             </span>
           )}

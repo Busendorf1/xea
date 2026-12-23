@@ -1085,7 +1085,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
 
       // 2) /api/admin/campaigns cache HIT overlays live ad & highlight metrics
       redisStore.set(
-        "admin:campaigns:active-ads:0:10:",
+        "admin:campaigns:active-ads:0:10::",
         JSON.stringify({
           success: true,
           tab: "active-ads",

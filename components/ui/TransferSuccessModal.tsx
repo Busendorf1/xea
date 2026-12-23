@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { Copy, Check, ShieldCheck, Building2 } from "lucide-react";
+import { Copy, Check, Building2 } from "lucide-react";
 import Button from "./Button";
 import styles from "./TransferSuccessModal.module.css";
 
@@ -123,7 +123,7 @@ export default function TransferSuccessModal({
  <div className={styles.receiptRow}>
  <span className={styles.receiptLabel}>Payment Method</span>
  <span className={styles.receiptValue}>
- <ShieldCheck size={14} color="var(--primary, #2563eb)" />
+ 
  Paayh Wallet
  </span>
  </div>
@@ -141,7 +141,7 @@ export default function TransferSuccessModal({
  <div className={styles.receiptRow}>
  <span className={styles.receiptLabel}>Payment Method</span>
  <span className={styles.receiptValue}>
- <ShieldCheck size={14} color="var(--primary, #2563eb)" />
+ 
  Paayh Wallet
  </span>
  </div>

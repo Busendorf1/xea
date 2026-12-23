@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ShieldAlert } from "lucide-react";
+
 import styles from "./AdSteps0And1AndBanners.module.css";
 
 export interface AdAccountSuspendedCardProps {
@@ -25,7 +25,7 @@ export function AdAccountSuspendedCard({ adAccountRestriction }: AdAccountSuspen
   return (
     <div className={styles.suspendedCard}>
       <div className={styles.suspendedIconWrap}>
-        <ShieldAlert size={32} />
+        
       </div>
       <h2 className={styles.suspendedTitle}>Advertising and Highlight Account Disabled</h2>
       <p className={styles.suspendedBody}>

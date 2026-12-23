@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
-import { ShieldCheck } from "lucide-react";
+import { Lock } from "lucide-react";
 import styles from "./PrivacyScreenShield.module.css";
 
 const PROTECTED_PATH_PREFIXES = [
@@ -84,7 +84,7 @@ export default function PrivacyScreenShield() {
       data-privacy-shield="active"
     >
       <div className={styles.iconWrap}>
-        <ShieldCheck size={26} strokeWidth={1.9} />
+        <Lock size={24} strokeWidth={1.9} />
       </div>
       <p className={styles.title}>Paayh screen hidden</p>
       <p className={styles.subtitle}>

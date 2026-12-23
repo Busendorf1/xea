@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ShieldCheck, RefreshCw, Search, X } from "lucide-react";
+import { RefreshCw, Search, X } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 
@@ -66,7 +66,7 @@ export function AdminReconciliationDualAuthQueue({
       <div className={styles.adminCls_110}>
         <div>
           <h3 className={`${styles.cardTitle} ${styles.adminCls_111}`}>
-            <ShieldCheck size={18} color="#6366f1" />
+            
             <span>Pending Dual-Authorization Queue (Four-Eyes Principle)</span>
           </h3>
           <span className={styles.adminCls_112}>

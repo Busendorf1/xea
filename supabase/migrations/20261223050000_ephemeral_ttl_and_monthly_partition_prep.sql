@@ -11,35 +11,18 @@
 --   4. O(1) database growth snapshot RPC (pg_class.reltuples + pg_total_relation_size)
 -- ==============================================================================
 
-BEGIN;
+-- Note: Intentionally NOT wrapped in BEGIN;/COMMIT; so CREATE INDEX CONCURRENTLY
+--       executes without blocking writes on webhook_events/ad_cta_clicks/ad_impressions.
 
--- 1. Indexes to keep bounded ctid TTL deletes fast and index-driven
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM information_schema.tables
-    WHERE table_schema = 'public' AND table_name = 'webhook_events'
-  ) THEN
-    CREATE INDEX IF NOT EXISTS idx_webhook_events_received_at
-      ON public.webhook_events (received_at);
-  END IF;
+-- 1. Non-blocking indexes to keep bounded ctid TTL deletes fast and index-driven
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_events_received_at
+  ON public.webhook_events (received_at);
 
-  IF EXISTS (
-    SELECT 1 FROM information_schema.tables
-    WHERE table_schema = 'public' AND table_name = 'ad_cta_clicks'
-  ) THEN
-    CREATE INDEX IF NOT EXISTS idx_ad_cta_clicks_last_clicked_at
-      ON public.ad_cta_clicks (last_clicked_at);
-  END IF;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ad_cta_clicks_last_clicked_at
+  ON public.ad_cta_clicks (last_clicked_at);
 
-  IF EXISTS (
-    SELECT 1 FROM information_schema.tables
-    WHERE table_schema = 'public' AND table_name = 'ad_impressions'
-  ) THEN
-    CREATE INDEX IF NOT EXISTS idx_ad_impressions_last_viewed_at
-      ON public.ad_impressions (last_viewed_at);
-  END IF;
-END $$;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ad_impressions_last_viewed_at
+  ON public.ad_impressions (last_viewed_at);
 
 -- 2. Bounded TTL cleanup RPC for ephemeral operational tables
 CREATE OR REPLACE FUNCTION public.prune_ephemeral_operational_tables_batch(
@@ -279,5 +262,3 @@ REVOKE ALL ON FUNCTION public.get_db_growth_snapshot() FROM PUBLIC, anon, authen
 GRANT EXECUTE ON FUNCTION public.prune_ephemeral_operational_tables_batch(INTEGER, INTEGER, INTEGER, INTEGER, INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION public.ensure_monthly_partitions(TEXT, INTEGER, INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION public.get_db_growth_snapshot() TO service_role;
-
-COMMIT;

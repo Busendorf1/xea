@@ -1311,12 +1311,12 @@ describe("5. Legal copy verification (Abuja arbitration, AI/SI 100% disclaimer, 
     expect(policyNorm).toContain("released and removed from liability");
 
     // 3. Bookmark abusive/offensive conduct & temporary/permanent ban terms across all 3 documents
-    expect(termsEarnNorm).toContain("5.4 Highlights and Bookmark Reminders");
+    expect(termsEarnNorm).toContain("5.4 Highlights, Bookmark Reminders, and Pitch Requests");
     expect(termsEarnNorm).toContain("abusive, offensive, profane, harassing, or threatening");
     expect(termsEarnNorm).toContain("temporary suspension or permanent ban");
 
-    expect(termsSafetyNorm).toContain("6.4 Bookmark Messaging Conduct and Enforcement");
-    expect(termsSafetyNorm).toContain("immediately delete any violating");
+    expect(termsSafetyNorm).toContain("6.4 Bookmark Messaging and Pitch Conduct and Enforcement");
+    expect(termsSafetyNorm).toContain("immediately remove any violating message");
     expect(termsSafetyNorm).toContain("temporarily suspend or permanently ban");
 
     expect(policyNorm).toContain("bookmark view farming");

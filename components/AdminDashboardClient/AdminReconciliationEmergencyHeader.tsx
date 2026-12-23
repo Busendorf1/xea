@@ -1,18 +1,7 @@
 "use client";
 
 import React from "react";
-import {
-  ShieldAlert,
-  ShieldCheck,
-  RefreshCw,
-  Play,
-  Pause,
-  Search,
-  CheckCircle,
-  AlertTriangle,
-  Eye,
-  EyeOff,
-} from "lucide-react";
+import { RefreshCw, Play, Pause, Search, CheckCircle, AlertTriangle, Eye, EyeOff } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import miscStyles from "./AdminMiscExtras.module.css";
@@ -68,12 +57,12 @@ export function AdminReconciliationEmergencyHeader({
           <h3 className={`${styles.emergencyTitle} ${isPaused ? styles.emergencyTitlePaused : ""}`}>
             {isPaused ? (
               <>
-                <ShieldAlert size={20} className={styles.textDanger} />
+                
                 <span>EMERGENCY PAUSE ACTIVE — P2P TRANSFERS &amp; WITHDRAWALS</span>
               </>
             ) : (
               <>
-                <ShieldCheck size={20} className={styles.textSuccess} />
+                
                 <span>System P2P Transfers &amp; Withdrawals Active</span>
               </>
             )}

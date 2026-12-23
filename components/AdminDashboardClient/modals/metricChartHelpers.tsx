@@ -1,20 +1,7 @@
 "use client";
 
 import React from "react";
-import {
-  LineChart,
-  Wallet,
-  Megaphone,
-  Sparkles,
-  Eye,
-  Users,
-  UserPlus,
-  UserMinus,
-  Layers,
-  Clock,
-  TrendingUp,
-  BarChart3,
-} from "lucide-react";
+import { LineChart, Wallet, Megaphone, Eye, Users, UserPlus, UserMinus, Layers, Clock, TrendingUp, BarChart3 } from "lucide-react";
 import localStyles from "../AdminMetricChartModal.module.css";
 import {
   parseTimestampUtcMs,
@@ -113,7 +100,7 @@ export function renderMetricIcon(metric: TimeseriesMetricKey, size = 20) {
     metric.startsWith("highlights_") ||
     metric === "highlight_boost_rate"
   ) {
-    return <Sparkles size={size} />;
+    return <BarChart3 size={size} />;
   }
   if (
     metric === "advertiser_ads_count" ||

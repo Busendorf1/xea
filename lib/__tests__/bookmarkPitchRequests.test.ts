@@ -246,7 +246,7 @@ describe("Bookmark Pitch Feature: Validation, Privacy, Lifetime Cap & Decontaine
     expect(bookmarkItemSrc).toContain('"Pitched"');
     expect(bookmarkItemSrc).toContain('"Read more"');
     expect(bookmarkItemSrc).toContain('"Read less"');
-    expect(bookmarkItemSrc).toContain("Ready to act? Tap WhatsApp, Call, or any action button above before this offer ends.");
+    expect(bookmarkItemSrc).toContain("Ready? Send a WhatsApp message, call, or use any action button above.");
     expect(bookmarkItemSrc).not.toContain("style={{");
     expect(footerSrc).toContain("Pitch request (");
     expect(footerSrc).toContain("awaiting");

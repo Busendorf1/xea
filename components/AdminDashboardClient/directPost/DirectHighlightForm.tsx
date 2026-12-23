@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Megaphone, Sparkles, Upload, X } from "lucide-react";
+import { Megaphone, Upload, X } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "../adminStyles";
 import localStyles from "../AdminDirectPost.module.css";
@@ -49,7 +49,7 @@ export function DirectHighlightForm({
   return (
     <form onSubmit={handlePostHighlightDirect} className={`${styles.form} ${styles.adminCls_61}`}>
       <h2 className={styles.adminCls_56}>
-        <Sparkles size={18} className={localStyles.highlightTitleIcon} />
+        
         <span>Publish Free Direct Highlight</span>
       </h2>
       <p className={styles.adminCls_57}>
@@ -87,7 +87,7 @@ export function DirectHighlightForm({
             }`}
           >
             <div className={styles.postStyleCardTitleRow}>
-              <Sparkles size={15} />
+              
               <strong>Branded Highlight</strong>
             </div>
             <span className={styles.postStyleCardDesc}>

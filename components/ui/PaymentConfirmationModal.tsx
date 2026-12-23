@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
-import { ShieldCheck, Shield, X, Lock } from "lucide-react";
+import { X, Lock } from "lucide-react";
 import Button from "@/components/ui/Button";
 import WalletPinField from "@/components/ui/WalletPinField";
 import styles from "./PaymentConfirmationModal.module.css";
@@ -86,7 +86,7 @@ export default function PaymentConfirmationModal({
             <div className={styles.header}>
               <div className={styles.headerLeft}>
                 <div className={styles.iconCircle}>
-                  <ShieldCheck size={22} strokeWidth={2} />
+                  
                 </div>
                 <div className={styles.titleGroup}>
                   <h3 id="payment-confirmation-title" className={styles.title}>
@@ -108,7 +108,7 @@ export default function PaymentConfirmationModal({
             {/* Non-Refundable Policy Callout */}
             <div className={styles.policyCallout}>
               <div className={styles.policyHeader}>
-                <Shield size={14} strokeWidth={2.2} />
+                
                 <span>Strict Non-Refundable Policy</span>
               </div>
               <p className={styles.policyText}>

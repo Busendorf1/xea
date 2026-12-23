@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ShieldCheck, Globe, ExternalLink, RefreshCw, ArrowRight } from "lucide-react";
+import { Globe, ExternalLink, RefreshCw, ArrowRight } from "lucide-react";
 import styles from "../adminStyles";
 import localStyles from "../AdminAdIntelligenceModal.module.css";
 import { AdminAdMediaBox } from "../AdminAdMediaBox";
@@ -216,7 +216,7 @@ export function AdIntelligenceDetailsTab({
                 <div className={styles.edLedgerRow}>
                   <span className={styles.edLedgerKey}>Fraud Shield</span>
                   <span className={`${styles.edLedgerVal} ${styles.edLedgerValPositive}`}>
-                    <ShieldCheck size={13} className={localStyles.inlineShieldIcon} />
+                    
                     {fin.fraudIntercepted.toLocaleString()} blocked
                   </span>
                 </div>

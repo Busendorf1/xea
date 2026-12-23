@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { BookmarkMinus, Pin, Sparkles } from "lucide-react";
+import { BookmarkMinus, Pin } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
 import type { Ad } from "@/components/ui/AdCard";
@@ -205,7 +205,6 @@ export function BookmarkItemFooter({
                 </>
               )}
               <span className={styles.commentPinnedTag}>
-                <Sparkles size={10} />
                 <span>Pitch</span>
               </span>
             </div>
@@ -220,7 +219,7 @@ export function BookmarkItemFooter({
               </button>
             )}
             <p className={styles.commentHint}>
-              Ready to act? Tap WhatsApp, Call, or any action button above before this offer ends.
+              Ready? Send a WhatsApp message, call, or use any action button above.
             </p>
           </div>
         </article>
@@ -234,7 +233,6 @@ export function BookmarkItemFooter({
             onClick={() => onRequestPitch(ad.id)}
             className={`${styles.pitchBtn} ${pitchReq ? styles.pitchBtnRequested : ""}`}
           >
-            <Sparkles size={12} />
             <span>{pitchBtnLabel}</span>
           </button>
         )}

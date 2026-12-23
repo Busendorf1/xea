@@ -8,9 +8,9 @@
 export const MAX_PITCH_MESSAGE_LENGTH = 500;
 export const PITCH_READ_MORE_THRESHOLD = 160;
 export const PITCH_COACHING_HINT =
-  "One shot: highlight your offer, delivery, or guarantee, and urge them to tap WhatsApp, Call, or your main action button above so they do not miss out.";
+  "One shot: share your offer and invite them to send a WhatsApp message, call, or use your ad button.";
 export const PITCH_TEMPLATE_TEXT =
-  "Thanks for requesting a pitch! We have a special offer ready for you with fast delivery and reliable support. Spots and pricing are limited, so do not miss out. Tap our WhatsApp, Call, or main action button on this ad now to message us and claim yours today.";
+  "Thanks for your interest! We have an offer ready with fast delivery. Send a WhatsApp message, call, or use the ad button to claim it.";
 
 const SAFE_PITCH_CHAR_REGEX = /^[A-Za-z0-9\s.,?!'\u2019\-:/()%$\u20A6&+"]+$/;
 const URL_OR_DOMAIN_REGEX =

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { XCircle, ShieldAlert } from "lucide-react";
+import { XCircle } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "../adminStyles";
 import localStyles from "../AdminDashboardModals.module.css";
@@ -45,7 +45,7 @@ export function AdvertiserBanModal({
       >
         <div className={styles.modalHeader}>
           <div className={styles.adminCls_160}>
-            <ShieldAlert size={22} className={localStyles.warnIcon} />
+            
             <h3 className={styles.modalTitle}>Manage Advertiser Access</h3>
           </div>
           <button className={styles.btnClose} onClick={() => setBanModalUser(null)}>

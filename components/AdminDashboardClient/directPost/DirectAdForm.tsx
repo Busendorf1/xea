@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Megaphone, Sparkles } from "lucide-react";
+import { Megaphone } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "../adminStyles";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
@@ -94,7 +94,7 @@ export function DirectAdForm({
             }`}
           >
             <div className={styles.postStyleCardTitleRow}>
-              <Sparkles size={15} />
+              
               <strong>Branded Platform Ad</strong>
             </div>
             <span className={styles.postStyleCardDesc}>

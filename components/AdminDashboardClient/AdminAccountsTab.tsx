@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { User, Shield, FileText } from "lucide-react";
+import { User, FileText } from "lucide-react";
 import styles from "./adminStyles";
 import miscStyles from "./AdminMiscExtras.module.css";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
@@ -437,7 +437,6 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
                             variant="outline"
                             size="sm"
                             disabled={userActionSubmitting}
-                            icon={<Shield size={13} />}
                             onClick={(e) => {
                               e.stopPropagation();
                               setSelectedUser({ ...user, initialTab: "security" });

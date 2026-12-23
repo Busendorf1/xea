@@ -1,17 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ShieldAlert,
-  MapPin,
-  Monitor,
-  Smartphone,
-  HardDrive,
-  RefreshCw,
-  LogOut,
-  KeyRound,
-  Trash2,
-} from "lucide-react";
+import { MapPin, Monitor, Smartphone, HardDrive, RefreshCw, LogOut, KeyRound, Trash2 } from "lucide-react";
 import { formatCurrency } from "@/lib/utils/currency";
 import { formatDurationCompact } from "@/lib/monetization/monetizationAnalyticsDefs";
 import { performGlobalLogout } from "@/lib/utils/clientLogout";
@@ -313,7 +303,7 @@ export default function SessionHistoryPanel({
       <div className={styles.securityNotice} role="alert">
         <div className={styles.securityNoticeTop}>
           <span className={styles.securityIconWrap}>
-            <ShieldAlert size={18} />
+            
           </span>
           <div>
             <h2 className={styles.securityTitle}>Security Alert &amp; Recommendations</h2>

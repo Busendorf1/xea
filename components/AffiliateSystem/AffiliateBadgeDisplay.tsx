@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { Star } from "lucide-react";
 import styles from "./AffiliateSystem.module.css";
 
 export interface AffiliateBadgeDisplayProps {
@@ -25,7 +24,18 @@ export function AffiliateBadgeDisplay({
       aria-label={displayTitle}
       tabIndex={0}
     >
-      <Star size={size} className={styles.starIcon} />
+      <span
+        aria-hidden="true"
+        style={{
+          width: Math.max(6, Math.round(size * 0.5)),
+          height: Math.max(6, Math.round(size * 0.5)),
+          borderRadius: "9999px",
+          backgroundColor: "#eab308",
+          border: "1px solid #b45309",
+          display: "inline-block",
+          flexShrink: 0,
+        }}
+      />
       {showTooltip && (
         <span className={styles.tooltip} role="tooltip">
           {displayTitle}

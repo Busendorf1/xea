@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Star } from "lucide-react";
 import { getSpecialRoleProfile } from "@/lib/adminHelper";
 import styles from "./RoleStarBadges.module.css";
 
@@ -104,10 +103,17 @@ export default function RoleStarBadges({
             }
           }}
         >
-          <Star
-            size={effectiveSize}
-            className={styles.starPurple}
+          <span
             aria-hidden="true"
+            style={{
+              width: Math.max(7, Math.round(effectiveSize * 0.5)),
+              height: Math.max(7, Math.round(effectiveSize * 0.5)),
+              borderRadius: "9999px",
+              backgroundColor: "#a855f7",
+              border: "1px solid #7e22ce",
+              display: "inline-block",
+              flexShrink: 0,
+            }}
           />
           {!suppressTooltip && (
             <span className={styles.tooltip} role="tooltip">
@@ -134,10 +140,17 @@ export default function RoleStarBadges({
             }
           }}
         >
-          <Star
-            size={effectiveSize}
-            className={styles.starGold}
+          <span
             aria-hidden="true"
+            style={{
+              width: Math.max(7, Math.round(effectiveSize * 0.5)),
+              height: Math.max(7, Math.round(effectiveSize * 0.5)),
+              borderRadius: "9999px",
+              backgroundColor: "#eab308",
+              border: "1px solid #b45309",
+              display: "inline-block",
+              flexShrink: 0,
+            }}
           />
           {!suppressTooltip && (
             <span className={styles.tooltip} role="tooltip">

@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import styles from "./page.module.css";
-import { MessageCircle, Send, Inbox, AlertTriangle, CheckCircle2, ShieldCheck } from "lucide-react";
+import { MessageCircle, Send, Inbox, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { motion } from "framer-motion";
 import { helpSchema } from "@/lib/validationSchemas";
 
@@ -473,7 +473,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
               {ticket.admin_reply && (
                 <div className={styles.responseBox}>
                   <div className={styles.responseLabel}>
-                    <ShieldCheck size={14} />
+                    
                     <span>Admin Response</span>
                   </div>
                   <p className={styles.responseText}>{ticket.admin_reply}</p>

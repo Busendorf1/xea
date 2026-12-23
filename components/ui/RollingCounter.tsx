@@ -3,7 +3,6 @@
 import React, { useEffect, useState, useRef } from "react";
 import styles from "./RollingCounter.module.css";
 
-
 interface RollingCounterProps {
   value: number;
   currencyPrefix?: string;

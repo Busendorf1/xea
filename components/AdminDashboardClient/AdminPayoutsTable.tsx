@@ -1,25 +1,7 @@
 "use client";
 
 import React from "react";
-import {
-  RotateCw,
-  RotateCcw,
-  Pause,
-  Play,
-  Trash2,
-  AlertCircle,
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  ChevronLeft,
-  ChevronRight,
-  FileText,
-  Shield,
-  ShieldCheck,
-  ShieldAlert,
-  ShieldBan,
-  Timer,
-} from "lucide-react";
+import { RotateCw, RotateCcw, Pause, Play, Trash2, AlertCircle, AlertTriangle, CheckCircle2, Clock, ChevronLeft, ChevronRight, FileText, Info, Timer, XCircle } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import payoutStyles from "./AdminPayoutsTable.module.css";
@@ -195,19 +177,19 @@ function getSecurityBadgeMeta(status: string): {
       return {
         label: "Cleared",
         className: payoutStyles.badgeSuccess,
-        icon: <ShieldCheck size={12} />,
+        icon: <CheckCircle2 size={12} />,
       };
     case "hold_review":
       return {
         label: "Review Hold",
         className: payoutStyles.badgeQueued,
-        icon: <ShieldAlert size={12} />,
+        icon: <AlertTriangle size={12} />,
       };
     case "blocked":
       return {
         label: "Blocked",
         className: payoutStyles.badgeFailed,
-        icon: <ShieldBan size={12} />,
+        icon: <XCircle size={12} />,
       };
     case "ledger_mismatch":
       return {
@@ -231,7 +213,7 @@ function getSecurityBadgeMeta(status: string): {
       return {
         label: "Unverified",
         className: payoutStyles.badgeDefault,
-        icon: <Shield size={12} />,
+        icon: <Info size={12} />,
       };
   }
 }
@@ -512,7 +494,6 @@ export function AdminPayoutsTable({
                             size="sm"
                             loading={isCheckingThisRow}
                             disabled={actionLoading || isCheckingThisRow}
-                            icon={<ShieldCheck size={12} />}
                             onClick={() => onSecurityCheckRow(item.reference)}
                             title="Run live Security Gate & 24h expiry inspection"
                           >

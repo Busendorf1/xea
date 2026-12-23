@@ -6,7 +6,7 @@ import styles from "./AdvertiserHoverCard.module.css";
 import Avatar from "./Avatar";
 import VerifiedBadge from "./VerifiedBadge";
 import RoleStarBadges from "./RoleStarBadges";
-import { Calendar, MapPin, Star } from "lucide-react";
+import { Calendar, MapPin } from "lucide-react";
 import {
   isEmailLikeString,
   isProfileMonetizedBadgeEligible,
@@ -345,13 +345,11 @@ export default function AdvertiserHoverCard({
               <div className={styles.revealedRolesRow}>
                 {revealedRoleLabels.career && (
                   <span className={`${styles.revealedRolePill} ${styles.revealedRolePillCareer}`}>
-                    <Star size={11} className={styles.revealedStarPurple} aria-hidden="true" />
                     <span>{revealedRoleLabels.career}</span>
                   </span>
                 )}
                 {revealedRoleLabels.affiliate && (
                   <span className={`${styles.revealedRolePill} ${styles.revealedRolePillAffiliate}`}>
-                    <Star size={11} className={styles.revealedStarGold} aria-hidden="true" />
                     <span>{revealedRoleLabels.affiliate}</span>
                   </span>
                 )}

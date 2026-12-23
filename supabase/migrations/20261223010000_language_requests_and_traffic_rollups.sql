@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS public.language_requests (
   CONSTRAINT uq_language_requests_email_lang UNIQUE (user_email, language_code)
 );
 
-CREATE INDEX IF NOT EXISTS idx_language_requests_lang
+CREATE INDEX IF NOT EXISTS idx_language_requests_lang -- ci:allow-blocking-index (new empty table)
   ON public.language_requests (language_code, created_at DESC);
 
 ALTER TABLE public.language_requests ENABLE ROW LEVEL SECURITY;
@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS public.traffic_geo_daily (
   PRIMARY KEY (day_date, country_code, city)
 );
 
-CREATE INDEX IF NOT EXISTS idx_traffic_geo_daily_date_visits
+CREATE INDEX IF NOT EXISTS idx_traffic_geo_daily_date_visits -- ci:allow-blocking-index (new empty table)
   ON public.traffic_geo_daily (day_date DESC, visits DESC);
 
 ALTER TABLE public.traffic_geo_daily ENABLE ROW LEVEL SECURITY;

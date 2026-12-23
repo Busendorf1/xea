@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ShieldCheck, Zap, UserCheck } from "lucide-react";
+import { Zap, UserCheck } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import miscStyles from "./AdminMiscExtras.module.css";
@@ -177,7 +177,7 @@ export default function AdminSendNotificationsTab({
 
           {notificationSuccessMsg && (
             <div className={styles.adminCls_89}>
-              <ShieldCheck size={15} className={miscStyles.inlineStatusIcon} />
+              
               {notificationSuccessMsg}
             </div>
           )}

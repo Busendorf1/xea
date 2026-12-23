@@ -11,7 +11,8 @@
 --    paginated account breakdown.
 -- ==============================================================================
 
-BEGIN;
+-- Note: Intentionally NOT wrapped in BEGIN;/COMMIT; so CREATE INDEX CONCURRENTLY
+--       executes without blocking writes on addsactive/newsactive.
 
 -- 1. Monthly geo traffic rollup (1 row per month x country x city)
 CREATE TABLE IF NOT EXISTS public.traffic_geo_monthly (
@@ -23,7 +24,7 @@ CREATE TABLE IF NOT EXISTS public.traffic_geo_monthly (
   PRIMARY KEY (month_start, country_code, city)
 );
 
-CREATE INDEX IF NOT EXISTS idx_traffic_geo_monthly_month_visits
+CREATE INDEX IF NOT EXISTS idx_traffic_geo_monthly_month_visits -- ci:allow-blocking-index (new empty table)
   ON public.traffic_geo_monthly (month_start DESC, visits DESC);
 
 ALTER TABLE public.traffic_geo_monthly ENABLE ROW LEVEL SECURITY;
@@ -76,19 +77,19 @@ REVOKE ALL ON FUNCTION public.refresh_traffic_geo_monthly_atomic(DATE) FROM PUBL
 GRANT EXECUTE ON FUNCTION public.refresh_traffic_geo_monthly_atomic(DATE) TO service_role;
 
 -- 2. Partial indexes for active bidded & boosted ad/highlight sector lookups
-CREATE INDEX IF NOT EXISTS idx_addsactive_active_bidded_sector
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_addsactive_active_bidded_sector
   ON public.addsactive (user_email, bid_price DESC)
   WHERE completed_at IS NULL
     AND COALESCE(is_admin_post, false) = false
     AND (COALESCE(is_bidded, false) = true OR COALESCE(bid_price, 0) > 0);
 
-CREATE INDEX IF NOT EXISTS idx_addsactive_active_boosted_sector
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_addsactive_active_boosted_sector
   ON public.addsactive (user_email, boosted_amount DESC)
   WHERE completed_at IS NULL
     AND COALESCE(is_admin_post, false) = false
     AND COALESCE(boosted_amount, 0) > 0;
 
-CREATE INDEX IF NOT EXISTS idx_newsactive_active_bid_boost_sector
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_newsactive_active_bid_boost_sector
   ON public.newsactive (user_email)
   WHERE COALESCE(is_admin_post, false) = false
     AND (
@@ -371,5 +372,3 @@ $$;
 
 REVOKE ALL ON FUNCTION public.get_active_bid_boost_sector_summary_atomic(TEXT, INT, INT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_active_bid_boost_sector_summary_atomic(TEXT, INT, INT) TO service_role;
-
-COMMIT;

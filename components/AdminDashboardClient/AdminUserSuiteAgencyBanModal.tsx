@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ShieldAlert, XCircle } from "lucide-react";
+import { XCircle } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "./adminStyles";
 import suiteStyles from "./AdminUserSuiteExtras.module.css";
@@ -55,7 +55,7 @@ export function AdminUserSuiteAgencyBanModal({
       >
         <div className={styles.modalHeader}>
           <div className={styles.adminCls_172}>
-            <ShieldAlert size={22} color="#ef4444" />
+            
             <h3 className={styles.modalTitle}>
               {agencyBanType === "perm" ? "Permanent Agency Ban" : "Temporary Agency Ban"}
             </h3>
