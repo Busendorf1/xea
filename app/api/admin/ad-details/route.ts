@@ -17,7 +17,15 @@ const NO_STORE_HEADERS = {
 
 const EARNING_TYPES = ["earning", "earn", "ad_earning", "poll_earning"];
 
+import redisConnection, { isRedisReady } from "@/lib/redis";
 import { requireAdminAccess } from "@/lib/security/adminRbac";
+
+const AD_DETAIL_CACHE_TTL_SEC = 30;
+const AD_DETAIL_TABLES = ["addsactive", "adds", "completed_ads", "addscompleted"] as const;
+type AdDetailTable = (typeof AD_DETAIL_TABLES)[number];
+
+const AD_DETAIL_COLS =
+  "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, poll_vote_counts, poll_total_votes, allow_bookmark, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, fraud_intercepted_count, admin_statement, created_at, completed_at";
 
 export async function GET(req: NextRequest) {
   try {
@@ -33,6 +41,11 @@ export async function GET(req: NextRequest) {
       : null;
     const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(searchParams.get("limit") || "25", 10) || 25));
+    const tableHintRaw = (searchParams.get("table") || "").trim().toLowerCase();
+    const tableHint = (AD_DETAIL_TABLES as readonly string[]).includes(tableHintRaw)
+      ? (tableHintRaw as AdDetailTable)
+      : null;
+    const fresh = searchParams.get("fresh") === "true" || searchParams.get("fresh") === "1";
 
     if (!id) {
       return NextResponse.json({ error: "Ad ID parameter is required" }, { status: 400 });
@@ -44,55 +57,55 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Invalid Ad ID format (must be a valid UUID)" }, { status: 400 });
     }
 
-    const dbRead = supabaseReadOnly || supabaseAdmin;
-    // 1. Search in active ads table (replica-first)
-    const { data: initialAd } = await dbRead
-      .from("addsactive")
-      .select("*")
-      .eq("id", cleanId)
-      .maybeSingle();
-
-    let ad = initialAd;
-    let table = "addsactive";
-
-    // 2. If not found in addsactive, search in adds (pending review queue)
-    if (!ad) {
-      const { data: pendingAd } = await dbRead
-        .from("adds")
-        .select("*")
-        .eq("id", cleanId)
-        .maybeSingle();
-      if (pendingAd) {
-        ad = pendingAd;
-        table = "adds";
-      }
+    const cacheKey = `admin:ad_detail:v1:${cleanId}:${includeAudience ? audienceTab || "full" : "core"}:${page}:${limit}`;
+    if (!fresh && isRedisReady()) {
+      try {
+        const cachedRaw = await redisConnection.get(cacheKey);
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw);
+          if (parsed?.ad) {
+            const [overlaidCached] = await overlayPendingCampaignMetrics([parsed.ad]);
+            parsed.ad = normalizeAdminAdRecord(overlaidCached || parsed.ad);
+          }
+          return NextResponse.json({ ...parsed, cached: true }, { headers: NO_STORE_HEADERS });
+        }
+      } catch {}
     }
 
-    // 3. If not found in adds, search in completed_ads (archived)
-    if (!ad) {
-      const { data: completedAd } = await dbRead
-        .from("completed_ads")
-        .select("*")
-        .eq("id", cleanId)
-        .maybeSingle();
-      if (completedAd) {
-        ad = completedAd;
-        table = "completed_ads";
+    const dbRead = fresh ? supabaseAdmin : supabaseReadOnly || supabaseAdmin;
+    const fetchByTable = async (tbl: AdDetailTable) => {
+      try {
+        let res = await dbRead.from(tbl).select(AD_DETAIL_COLS).eq("id", cleanId).maybeSingle();
+        if (
+          res?.error &&
+          (res.error.code === "42703" || String(res.error.message || "").includes("does not exist"))
+        ) {
+          res = await dbRead
+            .from(tbl)
+            .select(
+              "id, user_email, ad_type, ad_content, ad_media, ad_media_type, product_name, is_admin_post, is_paused, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, country, state, created_at, completed_at, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more"
+            )
+            .eq("id", cleanId)
+            .maybeSingle();
+        }
+        return !res?.error && res?.data ? { ad: res.data, table: tbl } : null;
+      } catch {
+        return null;
       }
+    };
+
+    let matched: { ad: any; table: AdDetailTable } | null = null;
+    if (tableHint) {
+      matched = await fetchByTable(tableHint);
+    }
+    if (!matched) {
+      const remainingTables = AD_DETAIL_TABLES.filter((t) => t !== tableHint);
+      const parallelHits = await Promise.all(remainingTables.map((t) => fetchByTable(t)));
+      matched = parallelHits.find(Boolean) || null;
     }
 
-    // 4. Fallback: search legacy addscompleted archive table
-    if (!ad) {
-      const { data: legacyCompletedAd } = await dbRead
-        .from("addscompleted")
-        .select("*")
-        .eq("id", cleanId)
-        .maybeSingle();
-      if (legacyCompletedAd) {
-        ad = legacyCompletedAd;
-        table = "addscompleted";
-      }
-    }
+    const ad = matched?.ad || null;
+    const table: string = matched?.table || "addsactive";
 
     if (!ad) {
       return NextResponse.json(
@@ -105,10 +118,13 @@ export async function GET(req: NextRequest) {
     const normalizedAd = normalizeAdminAdRecord(overlaidAd || ad);
 
     if (!includeAudience) {
-      return NextResponse.json(
-        { success: true, ad: normalizedAd, table },
-        { headers: NO_STORE_HEADERS }
-      );
+      const corePayload = { success: true, ad: normalizedAd, table };
+      if (isRedisReady()) {
+        redisConnection
+          .set(cacheKey, JSON.stringify(corePayload), "EX", AD_DETAIL_CACHE_TTL_SEC)
+          .catch(() => {});
+      }
+      return NextResponse.json(corePayload, { headers: NO_STORE_HEADERS });
     }
 
     const financials = computeAdFinancials(normalizedAd, table);
@@ -196,7 +212,7 @@ export async function GET(req: NextRequest) {
           const clkRes = await dbRead
             .from("ad_cta_clicks")
             .select("user_email, click_type, click_count, first_clicked_at, last_clicked_at", {
-              count: "exact",
+              count: "estimated",
             })
             .eq("ad_id", cleanId)
             .order("click_count", { ascending: false })
@@ -216,7 +232,7 @@ export async function GET(req: NextRequest) {
         if (tabClicks.length === 0) {
           const pvRes = await dbRead
             .from("ad_poll_votes")
-            .select("user_email, option_index, created_at", { count: "exact" })
+            .select("user_email, option_index, created_at", { count: "estimated" })
             .eq("ad_id", cleanId)
             .order("created_at", { ascending: false })
             .range(from, to);
@@ -229,7 +245,7 @@ export async function GET(req: NextRequest) {
         let q = dbRead
           .from("ad_impressions")
           .select("user_email, view_count, today_view_count, last_viewed_at, total_focus_seconds, total_earned", {
-            count: "exact",
+            count: "estimated",
           })
           .eq("ad_id", cleanId);
 
@@ -256,7 +272,7 @@ export async function GET(req: NextRequest) {
         if (audienceTab === "earners" && tabImpressions.length === 0) {
           const payRes = await dbRead
             .from("payments")
-            .select("user_email, amount, metadata, created_at", { count: "exact" })
+            .select("user_email, amount, metadata, created_at", { count: "estimated" })
             .in("type", EARNING_TYPES)
             .eq("status", "success")
             .eq("metadata->>ad_id", cleanId)
@@ -349,8 +365,7 @@ export async function GET(req: NextRequest) {
           ? merged.topTimeSpent
           : merged.topEarners;
 
-      return NextResponse.json(
-        {
+      const tabPayload = {
           success: true,
           ad: normalizedAd,
           table,
@@ -376,9 +391,13 @@ export async function GET(req: NextRequest) {
             hasMore: from + items.length < pageTotal,
             items,
           },
-        },
-        { headers: NO_STORE_HEADERS }
-      );
+        };
+      if (isRedisReady()) {
+        redisConnection
+          .set(cacheKey, JSON.stringify(tabPayload), "EX", AD_DETAIL_CACHE_TTL_SEC)
+          .catch(() => {});
+      }
+      return NextResponse.json(tabPayload, { headers: NO_STORE_HEADERS });
     }
 
     const [impressionsRes, ctaClicksRes, pollVotesRes, earnPaymentsRes] = await Promise.all([

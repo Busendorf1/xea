@@ -63,6 +63,15 @@ import {
   handleMarkNotificationsRead,
 } from "./notificationsStatement.ts";
 import { handleWalletPinAction, handleWalletPinStatus } from "./pin.ts";
+import { handleListSessionsEdge, handleRevokeSessionEdge } from "./sessions.ts";
+import { scheduleEdgeTrafficRecord } from "../_shared/trafficTelemetry.ts";
+import { handleGetSessionHistoryEdge, handleSessionHeartbeatEdge } from "./sessionHistory.ts";
+import { handleGetMonetizationAnalyticsEdge } from "./monetizeAnalytics.ts";
+import {
+  handleGetLanguageRequestsEdge,
+  handleRequestLanguageEdge,
+  handleWithdrawLanguageRequestEdge,
+} from "./languageRequests.ts";
 import {
   fetchProfileData,
   handleCheckUsername,
@@ -170,10 +179,19 @@ serve(async (req: Request) => {
     }
 
     if (verifiedEmail !== "service_role") {
+      const clientIp = getUserClientIp(req);
       const [blockStatus, actionRl] = await Promise.all([
         checkAccountBlockedEdge(supabase, cleanEmail),
-        checkEdgeRateLimit(`user:${action}:${cleanEmail}`, 90, 60),
+        checkEdgeRateLimit(`user:${action}:${cleanEmail}`, 90, 60, { clientIp }),
       ]);
+      if (actionRl.blockedIp) {
+        return withCors(
+          errorResponse("Access denied. This IP address is temporarily blocked for security reasons.", 403, {
+            code: "IP_BLOCKED",
+          }),
+          req,
+        );
+      }
       if (blockStatus.blocked) {
         return withCors(
           errorResponse(
@@ -208,6 +226,19 @@ serve(async (req: Request) => {
         .from("users")
         .update({ sessions_revoked_at: nowIso })
         .eq("email", cleanEmail);
+      // Close the active user_sessions row as 'signout' so the next sign-in creates a fresh session
+      try {
+        const { extractDeviceIdEdge, hashDeviceIdEdge } = await import("./sessions.ts");
+        const rawDev = extractDeviceIdEdge(req);
+        const deviceIdHash = rawDev ? await hashDeviceIdEdge(rawDev) : "";
+        await supabase.rpc("end_current_user_session_atomic", {
+          p_email: cleanEmail,
+          p_device_id: deviceIdHash || null,
+          p_end_reason: "signout",
+        });
+      } catch {
+        // Non-blocking if migration 20261222030000 is pending
+      }
       if (revErr) {
         console.error("user-action logout sessions_revoked_at update error:", revErr.message || revErr);
       }
@@ -320,6 +351,33 @@ serve(async (req: Request) => {
     }
     if (action === "agent_opt_out" || action === "opt_out") {
       return withCors(await handleAgentOptOut(supabase, cleanEmail, body), req);
+    }
+    if (action === "list_sessions") {
+      if (req.headers.get("x-session-start") === "1") {
+        scheduleEdgeTrafficRecord(req, cleanEmail);
+      }
+      return withCors(await handleListSessionsEdge(supabase, cleanEmail, req, body), req);
+    }
+    if (action === "revoke_session") {
+      return withCors(await handleRevokeSessionEdge(supabase, cleanEmail, req, body), req);
+    }
+    if (action === "get_session_history") {
+      return withCors(await handleGetSessionHistoryEdge(supabase, cleanEmail, req, body), req);
+    }
+    if (action === "session_heartbeat") {
+      return withCors(await handleSessionHeartbeatEdge(supabase, cleanEmail, req, body), req);
+    }
+    if (action === "get_monetization_analytics") {
+      return withCors(await handleGetMonetizationAnalyticsEdge(supabase, cleanEmail, body), req);
+    }
+    if (action === "get_language_requests") {
+      return withCors(await handleGetLanguageRequestsEdge(supabase, cleanEmail), req);
+    }
+    if (action === "request_language") {
+      return withCors(await handleRequestLanguageEdge(supabase, cleanEmail, req, body), req);
+    }
+    if (action === "withdraw_language_request") {
+      return withCors(await handleWithdrawLanguageRequestEdge(supabase, cleanEmail, body), req);
     }
 
     return withCors(errorResponse("Unsupported user action.", 400), req);

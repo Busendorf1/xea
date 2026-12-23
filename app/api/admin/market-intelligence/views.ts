@@ -35,7 +35,9 @@ export async function handleAdvertisersView(
   try {
     const rollupState = await isRollupReady(dbClient);
     if (rollupState.ready) {
-      let q = dbClient.from("admin_advertiser_rollup").select("*", { count: "exact" });
+      const ADVERTISER_ROLLUP_COLS =
+        "user_email, total_spend, active_spend_committed, active_spend_consumed, active_remaining_circulation, concluded_spend, active_ads_count, concluded_ads_count, total_ads_count, is_currently_running, total_views, total_cta_clicks, categories";
+      let q = dbClient.from("admin_advertiser_rollup").select(ADVERTISER_ROLLUP_COLS, { count: "estimated" });
       if (opts.status === "running") {
         q = q.eq("is_currently_running", true).order("active_spend_committed", { ascending: false });
       } else if (opts.status === "concluded") {
@@ -187,7 +189,7 @@ export async function handleCampaignsView(
   const buildTableQuery = (table: "addsactive" | "completed_ads", countOnly = false) => {
     let q = dbClient
       .from(table)
-      .select(countOnly ? "id" : AD_PRIMARY_COLS, { count: "exact", head: countOnly })
+      .select(countOnly ? "id" : AD_PRIMARY_COLS, { count: "estimated", head: countOnly })
       .eq("is_admin_post", false);
     if (opts.category !== "all") {
       q = q.eq("ad_type", opts.category);
@@ -307,7 +309,9 @@ export async function handleListenersView(
   try {
     const rollupState = await isRollupReady(dbClient);
     if (rollupState.ready) {
-      let q = dbClient.from("admin_listener_rollup").select("*", { count: "exact" });
+      const LISTENER_ROLLUP_COLS =
+        "user_email, is_monetized, total_earned, platform_retained_revenue, total_focus_seconds, total_views, total_clicks, buy_clicks, last_active_at";
+      let q = dbClient.from("admin_listener_rollup").select(LISTENER_ROLLUP_COLS, { count: "estimated" });
       if (opts.monetized === "monetized") {
         q = q.eq("is_monetized", true);
       } else if (opts.monetized === "unmonetized") {

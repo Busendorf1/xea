@@ -8,6 +8,9 @@ export type TabKey =
   | "profile"
   | "statement"
   | "analytics"
+  | "sessions"
+  | "language"
+  | "devices"
   | "news"
   | "deactivate";
 
@@ -21,6 +24,9 @@ export const VALID_TABS: readonly TabKey[] = [
   "profile",
   "statement",
   "analytics",
+  "sessions",
+  "language",
+  "devices",
   "news",
   "deactivate",
 ];

@@ -3,7 +3,9 @@ import { Suspense } from "react";
 import { Geist } from "next/font/google";
 import "./globals.css"; 
 import { ThemeProvider } from "@/components/ThemeProvider";
+import { I18nProvider } from "@/lib/i18n/I18nProvider";
 import AppDeepLinkBanner from "@/components/AppDeepLinkBanner";
+import PrivacyScreenShield from "@/components/ui/PrivacyScreenShield";
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -97,10 +99,13 @@ export default function RootLayout({
       </head>
       <body className={geistSans.variable}>
         <ThemeProvider>
-          {children}
-          <Suspense fallback={null}>
-            <AppDeepLinkBanner />
-          </Suspense>
+          <I18nProvider>
+            {children}
+            <PrivacyScreenShield />
+            <Suspense fallback={null}>
+              <AppDeepLinkBanner />
+            </Suspense>
+          </I18nProvider>
         </ThemeProvider>
       </body>
     </html>

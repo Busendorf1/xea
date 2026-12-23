@@ -17,6 +17,7 @@ const cleanDomain = auth0Domain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
 const AUTH_STATUS_L1_TTL_MS = 60_000; // 60s L1 negative/positive auth status cache
 const AUTH_STATUS_REDIS_TTL_S = 300; // 5m L2 Redis cache (explicitly invalidated on block/unblock/ban/deactivation)
 const TOKEN_REVOCATION_L1_TTL_MS = 10_000; // 10s bounded L1 negative cache for token revocation checks
+const SESSION_ABSOLUTE_MAX_MS = 24 * 60 * 60 * 1000; // 24-hour hard session lifetime
 const authStatusCache = new Map<string, { status: AccountAccessStatus; expiresAt: number }>();
 const authStatusVersion = new Map<string, number>();
 const inFlightAuthStatus = new Map<string, Promise<AccountAccessStatus>>();
@@ -469,6 +470,10 @@ async function evaluateBearerOrSessionAccess(
 ): Promise<{ allowed: boolean; blockedStatus?: AccountAccessStatus }> {
   const cleanEmail = email.toLowerCase().trim();
   const now = Date.now();
+  // Hard 24-hour session expiration check when login/iat timestamp is known
+  if (typeof iatMs === "number" && Number.isFinite(iatMs) && iatMs > 0 && now - iatMs >= SESSION_ABSOLUTE_MAX_MS) {
+    return { allowed: false };
+  }
   const negKey = `${cleanEmail}|${tokenDigest || ""}|${iatMs || 0}`;
   const revNegExp = tokenRevocationNegCache.get(negKey);
   const hasRevNegHit = Boolean(revNegExp && revNegExp > now);
@@ -680,6 +685,22 @@ export async function getAuthenticatedEmailWithBlockInfo(
     evaluateBearerOrSessionAccess,
     options
   );
+
+  // Per-device session revocation check & throttled activity heartbeat (only when a valid device ID is present)
+  if (result.email) {
+    try {
+      const { getRawDeviceIdFromRequest, isDeviceSessionRevoked, recordActiveDeviceSession } =
+        await import("./security/deviceSessions");
+      const rawDeviceId = getRawDeviceIdFromRequest(req);
+      if (rawDeviceId) {
+        const deviceRevoked = await isDeviceSessionRevoked(result.email, rawDeviceId);
+        if (deviceRevoked) {
+          return { email: null };
+        }
+        void recordActiveDeviceSession(req, result.email, rawDeviceId).catch(() => {});
+      }
+    } catch {}
+  }
 
   try {
     if (result.email) {

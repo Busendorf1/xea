@@ -155,7 +155,7 @@ export default function TransactionReceiptModal({
           <X size={18} />
         </button>
 
-        <div id="paayh-receipt-voucher" className={styles.receiptCard}>
+        <div id="paayh-receipt-voucher" className={`${styles.receiptCard} notranslate`} translate="no" lang="en" dir="ltr">
           <div className={styles.receiptHeader}>
             <div className={styles.brandBox}>
               <span className={styles.brandLogo}>Paayh</span>

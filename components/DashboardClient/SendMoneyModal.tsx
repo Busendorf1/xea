@@ -485,7 +485,7 @@ export default function SendMoneyModal({
     }
 
     if (amountNum > user.balance) {
-      setSendMoneyError("Insufficient wallet balance for this transfer.");
+      setSendMoneyError("Insufficient fund");
       return;
     }
 

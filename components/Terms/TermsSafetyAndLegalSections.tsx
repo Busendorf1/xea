@@ -27,11 +27,14 @@ export default function TermsSafetyAndLegalSections() {
           threatens platform integrity, or creates legal exposure.
         </p>
         <p>
-          <strong>6.4 Bookmark Messaging Conduct and Enforcement:</strong> Promoters and members are strictly
+          <strong>6.4 Bookmark Messaging and Pitch Conduct and Enforcement:</strong> Promoters and members are strictly
           prohibited from including abusive, offensive, profane, harassing, threatening, or deceptive words in bookmark
-          reminder messages. Paayh actively moderates bookmark reminders and may immediately delete any violating
-          message without prior notice and temporarily suspend or permanently ban offending users or advertisers from
-          sending bookmark reminders or using bookmarks, in addition to terminating accounts where warranted.
+          reminder messages or one time Pitch messages. External links, email addresses, phone numbers, emojis, and
+          scripts are also prohibited inside Pitch messages to protect member privacy and platform safety. Paayh
+          actively moderates bookmark reminders and pitch activity and may immediately remove any violating message
+          without prior notice and temporarily suspend or permanently ban offending users or advertisers from sending
+          bookmark reminders, using Pitch requests, or using bookmarks, in addition to terminating accounts where
+          warranted.
         </p>
       </section>
 
@@ -59,7 +62,8 @@ export default function TermsSafetyAndLegalSections() {
           . Accounts with pending bank withdrawals must wait until settlement completes before deletion, and accounts
           with a wallet balance of ₦10,000 or more cannot complete self-service deletion with forfeiture and must
           withdraw eligible funds first (NGN withdrawals start at ₦{MIN_BALANCE_TO_WITHDRAW_NGN} available balance: ₦
-          {MIN_WITHDRAWAL_NGN} minimum withdrawal plus the ₦{MIN_WALLET_RESERVE_NGN} unwithdrawable reserve). ALL
+          {MIN_WITHDRAWAL_NGN} minimum withdrawal plus the ₦{MIN_WALLET_RESERVE_NGN} Paayh Platform Payment Rail and
+          Maintenance Fee minimum balance). ALL
           deactivation and deletion—whether voluntary self-deletion, 60-day dormant deactivation, administrator
           deletion, or permanent ban for fraud or policy violation—is immediate and permanent with NO recovery trash and
           NO 30-day restore window: active profile data, uploaded media, and social connections are permanently erased,

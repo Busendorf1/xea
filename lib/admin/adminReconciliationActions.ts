@@ -12,6 +12,117 @@ export function parseSafeInt(raw: string | null, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+export async function invalidateDualAuthAndReconciliationCaches(): Promise<void> {
+  try {
+    const keysToDelete = [
+      "admin:dual_auth:summary",
+      "admin:dual_auth:page_PENDING_10",
+      "admin:dual_auth:page_PENDING_20",
+      "admin:dual_auth:page_APPROVED_10",
+      "admin:dual_auth:page_APPROVED_20",
+      "admin:dual_auth:page_EXECUTED_10",
+      "admin:dual_auth:page_EXECUTED_20",
+      "admin:dual_auth:page_REJECTED_10",
+      "admin:dual_auth:page_REJECTED_20",
+      "admin:dual_auth:page_ALL_10",
+      "admin:dual_auth:page_ALL_20",
+      "admin:reconciliation:metrics_cache",
+      "admin:reconciliation:treasury_and_summary",
+      "admin:reconciliation:forfeited_page_ALL_10",
+      "admin:reconciliation:forfeited_page_ALL_20",
+      "admin:reconciliation:forfeited_page_PENDING_10",
+      "admin:reconciliation:forfeited_page_PENDING_20",
+      "admin:reconciliation:forfeited_page_RESOLVED_10",
+      "admin:reconciliation:forfeited_page_RESOLVED_20",
+      "admin:overview:stats",
+      "admin:overview:stats:v2",
+    ];
+    await Promise.all([
+      ...keysToDelete.map((k) => redisConnection.del(k).catch(() => 0)),
+      redisConnection.incr("admin:lists:version").catch(() => 0),
+    ]);
+  } catch {}
+}
+
+export async function executeDualAuthUnpauseApproval(params: {
+  requestId: string;
+  requestedBy: string;
+  reason?: string | null;
+  approverEmail: string;
+  req: NextRequest;
+}): Promise<NextResponse> {
+  const approverLower = String(params.approverEmail || "").toLowerCase().trim();
+  const requesterLower = String(params.requestedBy || "").toLowerCase().trim();
+
+  if (!approverLower || !requesterLower || requesterLower === approverLower) {
+    return NextResponse.json(
+      { error: "Dual authorization violation: You cannot approve your own administrative request." },
+      { status: 403 }
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const { data: execRow, error: execErr } = await supabaseAdmin
+    .from("pending_admin_requests")
+    .update({
+      status: "EXECUTED",
+      approved_by: approverLower,
+      updated_at: nowIso,
+    })
+    .eq("id", params.requestId)
+    .eq("status", "PENDING")
+    .select("id")
+    .maybeSingle();
+
+  if (execErr || !execRow) {
+    return NextResponse.json(
+      { error: "Request is no longer PENDING (already executed or rejected)." },
+      { status: 409 }
+    );
+  }
+
+  try {
+    await redisConnection.set("system:transfers_paused", "false");
+  } catch (redisErr) {
+    console.warn("⚠️ Redis unpause set warning:", redisErr);
+  }
+
+  try {
+    await supabaseAdmin.from("system_controls").upsert(
+      {
+        id: "primary",
+        transfers_paused: false,
+        withdrawals_paused: false,
+        updated_by: approverLower,
+        reason: `Dual-Approved unpause by ${approverLower} (requested by ${requesterLower})`,
+        updated_at: nowIso,
+      },
+      { onConflict: "id" }
+    );
+  } catch {}
+
+  await recordAdminAuditTrail({
+    adminEmail: approverLower,
+    action: "toggle_emergency_p2p_pause",
+    targetId: params.requestId,
+    targetType: "pending_admin_request",
+    reason: `Dual-Approved [Req by ${requesterLower}]: ${params.reason || "Emergency P2P pause lifted"}`,
+    previousState: { transfers_paused: true, requested_by: requesterLower },
+    newState: { transfers_paused: false, approved_by: approverLower },
+    req: params.req,
+  });
+
+  await invalidateDualAuthAndReconciliationCaches();
+
+  return NextResponse.json({
+    success: true,
+    transfersPaused: false,
+    approvedDualAuth: true,
+    requestId: params.requestId,
+    message: `Emergency P2P transfer & withdrawal pause lifted after dual authorization (co-signed by ${requesterLower} and ${approverLower}).`,
+  });
+}
+
 export async function invalidateReconciliationCaches(): Promise<void> {
   try {
     const keysToDelete = [
@@ -129,9 +240,10 @@ export async function handleToggleEmergencyPause(
   }
 
   // Lifting emergency pause requires second-admin approval via pending_admin_requests
+  const callerEmail = String(userEmail || "").toLowerCase().trim();
   const { data: existingPending } = await supabaseAdmin
     .from("pending_admin_requests")
-    .select("id, requested_by")
+    .select("id, requested_by, reason")
     .eq("action_type", "unpause_circuit_breaker")
     .eq("status", "PENDING")
     .order("created_at", { ascending: false })
@@ -139,12 +251,25 @@ export async function handleToggleEmergencyPause(
     .maybeSingle();
 
   if (existingPending) {
+    const requesterEmail = String(existingPending.requested_by || "").toLowerCase().trim();
+    // If a DIFFERENT authorized admin clicks Unpause while a request is pending,
+    // treat it directly as the four-eyes second-admin co-sign and execute immediately.
+    if (requesterEmail && requesterEmail !== callerEmail) {
+      return executeDualAuthUnpauseApproval({
+        requestId: existingPending.id,
+        requestedBy: requesterEmail,
+        reason: existingPending.reason,
+        approverEmail: callerEmail,
+        req,
+      });
+    }
+
     return NextResponse.json({
       success: true,
       transfersPaused: true,
       pendingDualAuth: true,
       requestId: existingPending.id,
-      message: `Unpause dual-authorization request (${existingPending.id.slice(0, 8)}) is already pending approval by a second admin.`,
+      message: `Your unpause request (${existingPending.id.slice(0, 8)}) is still pending approval by a different admin email (requested by ${requesterEmail || callerEmail}).`,
     });
   }
 

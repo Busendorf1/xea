@@ -662,7 +662,7 @@ export async function handleWalletPay(
         payRef,
       );
       if (!deduction.success) {
-        return errorResponse(deduction.error || "Insufficient wallet balance.", 400);
+        return errorResponse(deduction.error || "Insufficient fund", 400);
       }
       if (deduction.alreadyProcessed) {
         return errorResponse("Duplicate wallet payment detected. This payment was already processed.", 409, {

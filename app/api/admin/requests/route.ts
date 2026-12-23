@@ -4,6 +4,7 @@ import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 import redisConnection from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
+import { executeDualAuthUnpauseApproval } from "@/lib/admin/adminReconciliationActions";
 
 export const dynamic = "force-dynamic";
 
@@ -223,67 +224,12 @@ export async function POST(req: NextRequest) {
         if (reqMeta.status !== "PENDING") {
           return NextResponse.json({ error: `Request is already ${reqMeta.status}` }, { status: 400 });
         }
-        if (String(reqMeta.requested_by || "").toLowerCase().trim() === adminEmail) {
-          return NextResponse.json(
-            { error: "Dual authorization violation: You cannot approve your own administrative request" },
-            { status: 403 }
-          );
-        }
-
-        const { data: execRow, error: execErr } = await supabaseAdmin
-          .from("pending_admin_requests")
-          .update({
-            status: "EXECUTED",
-            approved_by: adminEmail,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", requestId)
-          .eq("status", "PENDING")
-          .select("id")
-          .maybeSingle();
-
-        if (execErr || !execRow) {
-          return NextResponse.json(
-            { error: "Request is no longer PENDING (already executed or rejected)." },
-            { status: 409 }
-          );
-        }
-
-        try {
-          await redisConnection.set("system:transfers_paused", "false");
-        } catch (redisErr) {
-          console.warn("⚠️ Redis unpause set warning:", redisErr);
-        }
-
-        try {
-          await supabaseAdmin.from("system_controls").upsert(
-            {
-              id: "primary",
-              transfers_paused: false,
-              withdrawals_paused: false,
-              updated_by: adminEmail,
-              reason: `Dual-Approved unpause by ${adminEmail}`,
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: "id" }
-          );
-        } catch {}
-
-        await recordAdminAuditTrail({
-          adminEmail,
-          action: "toggle_emergency_p2p_pause",
-          targetId: requestId,
-          targetType: "pending_admin_request",
-          reason: `Dual-Approved [Req by ${reqMeta.requested_by}]: ${reqMeta.reason || "Emergency P2P pause lifted"}`,
-          previousState: { transfers_paused: true, requested_by: reqMeta.requested_by },
-          newState: { transfers_paused: false, approved_by: adminEmail },
+        return executeDualAuthUnpauseApproval({
+          requestId,
+          requestedBy: String(reqMeta.requested_by || ""),
+          reason: reqMeta.reason,
+          approverEmail: adminEmail,
           req,
-        });
-
-        await invalidateDualAuthCaches();
-        return NextResponse.json({
-          success: true,
-          message: "Emergency P2P transfer pause lifted after dual authorization.",
         });
       }
 

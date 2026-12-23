@@ -161,17 +161,208 @@ export async function flushClickHouseQueue(): Promise<boolean> {
   }
 }
 
+export interface ClickHouseCtaClickEvent {
+  ad_id: string;
+  user_email: string;
+  click_type: string;
+  click_delta?: number;
+  event_time?: string;
+}
+
+export interface ClickHouseTrafficGeoRow {
+  day_date: string;
+  country_code: string;
+  city: string;
+  visits: number;
+}
+
+const optionalTableCooldownUntil = new Map<string, number>();
+
+function getClickHouseDatabase(): string {
+  const raw = String(process.env.CLICKHOUSE_DATABASE || "default").trim();
+  return /^[A-Za-z0-9_]+$/.test(raw) ? raw : "default";
+}
+
+function isMissingClickHouseTableError(err: any): boolean {
+  const msg = String(err?.message || err || "").toLowerCase();
+  const code = String(err?.type || err?.code || "").toUpperCase();
+  return (
+    code === "UNKNOWN_TABLE" ||
+    code === "UNKNOWN_DATABASE" ||
+    code === "60" ||
+    code === "81" ||
+    msg.includes("unknown table") ||
+    msg.includes("unknown database") ||
+    msg.includes("does not exist")
+  );
+}
+
+const ctaClickQueue: ClickHouseCtaClickEvent[] = [];
+const trafficGeoQueue: ClickHouseTrafficGeoRow[] = [];
+let optionalFlushTimer: NodeJS.Timeout | null = null;
+let isFlushingOptional = false;
+
+function scheduleOptionalFlush() {
+  if (optionalFlushTimer) return;
+  optionalFlushTimer = setTimeout(() => {
+    optionalFlushTimer = null;
+    flushOptionalClickHouseQueues().catch(() => {});
+  }, 1500);
+  if (typeof optionalFlushTimer.unref === "function") {
+    optionalFlushTimer.unref();
+  }
+}
+
+export async function flushOptionalClickHouseQueues(): Promise<boolean> {
+  if (isFlushingOptional) return true;
+  if (ctaClickQueue.length === 0 && trafficGeoQueue.length === 0) return true;
+
+  const client = getClickHouseClient();
+  if (!client) return false;
+
+  isFlushingOptional = true;
+  if (optionalFlushTimer) {
+    clearTimeout(optionalFlushTimer);
+    optionalFlushTimer = null;
+  }
+
+  let ok = true;
+  try {
+    const now = Date.now();
+    if (ctaClickQueue.length > 0 && now >= (optionalTableCooldownUntil.get("ad_cta_clicks") || 0)) {
+      const batch = ctaClickQueue.splice(0, ctaClickQueue.length);
+      const values = batch
+        .filter((e) => e.ad_id && e.user_email)
+        .map((e) => ({
+          event_time: e.event_time || new Date().toISOString().replace("T", " ").replace("Z", ""),
+          ad_id: e.ad_id,
+          user_hash: pseudonymizeClickHouseEmail(e.user_email),
+          click_type: String(e.click_type || "product_cta").slice(0, 64),
+          click_delta: Math.max(1, Math.floor(Number(e.click_delta) || 1)),
+        }));
+      if (values.length > 0) {
+        try {
+          await client.insert({
+            table: "ad_cta_clicks",
+            values,
+            format: "JSONEachRow",
+          });
+        } catch (err: any) {
+          ok = false;
+          if (isMissingClickHouseTableError(err)) {
+            optionalTableCooldownUntil.set("ad_cta_clicks", Date.now() + 10 * 60 * 1000);
+          } else {
+            handleClickHouseOfflineError("ad_cta_clicks ingestion", err);
+          }
+        }
+      }
+    } else if (ctaClickQueue.length > 0) {
+      ctaClickQueue.splice(0, ctaClickQueue.length);
+    }
+
+    if (trafficGeoQueue.length > 0 && now >= (optionalTableCooldownUntil.get("traffic_geo_daily") || 0)) {
+      const batch = trafficGeoQueue.splice(0, trafficGeoQueue.length);
+      const values = batch
+        .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.day_date) && Number(r.visits) > 0)
+        .map((r) => ({
+          day_date: r.day_date,
+          country_code: String(r.country_code || "XX").slice(0, 8),
+          city: String(r.city || "").slice(0, 80),
+          visits: Math.max(0, Math.floor(Number(r.visits) || 0)),
+        }));
+      if (values.length > 0) {
+        try {
+          await client.insert({
+            table: "traffic_geo_daily",
+            values,
+            format: "JSONEachRow",
+          });
+        } catch (err: any) {
+          ok = false;
+          if (isMissingClickHouseTableError(err)) {
+            optionalTableCooldownUntil.set("traffic_geo_daily", Date.now() + 10 * 60 * 1000);
+          } else {
+            handleClickHouseOfflineError("traffic_geo_daily ingestion", err);
+          }
+        }
+      }
+    } else if (trafficGeoQueue.length > 0) {
+      trafficGeoQueue.splice(0, trafficGeoQueue.length);
+    }
+    return ok;
+  } finally {
+    isFlushingOptional = false;
+    if (ctaClickQueue.length > 0 || trafficGeoQueue.length > 0) {
+      scheduleOptionalFlush();
+    }
+  }
+}
+
+export async function streamCtaClicksToClickHouse(
+  events: ClickHouseCtaClickEvent[]
+): Promise<boolean> {
+  if (!events || events.length === 0) return true;
+  if (Date.now() < (optionalTableCooldownUntil.get("ad_cta_clicks") || 0)) return false;
+  if (!getClickHouseClient()) return false;
+
+  ctaClickQueue.push(...events);
+  if (ctaClickQueue.length > MAX_EVENT_QUEUE_SIZE) {
+    ctaClickQueue.splice(0, ctaClickQueue.length - MAX_EVENT_QUEUE_SIZE);
+  }
+  if (ctaClickQueue.length >= 50) {
+    flushOptionalClickHouseQueues().catch(() => {});
+  } else {
+    scheduleOptionalFlush();
+  }
+  return true;
+}
+
+export async function streamTrafficGeoRollupsToClickHouse(
+  rows: ClickHouseTrafficGeoRow[]
+): Promise<boolean> {
+  if (!rows || rows.length === 0) return true;
+  if (Date.now() < (optionalTableCooldownUntil.get("traffic_geo_daily") || 0)) return false;
+  if (!getClickHouseClient()) return false;
+
+  trafficGeoQueue.push(...rows);
+  if (trafficGeoQueue.length > MAX_EVENT_QUEUE_SIZE) {
+    trafficGeoQueue.splice(0, trafficGeoQueue.length - MAX_EVENT_QUEUE_SIZE);
+  }
+  if (trafficGeoQueue.length >= 100) {
+    flushOptionalClickHouseQueues().catch(() => {});
+  } else {
+    scheduleOptionalFlush();
+  }
+  return true;
+}
+
+export async function flushAllClickHouseQueues(): Promise<boolean> {
+  const [a, b] = await Promise.all([
+    flushClickHouseQueue(),
+    flushOptionalClickHouseQueues(),
+  ]);
+  return Boolean(a && b);
+}
+
 export async function deleteClickHouseUserData(email: string): Promise<boolean> {
   const normalized = String(email || "").toLowerCase().trim();
   if (!normalized) return true;
   const hashed = pseudonymizeClickHouseEmail(normalized);
   const client = getClickHouseClient();
   if (!client) return false;
+  const db = getClickHouseDatabase();
   try {
     await client.command({
-      query: "ALTER TABLE default.ad_impressions DELETE WHERE user_email IN ({emails:Array(String)})",
+      query: `ALTER TABLE ${db}.ad_impressions DELETE WHERE user_email IN ({emails:Array(String)})`,
       query_params: { emails: [normalized, hashed] },
     });
+    // Best-effort erasure on optional ad_cta_clicks table (ignored if not yet created)
+    await client
+      .command({
+        query: `ALTER TABLE ${db}.ad_cta_clicks DELETE WHERE user_hash = {hash:String}`,
+        query_params: { hash: hashed },
+      })
+      .catch(() => {});
     return true;
   } catch (err: any) {
     handleClickHouseOfflineError("user erasure delete", err);
@@ -223,10 +414,11 @@ export async function getCampaignDeliveryCounts(adIds?: string[]): Promise<Recor
     const hasFilter = Array.isArray(adIds) && adIds.length > 0;
     const whereClause = hasFilter ? "WHERE ad_id IN ({adIds:Array(String)})" : "";
 
+    const db = getClickHouseDatabase();
     const resultSet = await client.query({
       query: `
         SELECT ad_id, count() AS total_delivered
-        FROM default.ad_impressions
+        FROM ${db}.ad_impressions
         ${whereClause}
         GROUP BY ad_id
       `,

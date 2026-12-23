@@ -251,8 +251,8 @@ export default function CampaignBoosterModal({
       const rawError = e.message || "An error occurred while boosting your campaign.";
       const isInsufficient = rawError.toLowerCase().includes("insufficient");
       onShowNotice(
-        isInsufficient ? "Insufficient Wallet Balance" : "Boost Notice",
-        rawError,
+        isInsufficient ? "Insufficient fund" : "Boost Notice",
+        isInsufficient ? "Insufficient fund" : rawError,
         boosterAd.id
       );
     } finally {

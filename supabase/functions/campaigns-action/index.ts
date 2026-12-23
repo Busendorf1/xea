@@ -8,6 +8,7 @@ import {
   withCors,
 } from "../_shared/cors.ts";
 import { checkEdgeRateLimit } from "../_shared/rateLimit.ts";
+import { scheduleEdgeTrafficRecord } from "../_shared/trafficTelemetry.ts";
 
 function getCampaignClientIp(req: Request): string {
   const cfIp = (req.headers.get("cf-connecting-ip") || "").trim();
@@ -44,6 +45,11 @@ import {
   handleSendBookmarkMessage,
   handleToggleBookmark,
 } from "./bookmarks.ts";
+import {
+  handleListPitchRequestsEdge,
+  handleRequestPitchEdge,
+  handleSendPitchEdge,
+} from "./pitch.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -80,6 +86,10 @@ serve(async (req: Request) => {
           }),
           req,
         );
+      }
+      const offsetVal = Number(body?.offset ?? 0);
+      if (!Number.isFinite(offsetVal) || offsetVal === 0) {
+        scheduleEdgeTrafficRecord(req);
       }
       return withCors(await handleGetFeed(supabaseReadOnly, req, body), req);
     }
@@ -216,6 +226,24 @@ serve(async (req: Request) => {
     if (action === "send_bookmark_message") {
       return withCors(
         await handleSendBookmarkMessage(supabaseAdmin, cleanEmail, body, supabaseReadOnly),
+        req,
+      );
+    }
+    if (action === "request_pitch") {
+      return withCors(
+        await handleRequestPitchEdge(supabaseAdmin, cleanEmail, body),
+        req,
+      );
+    }
+    if (action === "list_pitch_requests") {
+      return withCors(
+        await handleListPitchRequestsEdge(supabaseReadOnly, cleanEmail, body),
+        req,
+      );
+    }
+    if (action === "send_pitch") {
+      return withCors(
+        await handleSendPitchEdge(supabaseAdmin, cleanEmail, body),
         req,
       );
     }

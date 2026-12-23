@@ -67,7 +67,12 @@ export async function GET(req: NextRequest) {
     const search = sanitizePostgrestSearch(rawSearch);
     const fresh = searchParams.get("fresh") === "true";
 
-    const cacheKey = `${ADMIN_CAMPAIGNS_CACHE_PREFIX}${tab}:${page}:${limit}:${search.toLowerCase()}`;
+    const cursorCreatedAt = (searchParams.get("cursorCreatedAt") || "").trim();
+    const validCursor =
+      cursorCreatedAt && Number.isFinite(Date.parse(cursorCreatedAt))
+        ? new Date(cursorCreatedAt).toISOString()
+        : "";
+    const cacheKey = `${ADMIN_CAMPAIGNS_CACHE_PREFIX}${tab}:${page}:${limit}:${search.toLowerCase()}:${validCursor}`;
 
     let targetTable = "addsactive";
     let isHighlight = false;
@@ -113,8 +118,24 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    const ADMIN_CAMPAIGN_AD_COLS =
+      tab === "ad-approvals"
+        ? "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, allow_bookmark, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, admin_statement, status, created_at"
+        : "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, poll_vote_counts, poll_total_votes, allow_bookmark, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, fraud_intercepted_count, admin_statement, created_at, completed_at";
+    const ADMIN_CAMPAIGN_HL_COLS =
+      tab === "highlight-approvals"
+        ? "id, user_email, title, content, interest, image_url, country, state, province, post_style, custom_brand_name, custom_logo_url, scheduled_start_at, target_behavior_segments, target_user_emails, is_admin_post, is_paused, is_bidded, bid_price, total_cost, boosted_amount, campaign_days, admin_statement, status, created_at"
+        : "id, user_email, title, content, interest, image_url, country, state, province, post_style, custom_brand_name, custom_logo_url, scheduled_start_at, target_behavior_segments, target_user_emails, is_admin_post, is_paused, is_bidded, bid_price, total_cost, boosted_amount, campaign_days, impression_count, total_clicks, admin_statement, created_at";
+
     const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
-    let query = dbClient.from(targetTable).select("*", { count: "estimated" });
+    const buildCampaignQuery = (cols: string) => {
+      let q = dbClient.from(targetTable).select(cols, { count: "estimated" });
+      if (validCursor) {
+        q = q.lt("created_at", validCursor);
+      }
+      return q;
+    };
+    let query = buildCampaignQuery(isHighlight ? ADMIN_CAMPAIGN_HL_COLS : ADMIN_CAMPAIGN_AD_COLS);
 
     if (search) {
       const s = search.trim();
@@ -144,9 +165,27 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const { data, count, error } = await query
-      .order("created_at", { ascending: false })
-      .range(page * limit, (page + 1) * limit - 1);
+    const orderedQ = query.order("created_at", { ascending: false });
+    let { data, count, error } = validCursor
+      ? await orderedQ.limit(limit)
+      : await orderedQ.range(page * limit, (page + 1) * limit - 1);
+
+    if (
+      error &&
+      (error.code === "42703" || String(error.message || "").includes("does not exist"))
+    ) {
+      const fbQ = buildCampaignQuery(
+        isHighlight
+          ? "id, user_email, title, content, interest, image_url, is_admin_post, is_paused, bid_price, total_cost, campaign_days, created_at"
+          : "id, user_email, ad_type, ad_content, ad_media, ad_media_type, product_name, is_admin_post, is_paused, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, country, state, created_at, completed_at, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more"
+      ).order("created_at", { ascending: false });
+      const fbRes = validCursor
+        ? await fbQ.limit(limit)
+        : await fbQ.range(page * limit, (page + 1) * limit - 1);
+      data = fbRes.data;
+      count = fbRes.count;
+      error = fbRes.error;
+    }
 
     if (error) {
       console.error(`❌ Error fetching admin campaigns for ${tab}:`, error);
@@ -221,6 +260,8 @@ export async function GET(req: NextRequest) {
       count: count || 0,
       page,
       limit,
+      nextCursor:
+        rawItems.length === limit ? (rawItems[rawItems.length - 1] as any)?.created_at || null : null,
       cached: false,
     };
 

@@ -413,7 +413,7 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
   };
 
   return (
-    <main className={styles.container}>
+    <main className={`${styles.container} notranslate`} translate="no" lang="en" dir="ltr">
       <StatementHeader
         loading={loading}
         refreshing={refreshing}

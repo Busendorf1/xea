@@ -362,6 +362,19 @@ export async function handleWalletPinAction(
     if (!hasLockCols || lock.hasPendingFailures) {
       await recordPinAttemptDb(supabase, cleanEmail, true);
     }
+    void Promise.resolve(
+      supabase.rpc("record_user_security_event_atomic", {
+        p_email: cleanEmail,
+        p_event_type: "pin_created",
+        p_device_id_hash: null,
+        p_device_name: req?.headers?.get?.("x-device-name")?.slice(0, 80) || null,
+        p_approx_location: req?.headers?.get?.("cf-ipcity")?.slice(0, 80) || null,
+        p_client_type: ["ios", "android", "web"].includes(String(req?.headers?.get?.("x-client-platform") || "").toLowerCase())
+          ? String(req?.headers?.get?.("x-client-platform")).toLowerCase()
+          : null,
+        p_metadata: {},
+      }),
+    ).catch(() => {});
     const walletUnlockToken = await mintWalletUnlockTokenEdge(cleanEmail, hashed);
     return jsonResponse({
       success: true,
@@ -517,6 +530,19 @@ export async function handleWalletPinAction(
           read: false,
         }),
       ).catch(() => {}),
+      Promise.resolve(
+        supabase.rpc("record_user_security_event_atomic", {
+          p_email: cleanEmail,
+          p_event_type: "pin_changed",
+          p_device_id_hash: null,
+          p_device_name: req?.headers?.get?.("x-device-name")?.slice(0, 80) || null,
+          p_approx_location: req?.headers?.get?.("cf-ipcity")?.slice(0, 80) || null,
+          p_client_type: ["ios", "android", "web"].includes(String(req?.headers?.get?.("x-client-platform") || "").toLowerCase())
+            ? String(req?.headers?.get?.("x-client-platform")).toLowerCase()
+            : null,
+          p_metadata: {},
+        }),
+      ).catch(() => {}),
     ]);
 
     return jsonResponse({
@@ -621,6 +647,19 @@ export async function handleWalletPinAction(
           message:
             "Your 4-digit Wallet PIN was recently reset after verifying your registered account email. For your protection, withdrawals, outgoing and incoming transfers, and wallet payments are temporarily placed on a 24-hour security hold.",
           read: false,
+        }),
+      ).catch(() => {}),
+      Promise.resolve(
+        supabase.rpc("record_user_security_event_atomic", {
+          p_email: cleanEmail,
+          p_event_type: "pin_reset",
+          p_device_id_hash: null,
+          p_device_name: req?.headers?.get?.("x-device-name")?.slice(0, 80) || null,
+          p_approx_location: req?.headers?.get?.("cf-ipcity")?.slice(0, 80) || null,
+          p_client_type: ["ios", "android", "web"].includes(String(req?.headers?.get?.("x-client-platform") || "").toLowerCase())
+            ? String(req?.headers?.get?.("x-client-platform")).toLowerCase()
+            : null,
+          p_metadata: {},
         }),
       ).catch(() => {}),
     ]);

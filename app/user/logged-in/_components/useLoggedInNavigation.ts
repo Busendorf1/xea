@@ -381,6 +381,7 @@ export function useLoggedInNavigation({
         } catch {}
         const targetUrl = targetTab === "feed" ? "/logged-in" : `/logged-in?view=${targetTab}`;
         window.history.replaceState({ tab: targetTab }, "", targetUrl);
+        window.scrollTo({ top: 0, behavior: "auto" });
       }
     };
 

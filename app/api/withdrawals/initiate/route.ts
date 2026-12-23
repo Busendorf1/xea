@@ -376,12 +376,12 @@ export async function POST(req: NextRequest) {
     const isAdmin = isAdminEmail(email) || isExemptFromBarriers(emailLower, user as any);
     const minStartingBalanceNgn = minWithdrawalNgn + MIN_WALLET_RESERVE_NGN;
 
-    // Rule 1: Minimum starting balance = localized withdrawal min (₦165 NGN) + ₦100 unwithdrawable reserve = ₦265 NGN (bypassed for Admins)
+    // Rule 1: Minimum starting balance = localized withdrawal min (₦165 NGN) + ₦100 Paayh Platform Payment Rail and Maintenance Fee minimum balance = ₦265 NGN (bypassed for Admins)
     if (!isAdmin && currentBalance < minStartingBalanceNgn) {
       await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
         {
-          error: `Minimum wallet balance required to initiate a withdrawal is ₦${minStartingBalanceNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })} (${minWithdrawalDisplay} minimum withdrawal plus ₦${MIN_WALLET_RESERVE_NGN.toFixed(2)} minimum remaining balance). Your current balance is ₦${currentBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
+          error: "Insufficient fund",
         },
         { status: 400 }
       );
@@ -403,17 +403,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid withdrawal amount." }, { status: 400 });
     }
 
-    // Rule 3: Users MUST leave at least ₦100 unwithdrawable reserve in their wallet (balance_after_total_debit >= 100)
-    const maxWithdrawableBalance = isAdmin
-      ? currentBalance
-      : Math.max(0, Number((currentBalance - MIN_WALLET_RESERVE_NGN).toFixed(2)));
+    // Rule 3: Users MUST leave at least ₦100 minimum balance (Paayh Platform Payment Rail and Maintenance Fee)
     if (withdrawAmount > currentBalance || (!isAdmin && currentBalance - withdrawAmount < MIN_WALLET_RESERVE_NGN)) {
       await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
         {
-          error: isAdmin
-            ? `Insufficient available balance. Your total available balance is ₦${currentBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`
-            : `A minimum reserve of ₦${MIN_WALLET_RESERVE_NGN.toFixed(2)} must remain in your wallet after withdrawal. Maximum withdrawable right now: ₦${maxWithdrawableBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
+          error: "Insufficient fund",
         },
         { status: 400 }
       );
@@ -697,7 +692,7 @@ export async function POST(req: NextRequest) {
       if (deductRes.success === false) {
         await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
         return NextResponse.json(
-          { error: deductRes.error || "Insufficient wallet balance for withdrawal." },
+          { error: deductRes.error || "Insufficient fund" },
           { status: 400 }
         );
       }

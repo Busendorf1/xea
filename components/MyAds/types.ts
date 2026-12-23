@@ -103,6 +103,8 @@ export type Ad = {
   is_ai_content?: boolean | null;
   fraud_intercepted_count?: number | null;
   bookmark_count?: number | null;
+  pitch_request_count?: number | null;
+  pending_pitch_count?: number | null;
   last_bookmark_message_at?: string | null;
   last_bookmark_message?: string | null;
   bookmark_send_token?: string | null;

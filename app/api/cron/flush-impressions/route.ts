@@ -4,6 +4,7 @@ import { flushImpressionBuffersToDB } from "@/lib/impressionBuffer";
 import { flushAtwScoreBufferToDB } from "@/lib/atwBuffer";
 import { flushMarketTelemetryBuffersToDB } from "@/lib/admin/marketTelemetryBuffer";
 import { flushBookmarkBuffersToDB } from "@/lib/bookmarks/bookmarkBuffers";
+import { flushTrafficRollupsToDB } from "@/lib/analytics/trafficRollupService";
 import { verifyAdminUser } from "@/lib/authHelper";
 import redisConnection, * as redisModule from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
@@ -89,7 +90,7 @@ async function handleFlushImpressions(request: NextRequest, allowAdminSession: b
       );
     }
 
-    const [result, atwResult, marketTelemetry, bookmarkResult] = await Promise.all([
+    const [result, atwResult, marketTelemetry, bookmarkResult, trafficResult] = await Promise.all([
       flushImpressionBuffersToDB(),
       flushAtwScoreBufferToDB().catch(() => ({ flushedUsers: 0, totalScoreFlushed: 0 })),
       flushMarketTelemetryBuffersToDB().catch(() => ({
@@ -101,6 +102,10 @@ async function handleFlushImpressions(request: NextRequest, allowAdminSession: b
         flushedCounts: 0,
         flushedViews: 0,
         cleanedBookmarkRows: 0,
+      })),
+      flushTrafficRollupsToDB(3).catch(() => ({
+        flushedDays: 0,
+        flushedGeoRows: 0,
       })),
       supabaseAdmin
         .rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 })
@@ -125,6 +130,8 @@ async function handleFlushImpressions(request: NextRequest, allowAdminSession: b
       flushedBookmarkCounts: bookmarkResult.flushedCounts,
       flushedBookmarkViews: bookmarkResult.flushedViews,
       cleanedBookmarkRows: bookmarkResult.cleanedBookmarkRows,
+      flushedTrafficDays: trafficResult.flushedDays,
+      flushedTrafficGeoRows: trafficResult.flushedGeoRows,
     });
   } catch (error: any) {
     console.error("❌ Cron flush impressions error:", error);

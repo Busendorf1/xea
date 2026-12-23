@@ -48,7 +48,7 @@ function createQueryBuilder(result: { data?: any; error?: any; count?: number | 
   };
   const builder: any = {
     select: vi.fn((_cols?: string, opts?: { count?: string; head?: boolean }) => {
-      if (opts?.count === "exact") wantCount = true;
+      if (opts?.count === "exact" || opts?.count === "estimated" || opts?.count === "planned") wantCount = true;
       if (opts?.head) headOnly = true;
       return builder;
     }),

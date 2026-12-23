@@ -81,8 +81,11 @@ export function clearClientAnalyticsCaches(): void {
 export async function withCoalescedCache<T>(
   l1Key: string,
   redisKey: string,
-  loader: () => Promise<T>
+  loader: () => Promise<T>,
+  options?: { l1TtlMs?: number; redisTtlSeconds?: number }
 ): Promise<T> {
+  const l1TtlMs = options?.l1TtlMs ?? L1_TTL_MS;
+  const redisTtlSeconds = options?.redisTtlSeconds ?? L2_REDIS_TTL_SECONDS;
   const nowMs = Date.now();
   const l1Hit = getFromL1<T>(l1Key, nowMs);
   if (l1Hit !== null) {
@@ -101,7 +104,7 @@ export async function withCoalescedCache<T>(
           const cachedRaw = await redisConnection.get(redisKey);
           if (cachedRaw) {
             const parsed = JSON.parse(cachedRaw) as T;
-            setInL1(l1Key, parsed);
+            setInL1(l1Key, parsed, l1TtlMs);
             return parsed;
           }
         } catch {
@@ -110,11 +113,11 @@ export async function withCoalescedCache<T>(
       }
 
       const fresh = await loader();
-      setInL1(l1Key, fresh);
+      setInL1(l1Key, fresh, l1TtlMs);
 
       if (isRedisReady()) {
         redisConnection
-          .set(redisKey, JSON.stringify(fresh), "EX", L2_REDIS_TTL_SECONDS)
+          .set(redisKey, JSON.stringify(fresh), "EX", redisTtlSeconds)
           .catch(() => {});
       }
       return fresh;

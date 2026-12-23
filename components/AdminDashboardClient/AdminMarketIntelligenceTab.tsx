@@ -13,6 +13,7 @@ import type {
   AdvertiserLeaderboardEntry,
   TopListenerEntry,
 } from "@/lib/admin/adminMarketMetrics";
+import type { AdSectorFilter, AdSectorsResponse } from "@/lib/admin/adminAdSectors";
 import {
   PAGE_LIMIT,
   computeCategoryTotals,
@@ -33,6 +34,7 @@ import OverviewCategoryBoards from "./market/OverviewCategoryBoards";
 import AdvertisersExplorerSection from "./market/AdvertisersExplorerSection";
 import CampaignsExplorerSection from "./market/CampaignsExplorerSection";
 import ListenersExplorerSection from "./market/ListenersExplorerSection";
+import BidBoostSectorsSection from "./market/BidBoostSectorsSection";
 
 export type { AdminMarketIntelligenceTabProps };
 
@@ -61,6 +63,9 @@ export default function AdminMarketIntelligenceTab({
   const [campaignSort, setCampaignSort] = useState<CampaignSort>("spend");
   const [listenerSort, setListenerSort] = useState<ListenerSort>("earned");
   const [listenerMonetized, setListenerMonetized] = useState<ListenerMonetizedFilter>("all");
+  const [sectorFilter, setSectorFilter] = useState<AdSectorFilter>("all");
+  const [sectorData, setSectorData] = useState<AdSectorsResponse | null>(null);
+  const [sectorLoading, setSectorLoading] = useState(false);
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
@@ -81,6 +86,8 @@ export default function AdminMarketIntelligenceTab({
 
   const tableAbortRef = useRef<AbortController | null>(null);
   const tableSeqRef = useRef(0);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+  const summarySeqRef = useRef(0);
 
   useEffect(() => {
     const trimmed = searchInput.trim();
@@ -95,6 +102,7 @@ export default function AdminMarketIntelligenceTab({
   useEffect(() => {
     return () => {
       tableAbortRef.current?.abort();
+      summaryAbortRef.current?.abort();
     };
   }, []);
 
@@ -135,31 +143,83 @@ export default function AdminMarketIntelligenceTab({
   };
 
   const fetchSummary = useCallback(async (fresh = false) => {
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+    const seq = ++summarySeqRef.current;
+
     try {
       if (fresh) setRefreshing(true);
       else setLoading(true);
       setErrorMsg(null);
       const res = await fetch(
         `/api/admin/market-intelligence?view=summary${fresh ? "&fresh=true" : ""}`,
-        { cache: "no-store" }
+        { cache: "no-store", signal: controller.signal }
       );
       const json = await res.json().catch(() => ({}));
+      if (seq !== summarySeqRef.current) return;
       if (!res.ok || !json?.success) {
         throw new Error(json?.error || "Failed to load market intelligence summary");
       }
       setSummaryData(json as SummaryViewResponse);
     } catch (err: unknown) {
+      if ((err as { name?: string })?.name === "AbortError" || seq !== summarySeqRef.current) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : "Failed to load market intelligence";
       setErrorMsg(msg);
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (seq === summarySeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   const fetchExplorerPage = useCallback(
     async (fresh = false) => {
       if (workspaceTab === "overview") return;
+
+      if (workspaceTab === "sectors") {
+        tableAbortRef.current?.abort();
+        const controller = new AbortController();
+        tableAbortRef.current = controller;
+        const seq = ++tableSeqRef.current;
+
+        const params = new URLSearchParams();
+        params.set("sector", sectorFilter);
+        params.set("page", String(page));
+        params.set("limit", String(PAGE_LIMIT));
+        if (fresh) params.set("fresh", "true");
+
+        setSectorLoading(true);
+        setErrorMsg(null);
+        try {
+          const res = await fetch(`/api/admin/ad-sectors?${params.toString()}`, {
+            cache: "no-store",
+            signal: controller.signal,
+          });
+          const json = await res.json().catch(() => ({}));
+          if (seq !== tableSeqRef.current) return;
+          if (!res.ok || !json?.success) {
+            throw new Error(json?.error || "Failed to load active bidded and boosted sectors");
+          }
+          setSectorData(json as AdSectorsResponse);
+          setTableTotal(Number(json.accountsTotal ?? 0));
+          setTableHasMore(Boolean(json.hasMore));
+        } catch (err: unknown) {
+          if ((err as { name?: string })?.name === "AbortError" || seq !== tableSeqRef.current) {
+            return;
+          }
+          const msg = err instanceof Error ? err.message : "Failed to load sector data";
+          setErrorMsg(msg);
+        } finally {
+          if (seq === tableSeqRef.current) {
+            setSectorLoading(false);
+          }
+        }
+        return;
+      }
 
       tableAbortRef.current?.abort();
       const controller = new AbortController();
@@ -230,6 +290,7 @@ export default function AdminMarketIntelligenceTab({
       campaignSort,
       listenerSort,
       listenerMonetized,
+      sectorFilter,
     ]
   );
 
@@ -331,6 +392,8 @@ export default function AdminMarketIntelligenceTab({
   const canExport =
     workspaceTab === "overview"
       ? categories.length > 0
+      : workspaceTab === "sectors"
+      ? Boolean(sectorData?.accounts?.length)
       : workspaceTab === "advertisers"
       ? advertiserItems.length > 0
       : workspaceTab === "campaigns"
@@ -345,6 +408,7 @@ export default function AdminMarketIntelligenceTab({
       advertiserItems,
       campaignItems,
       listenerItems,
+      sectorAccounts: sectorData?.accounts || [],
     });
   };
 
@@ -435,6 +499,24 @@ export default function AdminMarketIntelligenceTab({
                 }}
               />
             </>
+          )}
+
+          {workspaceTab === "sectors" && (
+            <BidBoostSectorsSection
+              data={sectorData}
+              loading={sectorLoading}
+              sectorFilter={sectorFilter}
+              onChangeSectorFilter={(next) => {
+                setSectorFilter(next);
+                setPage(1);
+              }}
+              page={page}
+              limit={PAGE_LIMIT}
+              onPrevPage={() => setPage((p) => Math.max(1, p - 1))}
+              onNextPage={() => setPage((p) => p + 1)}
+              onSelectUser={onSelectUser}
+              maskMoney={maskMoney}
+            />
           )}
 
           {workspaceTab === "advertisers" && (

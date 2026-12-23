@@ -1,6 +1,7 @@
 import supabaseAdmin from "./utils/dbAdmin";
 
 const PERMANENT_BAN_REASONS = new Set(["admin_perm_banned", "perm_banned"]);
+export const SESSION_ABSOLUTE_MAX_MS = 24 * 60 * 60 * 1000; // 24-hour hard session lifetime
 
 async function upstashDel(keys: string[]): Promise<void> {
   const url = process.env.UPSTASH_REDIS_REST_URL;
@@ -54,6 +55,13 @@ export async function isSessionRevokedEdge(
 ): Promise<boolean> {
   const cleanEmail = String(email || "").toLowerCase().trim();
   if (!cleanEmail) return true;
+
+  // Hard 24-hour session expiration check
+  if (typeof loginAtMs === "number" && Number.isFinite(loginAtMs) && loginAtMs > 0) {
+    if (Date.now() - loginAtMs >= SESSION_ABSOLUTE_MAX_MS) {
+      return true;
+    }
+  }
 
   let checkedRedis = false;
   const url = process.env.UPSTASH_REDIS_REST_URL;

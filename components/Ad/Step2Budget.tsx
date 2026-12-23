@@ -388,7 +388,10 @@ export default function Step2Budget({
                 Turn ad saves into sales-closing opportunities. You can send
                 messages from your ad manager to anyone who bookmarks your ad,
                 connecting you directly with a high-intent audience to guide
-                them toward any action you desire.
+                them toward any action you desire. Saved ads also resurface
+                gently in viewers&apos; feeds once every 24 hours (spaced evenly
+                across their saved list) so bookmarks never turn into a
+                graveyard, giving you extra exposure at no extra cost.
               </span>
             </span>
           </label>

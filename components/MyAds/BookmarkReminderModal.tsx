@@ -58,6 +58,22 @@ function isQueueBusyResponse(res: Response, data: { code?: unknown }): boolean {
   );
 }
 
+function formatShortSentTime(iso?: string | null): string {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
 export default function BookmarkReminderModal({
   ad,
   bookmarkRestriction,
@@ -267,12 +283,12 @@ export default function BookmarkReminderModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className={`${styles.modalContent} ${styles.noticeModal}`}
+            className={`${styles.modalContent} ${styles.noticeModal} ${styles.bookmarkModalCard}`}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className={styles.modalHeader}>
+            <div className={styles.bookmarkModalHeader}>
               <div className={styles.modalHeaderLeft}>
-                <Bookmark size={20} color="var(--primary)" />
+                <Bookmark size={18} className={styles.bookmarkHeaderIcon} />
                 <h3 className={styles.modalTitle}>Remind Bookmarked Users</h3>
               </div>
               <button
@@ -282,27 +298,58 @@ export default function BookmarkReminderModal({
                 disabled={submitting && retryAttempt === 0}
                 aria-label="Close modal"
               >
-                <XCircle size={22} />
+                <XCircle size={20} />
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className={`${styles.noticeModalBody} ${styles.bookmarkForm}`}>
-              <div className={styles.bookmarkSummaryBox}>
-                <div>
-                  <div className={styles.bookmarkCountTitle}>
-                    {bookmarkedCount.toLocaleString()} bookmarked
-                  </div>
-                  <div className={styles.bookmarkCountSub}>
-                    {BOOKMARK_EXPLANATION_TEXT}
-                  </div>
+            <form onSubmit={handleSubmit} className={styles.bookmarkForm}>
+              <div className={styles.bookmarkHeroRow}>
+                <div className={styles.bookmarkHeroStat}>
+                  <span className={styles.bookmarkHeroNumber}>
+                    {bookmarkedCount.toLocaleString()}
+                  </span>
+                  <span className={styles.bookmarkHeroUnit}>
+                    {bookmarkedCount === 1 ? "saved viewer" : "saved viewers"}
+                  </span>
                 </div>
-                {cooldownInfo.isOnCooldown && (
-                  <span className={styles.bookmarkCooldownBadge}>
-                    <Clock size={13} />
+                {cooldownInfo.isOnCooldown ? (
+                  <span className={styles.bookmarkStatusCooldown}>
+                    <Clock size={12} />
                     <span>{cooldownInfo.label}</span>
+                  </span>
+                ) : (
+                  <span className={styles.bookmarkStatusReady}>
+                    {bookmarkedCount > 0 ? "Ready to send" : "No savers yet"}
                   </span>
                 )}
               </div>
+
+              <p className={styles.bookmarkHeroSub}>{BOOKMARK_EXPLANATION_TEXT}</p>
+
+              <dl className={styles.bookmarkSpecList}>
+                <div className={styles.bookmarkSpecRow}>
+                  <dt className={styles.bookmarkSpecLabel}>Audience</dt>
+                  <dd className={styles.bookmarkSpecValue}>
+                    {bookmarkedCount.toLocaleString()} bookmarked
+                  </dd>
+                </div>
+                <div className={styles.bookmarkSpecRow}>
+                  <dt className={styles.bookmarkSpecLabel}>Frequency</dt>
+                  <dd className={styles.bookmarkSpecValue}>1 reminder every 24h</dd>
+                </div>
+                <div className={styles.bookmarkSpecRow}>
+                  <dt className={styles.bookmarkSpecLabel}>Placement</dt>
+                  <dd className={styles.bookmarkSpecValue}>
+                    Pinned comment beneath your ad
+                  </dd>
+                </div>
+                <div className={`${styles.bookmarkSpecRow} ${styles.bookmarkSpecRowLast}`}>
+                  <dt className={styles.bookmarkSpecLabel}>Format</dt>
+                  <dd className={styles.bookmarkSpecValue}>
+                    Plain text only, up to {MAX_BOOKMARK_MESSAGE_LENGTH} chars
+                  </dd>
+                </div>
+              </dl>
 
               {restrictionBanner && (
                 <div className={styles.bookmarkErrorBox} role="alert">
@@ -330,15 +377,23 @@ export default function BookmarkReminderModal({
               )}
 
               {ad.last_bookmark_message && (
-                <div className={styles.bookmarkLastSent}>
-                  <strong className={styles.bookmarkLastSentStrong}>Last message sent:</strong> {ad.last_bookmark_message}
+                <div className={styles.bookmarkLastSentPreview}>
+                  <div className={styles.bookmarkLastSentMeta}>
+                    <span className={styles.bookmarkLastSentLabel}>Last pinned comment</span>
+                    {ad.last_bookmark_message_at && (
+                      <span className={styles.bookmarkLastSentTime}>
+                        {formatShortSentTime(ad.last_bookmark_message_at)}
+                      </span>
+                    )}
+                  </div>
+                  <p className={styles.bookmarkLastSentBody}>{ad.last_bookmark_message}</p>
                 </div>
               )}
 
-              <div>
+              <div className={styles.bookmarkComposerSection}>
                 <div className={styles.bookmarkFieldHeader}>
                   <label htmlFor="bookmark-sales-msg" className={styles.bookmarkFieldLabel}>
-                    Sales Message (1 every 24h)
+                    New reminder comment
                   </label>
                   <button
                     type="button"
@@ -349,7 +404,7 @@ export default function BookmarkReminderModal({
                     }}
                     className={styles.bookmarkTemplateBtn}
                   >
-                    Use Reminder Template
+                    Use template
                   </button>
                 </div>
 
@@ -374,7 +429,7 @@ export default function BookmarkReminderModal({
 
                 <div className={styles.bookmarkMetaRow}>
                   <span className={styles.bookmarkHintInline}>
-                    <span>Basic punctuation (. , ? ! &apos; - : / ( ) % $ ₦) only</span>
+                    Basic punctuation (. , ? ! &apos; - : / ( ) % $ ₦) only. No links.
                   </span>
                   <span className={styles.bookmarkCharCount}>
                     {message.trim().length}/{MAX_BOOKMARK_MESSAGE_LENGTH}
@@ -383,7 +438,7 @@ export default function BookmarkReminderModal({
               </div>
 
               {retryAttempt > 0 && !errorMsg && (
-                <div className={styles.bookmarkLastSent} role="status" aria-live="polite">
+                <div className={styles.bookmarkRetryNote} role="status" aria-live="polite">
                   High demand right now. Retrying automatically ({retryAttempt}/{MAX_QUEUE_RETRIES})...
                 </div>
               )}
@@ -395,13 +450,13 @@ export default function BookmarkReminderModal({
                 </div>
               )}
 
-              <div className={`${styles.modalActionBtns} ${styles.modalActionBtnsMt}`}>
+              <div className={styles.bookmarkFooterActions}>
                 <Button
                   type="button"
                   variant="secondary"
                   size="md"
                   disabled={submitting && retryAttempt === 0}
-                  className={styles.modalCancelBtn}
+                  className={styles.bookmarkCancelBtn}
                   onClick={onClose}
                 >
                   Cancel
@@ -419,7 +474,7 @@ export default function BookmarkReminderModal({
                     isBookmarkRestricted ||
                     !message.trim()
                   }
-                  className={`${styles.boostBtn} ${styles.gotItBtn} ${styles.bookmarkSendBtn}`}
+                  className={styles.bookmarkSendBtn}
                 >
                   {retryAttempt > 0 ? "Queue busy, retrying..." : "Send Reminder"}
                 </Button>

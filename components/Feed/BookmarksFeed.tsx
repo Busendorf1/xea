@@ -97,7 +97,9 @@ export default function BookmarksFeed({
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [pitchingId, setPitchingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pitchNotice, setPitchNotice] = useState<string | null>(null);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
 
   const loadMoreInFlightRef = useRef(false);
@@ -388,6 +390,40 @@ export default function BookmarksFeed({
     setRemovingId(null);
   }, [ads]);
 
+  const handleRequestPitch = useCallback(async (adId: string) => {
+    setPitchingId(adId);
+    setPitchNotice(null);
+    try {
+      const res = await fetch("/api/bookmarks/pitch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ action: "request", adId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success !== false && data?.request) {
+        setAds((prev) =>
+          prev.map((item) =>
+            String(item.id) === String(adId)
+              ? { ...item, pitch_request: data.request }
+              : item
+          )
+        );
+        setPitchNotice(
+          data.alreadyRequested
+            ? "Pitch already requested for this offer."
+            : "Pitch requested. The advertiser can now send one tailored offer."
+        );
+      } else {
+        setPitchNotice(String(data?.error || "Could not request a pitch right now."));
+      }
+    } catch {
+      setPitchNotice("Could not send pitch request. Please try again.");
+    } finally {
+      setPitchingId(null);
+    }
+  }, []);
+
   const handleDismiss = useCallback(
     async (adId: string) => {
       await handleRemoveBookmark(adId);
@@ -404,6 +440,20 @@ export default function BookmarksFeed({
         onRefresh={() => void loadBookmarks(true)}
         onBackToFeed={onBackToFeed}
       />
+
+      {pitchNotice && (
+        <div className={styles.pitchNoticeBar} role="status" aria-live="polite">
+          <span>{pitchNotice}</span>
+          <button
+            type="button"
+            className={styles.pitchNoticeClose}
+            onClick={() => setPitchNotice(null)}
+            aria-label="Dismiss notice"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {loading ? (
         <FeedSkeleton count={3} />
@@ -437,7 +487,14 @@ export default function BookmarksFeed({
                   />
                   <BookmarkItemFooter
                     ad={ad}
+                    advertiserProfile={
+                      (ad.publisher_key && profiles[ad.publisher_key]) ||
+                      (ad.user_email ? profiles[ad.user_email.toLowerCase()] : null) ||
+                      null
+                    }
                     isRemoving={removingId === ad.id}
+                    isRequestingPitch={pitchingId === ad.id}
+                    onRequestPitch={(id) => void handleRequestPitch(id)}
                     onRemoveBookmark={(id) => void handleRemoveBookmark(id)}
                   />
                 </div>
@@ -445,7 +502,7 @@ export default function BookmarksFeed({
             ))}
           </div>
           {hasMore && !loadMoreError && (
-            <div ref={sentinelRef} aria-hidden="true" style={{ height: 1 }} />
+            <div ref={sentinelRef} aria-hidden="true" className={styles.scrollSentinel} />
           )}
           <BookmarksLoadMoreFooter
             hasMore={hasMore}

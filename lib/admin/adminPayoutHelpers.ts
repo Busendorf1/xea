@@ -3,7 +3,7 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { PayoutProvider } from "@/lib/payment/payoutProvider";
 import { KoraService } from "@/lib/payment/kora";
 import { extractKoraFee } from "@/lib/payment/koraTypesAndUtils";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
 import { decryptSensitiveField, isEncryptedFieldValue } from "@/lib/security/piiCrypto";
 import {
@@ -57,7 +57,10 @@ export async function releasePayoutLock(lockKey: string, ownerToken: string | nu
 export async function invalidatePayoutCaches(): Promise<void> {
   await KoraService.invalidateBalanceCache();
   try {
-    await redisConnection.del("admin:payouts:count_summaries");
+    await Promise.allSettled([
+      redisConnection.del("admin:payouts:count_summaries"),
+      scanDeletePattern("admin:payouts:list:v1:*"),
+    ]);
   } catch {}
 }
 

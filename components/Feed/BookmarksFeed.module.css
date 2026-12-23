@@ -244,54 +244,88 @@
   background-color: var(--background);
 }
 
-/* Advertiser Reminder Banner */
-.reminderBox {
-  margin: 10px 16px 0;
-  border-radius: var(--radius-inner, 12px);
-  border: 1px solid var(--card-border);
-  border-left: 3px solid var(--primary);
-  background-color: var(--surface-elevated);
-  padding: 12px 14px;
+/* Pinned Social-Style Advertiser Comment */
+.commentThread {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 4px 16px 0;
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--divider-hairline, var(--card-border));
+}
+
+.commentAvatarCol {
+  flex-shrink: 0;
+  padding-top: 1px;
+}
+
+.commentBodyCol {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
 }
 
-.reminderHeader {
+.commentMetaRow {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 5px;
+  line-height: 1.3;
 }
 
-.reminderLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--font-size-2xs);
+.commentAuthor {
+  font-size: var(--font-size-sm, 0.875rem);
   font-weight: var(--font-weight-bold, 700);
   color: var(--foreground);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: -0.015em;
 }
 
-.reminderTime {
-  font-size: var(--font-size-xs);
+.commentHandle {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  font-weight: var(--font-weight-medium, 500);
+}
+
+.commentDot {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+}
+
+.commentTime {
+  font-size: var(--font-size-xs, 0.75rem);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.reminderMessage {
-  margin: 0;
-  font-size: var(--font-size-base);
-  line-height: var(--line-height-normal, 1.5);
-  color: var(--foreground);
-  font-weight: var(--font-weight-medium, 500);
+.commentPinnedTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 2px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill, 9999px);
+  background-color: var(--primary-glow);
+  color: var(--text-muted);
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-semibold, 600);
+  letter-spacing: -0.01em;
 }
 
-.reminderHint {
+.commentText {
   margin: 0;
-  font-size: var(--font-size-xs);
+  font-size: 0.90625rem;
+  line-height: 1.48;
+  color: var(--foreground);
+  font-weight: var(--font-weight-normal, 400);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.commentHint {
+  margin: 2px 0 0;
+  font-size: var(--font-size-xs, 0.75rem);
   color: var(--text-muted);
   line-height: 1.4;
 }
@@ -300,8 +334,84 @@
 .itemFooter {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   padding: 10px 16px 14px;
   border-bottom: 1px solid var(--card-border);
+}
+
+.pitchBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 13px;
+  border-radius: var(--radius-pill, 9999px);
+  border: none;
+  background-color: var(--primary);
+  color: var(--background);
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold, 600);
+  cursor: pointer;
+  transition: opacity 0.16s ease;
+}
+
+.pitchBtn:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.pitchBtnRequested,
+.pitchBtn:disabled {
+  background-color: var(--primary-glow);
+  color: var(--text-muted);
+  cursor: default;
+  opacity: 0.85;
+}
+
+.pitchExpandBtn {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold, 600);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.pitchNoticeBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+  background-color: var(--primary-glow);
+  font-size: var(--font-size-xs);
+  color: var(--foreground);
+}
+
+.pitchNoticeClose {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold, 600);
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.scrollSentinel {
+  height: 1px;
+  width: 100%;
 }
 
 .removeBtn {
@@ -342,7 +452,6 @@
 :global([data-theme="dark"]) .refreshBtn,
 :global([data-theme="dark"]) .errorCard,
 :global([data-theme="dark"]) .emptyState,
-:global([data-theme="dark"]) .reminderBox,
 :global([data-theme="dark"]) .removeBtn {
   background-color: var(--surface-elevated);
   border-color: var(--card-border);
@@ -364,7 +473,6 @@
   :global(:root:not([data-theme="white"]):not([data-theme="light"])) .refreshBtn,
   :global(:root:not([data-theme="white"]):not([data-theme="light"])) .errorCard,
   :global(:root:not([data-theme="white"]):not([data-theme="light"])) .emptyState,
-  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .reminderBox,
   :global(:root:not([data-theme="white"]):not([data-theme="light"])) .removeBtn {
     background-color: var(--surface-elevated);
     border-color: var(--card-border);

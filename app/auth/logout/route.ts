@@ -102,6 +102,15 @@ async function revokeSessionAndCaches(req: NextRequest): Promise<void> {
       const emailLower = email.toLowerCase().trim();
       revokeUserTokensLocally(emailLower);
 
+      // 0. Close the active device session row with end_reason = 'signout' so next login creates a new session
+      tasks.push(
+        import("@/lib/security/deviceSessions")
+          .then(({ endCurrentDeviceSession, getRawDeviceIdFromRequest }) =>
+            endCurrentDeviceSession(emailLower, getRawDeviceIdFromRequest(req), "signout")
+          )
+          .catch(() => {})
+      );
+
       // 1. Durable global revocation epoch in Postgres (`public.users.sessions_revoked_at`)
       tasks.push(
         (async () => {

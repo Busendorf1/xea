@@ -134,8 +134,17 @@ describe("Admin security watchout containment & remediation", () => {
       durationHours: 24,
     });
     expect(ok.success).toBe(true);
+    expect(ok.persistedToRedis).toBe(true);
     expect(await isIpBlocked("198.51.100.42")).toBe(true);
+    // IPv4-mapped IPv6 notation must NOT bypass IP blocks
+    expect(await isIpBlocked("::ffff:198.51.100.42")).toBe(true);
     expect((await listBlockedIps()).map((b) => b.ip)).toContain("198.51.100.42");
+
+    // /24 subnet blocks catch rotating botnet IPs while rejecting private ranges
+    expect((await blockIpAddress({ ip: "192.168.1.0/24", reason: "bad", adminEmail: "admin@paayh.com" })).success).toBe(false);
+    expect((await blockIpAddress({ ip: "203.0.113.0/24", reason: "Botnet", adminEmail: "admin@paayh.com" })).success).toBe(true);
+    expect(await isIpBlocked("203.0.113.77")).toBe(true);
+    await unblockIpAddress("203.0.113.0/24");
 
     // edgeRateLimit must immediately block with 403
     const req = new NextRequest("https://paayh.com/api/wallet/transfer", {
@@ -159,8 +168,14 @@ describe("Admin security watchout containment & remediation", () => {
     expect(adminRes.success).toBe(false);
     expect(invalidateAuthStatusMock).not.toHaveBeenCalled();
 
-    const userRes = await freezeUserAccount("attacker@example.com", "Replay exploit", 24);
+    const userRes = await freezeUserAccount("attacker@example.com", "Replay exploit", 24, "admin@paayh.com");
     expect(userRes.success).toBe(true);
+    expect(redisSetMock).toHaveBeenCalledWith(
+      "wallet_unlock_revoked_before:attacker@example.com",
+      expect.any(String),
+      "EX",
+      expect.any(Number)
+    );
     expect(redisSetMock).toHaveBeenCalledWith(
       "user:frozen:attacker@example.com",
       "true",
@@ -205,6 +220,92 @@ describe("Admin security watchout containment & remediation", () => {
     const res = await handleToggleEmergencyPause("admin@paayh.com", req);
     expect(res.status).toBe(429);
     expect(checkVelocityMock).toHaveBeenCalled();
+  });
+
+  it("co-signs and lifts emergency pause when a second distinct admin clicks Unpause, while blocking same-admin self-approval", async () => {
+    const dbMod = await import("@/lib/utils/dbAdmin");
+    const pendingRow = {
+      id: "0220961f-1111-4111-8111-111111111111",
+      requested_by: "admin1@paayh.com",
+      reason: "Incident cleared",
+    };
+    let executed = false;
+    redisGetMock.mockResolvedValue("true");
+    checkVelocityMock.mockResolvedValue({ allowed: true, reason: "" });
+
+    const fromSpy = vi.spyOn(dbMod.default, "from").mockImplementation(((table: string) => {
+      if (table === "pending_admin_requests") {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                order: () => ({
+                  limit: () => ({
+                    maybeSingle: async () => ({ data: pendingRow, error: null }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+          update: (vals: any) => ({
+            eq: () => ({
+              eq: () => ({
+                select: () => ({
+                  maybeSingle: async () => {
+                    if (executed || vals.status !== "EXECUTED") {
+                      return { data: null, error: null };
+                    }
+                    executed = true;
+                    return { data: { id: pendingRow.id }, error: null };
+                  },
+                }),
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "system_controls") {
+        return { upsert: dbUpsertMock };
+      }
+      return {
+        select: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+        upsert: dbUpsertMock,
+        update: () => ({ eq: dbUpdateEqMock }),
+        insert: dbInsertMock,
+      };
+    }) as any);
+
+    try {
+      const req = new NextRequest("https://paayh.com/api/admin/reconciliation", { method: "POST" });
+
+      // Same admin clicking Unpause again => stays pending
+      const sameRes = await handleToggleEmergencyPause("admin1@paayh.com", req);
+      expect(sameRes.status).toBe(200);
+      const sameBody = await sameRes.json();
+      expect(sameBody.transfersPaused).toBe(true);
+      expect(sameBody.pendingDualAuth).toBe(true);
+      expect(sameBody.message).toContain("different admin email");
+      expect(executed).toBe(false);
+
+      // Different second admin clicking Unpause => auto co-signs & lifts pause
+      const secondRes = await handleToggleEmergencyPause("admin2@paayh.com", req);
+      expect(secondRes.status).toBe(200);
+      const secondBody = await secondRes.json();
+      expect(secondBody.transfersPaused).toBe(false);
+      expect(secondBody.approvedDualAuth).toBe(true);
+      expect(executed).toBe(true);
+      expect(redisSetMock).toHaveBeenCalledWith("system:transfers_paused", "false");
+      expect(dbUpsertMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          transfers_paused: false,
+          withdrawals_paused: false,
+          updated_by: "admin2@paayh.com",
+        }),
+        { onConflict: "id" }
+      );
+    } finally {
+      fromSpy.mockRestore();
+    }
   });
 
   it("clears rolling 1h counters when acknowledging a security signal", async () => {

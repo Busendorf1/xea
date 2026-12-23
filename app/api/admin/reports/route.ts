@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import * as authHelper from "@/lib/authHelper";
 import { isAdminEmail } from "@/lib/adminHelper";
-import redisConnection, { scanDeletePattern } from "@/lib/redis";
+import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
 import { evictAdFromL1FeedCaches, invalidateCachedProfile } from "@/lib/utils/cache";
 import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 import { requireAdminAccess } from "@/lib/security/adminRbac";
@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
 
     const cacheKey = `admin:reports:page:${page}:${search.toLowerCase()}`;
 
-    if (!fresh) {
+    if (!fresh && isRedisReady()) {
       try {
         const cached = await redisConnection.get(cacheKey);
         if (cached) {
@@ -49,36 +49,49 @@ export async function GET(req: NextRequest) {
     }
 
     const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
-    let query = dbClient
-      .from("ad_reports")
-      .select(
-        "id, ad_id, reporter_email, advertiser_email, reason, details, status, created_at, updated_at, sla_due_at",
-        { count: "estimated" }
-      );
+    const buildReportsQuery = (cols: string) => {
+      let q = dbClient.from("ad_reports").select(cols, { count: "estimated" });
 
-    if (search) {
-      const lower = search.toLowerCase();
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search);
-      const isStatusKeyword =
-        lower === "pending" ||
-        lower === "action_taken" ||
-        lower === "dismissed" ||
-        lower === "reviewed" ||
-        lower === "resolved";
-      if (isUuid) {
-        query = query.eq("ad_id", search);
-      } else if (lower.includes("@") && !lower.includes(" ")) {
-        query = query.or(`reporter_email.eq.${lower},advertiser_email.eq.${lower}`);
-      } else if (isStatusKeyword) {
-        query = query.eq("status", lower);
-      } else {
-        query = query.or(`reporter_email.eq.${lower},advertiser_email.eq.${lower}`);
+      if (search) {
+        const lower = search.toLowerCase();
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search);
+        const isStatusKeyword =
+          lower === "pending" ||
+          lower === "action_taken" ||
+          lower === "dismissed" ||
+          lower === "reviewed" ||
+          lower === "resolved";
+        if (isUuid) {
+          q = q.eq("ad_id", search);
+        } else if (lower.includes("@") && !lower.includes(" ")) {
+          q = q.or(`reporter_email.eq.${lower},advertiser_email.eq.${lower}`);
+        } else if (isStatusKeyword) {
+          q = q.eq("status", lower);
+        } else {
+          q = q.or(`reporter_email.eq.${lower},advertiser_email.eq.${lower}`);
+        }
       }
-    }
 
-    const { data, count, error } = await query
-      .order("created_at", { ascending: false })
-      .range(page * pageSize, (page + 1) * pageSize - 1);
+      return q
+        .order("created_at", { ascending: false })
+        .range(page * pageSize, (page + 1) * pageSize - 1);
+    };
+
+    const PRIMARY_REPORT_COLS =
+      "id, ad_id, reporter_email, advertiser_email, report_type, reason, status, created_at";
+    const FALLBACK_REPORT_COLS =
+      "id, ad_id, reporter_email, advertiser_email, reason, status, created_at";
+
+    let { data, count, error } = await buildReportsQuery(PRIMARY_REPORT_COLS);
+    if (
+      error &&
+      (error.code === "42703" || String(error.message || "").toLowerCase().includes("does not exist"))
+    ) {
+      const fbRes = await buildReportsQuery(FALLBACK_REPORT_COLS);
+      data = fbRes.data;
+      count = fbRes.count;
+      error = fbRes.error;
+    }
 
     if (error) {
       console.error("❌ Error fetching ad_reports:", error);
@@ -101,11 +114,13 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    const payload = { reports: enrichedReports, count: count || 0 };
+    const payload = { reports: enrichedReports, count: count ?? enrichedReports.length };
 
-    try {
-      await redisConnection.set(cacheKey, JSON.stringify(payload), "EX", 30);
-    } catch {}
+    if (isRedisReady()) {
+      try {
+        await redisConnection.set(cacheKey, JSON.stringify(payload), "EX", 30);
+      } catch {}
+    }
 
     return NextResponse.json(payload, {
       headers: {

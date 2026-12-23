@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { flushClickHouseQueue, getClickHouseClient } from "../clickhouse";
+import { flushAllClickHouseQueues, getClickHouseClient } from "../clickhouse";
 import { closeAllQueues } from "../queue";
 import { flushAtwScoreBufferToDB } from "../atwBuffer";
 import { flushImpressionBuffersToDB } from "../impressionBuffer";
@@ -366,7 +366,7 @@ export async function shutdownWorkers(): Promise<void> {
       flushPendingCommissionAndYieldShards().catch(() => {}),
       flushBookmarkMessageQueueToDB().catch(() => {}),
       flushBookmarkStateBuffersToDB().catch(() => {}),
-      flushClickHouseQueue().catch(() => {}),
+      flushAllClickHouseQueues().catch(() => {}),
     ]);
   }
 

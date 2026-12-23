@@ -224,6 +224,56 @@
   gap: 0.3rem;
 }
 
+.headerControls {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.topIpsLabel {
+  margin-bottom: 0.35rem;
+}
+
+.blockedPanelTitle {
+  margin: 0;
+}
+
+.manualGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 0.7rem;
+  margin-top: 0.8rem;
+}
+
+.manualRow {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.manualInput {
+  flex: 1;
+  min-width: 170px;
+  padding: 0.42rem 0.68rem;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background: var(--input-bg, transparent);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.78rem;
+}
+
+.manualSelect {
+  padding: 0.42rem 0.5rem;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg, var(--background));
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.78rem;
+}
+
 .signalList {
   display: flex;
   flex-direction: column;
@@ -371,6 +421,14 @@
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   word-break: break-all;
+}
+
+.fieldHint {
+  margin: 0.35rem 0 0;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 @media (max-width: 640px) {

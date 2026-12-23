@@ -68,11 +68,6 @@ export function useAdminUserManagementActions(params: AdminUserManagementParams)
         const err = await response.json();
         await alertDialog(`Failed to update monetization: ${err.error || "Server error"}`, "Error");
       } else {
-        await alertDialog(
-          `Successfully ${isCurrentlyMonetized ? "deactivated" : "activated"} monetization for @${user.username}`,
-          "Monetization Updated"
-        );
-        handleRefresh();
         if (selectedUser && selectedUser.id === user.id) {
           setSelectedUser({
             ...selectedUser,
@@ -82,6 +77,11 @@ export function useAdminUserManagementActions(params: AdminUserManagementParams)
             monetized_at: isCurrentlyMonetized ? null : new Date().toISOString(),
           });
         }
+        handleRefresh();
+        await alertDialog(
+          `Successfully ${isCurrentlyMonetized ? "deactivated" : "activated"} monetization for @${user.username}`,
+          "Monetization Updated"
+        );
       }
     } catch (e: any) {
       await alertDialog(`Error updating monetization: ${e.message}`, "Error");

@@ -506,7 +506,7 @@ export async function POST(req: NextRequest) {
           await (redisConnection as any).eval(RELEASE_OWNED_LOCK_LUA, 1, idempotencyKeyRedis, idempotencyPayloadHash).catch(() => {});
         }
         return NextResponse.json(
-          { error: spendRes.error || "Insufficient wallet balance" },
+          { error: spendRes.error || "Insufficient fund" },
           { status: 400 }
         );
       }

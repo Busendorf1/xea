@@ -152,8 +152,8 @@ export async function submitCampaignBoostRequest(params: {
     onCloseConfirm();
     onCloseModal();
     onShowNotice(
-      "Insufficient Wallet Balance",
-      `Your wallet balance (${formatMoney(userBalance)}) is insufficient to cover this campaign boost (${formatMoney(totalCostNgn)}). Please choose Card / Bank Transfer or fund your wallet.`,
+      "Insufficient fund",
+      "Insufficient fund",
       boosterAd.id
     );
     return;
@@ -506,8 +506,8 @@ export function validateBoosterInitiation(params: {
   ) {
     onClose();
     onShowNotice(
-      "Insufficient Wallet Balance",
-      `Your wallet balance (${formatMoney(userBalance)}) is insufficient to cover this campaign boost (${formatMoney(totalCostNgn)}). Please choose Card / Bank Transfer or fund your wallet.`,
+      "Insufficient fund",
+      "Insufficient fund",
       boosterAd.id
     );
     return false;

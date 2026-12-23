@@ -598,6 +598,7 @@ export function useAdminDataAndSupport(params: {
           break;
         case "market-intelligence":
         case "campaign-insights":
+        case "traffic-analytics":
         case "agents-network":
         case "payout-management":
         case "master-statement":
@@ -605,12 +606,10 @@ export function useAdminDataAndSupport(params: {
         case "bookmark-messages":
         case "recovery":
           dispatchTabRefresh(activeTab);
-          await fetchOverviewStats(true);
           break;
         case "direct-post":
         case "send-notifications":
           dispatchTabRefresh(activeTab);
-          await fetchOverviewStats(true);
           break;
         default: {
           const _exhaustive: never = activeTab;

@@ -14,6 +14,9 @@ import {
   flushRealtimeBuffersAndShards,
   forfeitDormantAccountsTask,
   inspectAutoPartitionThresholdTask,
+  logDbGrowthSnapshotTask,
+  pruneEphemeralOperationalTablesTask,
+  pruneExpiredSessionDataTask,
   pruneTransferIdempotencyKeysTask,
   purgeExpiredApprovedCampaignsTask,
   purgeExpiredHighlightsTask,
@@ -161,6 +164,15 @@ async function handleCron(req: NextRequest) {
         );
       }
     } catch {}
+
+    // 11b. Prune expired revoked sessions & security events (>90d) in bounded batches
+    await pruneExpiredSessionDataTask();
+
+    // 11c. Prune ephemeral operational tables (8h windows >48h, bm dedup >95d, webhooks >60d, completed CTA >90d)
+    await pruneEphemeralOperationalTablesTask();
+
+    // 11d. O(1) DB growth snapshot alert & monthly partition pre-provisioning (for partitioned tables)
+    await logDbGrowthSnapshotTask();
 
     // 12. 24-hour moderation SLA audit for overdue pending ad reports (Guidelines §6)
     let overdueReportsCount = 0;

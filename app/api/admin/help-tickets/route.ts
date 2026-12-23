@@ -130,7 +130,7 @@ export async function POST(req: NextRequest) {
       const now = new Date().toISOString();
       const { data: ticket, error: fetchErr } = await supabaseAdmin
         .from("help_tickets")
-        .select("*")
+        .select("id, user_email, subject")
         .eq("id", ticketId)
         .single();
 

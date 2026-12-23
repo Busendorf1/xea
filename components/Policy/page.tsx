@@ -8,7 +8,7 @@ const MIN_BALANCE_TO_WITHDRAW_NGN = MIN_WITHDRAWAL_NGN + MIN_WALLET_RESERVE_NGN;
 
 export default function PolicyPage() {
   return (
-    <div className={styles.container}>
+    <div className={`${styles.container} notranslate`} translate="no" lang="en" dir="ltr">
       <main className={styles.main}>
         <h1 className={styles.title}>Paayh Privacy and Data Protection Policy</h1>
         <p className={styles.updatedDate}>
@@ -181,8 +181,8 @@ export default function PolicyPage() {
               Help Center
             </Link>
             . Accounts holding ₦10,000 or more must withdraw funds before self-service deletion (NGN withdrawals begin at
-            ₦{MIN_BALANCE_TO_WITHDRAW_NGN} available balance: ₦{MIN_WITHDRAWAL_NGN} minimum withdrawal plus a ₦
-            {MIN_WALLET_RESERVE_NGN} unwithdrawable wallet reserve). ALL account deactivation and deletion (voluntary
+            ₦{MIN_BALANCE_TO_WITHDRAW_NGN} available balance: ₦{MIN_WITHDRAWAL_NGN} minimum withdrawal plus the ₦
+            {MIN_WALLET_RESERVE_NGN} Paayh Platform Payment Rail and Maintenance Fee minimum balance). ALL account deactivation and deletion (voluntary
             self-deletion, 60-day dormant deactivation, administrator deletion, and permanent bans) immediately and
             permanently erases active profile information, uploaded media, and social connections with NO recovery trash
             or 30-day restore window, prevents silent reactivation, and forfeits any remaining unredeemed wallet balance

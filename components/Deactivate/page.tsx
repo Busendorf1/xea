@@ -188,7 +188,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
               ALL account deactivation (self-deletion, 60-day dormancy, or admin removal) is immediate and permanent with
               no recovery trash or 30-day restore window. Accounts holding ₦10,000 or more must withdraw funds first
               (NGN withdrawals start at ₦{MIN_BALANCE_TO_WITHDRAW_NGN} available balance: ₦{MIN_WITHDRAWAL_NGN} minimum
-              withdrawal plus a ₦{MIN_WALLET_RESERVE_NGN} unwithdrawable reserve). This deletes all associated data:
+              withdrawal plus the ₦{MIN_WALLET_RESERVE_NGN} Paayh Platform Payment Rail and Maintenance Fee minimum balance). This deletes all associated data:
             </p>
 
             <ul className={styles.list}>

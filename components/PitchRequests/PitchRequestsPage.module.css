@@ -1,0 +1,461 @@
+.page {
+  min-height: 100dvh;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.inner {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 20px 18px 64px;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+}
+
+.backLink {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background-color: var(--primary-glow);
+  color: var(--foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease;
+}
+
+.backLink:hover {
+  background-color: var(--card-border-hover);
+}
+
+.headerMeta {
+  flex: 1;
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  font-size: 1.375rem;
+  font-weight: var(--font-weight-bold, 700);
+  letter-spacing: -0.03em;
+  line-height: 1.25;
+}
+
+.subtitle {
+  margin: 4px 0 0;
+  font-size: 0.875rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.statsRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 18px 0 14px;
+  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+}
+
+.statGroup {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.statNumber {
+  font-size: 1.5rem;
+  font-weight: var(--font-weight-bold, 700);
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.statLabel {
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  margin-left: 6px;
+}
+
+.statNumberPending {
+  color: var(--warning, #d97706);
+}
+
+:global(.dark) .statNumberPending,
+:global([data-theme="dark"]) .statNumberPending {
+  color: #fbbf24;
+}
+
+.privacyNote {
+  margin: 12px 0 0;
+  font-size: 0.78125rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+}
+
+.feedbackBar {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: var(--primary-glow);
+  font-size: 0.8125rem;
+  color: var(--foreground);
+}
+
+.errorBar {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: rgba(220, 38, 38, 0.09);
+  font-size: 0.8125rem;
+  color: var(--danger, #dc2626);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+}
+
+.row {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+}
+
+.rowHeader {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.rowMainBtn {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: inherit;
+}
+
+.rowIdentity {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nameLine {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.buyerNameBtn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 0.9375rem;
+  font-weight: var(--font-weight-bold, 700);
+  letter-spacing: -0.015em;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 2px;
+  transition: text-decoration-color 0.15s ease;
+}
+
+.buyerNameBtn:hover {
+  text-decoration-color: var(--text-muted);
+}
+
+.buyerHandle {
+  font-size: 0.78125rem;
+  color: var(--text-muted);
+}
+
+.rowMeta {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.statusTag {
+  font-size: 0.75rem;
+  font-weight: var(--font-weight-semibold, 600);
+  padding: 4px 10px;
+  border-radius: 9999px;
+  background-color: var(--primary-glow);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.statusTagPitched {
+  color: var(--foreground);
+}
+
+.composer {
+  margin-top: 12px;
+  padding-left: 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.coachingRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.coachingHint {
+  flex: 1;
+  min-width: 220px;
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.templateBtn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: var(--font-weight-semibold, 600);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.templateBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.textarea {
+  width: 100%;
+  border: none;
+  border-radius: 12px;
+  background-color: var(--primary-glow);
+  color: var(--foreground);
+  padding: 12px 13px;
+  font-family: inherit;
+  font-size: 0.875rem;
+  line-height: 1.48;
+  resize: vertical;
+  min-height: 92px;
+  box-sizing: border-box;
+}
+
+.textarea:focus {
+  outline: none;
+  box-shadow: 0 0 0 1.5px var(--foreground);
+}
+
+.composerFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.charHint {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sendBtn {
+  border: none;
+  border-radius: 9999px;
+  background-color: var(--primary);
+  color: var(--background);
+  padding: 8px 18px;
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: var(--font-weight-semibold, 600);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sendBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sentBox {
+  margin-top: 12px;
+  margin-left: 48px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background-color: var(--primary-glow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sentBody {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.sentFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sentNote {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.emptyState {
+  padding: 44px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.loadMoreWrap {
+  padding-top: 20px;
+  display: flex;
+  justify-content: center;
+}
+
+.loadMoreBtn {
+  border: none;
+  border-radius: 9999px;
+  background-color: var(--primary-glow);
+  color: var(--foreground);
+  padding: 9px 20px;
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: var(--font-weight-semibold, 600);
+  cursor: pointer;
+}
+
+.infoBackdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 9000;
+}
+
+.infoSheet {
+  width: 100%;
+  max-width: 400px;
+  background-color: var(--card-bg);
+  border-radius: 22px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.infoHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.infoProfileRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.infoCloseBtn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 50%;
+}
+
+.infoBio {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--foreground);
+}
+
+.infoList {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.infoListRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+  font-size: 0.8125rem;
+}
+
+.infoListLabel {
+  color: var(--text-muted);
+}
+
+.infoListValue {
+  color: var(--foreground);
+  font-weight: var(--font-weight-semibold, 600);
+  text-align: right;
+}
+
+@media (max-width: 520px) {
+  .composer,
+  .sentBox {
+    padding-left: 0;
+    margin-left: 0;
+  }
+}

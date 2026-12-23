@@ -102,7 +102,7 @@ export default function PublishAdPaymentModal({
       return;
     }
     if (hasInsufficientWallet) {
-      setErrorMsg("Insufficient wallet balance. Please select Card / Bank Transfer to proceed.");
+      setErrorMsg("Insufficient fund");
       return;
     }
     setWalletPin("");
@@ -128,7 +128,7 @@ export default function PublishAdPaymentModal({
     }
 
     if (!isFree && hasInsufficientWallet) {
-      setErrorMsg("Insufficient wallet balance. Please choose Card / Bank Transfer to pay.");
+      setErrorMsg("Insufficient fund");
       return;
     }
 
@@ -358,7 +358,7 @@ export default function PublishAdPaymentModal({
 
                 {hasInsufficientWallet && (
                   <div className={styles.insufficientWarning}>
-                    Insufficient wallet balance. Please select Card / Bank Transfer to proceed.
+                    Insufficient fund
                   </div>
                 )}
               </>

@@ -29,16 +29,19 @@ export async function GET(req: NextRequest) {
     const from = page * limit;
     const to = from + limit - 1;
 
+const INSIGHT_LIST_COLS =
+  "id, source_ad_id, user_email, ad_type, ad_content, ad_media_url, ad_media_type, outcome_bucket, archive_reason, performance_rating, report_summary, country, impressions, impression_count, total_cost, boosted_amount, total_clicks, archived_at, created_at";
+
     const [rowsRes, sucCountRes, unsucCountRes, archCountRes] = await Promise.all([
       searchLower
         ? supabaseReadOnly
             .from(table)
-            .select("*")
+            .select(INSIGHT_LIST_COLS)
             .order("archived_at", { ascending: false })
             .limit(200)
         : supabaseReadOnly
             .from(table)
-            .select("*", { count: "estimated" })
+            .select(INSIGHT_LIST_COLS, { count: "estimated" })
             .order("archived_at", { ascending: false })
             .range(from, to),
       supabaseReadOnly.from("successful_ads").select("id", { count: "estimated", head: true }),

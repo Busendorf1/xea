@@ -679,6 +679,114 @@ export async function forfeitDormantAccountsTask(
   }
 }
 
+export async function pruneExpiredSessionDataTask(): Promise<void> {
+  try {
+    let totalSessions = 0;
+    let totalEvents = 0;
+    for (let batch = 0; batch < CRON_DELETE_MAX_BATCHES; batch++) {
+      const { data, error } = await supabaseAdmin.rpc("prune_expired_session_data_batch", {
+        p_retention_days: 90,
+        p_batch_limit: 5000,
+      });
+      if (error) {
+        console.warn("⚠️ Cron: prune_expired_session_data_batch skipped:", error.message);
+        return;
+      }
+      const s = Math.max(0, Number((data as any)?.sessionsDeleted || 0));
+      const e = Math.max(0, Number((data as any)?.eventsDeleted || 0));
+      totalSessions += s;
+      totalEvents += e;
+      if (s < 5000 && e < 5000) break;
+    }
+    if (totalSessions > 0 || totalEvents > 0) {
+      console.log(
+        `🧹 Cron: Pruned ${totalSessions} expired session(s) and ${totalEvents} security event(s) (>90d).`
+      );
+    }
+  } catch (err: any) {
+    console.warn("⚠️ Cron: Session retention prune warning:", err?.message || err);
+  }
+}
+
+export async function pruneEphemeralOperationalTablesTask(): Promise<void> {
+  try {
+    let totalWindows = 0;
+    let totalBmWindows = 0;
+    let totalWebhooks = 0;
+    let totalCta = 0;
+    for (let batch = 0; batch < CRON_DELETE_MAX_BATCHES; batch++) {
+      const { data, error } = await supabaseAdmin.rpc("prune_ephemeral_operational_tables_batch", {
+        p_window_hours: 48,
+        p_bookmark_dedup_days: 95,
+        p_webhook_retention_days: 60,
+        p_cta_retention_days: 90,
+        p_batch_limit: 5000,
+      });
+      if (error) {
+        console.warn("⚠️ Cron: prune_ephemeral_operational_tables_batch skipped:", error.message);
+        return;
+      }
+      const w = Math.max(0, Number((data as any)?.windowsDeleted || 0));
+      const bm = Math.max(0, Number((data as any)?.bookmarkWindowsDeleted || 0));
+      const wh = Math.max(0, Number((data as any)?.webhooksDeleted || 0));
+      const cta = Math.max(0, Number((data as any)?.ctaClicksDeleted || 0));
+      totalWindows += w;
+      totalBmWindows += bm;
+      totalWebhooks += wh;
+      totalCta += cta;
+      if (w < 5000 && bm < 5000 && wh < 5000 && cta < 5000) break;
+    }
+    if (totalWindows > 0 || totalBmWindows > 0 || totalWebhooks > 0 || totalCta > 0) {
+      console.log(
+        `🧹 Cron: Pruned ephemeral rows (windows=${totalWindows}, bmWindows=${totalBmWindows}, webhooks=${totalWebhooks}, completedCta=${totalCta}).`
+      );
+    }
+  } catch (err: any) {
+    console.warn("⚠️ Cron: Ephemeral table TTL prune warning:", err?.message || err);
+  }
+}
+
+export async function logDbGrowthSnapshotTask(): Promise<void> {
+  try {
+    const { data, error } = await supabaseAdmin.rpc("get_db_growth_snapshot");
+    if (error || !data) {
+      return;
+    }
+    const totalBytes = Math.max(0, Number((data as any)?.trackedTotalBytes || 0));
+    const totalGb = Number((totalBytes / 1024 ** 3).toFixed(2));
+    const tables = Array.isArray((data as any)?.tables) ? (data as any).tables : [];
+    const topTable = tables[0] as
+      | { table_name?: string; est_rows?: number; total_bytes?: number }
+      | undefined;
+
+    if (totalGb >= 6 || (topTable && Number(topTable.est_rows || 0) >= 10_000_000)) {
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          event: "db_growth_threshold_alert",
+          trackedTotalGb: totalGb,
+          topTable: topTable?.table_name || null,
+          topTableEstRows: Number(topTable?.est_rows || 0),
+          topTableGb: Number(((Number(topTable?.total_bytes || 0)) / 1024 ** 3).toFixed(2)),
+        })
+      );
+    }
+
+    // Keep future monthly partitions ready for any already-partitioned table (no-op otherwise)
+    await Promise.allSettled(
+      ["payments", "ledger_entries", "ad_impressions", "webhook_events"].map((tbl) =>
+        supabaseAdmin.rpc("ensure_monthly_partitions", {
+          p_parent_table: tbl,
+          p_months_behind: 0,
+          p_months_ahead: 3,
+        })
+      )
+    );
+  } catch (err: any) {
+    console.warn("⚠️ Cron: DB growth snapshot warning:", err?.message || err);
+  }
+}
+
 export async function pruneTransferIdempotencyKeysTask(): Promise<void> {
   try {
     const redis = (await import("@/lib/redis")).default;

@@ -6,6 +6,7 @@ import styles from "./page.module.css";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import {
   postCancelMonetization,
   postResumeMonetization,
@@ -19,6 +20,7 @@ import {
   MonetizeProgressCard,
   MonetizePolicyCard,
 } from "./MonetizeCards";
+import MonetizationCharts from "./MonetizationCharts";
 import {
   MonetizeCachePayload,
   readInitialMonetizeCache,
@@ -39,6 +41,7 @@ type MonetizeProps = {
   initialHasCancelled?: boolean;
   initialClicks?: number;
   initialAtwTier?: string;
+  userCountry?: string | null;
 };
 
 export default function Monetize({
@@ -47,7 +50,9 @@ export default function Monetize({
   initialHasCancelled,
   initialClicks,
   initialAtwTier,
+  userCountry,
 }: MonetizeProps) {
+  const { t } = useI18n();
   const email = session?.user?.email;
   const [, startTransition] = useTransition();
   const isExempt = isExemptFromBarriersAndInactivity(email);
@@ -502,9 +507,9 @@ export default function Monetize({
     <div className={styles.container}>
       <main className={styles.main}>
         <div className={styles.header}>
-          <h1 className={styles.title}>Monetization</h1>
+          <h1 className={styles.title}>{t("monetize.title")}</h1>
           <p className={styles.subtitle}>
-            Withdraw earnings promptly to keep your balance low.
+            {t("monetize.subtitle")}
           </p>
         </div>
 
@@ -558,6 +563,12 @@ export default function Monetize({
           />
 
           <MonetizePolicyCard daysInactive={daysInactive} />
+
+          <MonetizationCharts
+            isMonetized={isMonetized}
+            hasCancelled={hasCancelled}
+            userCountry={userCountry}
+          />
         </div>
       </main>
     </div>

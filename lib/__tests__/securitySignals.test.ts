@@ -86,7 +86,7 @@ const fake: any = {
       {},
       {
         get(_t, prop: string) {
-          if (prop === "exec") return async () => Promise.all(ops.map((op) => op()));
+          if (prop === "exec") return async () => Promise.all(ops.map(async (op) => [null, await op()]));
           return (...args: unknown[]) => {
             ops.push(() => fake[prop](...args));
             return p;
@@ -151,7 +151,7 @@ beforeEach(() => {
 
 describe("securitySignals definitions", () => {
   it("every signal has accurate codebase playbooks and sane thresholds", () => {
-    expect(SECURITY_SIGNAL_TYPES.length).toBe(22);
+    expect(SECURITY_SIGNAL_TYPES.length).toBe(25);
     for (const type of SECURITY_SIGNAL_TYPES) {
       const def = SECURITY_SIGNAL_DEFINITIONS[type];
       expect(def.action.length).toBeGreaterThan(20);

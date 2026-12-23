@@ -117,7 +117,7 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
       );
 
       handleRefresh();
-      fetchOverviewStats(true);
+      fetchOverviewStats(false);
     } catch (e: any) {
       await alertDialog(`Error approving ad: ${e.message}`, "Error");
     } finally {
@@ -160,7 +160,7 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
       );
 
       handleRefresh();
-      fetchOverviewStats(true);
+      fetchOverviewStats(false);
     } catch (e: any) {
       await alertDialog(`Error rejecting campaign: ${e.message}`, "Error");
     } finally {
@@ -216,7 +216,7 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
 
       await alertDialog(`Ad campaign successfully ${targetState ? "paused" : "resumed"}!`, "Campaign Updated");
       handleRefresh();
-      fetchOverviewStats(true);
+      fetchOverviewStats(false);
     } catch (e: any) {
       await alertDialog(`Error pausing/resuming campaign: ${e.message}`, "Error");
     } finally {
@@ -256,7 +256,7 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
 
       await alertDialog("Ad campaign deactivated successfully!", "Campaign Deactivated");
       handleRefresh();
-      fetchOverviewStats(true);
+      fetchOverviewStats(false);
     } catch (e: any) {
       await alertDialog(`Error deactivating campaign: ${e.message}`, "Error");
     } finally {
@@ -321,7 +321,7 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
 
       await alertDialog("Ad campaign deleted permanently.", "Ad Deleted");
       handleRefresh();
-      fetchOverviewStats(true);
+      fetchOverviewStats(false);
     } catch (e: any) {
       await alertDialog(`Error deleting ad: ${e.message}`, "Error");
     } finally {

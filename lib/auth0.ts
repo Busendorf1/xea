@@ -51,6 +51,11 @@ export const auth0 = new Auth0Client({
   secret: resolvedAuth0Secret || "dev-only-local-secret-do-not-use-in-prod-32ch",
   appBaseUrl: process.env.APP_BASE_URL || process.env.AUTH0_BASE_URL || "http://localhost:3000",
   httpTimeout: 15000,
+  session: {
+    rolling: true,
+    inactivityDuration: 60 * 60, // 1 hour web inactivity requires re-sign-in
+    absoluteDuration: 60 * 60 * 24, // 24 hours hard maximum session lifetime
+  },
   async beforeSessionSaved(session) {
     const rawSub = typeof session?.user?.sub === "string" ? session.user.sub.trim() : "";
     const isAppleSub = rawSub.startsWith("apple|");

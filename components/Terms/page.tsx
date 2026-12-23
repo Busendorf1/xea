@@ -6,7 +6,7 @@ import TermsSafetyAndLegalSections from "./TermsSafetyAndLegalSections";
 
 export default function TermsPage() {
   return (
-    <div className={styles.container}>
+    <div className={`${styles.container} notranslate`} translate="no" lang="en" dir="ltr">
       <main className={styles.main}>
         <h1 className={styles.title}>Paayh Terms of Service</h1>
         <p className={styles.updatedDate}>

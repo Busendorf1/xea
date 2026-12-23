@@ -67,7 +67,57 @@ const nextConfig = {
       .replace(/\s{2,}/g, " ")
       .trim();
 
+    const noStoreHtmlHeaders = [
+      {
+        key: "Cache-Control",
+        value: "no-store, no-cache, must-revalidate, private",
+      },
+      {
+        key: "Pragma",
+        value: "no-cache",
+      },
+      {
+        key: "Expires",
+        value: "0",
+      },
+    ];
+    const authenticatedHtmlRoutes = [
+      "/logged-in",
+      "/logged-in/:path*",
+      "/admin",
+      "/admin/:path*",
+      "/user/:path*",
+      "/profile",
+      "/profile/:path*",
+      "/statement",
+      "/statement/:path*",
+      "/myads",
+      "/myads/:path*",
+      "/monetize",
+      "/monetize/:path*",
+      "/monetization",
+      "/monetization/:path*",
+      "/monetized",
+      "/monetized/:path*",
+      "/adPage",
+      "/adPage/:path*",
+      "/news",
+      "/news/:path*",
+      "/agent",
+      "/agent/:path*",
+      "/deactivate",
+      "/deactivate/:path*",
+      "/business-update",
+      "/business-update/:path*",
+      "/help",
+      "/help/:path*",
+    ];
+
     return [
+      ...authenticatedHtmlRoutes.map((source) => ({
+        source,
+        headers: noStoreHtmlHeaders,
+      })),
       {
         source: "/cdn/storage/:path*",
         headers: [

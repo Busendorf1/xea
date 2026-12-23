@@ -77,7 +77,7 @@ export default function FairAttentionModal({ onAccept }: Props) {
             </div>
 
             <p className={styles.subtitle}>
-              Give genuine human focus to topics you chose. Automated scripts are blocked and logged so Promoters get real attention and your rewards stay fair.
+              Give real focus with no scripts or bots so Promoters get genuine attention and rewards stay fair.
             </p>
 
             <div className={styles.actionRow}>
@@ -112,7 +112,7 @@ export default function FairAttentionModal({ onAccept }: Props) {
                   </AnimatePresence>
                 </motion.span>
                 <span className={styles.agreementText}>
-                  I pledge genuine attention &amp; fair play
+                  I pledge genuine attention
                 </span>
               </motion.button>
 

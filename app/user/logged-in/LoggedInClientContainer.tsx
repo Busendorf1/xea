@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useLocationRecalibration } from "@/hooks/useLocationRecalibration";
+import { useSessionHeartbeat } from "@/lib/hooks/useSessionHeartbeat";
 import HeaderJoin from "@/components/HeaderJoin/page";
 import Footer from "@/components/Footer/page";
 import ProofOfLocationModal from "@/components/ui/ProofOfLocationModal";
@@ -112,6 +113,30 @@ const BecomeAgentPage = dynamic(
   }
 );
 
+const SessionHistoryPanel = dynamic(
+  () => import("@/components/DashboardClient/SessionHistoryPanel"),
+  {
+    loading: () => <PublicationsSkeleton />,
+    ssr: false,
+  }
+);
+
+const LanguageSelectionPage = dynamic(
+  () => import("@/components/DashboardClient/LanguageSelectionPage"),
+  {
+    loading: () => <PublicationsSkeleton />,
+    ssr: false,
+  }
+);
+
+const ActiveDevicesPage = dynamic(
+  () => import("@/components/DashboardClient/ActiveDevicesPage"),
+  {
+    loading: () => <PublicationsSkeleton />,
+    ssr: false,
+  }
+);
+
 interface Props {
   session: any;
   initialMonetized?: boolean;
@@ -178,6 +203,8 @@ export default function LoggedInClientContainer({
     enabled: !!(email || session?.user?.email),
   });
 
+  useSessionHeartbeat(Boolean(email || session?.user?.email));
+
   if (activeTab === "feed" || activeTab === "bookmarks") {
     return (
       <>
@@ -230,6 +257,7 @@ export default function LoggedInClientContainer({
               initialHasCancelled={initialHasCancelled}
               initialClicks={initialClicks}
               initialAtwTier={initialAtwTier}
+              userCountry={user?.country}
             />
           </div>
         )}
@@ -271,6 +299,46 @@ export default function LoggedInClientContainer({
         {activeTab === "analytics" && (
           <div>
             <ClientAnalyticsPage user={user} email={email || session?.user?.email} />
+          </div>
+        )}
+
+        {activeTab === "sessions" && (
+          <div>
+            <SessionHistoryPanel
+              userCountry={user?.country}
+              onBackToFeed={() => {
+                try {
+                  sessionStorage.setItem("paayh_active_tab", "feed");
+                } catch {}
+                window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "feed" } }));
+              }}
+            />
+          </div>
+        )}
+
+        {activeTab === "language" && (
+          <div>
+            <LanguageSelectionPage
+              onBackToFeed={() => {
+                try {
+                  sessionStorage.setItem("paayh_active_tab", "feed");
+                } catch {}
+                window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "feed" } }));
+              }}
+            />
+          </div>
+        )}
+
+        {activeTab === "devices" && (
+          <div>
+            <ActiveDevicesPage
+              onBackToFeed={() => {
+                try {
+                  sessionStorage.setItem("paayh_active_tab", "feed");
+                } catch {}
+                window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "feed" } }));
+              }}
+            />
           </div>
         )}
 

@@ -15,6 +15,8 @@ import type {
   TopListenerEntry,
 } from "@/lib/admin/adminMarketMetrics";
 
+import type { AdSectorAccountRow } from "@/lib/admin/adminAdSectors";
+
 export interface SummaryViewResponse {
   success: boolean;
   mode?: "rollup" | "fallback";
@@ -35,7 +37,7 @@ export interface AdminMarketIntelligenceTabProps {
   onOpenChart?: (req: ChartLaunchRequest) => void;
 }
 
-export type WorkspaceTab = "overview" | "advertisers" | "campaigns" | "listeners";
+export type WorkspaceTab = "overview" | "sectors" | "advertisers" | "campaigns" | "listeners";
 export type AdvertiserFilter = "all" | "running" | "concluded";
 export type CampaignStatusFilter = "all" | "active" | "concluded";
 export type CampaignSort = "spend" | "views" | "clicks";
@@ -194,8 +196,17 @@ export function exportMarketCsv(params: {
   advertiserItems: AdvertiserLeaderboardEntry[];
   campaignItems: AdFinancialSummary[];
   listenerItems: TopListenerEntry[];
+  sectorAccounts?: AdSectorAccountRow[];
 }) {
-  const { workspaceTab, page, categories, advertiserItems, campaignItems, listenerItems } = params;
+  const {
+    workspaceTab,
+    page,
+    categories,
+    advertiserItems,
+    campaignItems,
+    listenerItems,
+    sectorAccounts = [],
+  } = params;
   let headers: string[] = [];
   let rows: Array<Array<string | number>> = [];
   let filename = "paayh_market_intelligence.csv";
@@ -292,6 +303,38 @@ export function exportMarketCsv(params: {
       c.totalViews,
       c.totalCtaClicks,
       c.ctr,
+    ]);
+  } else if (workspaceTab === "sectors") {
+    filename = `paayh_bid_boost_sectors_p${page}.csv`;
+    headers = [
+      "Rank",
+      "Account",
+      "Email",
+      "Sector",
+      "Active Bidded Ads",
+      "Active Boosted Ads",
+      "Bidded Amount (NGN)",
+      "Boosted Amount (NGN)",
+      "Highlights Amount (NGN)",
+      "Total Sector Amount (NGN)",
+      "Gross Fees (NGN)",
+      "Net Company Fees (NGN)",
+      "Affiliate Pool Fees (NGN)",
+    ];
+    rows = sectorAccounts.map((a, i) => [
+      rankOffset + i + 1,
+      a.displayName || a.userEmail,
+      a.userEmail,
+      a.sectorTag,
+      a.activeBiddedAdsCount,
+      a.activeBoostedAdsCount,
+      a.biddedAdAmount,
+      a.boostedAdAmount,
+      a.highlightAmount,
+      a.totalSectorAmount,
+      a.grossFeesNgn,
+      a.netCompanyFeesNgn,
+      a.affiliateFeesNgn,
     ]);
   } else {
     filename = `paayh_top_listeners_p${page}.csv`;

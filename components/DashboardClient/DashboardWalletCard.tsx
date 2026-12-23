@@ -214,6 +214,20 @@ export default function DashboardWalletCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pinReauthRequest]);
 
+  useEffect(() => {
+    const handleOpenPinChange = () => {
+      resetPinInputs();
+      setPendingAction("none");
+      setPinMode(hasPin ? "change" : "setup");
+      setTimeout(() => {
+        (hasPin ? currentPinRefs : pinRefs).current[0]?.focus();
+      }, 80);
+    };
+    window.addEventListener("paayh:open_wallet_pin_change", handleOpenPinChange);
+    return () => window.removeEventListener("paayh:open_wallet_pin_change", handleOpenPinChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasPin]);
+
   const handleEyeClick = () => {
     if (showBalance) {
       onToggleShowBalance(false);
@@ -506,7 +520,7 @@ export default function DashboardWalletCard({
   );
 
   return (
-    <div className={styles.walletCard}>
+    <div className={`${styles.walletCard} notranslate`} translate="no" lang="en" dir="ltr">
       <div className={styles.walletTopRow}>
         <div className={styles.walletHeaderWrap}>
           <h4 className={`${styles.walletHeader} ${styles.walletHeaderMarginZero}`}>

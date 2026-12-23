@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import headerStyles from "./DashboardHeader.module.css";
 import notifStyles from "./DashboardNotifications.module.css";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 
 const styles = { ...headerStyles, ...notifStyles };
 
@@ -112,6 +113,7 @@ export default function DashboardHeader({
   onSelectCenterView,
   bookmarkUnreadCount = 0,
 }: DashboardHeaderProps) {
+  const { t } = useI18n();
   const [showNotifications, setShowNotifications] = useState(false);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [selectedNotifs, setSelectedNotifs] = useState<string[]>([]);
@@ -449,7 +451,7 @@ export default function DashboardHeader({
                   }
                 }}
               >
-                Home
+                {t("nav.home")}
               </Link>
               <Link
                 href={centerView === "bookmarks" ? "/logged-in?view=feed" : "/logged-in?view=bookmarks"}
@@ -470,12 +472,12 @@ export default function DashboardHeader({
                 {centerView === "bookmarks" ? (
                   <>
                     <Rss size={15} strokeWidth={2} />
-                    <span>Feed</span>
+                    <span>{t("nav.feed")}</span>
                   </>
                 ) : (
                   <>
                     <Bookmark size={15} strokeWidth={2} />
-                    <span>Bookmark</span>
+                    <span>{t("nav.bookmark")}</span>
                     {bookmarkUnreadCount > 0 && (
                       <span className={styles.desktopBookmarkBadge}>
                         {bookmarkUnreadCount > 99 ? "99+" : bookmarkUnreadCount}
@@ -484,9 +486,6 @@ export default function DashboardHeader({
                   </>
                 )}
               </Link>
-              <Link href="/terms">Terms</Link>
-              <Link href="/privacy">Privacy</Link>
-              <Link href="/faq">FAQ</Link>
             </div>
             {renderNotificationBell()}
             {renderThemeSwitcher()}

@@ -51,15 +51,17 @@ export async function GET(req: NextRequest) {
         ? () => readTransfersPausedState().catch(() => false)
         : async () => false;
 
-    const [online, security, blockedIps, transfersPaused] = await Promise.all([
+    const [online, security, blockedIps, transfersPaused, readonlyLockdownRaw] = await Promise.all([
       securitySignalsMod.getOnlineUserCounts({ fresh }),
       securitySignalsMod.getSecuritySignalsSnapshot({ fresh }),
       safeListBlockedIps(),
       readPausedFn(),
+      isRedisReady() ? redisConnection.get("system:readonly_lockdown").catch(() => null) : Promise.resolve(null),
     ]);
+    const readonlyLockdown = readonlyLockdownRaw === "1" || readonlyLockdownRaw === "true";
 
     return NextResponse.json(
-      { online, ...security, blockedIps, transfersPaused },
+      { online, ...security, blockedIps, transfersPaused, readonlyLockdown },
       { headers: NO_STORE_HEADERS }
     );
   } catch (err) {
@@ -99,6 +101,45 @@ export async function POST(req: NextRequest) {
       return handleToggleEmergencyPause(adminEmail, req);
     }
 
+    if (action === "toggle_readonly_lockdown") {
+      if (!isRedisReady()) {
+        return NextResponse.json(
+          { error: "Redis unavailable — cannot broadcast cluster-wide read-only lockdown." },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
+      const current = await redisConnection.get("system:readonly_lockdown").catch(() => null);
+      const isCurrentlyActive = current === "1" || current === "true";
+      const nextActive = typeof body?.enable === "boolean" ? body.enable : !isCurrentlyActive;
+
+      if (nextActive) {
+        await redisConnection.set("system:readonly_lockdown", "1", "EX", 24 * 3600);
+      } else {
+        await redisConnection.del("system:readonly_lockdown");
+      }
+
+      await recordAdminAuditTrail({
+        adminEmail,
+        action: "security_toggle_readonly_lockdown",
+        targetId: "system:readonly_lockdown",
+        targetType: "system_control",
+        reason: reason || (nextActive ? "Emergency read-only lockdown enabled" : "Read-only lockdown lifted"),
+        newState: { readonlyLockdown: nextActive },
+        req,
+      }).catch(() => {});
+
+      return NextResponse.json(
+        {
+          success: true,
+          readonlyLockdown: nextActive,
+          message: nextActive
+            ? "READ-ONLY LOCKDOWN ACTIVE — non-admin API mutations are blocked (auto-expires in 24h)."
+            : "Read-only lockdown lifted. Normal writes restored.",
+        },
+        { headers: NO_STORE_HEADERS }
+      );
+    }
+
     if (action === "block_ip") {
       const targetIp = String(body?.ip || "").trim();
       const callerIp = (() => {
@@ -115,7 +156,7 @@ export async function POST(req: NextRequest) {
           { status: 400, headers: NO_STORE_HEADERS }
         );
       }
-      if (callerIp && targetIp === callerIp) {
+      if (callerIp && securitySignalsMod.canonicalizeIp(targetIp) === securitySignalsMod.canonicalizeIp(callerIp)) {
         return NextResponse.json(
           { error: "Cannot block your own current IP address." },
           { status: 400, headers: NO_STORE_HEADERS }
@@ -153,10 +194,16 @@ export async function POST(req: NextRequest) {
           ? await securitySignalsMod.listBlockedIps().catch(() => [])
           : [];
 
+      const redisWarning =
+        result.persistedToRedis === false
+          ? " (Warning: Redis unavailable — block applies only to this server instance until Redis recovers.)"
+          : "";
+
       return NextResponse.json(
         {
           success: true,
-          message: `IP ${targetIp} blocked for ${durationHours}h.`,
+          persistedToRedis: result.persistedToRedis !== false,
+          message: `IP ${result.entry?.ip || targetIp} blocked for ${durationHours}h.${redisWarning}`,
           entry: result.entry,
           blockedIps,
         },
@@ -196,10 +243,16 @@ export async function POST(req: NextRequest) {
           ? await securitySignalsMod.listBlockedIps().catch(() => [])
           : [];
 
+      const redisWarning =
+        result.persistedToRedis === false
+          ? " (Warning: Redis unavailable — other server instances may cache the block briefly.)"
+          : "";
+
       return NextResponse.json(
         {
           success: true,
-          message: `IP ${targetIp} unblocked.`,
+          persistedToRedis: result.persistedToRedis !== false,
+          message: `IP ${targetIp} unblocked.${redisWarning}`,
           blockedIps,
         },
         { headers: NO_STORE_HEADERS }
@@ -223,7 +276,7 @@ export async function POST(req: NextRequest) {
 
       const durationHours = Math.max(1, Math.min(24 * 30, Number(body?.durationHours) || 24));
       const freezeReason = reason || `Manual security freeze initiated by ${adminEmail}`;
-      const result = await freezeUserAccount(targetEmail, freezeReason, durationHours);
+      const result = await freezeUserAccount(targetEmail, freezeReason, durationHours, adminEmail);
       if (!result.success) {
         return NextResponse.json(
           { error: result.message || "Failed to freeze account." },
@@ -263,17 +316,39 @@ export async function POST(req: NextRequest) {
       }
 
       const revokedAtMs = Date.now();
+      const revokedAtIso = new Date(revokedAtMs).toISOString();
       const revokedAt = String(revokedAtMs);
       const { default: supabaseAdmin } = await import("@/lib/utils/dbAdmin");
-      await supabaseAdmin
+      const { error: dbErr } = await supabaseAdmin
         .from("users")
-        .update({ sessions_revoked_at: new Date(revokedAtMs).toISOString() })
-        .eq("email", targetEmail)
-        .then(() => {}, () => {});
+        .update({ sessions_revoked_at: revokedAtIso })
+        .eq("email", targetEmail);
+
+      if (dbErr) {
+        return NextResponse.json(
+          { error: "Failed to persist session revocation in database." },
+          { status: 500, headers: NO_STORE_HEADERS }
+        );
+      }
+
+      // Close active device session rows so Session History & Active Devices immediately reflect revocation
+      try {
+        const upd = supabaseAdmin
+          .from("user_sessions")
+          .update({ revoked_at: revokedAtIso, end_reason: "revoked" })
+          .eq("user_email", targetEmail);
+        await (typeof (upd as any)?.is === "function" ? (upd as any).is("revoked_at", null) : upd);
+      } catch {
+        // Safe before device-sessions migration deploys
+      }
+
+      let redisSynced = false;
       if (isRedisReady()) {
-        await redisConnection
-          .set(`revoked_before:${targetEmail}`, revokedAt, "EX", 30 * 24 * 3600)
-          .catch(() => {});
+        const results = await Promise.allSettled([
+          redisConnection.set(`revoked_before:${targetEmail}`, revokedAt, "EX", 30 * 24 * 3600),
+          redisConnection.set(`wallet_unlock_revoked_before:${targetEmail}`, revokedAt, "EX", 30 * 24 * 3600),
+        ]);
+        redisSynced = results.every((r) => r.status === "fulfilled");
       }
       if (typeof invalidateAuthStatusCache === "function") {
         await invalidateAuthStatusCache(targetEmail).catch(() => {});
@@ -285,14 +360,16 @@ export async function POST(req: NextRequest) {
         targetId: targetEmail,
         targetType: "user",
         reason: reason || `Sessions revoked by ${adminEmail} via Security Signals`,
-        newState: { revokedBefore: revokedAt },
+        newState: { revokedBefore: revokedAt, walletUnlockRevoked: true, redisSynced },
         req,
       }).catch(() => {});
 
       return NextResponse.json(
         {
           success: true,
-          message: `Active sessions revoked for ${targetEmail}. User must sign in again.`,
+          message: `Active sessions & Wallet PIN unlock tokens revoked for ${targetEmail}.${
+            redisSynced ? "" : " (Redis unavailable — synced via Postgres.)"
+          }`,
         },
         { headers: NO_STORE_HEADERS }
       );

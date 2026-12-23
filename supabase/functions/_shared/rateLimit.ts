@@ -32,8 +32,26 @@ export function tripUpstashQuotaCircuit(reason?: unknown): void {
 
 export interface EdgeRateLimitResult {
   allowed: boolean;
+  blockedIp?: boolean;
   remaining: number;
   retryAfter: number;
+}
+
+export function canonicalizeIpEdge(rawIp: string | null | undefined): string {
+  let clean = String(rawIp || "").trim().toLowerCase();
+  if (!clean) return "";
+  if (clean.startsWith("::ffff:")) {
+    const mapped = clean.slice(7);
+    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(mapped)) clean = mapped;
+  }
+  return clean;
+}
+
+function ipv4Subnet24Edge(ip: string): string | null {
+  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) return null;
+  const parts = ip.split(".");
+  if (!parts.every((o) => Number(o) <= 255)) return null;
+  return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
 }
 
 function checkLocalRateLimit(
@@ -74,6 +92,7 @@ export async function checkEdgeRateLimit(
   key: string,
   limit: number,
   windowSeconds: number,
+  options?: { clientIp?: string },
 ): Promise<EdgeRateLimitResult> {
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
   const token = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
@@ -85,6 +104,24 @@ export async function checkEdgeRateLimit(
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 1500);
     const redisKey = `rl:edge:${key}`;
+    const canonIp = canonicalizeIpEdge(options?.clientIp);
+    const isRealIp =
+      Boolean(canonIp) &&
+      canonIp !== "127.0.0.1" &&
+      canonIp !== "::1" &&
+      canonIp !== "localhost" &&
+      canonIp !== "unknown";
+    const subnet24 = isRealIp ? ipv4Subnet24Edge(canonIp) : null;
+
+    const commands: Array<Array<string | number>> = [
+      ["INCR", redisKey],
+      ["TTL", redisKey],
+    ];
+    if (isRealIp) {
+      commands.push(["GET", `secsig:v1:blocked_ip:${canonIp}`]);
+      if (subnet24) commands.push(["GET", `secsig:v1:blocked_ip:${subnet24}`]);
+    }
+
     const res = await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
       method: "POST",
       headers: {
@@ -92,10 +129,7 @@ export async function checkEdgeRateLimit(
         "Content-Type": "application/json",
       },
       signal: controller.signal,
-      body: JSON.stringify([
-        ["INCR", redisKey],
-        ["TTL", redisKey],
-      ]),
+      body: JSON.stringify(commands),
     });
     clearTimeout(timeout);
 
@@ -118,6 +152,13 @@ export async function checkEdgeRateLimit(
         tripUpstashQuotaCircuit(pipelineErr);
       }
       return checkLocalRateLimit(key, limit, windowSeconds);
+    }
+    if (isRealIp) {
+      const exactHit = Boolean(results?.[2]?.result);
+      const subnetHit = Boolean(subnet24 && results?.[3]?.result);
+      if (exactHit || subnetHit) {
+        return { allowed: false, blockedIp: true, remaining: 0, retryAfter: 3600 };
+      }
     }
     const count = Number(results?.[0]?.result ?? 0);
     let ttl = Number(results?.[1]?.result ?? -1);

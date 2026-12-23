@@ -88,7 +88,7 @@ export default function PublishHighlightPaymentModal({
       return;
     }
     if (hasInsufficientWallet) {
-      setErrorMsg("Insufficient wallet balance. Please select Card / Bank Transfer to proceed.");
+      setErrorMsg("Insufficient fund");
       return;
     }
     setWalletPin("");
@@ -103,7 +103,7 @@ export default function PublishHighlightPaymentModal({
     if (isSubmitting || inFlightRef.current) return;
 
     if (!isFree && hasInsufficientWallet) {
-      setErrorMsg("Insufficient wallet balance. Please choose Card / Bank Transfer to pay.");
+      setErrorMsg("Insufficient fund");
       return;
     }
 
@@ -316,7 +316,7 @@ export default function PublishHighlightPaymentModal({
 
                 {hasInsufficientWallet && (
                   <div className={styles.insufficientWarning}>
-                    Insufficient wallet balance. Please select Card / Bank Transfer to proceed.
+                    Insufficient fund
                   </div>
                 )}
               </>

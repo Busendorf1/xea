@@ -6,6 +6,8 @@ import AdCard, { type Ad } from "../ui/AdCard";
 import type { AdReportType } from "../ui/AdOptionsMenu";
 import type { InteractionData } from "@/lib/hooks/useFeedActions";
 import type { ViewerProfileState } from "@/lib/hooks/useViewerProfile";
+import type { BookmarkNudgeItem } from "@/lib/bookmarks/bookmarkNudgeScheduler";
+import BookmarkNudgeStrip from "./BookmarkNudgeStrip";
 import styles from "./page.module.css";
 
 interface FeedVirtualizedGridProps {
@@ -22,6 +24,9 @@ interface FeedVirtualizedGridProps {
   onMarkSeen: (ad: Ad) => Promise<boolean>;
   onShare: (id: string) => void;
   onDismiss: (adId: string, advertiserEmail?: string, reportType?: AdReportType) => void;
+  bookmarkNudgeItem?: BookmarkNudgeItem | null;
+  onOpenBookmarks?: () => void;
+  onDismissBookmarkNudge?: () => void;
 }
 
 interface VirtualRowWrapperProps {
@@ -81,7 +86,12 @@ export default function FeedVirtualizedGrid({
   onMarkSeen,
   onShare,
   onDismiss,
+  bookmarkNudgeItem = null,
+  onOpenBookmarks,
+  onDismissBookmarkNudge,
 }: FeedVirtualizedGridProps) {
+  const nudgeAfterIndex =
+    bookmarkNudgeItem && displayFeed.length > 0 ? Math.min(2, displayFeed.length - 1) : -1;
   const gridRef = useRef<HTMLDivElement | null>(null);
   const totalSize = virtualizer.getTotalSize();
 
@@ -119,6 +129,16 @@ export default function FeedVirtualizedGrid({
               onShare={onShare}
               onDismiss={onDismiss}
             />
+            {bookmarkNudgeItem &&
+              virtualRow.index === nudgeAfterIndex &&
+              onOpenBookmarks &&
+              onDismissBookmarkNudge && (
+                <BookmarkNudgeStrip
+                  item={bookmarkNudgeItem}
+                  onOpenBookmarks={onOpenBookmarks}
+                  onDismiss={onDismissBookmarkNudge}
+                />
+              )}
           </VirtualRowWrapper>
         );
       })}

@@ -28,8 +28,21 @@ export async function handleGetUserDetails(searchParams: URLSearchParams) {
     return NextResponse.json({ error: "userId or email is required" }, { status: 400 });
   }
 
-  const dbClient = supabaseReadOnly || supabaseAdmin;
-  let userQuery = dbClient.from("users").select("*");
+  const fresh = searchParams.get("fresh") === "true" || searchParams.get("fresh") === "1";
+  const cacheKey = `admin:user_detail:v1:${userId ? `id:${userId}` : `em:${(userEmail || "").toLowerCase().trim()}`}`;
+  if (!fresh && isRedisReady()) {
+    try {
+      const cachedRaw = await redisConnection.get(cacheKey);
+      if (cachedRaw) {
+        return NextResponse.json({ ...JSON.parse(cachedRaw), cached: true });
+      }
+    } catch {}
+  }
+
+  const dbClient = fresh ? supabaseAdmin : supabaseReadOnly || supabaseAdmin;
+  const ADMIN_USER_DETAIL_COLS =
+    'id, email, username, "firstName", "lastName", business_name, "profileImage", country, state, location, phone, gender, monetized, monetization_clicks, monetization_type, monetized_until, monetized_at, has_cancelled_monetization, balance, withdrawal, atw_tier, atw_score, referral_code, is_agent, agent_banned_until, agent_ban_reason, agent_registered_at, is_career, is_affiliate, affiliate_role, suspended_until, suspension_reason, created_at, last_active_at';
+  let userQuery = dbClient.from("users").select(ADMIN_USER_DETAIL_COLS);
   if (userId) {
     userQuery = userQuery.eq("id", userId);
   } else {
@@ -45,6 +58,15 @@ export async function handleGetUserDetails(searchParams: URLSearchParams) {
 
   const { getAgentNetworkData, checkIsUserAgent } = await import("../agentSystem");
 
+  const USER_AD_PENDING_COLS =
+    "id, user_email, ad_type, product_name, ad_content, status, is_paused, is_bidded, bid_price, total_cost, boosted_amount, impressions, admin_statement, created_at";
+  const USER_AD_ACTIVE_COLS =
+    "id, user_email, ad_type, product_name, ad_content, is_paused, is_bidded, bid_price, total_cost, boosted_amount, impressions, impression_count, mutual_adds_count, admin_statement, created_at, completed_at";
+  const USER_HL_PENDING_COLS =
+    "id, user_email, title, content, interest, status, is_paused, is_bidded, bid_price, total_cost, boosted_amount, campaign_days, admin_statement, created_at";
+  const USER_HL_ACTIVE_COLS =
+    "id, user_email, title, content, interest, is_paused, is_bidded, bid_price, total_cost, boosted_amount, campaign_days, impression_count, total_clicks, admin_statement, created_at";
+
   const [statementRes, networkTree, agentStatus, adsRes, activeAdsRes, newsRes, activeNewsRes, referralsRes] = await Promise.all([
     dbClient
       .from("payments")
@@ -54,11 +76,16 @@ export async function handleGetUserDetails(searchParams: URLSearchParams) {
       .limit(200),
     getAgentNetworkData(emailLower),
     checkIsUserAgent(emailLower),
-    dbClient.from("adds").select("*").eq("user_email", emailLower).order("created_at", { ascending: false }).limit(30),
-    dbClient.from("addsactive").select("*").eq("user_email", emailLower).order("created_at", { ascending: false }).limit(30),
-    dbClient.from("news").select("*").eq("user_email", emailLower).order("created_at", { ascending: false }).limit(30),
-    dbClient.from("newsactive").select("*").eq("user_email", emailLower).order("created_at", { ascending: false }).limit(30),
-    dbClient.from("referrals").select("*").eq("referrer_email", emailLower).order("created_at", { ascending: false }).limit(50),
+    dbClient.from("adds").select(USER_AD_PENDING_COLS).eq("user_email", emailLower).order("created_at", { ascending: false }).limit(30),
+    dbClient.from("addsactive").select(USER_AD_ACTIVE_COLS).eq("user_email", emailLower).order("created_at", { ascending: false }).limit(30),
+    dbClient.from("news").select(USER_HL_PENDING_COLS).eq("user_email", emailLower).order("created_at", { ascending: false }).limit(30),
+    dbClient.from("newsactive").select(USER_HL_ACTIVE_COLS).eq("user_email", emailLower).order("created_at", { ascending: false }).limit(30),
+    dbClient
+      .from("referrals")
+      .select("id, referrer_email, referred_email, status, total_commission_earned, created_at")
+      .eq("referrer_email", emailLower)
+      .order("created_at", { ascending: false })
+      .limit(50),
   ]);
 
   const special = getSpecialRoleProfile(emailLower, user);
@@ -71,7 +98,7 @@ export async function handleGetUserDetails(searchParams: URLSearchParams) {
     0
   );
 
-  return NextResponse.json({
+  const detailPayload = {
     user: {
       ...user,
       is_agent: agentStatus.isAgent,
@@ -97,7 +124,13 @@ export async function handleGetUserDetails(searchParams: URLSearchParams) {
       news: newsList,
       activeNews: activeNewsList,
     },
-  });
+  };
+  if (isRedisReady()) {
+    redisConnection
+      .set(cacheKey, JSON.stringify(detailPayload), "EX", 30)
+      .catch(() => {});
+  }
+  return NextResponse.json(detailPayload);
 }
 
 export async function handleExportUserStatement(searchParams: URLSearchParams) {

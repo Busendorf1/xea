@@ -1,0 +1,245 @@
+/* components/AdminDashboardClient/market/BidBoostSectorsSection.module.css */
+
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.notice {
+  padding: 0.75rem 1rem;
+  border-radius: 10px;
+  background-color: var(--surface-muted, #f5f5f3);
+  border: 1px solid var(--divider-hairline);
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+}
+
+:global(.dark) .notice,
+:global([data-theme="dark"]) .notice {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.sectorGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+@media (max-width: 960px) {
+  .sectorGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sectorCard {
+  padding: 1.25rem;
+  border-radius: 12px;
+  border: 1px solid var(--divider-hairline);
+  background-color: var(--background);
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.sectorCardHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.sectorEyebrow {
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.sectorCountBadge {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--foreground);
+  background-color: var(--surface-muted, #f5f5f3);
+  padding: 0.2rem 0.55rem;
+  border-radius: 9999px;
+  font-variant-numeric: tabular-nums;
+}
+
+:global(.dark) .sectorCountBadge,
+:global([data-theme="dark"]) .sectorCountBadge {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.primaryAmount {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+
+.metricList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  border-top: 1px solid var(--divider-hairline);
+  padding-top: 0.75rem;
+}
+
+.metricRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: var(--font-size-xs);
+}
+
+.metricKey {
+  color: var(--text-muted);
+}
+
+.metricVal {
+  color: var(--foreground);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.metricValStrong {
+  color: var(--foreground);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.filterRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.pillGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.filterPill {
+  padding: 0.4rem 0.85rem;
+  border-radius: 9999px;
+  border: 1px solid var(--divider-hairline);
+  background-color: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.filterPillActive {
+  background-color: var(--foreground);
+  color: var(--background);
+  border-color: var(--foreground);
+}
+
+.summaryMeta {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.tableWrap {
+  width: 100%;
+  overflow-x: auto;
+  border-top: 1px solid var(--divider-hairline);
+  border-bottom: 1px solid var(--divider-hairline);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-xs);
+}
+
+.th {
+  text-align: left;
+  padding: 0.75rem 0.65rem;
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--divider-hairline);
+  white-space: nowrap;
+}
+
+.thNum {
+  text-align: right;
+}
+
+.tr {
+  border-bottom: 1px solid var(--divider-hairline);
+  cursor: pointer;
+}
+
+.tr:last-child {
+  border-bottom: none;
+}
+
+.tr:hover {
+  background-color: var(--surface-muted, #f5f5f3);
+}
+
+:global(.dark) .tr:hover,
+:global([data-theme="dark"]) .tr:hover {
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+.td {
+  padding: 0.8rem 0.65rem;
+  color: var(--foreground);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.tdNum {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.accountPrimary {
+  display: block;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.accountSecondary {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--font-size-2xs);
+  margin-top: 0.1rem;
+}
+
+.sectorTag {
+  display: inline-block;
+  padding: 0.18rem 0.5rem;
+  border-radius: 9999px;
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  background-color: var(--surface-muted, #f5f5f3);
+  color: var(--foreground);
+  border: 1px solid var(--divider-hairline);
+}
+
+:global(.dark) .sectorTag,
+:global([data-theme="dark"]) .sectorTag {
+  background-color: rgba(255, 255, 255, 0.07);
+}

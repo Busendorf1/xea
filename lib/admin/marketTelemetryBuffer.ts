@@ -393,6 +393,21 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
         if (!rpcErr) {
           flushedCtaClicks += deltas.reduce((s, d) => s + d, 0);
           chunkKeys.forEach((k) => committedClickFields.add(k));
+          // Mirror committed CTA clicks to ClickHouse for long-term OLAP analytics (non-blocking)
+          import("@/lib/clickhouse")
+            .then((ch) =>
+              typeof ch.streamCtaClicksToClickHouse === "function"
+                ? ch.streamCtaClicksToClickHouse(
+                    adIds.map((adId, idx) => ({
+                      ad_id: adId,
+                      user_email: userEmails[idx],
+                      click_type: clickTypes[idx],
+                      click_delta: deltas[idx],
+                    }))
+                  )
+                : false
+            )
+            .catch(() => {});
           const removed = await hdelFields(procClickKey, chunkKeys);
           await clearPendingForChunk();
           if (!removed) {
@@ -423,6 +438,20 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
             break;
           }
           chunkKeys.forEach((k) => committedClickFields.add(k));
+          import("@/lib/clickhouse")
+            .then((ch) =>
+              typeof ch.streamCtaClicksToClickHouse === "function"
+                ? ch.streamCtaClicksToClickHouse(
+                    adIds.map((adId, idx) => ({
+                      ad_id: adId,
+                      user_email: userEmails[idx],
+                      click_type: clickTypes[idx],
+                      click_delta: deltas[idx],
+                    }))
+                  )
+                : false
+            )
+            .catch(() => {});
           const removed = await hdelFields(procClickKey, chunkKeys);
           await clearPendingForChunk();
           if (!removed) {

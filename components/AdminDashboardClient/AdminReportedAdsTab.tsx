@@ -80,7 +80,7 @@ export const AdminReportedAdsTab = React.memo(function AdminReportedAdsTab({
               <div key={report.id} className={styles.cardItem}>
                 <div className={styles.cardHeader}>
                   <div>
-                    <h3 className={styles.cardTitle}>Report ID: {report.id.slice(0, 8)}</h3>
+                    <h3 className={styles.cardTitle}>Report ID: {String(report.id || "").slice(0, 8)}</h3>
                     <span className={styles.cardMeta}>
                       Reported by: <strong className={styles.textForeground}>{report.reporter_email}</strong> · Reported on{" "}
                       {new Date(report.created_at).toLocaleString("en-GB", {
@@ -92,8 +92,8 @@ export const AdminReportedAdsTab = React.memo(function AdminReportedAdsTab({
                       })}
                     </span>
                   </div>
-                  <span className={getReportStatusBadgeClass(report.status)}>
-                    {report.status.toUpperCase()}
+                  <span className={getReportStatusBadgeClass(report.status || "pending")}>
+                    {String(report.status || "pending").toUpperCase()}
                   </span>
                 </div>
 

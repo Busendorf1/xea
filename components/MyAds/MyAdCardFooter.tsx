@@ -86,6 +86,7 @@ export default function MyAdCardFooter({
   onOpenBookmarkReminder,
   isUnsuccessful = false,
 }: MyAdCardFooterProps) {
+  const pendingPitchCount = Math.max(0, Number(ad.pending_pitch_count ?? 0));
   return (
     <div className={styles.rowFooter}>
       <div className={`${styles.footerLeftGroup} ${styles.footerLeftGroupInner}`}>
@@ -269,15 +270,39 @@ export default function MyAdCardFooter({
               Share
             </button>
             {onOpenBookmarkReminder && (
-              <button
-                type="button"
-                disabled={actionLoading}
-                onClick={() => onOpenBookmarkReminder(ad)}
-                className={styles.shareAdBtn}
-                title="Remind users that saved to take action later"
-              >
-                <Bookmark size={12} /> Remind ({Math.max(0, Number(ad.bookmark_count ?? 0))})
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={actionLoading}
+                  onClick={() => onOpenBookmarkReminder(ad)}
+                  className={styles.shareAdBtn}
+                  title="Remind users that saved to take action later"
+                >
+                  <Bookmark size={12} /> Remind ({Math.max(0, Number(ad.bookmark_count ?? 0))})
+                </button>
+                <a
+                  href={`/pitch-requests?adId=${encodeURIComponent(ad.id)}`}
+                  className={`${styles.shareAdBtn} ${styles.editAdBtn}`}
+                  title={
+                    pendingPitchCount > 0
+                      ? `${pendingPitchCount} pitch request${pendingPitchCount === 1 ? "" : "s"} awaiting reply`
+                      : "View buyers who requested a personal pitch"
+                  }
+                >
+                  <span>
+                    Pitch request ({Math.max(0, Number(ad.pitch_request_count ?? 0))}/
+                    {Math.max(0, Number(ad.bookmark_count ?? 0))})
+                  </span>
+                  {pendingPitchCount > 0 && (
+                    <>
+                      <span className={styles.pendingPitchDot} aria-hidden="true" />
+                      <span className={styles.pendingPitchText}>
+                        {pendingPitchCount} awaiting
+                      </span>
+                    </>
+                  )}
+                </a>
+              </>
             )}
             <a
               href="/logged-in"
@@ -359,15 +384,39 @@ export default function MyAdCardFooter({
               Share
             </button>
             {onOpenBookmarkReminder && (
-              <button
-                type="button"
-                disabled={actionLoading}
-                onClick={() => onOpenBookmarkReminder(ad)}
-                className={styles.shareAdBtn}
-                title="Remind users that saved to take action later"
-              >
-                <Bookmark size={12} /> Remind ({Math.max(0, Number(ad.bookmark_count ?? 0))})
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={actionLoading}
+                  onClick={() => onOpenBookmarkReminder(ad)}
+                  className={styles.shareAdBtn}
+                  title="Remind users that saved to take action later"
+                >
+                  <Bookmark size={12} /> Remind ({Math.max(0, Number(ad.bookmark_count ?? 0))})
+                </button>
+                <a
+                  href={`/pitch-requests?adId=${encodeURIComponent(ad.id)}`}
+                  className={`${styles.shareAdBtn} ${styles.editAdBtn}`}
+                  title={
+                    pendingPitchCount > 0
+                      ? `${pendingPitchCount} pitch request${pendingPitchCount === 1 ? "" : "s"} awaiting reply`
+                      : "View buyers who requested a personal pitch"
+                  }
+                >
+                  <span>
+                    Pitch request ({Math.max(0, Number(ad.pitch_request_count ?? 0))}/
+                    {Math.max(0, Number(ad.bookmark_count ?? 0))})
+                  </span>
+                  {pendingPitchCount > 0 && (
+                    <>
+                      <span className={styles.pendingPitchDot} aria-hidden="true" />
+                      <span className={styles.pendingPitchText}>
+                        {pendingPitchCount} awaiting
+                      </span>
+                    </>
+                  )}
+                </a>
+              </>
             )}
             <Button
               type="button"

@@ -1,0 +1,93 @@
+/**
+ * Strict validation for 1:1 buyer-requested advertiser Pitch messages.
+ * - Maximum 500 characters
+ * - Plain text sales punctuation/currency only
+ * - Blocks HTML/script tags, SQL injection patterns, URLs/domains, emails, and emojis
+ */
+
+export const MAX_PITCH_MESSAGE_LENGTH = 500;
+export const PITCH_READ_MORE_THRESHOLD = 160;
+export const PITCH_COACHING_HINT =
+  "One shot: highlight your offer, delivery, or guarantee, and urge them to tap WhatsApp, Call, or your main action button above so they do not miss out.";
+export const PITCH_TEMPLATE_TEXT =
+  "Thanks for requesting a pitch! We have a special offer ready for you with fast delivery and reliable support. Spots and pricing are limited, so do not miss out. Tap our WhatsApp, Call, or main action button on this ad now to message us and claim yours today.";
+
+const SAFE_PITCH_CHAR_REGEX = /^[A-Za-z0-9\s.,?!'\u2019\-:/()%$\u20A6&+"]+$/;
+const URL_OR_DOMAIN_REGEX =
+  /\/\/|\b(?:https?|ftp|www|wa\.me|t\.me|bit\.ly|tinyurl|goo\.gl|youtu\.be|linktr\.ee)\b|\b[a-z0-9-]{2,}\.(?:com|net|org|ng|io|co|app|me|ly|xyz|info|biz|shop|store|site|online)\b/i;
+const EMAIL_ADDRESS_REGEX = /[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}/i;
+const PHONE_NUMBER_REGEX = /(?:\+?\d[\s\-().]*){10,15}/;
+const SCRIPT_OR_SQL_PATTERN_REGEX =
+  /(?:<\s*script|<\s*\/?\s*[a-z]|javascript\s*:|vbscript\s*:|data\s*:\s*(?:text|image|application|video|audio|xml|multipart)|onerror\s*=|onload\s*=|onclick\s*=|--|\/\*|\*\/|;\s*(?:drop|delete|insert|update|alter|union|select)|union\s+select|drop\s+table|insert\s+into|delete\s+from|alter\s+table|truncate\s+table|select\s+\*\s+from)/i;
+
+export interface PitchValidationResult {
+  valid: boolean;
+  sanitized: string;
+  error?: string;
+}
+
+export function validatePitchMessage(rawInput: unknown): PitchValidationResult {
+  if (typeof rawInput !== "string") {
+    return { valid: false, sanitized: "", error: "Please enter a pitch message." };
+  }
+
+  const normalized = rawInput.replace(/\r\n?/g, "\n").replace(/\t+/g, " ").replace(/[ ]{2,}/g, " ").trim();
+
+  if (!normalized) {
+    return { valid: false, sanitized: "", error: "Pitch message cannot be empty." };
+  }
+
+  if (normalized.length > MAX_PITCH_MESSAGE_LENGTH) {
+    return {
+      valid: false,
+      sanitized: normalized.slice(0, MAX_PITCH_MESSAGE_LENGTH),
+      error: `Pitch must be ${MAX_PITCH_MESSAGE_LENGTH} characters or fewer.`,
+    };
+  }
+
+  if (!SAFE_PITCH_CHAR_REGEX.test(normalized)) {
+    return {
+      valid: false,
+      sanitized: normalized,
+      error:
+        "Use letters, numbers, and basic punctuation (. , ? ! ' - : / ( ) % $ ₦ & + \") only. Links, scripts, emails, and emojis are blocked.",
+    };
+  }
+
+  if (EMAIL_ADDRESS_REGEX.test(normalized)) {
+    return {
+      valid: false,
+      sanitized: normalized,
+      error: "Email addresses are not allowed in pitch messages for privacy.",
+    };
+  }
+
+  if (PHONE_NUMBER_REGEX.test(normalized)) {
+    return {
+      valid: false,
+      sanitized: normalized,
+      error: "Phone numbers are not allowed in pitch messages for privacy.",
+    };
+  }
+
+  if (URL_OR_DOMAIN_REGEX.test(normalized)) {
+    return {
+      valid: false,
+      sanitized: normalized,
+      error: "Links or website addresses are not allowed in pitch messages.",
+    };
+  }
+
+  if (SCRIPT_OR_SQL_PATTERN_REGEX.test(normalized)) {
+    return {
+      valid: false,
+      sanitized: normalized,
+      error: "Pitch contains blocked syntax.",
+    };
+  }
+
+  return {
+    valid: true,
+    sanitized: normalized,
+  };
+}

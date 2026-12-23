@@ -202,7 +202,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l4: {
     id: 'listener_l4',
     aiMessage:
-      `Once your available balance reaches ₦${MIN_BALANCE_TO_WITHDRAW_NGN} (₦${MIN_WITHDRAWAL_NGN} minimum withdrawal plus a ₦${MIN_WALLET_RESERVE_NGN} unwithdrawable wallet reserve) or $1 USD equivalent and stays below your ATW holding cap, tap Request Withdrawal. Enter your bank details, 4 digit Wallet PIN, and registered phone number.`,
+      `Once your available balance reaches ₦${MIN_BALANCE_TO_WITHDRAW_NGN} (₦${MIN_WITHDRAWAL_NGN} minimum withdrawal plus the ₦${MIN_WALLET_RESERVE_NGN} Paayh Platform Payment Rail and Maintenance Fee minimum balance) or $1 USD equivalent and stays below your ATW holding cap, tap Request Withdrawal. Enter your bank details, 4 digit Wallet PIN, and registered phone number.`,
     referralLink: {
       label: 'Read Banking Settlement FAQs',
       url: '/faq',

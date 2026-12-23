@@ -10,6 +10,8 @@ import {
   isWeakWalletPin,
   recordFailedPinAttempt,
 } from "@/lib/security/walletPinHelper";
+import { getRawDeviceIdFromRequest, hashDeviceId, parseDeviceMetadata } from "@/lib/security/deviceSessions";
+import { recordUserSecurityEvent } from "@/lib/security/sessionHistoryService";
 
 const SECURITY_HOLD_SECONDS = 24 * 60 * 60; // 24 hours
 
@@ -136,6 +138,7 @@ export async function saveUserPinHashWithSecurityHold(params: {
   pinAttemptBucket: string;
   resetAttemptBucket: string;
   reason: "change" | "reset";
+  req?: NextRequest;
 }): Promise<{ securityHoldUntil: string; error: any }> {
   const {
     userId,
@@ -242,9 +245,21 @@ export async function saveUserPinHashWithSecurityHold(params: {
     .then(() => invalidateUserNotificationCaches(emailLower).catch(() => {}))
     .catch(() => {});
 
+  const rawDev = params.req ? getRawDeviceIdFromRequest(params.req) : null;
+  const devMeta = params.req ? parseDeviceMetadata(params.req) : null;
+  const securityEventPromise = recordUserSecurityEvent({
+    email: emailLower,
+    eventType: reason === "change" ? "pin_changed" : "pin_reset",
+    deviceIdHash: rawDev ? hashDeviceId(rawDev) : null,
+    deviceName: devMeta?.deviceName ?? null,
+    approxLocation: devMeta?.approxLocation ?? null,
+    clientType: devMeta?.clientType ?? null,
+  });
+
   await Promise.all([
     redisCleanupPromise,
     notificationPromise,
+    securityEventPromise,
     invalidateCachedProfile(emailLower).catch(() => {}),
   ]);
 
@@ -404,6 +419,7 @@ export async function handleWalletPinReset(params: {
     pinAttemptBucket,
     resetAttemptBucket,
     reason: "reset",
+    req,
   });
 
   if (updateErr) {

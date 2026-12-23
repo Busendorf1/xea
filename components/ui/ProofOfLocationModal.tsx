@@ -274,7 +274,7 @@ export default function ProofOfLocationModal({
             </div>
 
             <p className={styles.subtitle}>
-              GPS verification is required to ensure ads reach genuine people in their targeted region and keep payouts fair.
+              Verify your GPS for local reach and fair payouts. Raw coordinates are securely hashed for privacy.
             </p>
 
             <AnimatePresence mode="popLayout">
@@ -343,7 +343,7 @@ export default function ProofOfLocationModal({
                   </AnimatePresence>
                 </motion.span>
                 <span className={styles.agreementText}>
-                  I agree to verify my location with GPS
+                  Verify my location with GPS
                 </span>
               </motion.button>
 
@@ -374,7 +374,7 @@ export default function ProofOfLocationModal({
                 }}
                 className={styles.skipBtn}
               >
-                Skip for now (Feed will be empty)
+                Skip for now (empty feed)
               </button>
               <motion.a
                 href="/user/logout"

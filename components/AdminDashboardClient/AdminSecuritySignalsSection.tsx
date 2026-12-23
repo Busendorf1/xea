@@ -71,6 +71,7 @@ interface SecuritySignalsResponse {
   recentEvents: RecentEvent[];
   blockedIps?: BlockedIpEntry[];
   transfersPaused?: boolean;
+  readonlyLockdown?: boolean;
 }
 
 interface AdminSecuritySignalsSectionProps {
@@ -135,6 +136,9 @@ export default function AdminSecuritySignalsSection({
   const [refreshing, setRefreshing] = useState(false);
   const [actionBusyKey, setActionBusyKey] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [manualIp, setManualIp] = useState("");
+  const [manualIpHours, setManualIpHours] = useState("24");
+  const [manualEmail, setManualEmail] = useState("");
   const mountedRef = useRef(true);
   const activeAbortRef = useRef<AbortController | null>(null);
 
@@ -229,6 +233,7 @@ export default function AdminSecuritySignalsSection({
   const blockedIps = data?.blockedIps || [];
   const blockedIpSet = new Set(blockedIps.map((b) => b.ip));
   const transfersPaused = Boolean(data?.transfersPaused);
+  const readonlyLockdown = Boolean(data?.readonlyLockdown);
   const statusDisplay = error && !data ? "Unavailable" : data ? (data.available ? STATUS_LABEL[overall] : "Unknown") : "—";
 
   return (
@@ -309,7 +314,7 @@ export default function AdminSecuritySignalsSection({
             <p className={styles.edSectionEyebrow}>Intrusion Detection</p>
             <h2 className={styles.edSectionTitle}>Security Signals &amp; Response Playbook</h2>
           </div>
-          <div style={{ display: "flex", gap: "0.6rem", alignItems: "center" }}>
+          <div className={s.headerControls}>
             <span className={`${s.statusPill} ${error ? s.critical : data?.available ? statusClass(overall) : ""}`}>
               {overall === "ok" && !error ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
               {error ? "Telemetry degraded" : data ? (data.available ? STATUS_LABEL[overall] : "Telemetry offline") : "Loading"}
@@ -347,7 +352,10 @@ export default function AdminSecuritySignalsSection({
               )}
             </span>
             <span className={s.mutedText}>
-              Use immediate containment below during an active hack, wallet drain, or credential stuffing spike.
+              <strong>Emergency Pause Funds:</strong> halts P2P transfers &amp; withdrawals only.{" "}
+              <strong>Read-Only Lockdown:</strong> blocks all non-admin writes (posts, edits, wallet
+              actions, transfers) across every server for up to 24h while keeping reads online
+              (requires Redis to broadcast cluster-wide).
             </span>
           </div>
           <div className={s.containmentActions}>
@@ -370,6 +378,25 @@ export default function AdminSecuritySignalsSection({
             >
               {transfersPaused ? "Request Unpause (Dual-Auth)" : "Emergency Pause Funds"}
             </Button>
+            <Button
+              type="button"
+              variant={readonlyLockdown ? "outline" : "danger"}
+              size="sm"
+              loading={actionBusyKey === "toggle_readonly_lockdown"}
+              disabled={actionBusyKey !== null}
+              icon={<ShieldAlert size={14} />}
+              onClick={() =>
+                void runContainmentAction(
+                  "toggle_readonly_lockdown",
+                  { action: "toggle_readonly_lockdown", enable: !readonlyLockdown },
+                  readonlyLockdown
+                    ? "Lift platform-wide Read-Only Lockdown and restore normal API writes?"
+                    : "SEVERE BREACH MODE: Block ALL non-admin API writes platform-wide for up to 24h?"
+                )
+              }
+            >
+              {readonlyLockdown ? "Lift Read-Only Lockdown" : "Read-Only Lockdown"}
+            </Button>
             {onOpenReconciliation && (
               <Button
                 type="button"
@@ -381,6 +408,124 @@ export default function AdminSecuritySignalsSection({
                 Open Reconciliation
               </Button>
             )}
+          </div>
+        </div>
+
+        {/* Manual Instant Containment Form */}
+        <div className={s.manualGrid}>
+          <div>
+            <div className={s.manualRow}>
+              <input
+                type="text"
+                className={s.manualInput}
+                placeholder="IP or /24 subnet (e.g. 198.51.100.7 or .0/24)"
+                value={manualIp}
+                onChange={(e) => setManualIp(e.target.value)}
+                aria-label="IP address or /24 subnet to block"
+              />
+              <select
+                className={s.manualSelect}
+                value={manualIpHours}
+                onChange={(e) => setManualIpHours(e.target.value)}
+                aria-label="Block duration"
+              >
+                <option value="1">1h</option>
+                <option value="24">24h</option>
+                <option value="168">7d</option>
+                <option value="720">30d</option>
+              </select>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                loading={actionBusyKey === "manual:block_ip"}
+                disabled={actionBusyKey !== null || !manualIp.trim()}
+                icon={<Ban size={13} />}
+                onClick={() => {
+                  const target = manualIp.trim();
+                  const hrs = Number(manualIpHours) || 24;
+                  void runContainmentAction(
+                    "manual:block_ip",
+                    {
+                      action: "block_ip",
+                      ip: target,
+                      durationHours: hrs,
+                      reason: "Manual containment block from Admin Security Signals",
+                    },
+                    `Block IP ${target} across the platform for ${hrs} hour(s)?`
+                  ).then(() => setManualIp(""));
+                }}
+              >
+                Block IP
+              </Button>
+            </div>
+            <p className={s.fieldHint}>
+              Copy IPs from <strong>Top offending IPs</strong> (expand any signal below) or{" "}
+              <strong>Recent security events</strong>. Use <code>.0/24</code> to block a whole
+              datacenter/scraper range. Because attackers can switch VPN/proxy IPs, always pair IP
+              blocks with <strong>Revoke</strong> / <strong>Freeze 24h</strong> on the account.
+            </p>
+          </div>
+          <div>
+            <div className={s.manualRow}>
+              <input
+                type="email"
+                className={s.manualInput}
+                placeholder="Compromised user email"
+                value={manualEmail}
+                onChange={(e) => setManualEmail(e.target.value)}
+                aria-label="User email for instant containment"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                loading={actionBusyKey === "manual:revoke"}
+                disabled={actionBusyKey !== null || !manualEmail.trim().includes("@")}
+                icon={<LogOut size={13} />}
+                onClick={() => {
+                  const target = manualEmail.trim().toLowerCase();
+                  void runContainmentAction(
+                    "manual:revoke",
+                    {
+                      action: "revoke_sessions",
+                      email: target,
+                      reason: "Manual session & PIN-unlock revocation from Admin",
+                    },
+                    `Revoke all active sessions & Wallet PIN unlock tokens for ${target}?`
+                  );
+                }}
+              >
+                Revoke
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                loading={actionBusyKey === "manual:freeze"}
+                disabled={actionBusyKey !== null || !manualEmail.trim().includes("@")}
+                icon={<UserX size={13} />}
+                onClick={() => {
+                  const target = manualEmail.trim().toLowerCase();
+                  void runContainmentAction(
+                    "manual:freeze",
+                    {
+                      action: "freeze_account",
+                      email: target,
+                      durationHours: 24,
+                      reason: "Manual 24h security freeze from Admin",
+                    },
+                    `Freeze ${target} for 24h and revoke all sessions immediately?`
+                  ).then(() => setManualEmail(""));
+                }}
+              >
+                Freeze 24h
+              </Button>
+            </div>
+            <p className={s.fieldHint}>
+              Stops compromised accounts even when they switch VPNs or devices: invalidates active
+              sessions and Wallet PIN unlocks immediately.
+            </p>
           </div>
         </div>
 
@@ -451,7 +596,7 @@ export default function AdminSecuritySignalsSection({
                     </div>
                     {sig.topIps.length > 0 && (
                       <>
-                        <p className={s.mutedText} style={{ marginBottom: "0.35rem" }}>
+                        <p className={`${s.mutedText} ${s.topIpsLabel}`}>
                           Top source IPs (last ~2h):
                         </p>
                         <ul className={s.ipList}>
@@ -544,7 +689,7 @@ export default function AdminSecuritySignalsSection({
         {/* Active IP Blocks */}
         {blockedIps.length > 0 && (
           <div className={s.blockedPanel}>
-            <h3 className={s.eventsTitle} style={{ margin: 0 }}>
+            <h3 className={`${s.eventsTitle} ${s.blockedPanelTitle}`}>
               Active IP Blocks ({blockedIps.length})
             </h3>
             <ul className={s.blockedList}>

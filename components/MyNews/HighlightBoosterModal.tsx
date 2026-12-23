@@ -126,8 +126,8 @@ export default function HighlightBoosterModal({
     ) {
       onClose();
       onShowNotice(
-        "Insufficient Wallet Balance",
-        `Your wallet balance (${formatMoney(userBalance)}) is insufficient to cover this highlight boost (${formatMoney(totalCost)}). Please choose Card / Bank Transfer or fund your wallet.`
+        "Insufficient fund",
+        "Insufficient fund"
       );
       return;
     }
@@ -158,8 +158,8 @@ export default function HighlightBoosterModal({
       setShowBoosterPaymentConfirmModal(false);
       onClose();
       onShowNotice(
-        "Insufficient Wallet Balance",
-        `Your wallet balance (${formatMoney(userBalance)}) is insufficient to cover this highlight boost (${formatMoney(totalCost)}). Please choose Card / Bank Transfer or fund your wallet.`
+        "Insufficient fund",
+        "Insufficient fund"
       );
       return;
     }
@@ -220,8 +220,8 @@ export default function HighlightBoosterModal({
       const rawError = e.message || "An error occurred while boosting your highlight.";
       const isInsufficient = rawError.toLowerCase().includes("insufficient");
       onShowNotice(
-        isInsufficient ? "Insufficient Wallet Balance" : "Boost Notice",
-        rawError
+        isInsufficient ? "Insufficient fund" : "Boost Notice",
+        isInsufficient ? "Insufficient fund" : rawError
       );
     } finally {
       setBoosting(false);

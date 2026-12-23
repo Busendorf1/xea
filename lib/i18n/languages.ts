@@ -1,0 +1,196 @@
+// 100% CLIENT-SAFE: Language registry & preference persistence for Paayh.
+
+export type LanguageCode =
+  | "en"
+  | "pcm"
+  | "yo"
+  | "ig"
+  | "ha"
+  | "fr"
+  | "es"
+  | "pt"
+  | "ar"
+  | "sw"
+  | "de"
+  | "zh-CN"
+  | "hi";
+
+export type LanguageStatus = "available" | "beta" | "coming_soon";
+
+export interface PaayhLanguage {
+  code: LanguageCode;
+  name: string;
+  nativeName: string;
+  regionLabel: string;
+  dir: "ltr" | "rtl";
+  status: LanguageStatus;
+  translationMethod: string;
+}
+
+export const LANGUAGE_STORAGE_KEY = "paayh_language";
+export const LANGUAGE_CHANGED_EVENT = "paayh:language_changed";
+
+export const PAAYH_LANGUAGES: ReadonlyArray<PaayhLanguage> = [
+  {
+    code: "en",
+    name: "English",
+    nativeName: "English",
+    regionLabel: "Global",
+    dir: "ltr",
+    status: "available",
+    translationMethod: "Primary authored language",
+  },
+  {
+    code: "pcm",
+    name: "Nigerian Pidgin",
+    nativeName: "Naijá Pidgin",
+    regionLabel: "Nigeria / West Africa",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline static UI dictionary (beta)",
+  },
+  {
+    code: "yo",
+    name: "Yoruba",
+    nativeName: "Yorùbá",
+    regionLabel: "Nigeria / Benin",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline static UI dictionary (beta — native review welcome)",
+  },
+  {
+    code: "ig",
+    name: "Igbo",
+    nativeName: "Asụsụ Igbo",
+    regionLabel: "Nigeria",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline static UI dictionary (beta — native review welcome)",
+  },
+  {
+    code: "ha",
+    name: "Hausa",
+    nativeName: "Harshen Hausa",
+    regionLabel: "Nigeria / West Africa",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline static UI dictionary (beta — native review welcome)",
+  },
+  {
+    code: "fr",
+    name: "French",
+    nativeName: "Français",
+    regionLabel: "Global / West & Central Africa",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline static UI dictionary (beta)",
+  },
+  {
+    code: "es",
+    name: "Spanish",
+    nativeName: "Español",
+    regionLabel: "Global / Americas / Europe",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline static UI dictionary (beta)",
+  },
+  {
+    code: "pt",
+    name: "Portuguese",
+    nativeName: "Português",
+    regionLabel: "Brazil / Angola / Mozambique",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline static UI dictionary (beta)",
+  },
+  {
+    code: "ar",
+    name: "Arabic",
+    nativeName: "العربية",
+    regionLabel: "MENA (Right-to-left)",
+    dir: "rtl",
+    status: "beta",
+    translationMethod: "Offline static UI dictionary + RTL direction (beta)",
+  },
+  {
+    code: "sw",
+    name: "Swahili",
+    nativeName: "Kiswahili",
+    regionLabel: "East Africa",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline static UI dictionary (beta)",
+  },
+  {
+    code: "de",
+    name: "German",
+    nativeName: "Deutsch",
+    regionLabel: "Europe",
+    dir: "ltr",
+    status: "coming_soon",
+    translationMethod: "Static JSON dictionary",
+  },
+  {
+    code: "zh-CN",
+    name: "Chinese (Simplified)",
+    nativeName: "简体中文",
+    regionLabel: "Asia / Global",
+    dir: "ltr",
+    status: "coming_soon",
+    translationMethod: "Static JSON dictionary",
+  },
+  {
+    code: "hi",
+    name: "Hindi",
+    nativeName: "हिन्दी",
+    regionLabel: "South Asia",
+    dir: "ltr",
+    status: "coming_soon",
+    translationMethod: "Static JSON dictionary",
+  },
+];
+
+export function isSelectableLanguageStatus(status: LanguageStatus): boolean {
+  return status === "available" || status === "beta";
+}
+
+export function getLanguageByCode(code?: string | null): PaayhLanguage {
+  const match = PAAYH_LANGUAGES.find((lang) => lang.code === code);
+  return match || PAAYH_LANGUAGES[0];
+}
+
+export function getSavedLanguageCode(): LanguageCode {
+  if (typeof window === "undefined") return "en";
+  try {
+    const saved = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    if (saved) {
+      const lang = PAAYH_LANGUAGES.find(
+        (l) => l.code === saved && isSelectableLanguageStatus(l.status)
+      );
+      if (lang) return lang.code;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "en";
+}
+
+export function saveLanguageCode(code: LanguageCode): boolean {
+  const lang = getLanguageByCode(code);
+  if (!isSelectableLanguageStatus(lang.status)) return false;
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(LANGUAGE_STORAGE_KEY, lang.code);
+      document.documentElement.lang = lang.code;
+      document.documentElement.dir = lang.dir;
+      window.dispatchEvent(
+        new CustomEvent(LANGUAGE_CHANGED_EVENT, {
+          detail: { code: lang.code, dir: lang.dir },
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return true;
+}

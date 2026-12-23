@@ -341,7 +341,7 @@ export async function spendWalletBalanceAtomic(
     if (!rpcRes.success) {
       return {
         success: false,
-        error: rpcRes.error || "Insufficient wallet balance",
+        error: rpcRes.error || "Insufficient fund",
       };
     }
     return {
@@ -364,7 +364,7 @@ export async function spendWalletBalanceAtomic(
 
   const currentBalance = Number(user.balance || 0);
   if (currentBalance < normalizedAmount) {
-    return { success: false, error: "Insufficient wallet balance" };
+    return { success: false, error: "Insufficient fund" };
   }
 
   const newBalance = Number((currentBalance - normalizedAmount).toFixed(2));

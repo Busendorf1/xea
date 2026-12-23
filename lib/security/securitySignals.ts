@@ -38,7 +38,10 @@ export type SecuritySignalType =
   | "withdrawal_global_cap_tripped"
   | "withdrawal_bot_challenge_failed"
   | "withdrawal_cap_updated"
-  | "withdrawal_auto_restored";
+  | "withdrawal_auto_restored"
+  | "blocked_ip_hit"
+  | "credential_stuffing_burst"
+  | "session_geo_jump";
 
 export type SecuritySeverity = "low" | "medium" | "high" | "critical";
 
@@ -298,6 +301,39 @@ export const SECURITY_SIGNAL_DEFINITIONS: Record<SecuritySignalType, SecuritySig
     criticalPerHour: 50,
     action:
       "Monitor Payouts Queue for upstream Kora outages or insufficient float if auto-restores spike.",
+  },
+  blocked_ip_hit: {
+    type: "blocked_ip_hit",
+    label: "Blocked attacker IP intercepted",
+    severity: "medium",
+    description:
+      "Requests from an IP address on your Admin IP Blocklist were intercepted and dropped with HTTP 403 at the edge or API rate limiter.",
+    warnPerHour: 5,
+    criticalPerHour: 100,
+    action:
+      "Containment is actively working. If hits spike past 100/h from a single source or /24 range, consider blocking the subnet or tightening WAF rules in Vercel/Cloudflare.",
+  },
+  credential_stuffing_burst: {
+    type: "credential_stuffing_burst",
+    label: "Credential stuffing / brute-force burst",
+    severity: "critical",
+    description:
+      "Elevated repeated failed authentication, Wallet PIN, or invalid token attempts across accounts from a concentrated IP or short window.",
+    warnPerHour: 5,
+    criticalPerHour: 20,
+    action:
+      "Block the top source IPs immediately for 7d–30d, inspect affected accounts below, and revoke active sessions / trigger temporary 24h freezes on any account showing unauthorized attempts.",
+  },
+  session_geo_jump: {
+    type: "session_geo_jump",
+    label: "Impossible travel / geo jump",
+    severity: "high",
+    description:
+      "An authenticated account abruptly switched countries within 30 minutes of its previous request, suggesting possible session token theft or VPN hijack.",
+    warnPerHour: 1,
+    criticalPerHour: 5,
+    action:
+      "Verify whether the user is using a VPN. If unexpected, immediately revoke all sessions + Wallet PIN unlock tokens or place a 24h security freeze on the account.",
   },
 };
 
@@ -789,12 +825,39 @@ export interface BlockedIpEntry {
   expiresAt: string;
 }
 
+export function canonicalizeIp(rawIp: string | null | undefined): string {
+  let clean = String(rawIp || "").trim().toLowerCase();
+  if (!clean) return "";
+  if (clean.startsWith("::ffff:")) {
+    const mapped = clean.slice(7);
+    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(mapped)) clean = mapped;
+  }
+  return clean;
+}
+
+export function ipv4Subnet24(ip: string): string | null {
+  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) return null;
+  const parts = ip.split(".");
+  if (!parts.every((o) => Number(o) <= 255)) return null;
+  return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
+}
+
 export function isLoopbackOrInvalidIp(rawIp: string | null | undefined): boolean {
-  const clean = String(rawIp || "").trim();
+  const clean = canonicalizeIp(rawIp);
   if (!clean || clean === "-" || clean === "unknown") return true;
-  const lower = clean.toLowerCase();
-  if (lower === "127.0.0.1" || lower === "::1" || lower === "::ffff:127.0.0.1" || lower === "localhost") {
+  if (clean === "127.0.0.1" || clean === "::1" || clean === "localhost" || clean === "0.0.0.0") {
     return true;
+  }
+  // Allow explicit IPv4 /24 subnet blocks while rejecting private/loopback ranges
+  if (clean.endsWith("/24")) {
+    const base = clean.slice(0, -3);
+    if (!/^(\d{1,3}\.){3}0$/.test(base)) return true;
+    const octets = base.split(".").map(Number);
+    if (octets.some((o) => o > 255)) return true;
+    if (octets[0] === 127 || octets[0] === 10 || octets[0] === 0) return true;
+    if (octets[0] === 192 && octets[1] === 168) return true;
+    if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) return true;
+    return false;
   }
   const isV4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(clean) && clean.split(".").every((o) => Number(o) <= 255);
   const isV6 = clean.includes(":") && /^[0-9a-f:.]+$/i.test(clean);
@@ -806,8 +869,8 @@ export async function blockIpAddress(params: {
   reason: string;
   adminEmail: string;
   durationHours?: number;
-}): Promise<{ success: boolean; entry?: BlockedIpEntry; error?: string }> {
-  const cleanIp = String(params.ip || "").trim();
+}): Promise<{ success: boolean; entry?: BlockedIpEntry; persistedToRedis?: boolean; error?: string }> {
+  const cleanIp = canonicalizeIp(params.ip);
   if (isLoopbackOrInvalidIp(cleanIp)) {
     return { success: false, error: "Cannot block loopback or invalid IP address." };
   }
@@ -826,18 +889,23 @@ export async function blockIpAddress(params: {
   if (blockedIpL1.size >= BLOCKED_IP_L1_MAX) blockedIpL1.clear();
   blockedIpL1.set(cleanIp, { blocked: true, expiresAt: Math.min(expiresAtMs, now + BLOCKED_IP_L1_TTL_MS) });
 
+  let persistedToRedis = false;
   if (redisReadySafe() && typeof (redisConnection as any)?.set === "function") {
     try {
       await redisConnection.set(`${BLOCKED_IP_KEY_PREFIX}${cleanIp}`, JSON.stringify(record), "EX", ttlSeconds);
+      persistedToRedis = true;
       if (typeof (redisConnection as any)?.hset === "function") {
         await (redisConnection as any).hset(BLOCKED_IPS_HASH_KEY, cleanIp, JSON.stringify(record)).catch(() => {});
         await (redisConnection as any).expire?.(BLOCKED_IPS_HASH_KEY, 30 * 24 * 3600)?.catch?.(() => {});
       }
-    } catch {}
+    } catch {
+      persistedToRedis = false;
+    }
   }
 
   return {
     success: true,
+    persistedToRedis,
     entry: {
       ip: cleanIp,
       reason: record.reason,
@@ -848,29 +916,34 @@ export async function blockIpAddress(params: {
   };
 }
 
-export async function unblockIpAddress(ip: string): Promise<{ success: boolean; error?: string }> {
-  const cleanIp = String(ip || "").trim();
+export async function unblockIpAddress(ip: string): Promise<{ success: boolean; persistedToRedis?: boolean; error?: string }> {
+  const cleanIp = canonicalizeIp(ip);
   if (!cleanIp) return { success: false, error: "IP address is required." };
 
   getMemStore().blockedIps.delete(cleanIp);
   blockedIpL1.set(cleanIp, { blocked: false, expiresAt: Date.now() + BLOCKED_IP_L1_TTL_MS });
 
+  let persistedToRedis = false;
   if (redisReadySafe()) {
     try {
       if (typeof (redisConnection as any)?.del === "function") {
-        await redisConnection.del(`${BLOCKED_IP_KEY_PREFIX}${cleanIp}`).catch(() => {});
+        await redisConnection.del(`${BLOCKED_IP_KEY_PREFIX}${cleanIp}`);
+        persistedToRedis = true;
       }
       if (typeof (redisConnection as any)?.hdel === "function") {
         await (redisConnection as any).hdel(BLOCKED_IPS_HASH_KEY, cleanIp).catch(() => {});
       }
-    } catch {}
+    } catch {
+      persistedToRedis = false;
+    }
   }
-  return { success: true };
+  return { success: true, persistedToRedis };
 }
 
 export async function isIpBlocked(ip: string | null | undefined): Promise<boolean> {
-  const cleanIp = String(ip || "").trim();
+  const cleanIp = canonicalizeIp(ip);
   if (isLoopbackOrInvalidIp(cleanIp)) return false;
+  const subnet24 = cleanIp.endsWith("/24") ? null : ipv4Subnet24(cleanIp);
 
   const now = Date.now();
   const cached = blockedIpL1.get(cleanIp);
@@ -878,19 +951,24 @@ export async function isIpBlocked(ip: string | null | undefined): Promise<boolea
     return cached.blocked;
   }
 
-  const memEntry = getMemStore().blockedIps.get(cleanIp);
+  const mem = getMemStore().blockedIps;
+  const memEntry = mem.get(cleanIp) || (subnet24 ? mem.get(subnet24) : undefined);
   if (memEntry) {
     if (memEntry.expiresAt > now) {
       blockedIpL1.set(cleanIp, { blocked: true, expiresAt: Math.min(memEntry.expiresAt, now + BLOCKED_IP_L1_TTL_MS) });
       return true;
     }
-    getMemStore().blockedIps.delete(cleanIp);
+    if (mem.get(cleanIp) === memEntry) mem.delete(cleanIp);
+    else if (subnet24 && mem.get(subnet24) === memEntry) mem.delete(subnet24);
   }
 
   if (redisReadySafe() && typeof (redisConnection as any)?.get === "function") {
     try {
-      const raw = await redisConnection.get(`${BLOCKED_IP_KEY_PREFIX}${cleanIp}`);
-      if (raw) {
+      const [exactRaw, subnetRaw] = await Promise.all([
+        redisConnection.get(`${BLOCKED_IP_KEY_PREFIX}${cleanIp}`),
+        subnet24 ? redisConnection.get(`${BLOCKED_IP_KEY_PREFIX}${subnet24}`) : Promise.resolve(null),
+      ]);
+      if (exactRaw || subnetRaw) {
         blockedIpL1.set(cleanIp, { blocked: true, expiresAt: now + BLOCKED_IP_L1_TTL_MS });
         return true;
       }
@@ -903,6 +981,48 @@ export async function isIpBlocked(ip: string | null | undefined): Promise<boolea
   }
 
   return false;
+}
+
+const GEO_JUMP_KEY_PREFIX = `${KEY_PREFIX}:last_geo:`;
+const GEO_JUMP_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * Lightweight impossible-travel detector (single Redis hash per active user, 2h TTL).
+ * Emits `session_geo_jump` if country changes within 30 minutes of last seen request.
+ */
+export async function checkAndRecordSessionGeoJump(params: {
+  email: string;
+  country?: string | null;
+  ip?: string | null;
+  path?: string | null;
+}): Promise<boolean> {
+  const cleanEmail = String(params.email || "").toLowerCase().trim();
+  const country = String(params.country || "").toUpperCase().trim().slice(0, 8);
+  if (!cleanEmail || !country || country === "XX" || country === "UNKNOWN") return false;
+  if (!redisReadySafe() || typeof (redisConnection as any)?.get !== "function") return false;
+
+  const key = `${GEO_JUMP_KEY_PREFIX}${cleanEmail}`;
+  const now = Date.now();
+  try {
+    const raw = await redisConnection.get(key);
+    let jumped = false;
+    if (raw) {
+      const prev = JSON.parse(raw) as { c?: string; ts?: number };
+      if (prev?.c && prev.c !== country && prev.ts && now - prev.ts <= GEO_JUMP_WINDOW_MS) {
+        jumped = true;
+        recordSecuritySignal("session_geo_jump", {
+          email: cleanEmail,
+          ip: params.ip,
+          path: params.path,
+          detail: `${prev.c} -> ${country} within ${Math.max(1, Math.round((now - prev.ts) / 60_000))}m`,
+        });
+      }
+    }
+    await redisConnection.set(key, JSON.stringify({ c: country, ts: now }), "EX", 2 * 3600).catch(() => {});
+    return jumped;
+  } catch {
+    return false;
+  }
 }
 
 export async function listBlockedIps(): Promise<BlockedIpEntry[]> {
@@ -988,9 +1108,39 @@ export async function acknowledgeSecuritySignal(type: SecuritySignalType): Promi
   return true;
 }
 
+async function getRedisHllActive24hCount(now: number): Promise<number | null> {
+  if (!redisReadySafe() || typeof (redisConnection as any)?.pfcount !== "function") {
+    return null;
+  }
+  try {
+    const todayKey = `traffic:uv:${new Date(now).toISOString().slice(0, 10)}`;
+    const yesterdayKey = `traffic:uv:${new Date(now - 24 * HOUR_MS).toISOString().slice(0, 10)}`;
+    const d = new Date(now);
+    const elapsedFraction =
+      (d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds()) / 86_400;
+    const [todayRaw, yesterdayRaw] = await Promise.all([
+      (redisConnection as any).pfcount(todayKey),
+      (redisConnection as any).pfcount(yesterdayKey),
+    ]);
+    const today = Math.max(0, Number(todayRaw));
+    const yesterday = Math.max(0, Number(yesterdayRaw));
+    if (!Number.isFinite(today) || !Number.isFinite(yesterday)) return null;
+    // Cluster-safe rolling 24h approximation using two single-key HyperLogLog PFCOUNT calls
+    return Math.round(today + yesterday * Math.max(0, 1 - elapsedFraction));
+  } catch {
+    return null;
+  }
+}
+
 async function getDbActive24hCount(now: number): Promise<number | null> {
   if (dbActive24hCache && dbActive24hCache.expiresAt > now) {
     return dbActive24hCache.count;
+  }
+  // Prefer O(1) Redis HyperLogLog (12 KB/day, zero Postgres round trips) when Redis is ready.
+  const hllCount = await getRedisHllActive24hCount(now);
+  if (hllCount !== null) {
+    dbActive24hCache = { count: hllCount, expiresAt: now + DB_ACTIVE_24H_CACHE_TTL_MS };
+    return hllCount;
   }
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
     return null;
@@ -1275,7 +1425,20 @@ export async function getSecuritySignalsSnapshot(opts?: {
       for (let i = 0; i < 12; i++) keys.push(fiveMinKey(type, fiveIdx - i));
       for (let i = 0; i < 24; i++) keys.push(hourKey(type, hourIdx - i));
     }
-    const values: Array<string | null> = (await redisConnection.mget(...keys)) || [];
+    let values: Array<string | null> = [];
+    let recentRawList: string[] | null = null;
+    if (hasPipeline()) {
+      const pipe = (redisConnection as any).pipeline();
+      pipe.mget(...keys);
+      pipe.lrange(RECENT_EVENTS_KEY, 0, 49);
+      const res = await pipe.exec().catch(() => null);
+      if (Array.isArray(res)) {
+        values = (res[0]?.[1] as Array<string | null>) || [];
+        recentRawList = (res[1]?.[1] as string[]) || [];
+      }
+    } else {
+      values = (await redisConnection.mget(...keys)) || [];
+    }
     const memCounts = buildCountsFromMemory();
 
     const counts = new Map<string, { h: number; d: number; ips: Array<{ ip: string; count: number }> }>();
@@ -1317,7 +1480,10 @@ export async function getSecuritySignalsSnapshot(opts?: {
 
     let recentEvents: SecurityRecentEvent[] = [];
     try {
-      const rawList: string[] = (await redisConnection.lrange(RECENT_EVENTS_KEY, 0, 49)) || [];
+      const rawList: string[] =
+        recentRawList !== null
+          ? recentRawList
+          : (await redisConnection.lrange(RECENT_EVENTS_KEY, 0, 49)) || [];
       recentEvents = rawList
         .map((raw) => {
           try {

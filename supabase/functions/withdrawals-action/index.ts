@@ -785,10 +785,7 @@ serve(async (req: Request) => {
       const minBalanceRequired = Math.round((amount + UNWITHDRAWABLE_RESERVE_NGN) * 100) / 100;
       if (availableBalance < minBalanceRequired) {
         return withCors(
-          errorResponse(
-            `You must keep at least ₦${UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} in your wallet. Minimum balance required to withdraw ₦${amount.toLocaleString()} is ₦${minBalanceRequired.toLocaleString()} (available: ₦${availableBalance.toLocaleString()}).`,
-            400,
-          ),
+          errorResponse("Insufficient fund", 400),
           req,
         );
       }
@@ -1049,7 +1046,7 @@ serve(async (req: Request) => {
         reference,
       );
       if (!deduction.success) {
-        return withCors(errorResponse(deduction.error || "Insufficient balance.", 400), req);
+        return withCors(errorResponse(deduction.error || "Insufficient fund", 400), req);
       }
       if (deduction.alreadyProcessed) {
         return withCors(

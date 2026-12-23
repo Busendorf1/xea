@@ -859,6 +859,37 @@ export async function handleGetBookmarks(
     }
 
     const profiles = await hydrateEdgePublisherProfiles(supabaseReadOnly, ownerEmails).catch(() => ({}));
+    // Best-effort single batch hydration of buyer's 1:1 pitch state (non-fatal while migration pending)
+    try {
+      const pitchAdIds = orderedAds.map((a) => String(a.id || "")).filter(Boolean);
+      if (pitchAdIds.length > 0) {
+        const { data: pitchRows, error: pitchErr } = await supabaseReadOnly
+          .from("ad_pitch_requests")
+          .select("id, ad_id, status, pitch_message, requested_at, pitched_at")
+          .eq("buyer_email", cleanEmail)
+          .in("ad_id", pitchAdIds)
+          .limit(Math.min(200, pitchAdIds.length));
+        if (!pitchErr && Array.isArray(pitchRows)) {
+          const pitchByAd = new Map<string, Record<string, unknown>>();
+          for (const pr of pitchRows as Array<Record<string, unknown>>) {
+            const adKey = String(pr.ad_id || "");
+            if (!adKey) continue;
+            const safeStatus = String(pr.status || "pending").toLowerCase() === "pitched" ? "pitched" : "pending";
+            pitchByAd.set(adKey, {
+              id: String(pr.id || ""),
+              adId: adKey,
+              status: safeStatus,
+              pitchMessage: safeStatus === "pitched" && pr.pitch_message ? String(pr.pitch_message) : null,
+              requestedAt: String(pr.requested_at || new Date().toISOString()),
+              pitchedAt: pr.pitched_at ? String(pr.pitched_at) : null,
+            });
+          }
+          for (const ad of orderedAds) {
+            ad.pitch_request = pitchByAd.get(String(ad.id || "")) || null;
+          }
+        }
+      }
+    } catch {}
     const rawMutuals = viewerRow?.mutuals;
     const viewerMutuals = Array.isArray(rawMutuals)
       ? (rawMutuals as string[])

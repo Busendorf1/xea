@@ -164,6 +164,9 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
               }
         );
         showAppleAlert(data.message || "Emergency circuit breaker updated.", data.transfersPaused ? "warning" : "success");
+        if (data.pendingDualAuth || data.approvedDualAuth) {
+          void fetchPendingRequests(true, 0, pendingRequestsLimit, pendingRequestsStatusFilter, pendingRequestsSearch);
+        }
         setTimeout(() => setReconciliationMsg(null), 5000);
       } else {
         const errMsg = data.error || `Failed to toggle emergency pause (HTTP ${res.status}).`;

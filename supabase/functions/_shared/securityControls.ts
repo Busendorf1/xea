@@ -30,11 +30,20 @@ export async function checkEdgeFinancialSecurityGuards(
 ): Promise<{ allowed: boolean; statusCode: number; error?: string }> {
   const emailLower = String(cleanEmail || "").toLowerCase().trim();
 
-  // 1. Check fast Upstash Redis circuit breaker & per-user fraud freeze
-  const [redisPaused, redisFrozen] = await Promise.all([
+  // 1. Check fast Upstash Redis circuit breaker, global read-only lockdown & per-user fraud freeze
+  const [redisPaused, redisLockdown, redisFrozen] = await Promise.all([
     upstashGet("system:transfers_paused"),
+    upstashGet("system:readonly_lockdown"),
     emailLower ? upstashGet(`user:frozen:${emailLower}`) : Promise.resolve(null),
   ]);
+
+  if (redisLockdown === "true" || redisLockdown === "1") {
+    return {
+      allowed: false,
+      statusCode: 503,
+      error: "Paayh is temporarily in read-only security lockdown. Please try again shortly.",
+    };
+  }
 
   if (redisPaused === "true" || redisPaused === "1") {
     return {

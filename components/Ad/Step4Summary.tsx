@@ -267,7 +267,7 @@ export default function Step4Summary({
             <div className={styles.costRow}>
               <span className={styles.costKey}>Bookmarks</span>
               <span className={styles.costVal}>
-                {formSelections.allowBookmark !== false ? "Enabled (8h click cap)" : "Disabled"}
+                {formSelections.allowBookmark !== false ? "Enabled (8h click cap, daily feed nudge)" : "Disabled"}
               </span>
             </div>
             <div className={styles.costRow}>

@@ -329,7 +329,7 @@ export async function handleBoostCampaignOrHighlight(
     if (effectiveCost > 0) {
       const deduction = await deductWalletAtomic(supabase, cleanEmail, effectiveCost, action, boostRef);
       if (!deduction.success) {
-        return errorResponse(deduction.error || "Insufficient wallet balance.", 400);
+        return errorResponse(deduction.error || "Insufficient fund", 400);
       }
       newBalance = deduction.newBalance;
     }

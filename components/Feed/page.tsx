@@ -42,6 +42,7 @@ import { useViewerProfile } from "@/lib/hooks/useViewerProfile";
 import { useFeedHighlights } from "@/lib/hooks/useFeedHighlights";
 import { useFeedActions } from "@/lib/hooks/useFeedActions";
 import { useLiveFeedUpdates } from "@/lib/hooks/useLiveFeedUpdates";
+import { useBookmarkFeedNudge } from "@/lib/hooks/useBookmarkFeedNudge";
 import { AD_UNAVAILABLE_DISMISS_MS, AD_UNAVAILABLE_MESSAGE, decodeSharedAdParam } from "@/lib/utils/adShare";
 import { toClientFriendlyError } from "@/lib/utils/clientError";
 
@@ -482,6 +483,14 @@ const Feed = ({
   }, [consumePendingAds, clearPending, triggerForceRefresh]);
 
   const { pullDistance, isPullRefreshing, isActivelyPulling } = useFeedPullToRefresh(parentRef, triggerForceRefresh);
+  const { nudgeItem: bookmarkNudgeItem, dismissNudge: dismissBookmarkNudge } =
+    useBookmarkFeedNudge(userEmail, Boolean(isSharedAdMode || locationSkipped));
+  const handleOpenBookmarksFromNudge = useCallback(() => {
+    if (typeof window === "undefined") return;
+    sessionStorage.setItem("paayh_active_tab", "bookmarks");
+    document.cookie = "paayh_active_tab=bookmarks; path=/; max-age=604800; SameSite=Lax";
+    window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "bookmarks" } }));
+  }, []);
 
   return (
     <div ref={parentRef} className={styles.feedContainer}>
@@ -518,6 +527,9 @@ const Feed = ({
           onMarkSeen={handleAdSeen}
           onShare={handleShare}
           onDismiss={handleDismissAd}
+          bookmarkNudgeItem={bookmarkNudgeItem}
+          onOpenBookmarks={handleOpenBookmarksFromNudge}
+          onDismissBookmarkNudge={dismissBookmarkNudge}
         />
       )}
 

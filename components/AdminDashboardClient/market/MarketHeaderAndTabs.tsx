@@ -90,6 +90,16 @@ export default function MarketHeaderAndTabs({
 
         <button
           type="button"
+          onClick={() => onSelectTab("sectors")}
+          className={`${styles.edTabItem} ${
+            workspaceTab === "sectors" ? styles.edTabItemActive : ""
+          }`}
+        >
+          <span>Bid &amp; Boost Sectors</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => onSelectTab("advertisers")}
           className={`${styles.edTabItem} ${
             workspaceTab === "advertisers" ? styles.edTabItemActive : ""

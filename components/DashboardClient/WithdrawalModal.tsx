@@ -123,9 +123,6 @@ export default function WithdrawalModal({
   const minWithdrawalLabel = isUSD
     ? `${minWithdrawal.formatted} (₦${minWithdrawalNgn.toLocaleString("en-NG")})`
     : minWithdrawal.formatted;
-  const minBalanceLabel = isUSD
-    ? `₦${minAvailableBalanceNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })} (${minWithdrawal.formatted} min + ₦${UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} reserve)`
-    : `₦${minAvailableBalanceNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
 
   useEffect(() => {
     if (isOpen) {
@@ -361,9 +358,7 @@ export default function WithdrawalModal({
     }
 
     if (currentBalanceNgn < minAvailableBalanceNgn) {
-      setWithdrawalError(
-        `Minimum wallet balance required to initiate a withdrawal is ${minBalanceLabel} (includes mandatory ₦${UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} unwithdrawable reserve).`
-      );
+      setWithdrawalError("Insufficient fund");
       return;
     }
 
@@ -374,14 +369,12 @@ export default function WithdrawalModal({
 
     const totalDebit = amountNum;
     if (amountNum > currentBalanceNgn) {
-      setWithdrawalError("Insufficient wallet balance for this withdrawal amount.");
+      setWithdrawalError("Insufficient fund");
       return;
     }
 
     if (currentBalanceNgn - totalDebit < UNWITHDRAWABLE_RESERVE_NGN) {
-      setWithdrawalError(
-        `You must leave at least ₦${UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} in your wallet as an unwithdrawable reserve. Max withdrawable right now: ₦${maxWithdrawableNgn.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
-      );
+      setWithdrawalError("Insufficient fund");
       return;
     }
 
@@ -703,7 +696,7 @@ export default function WithdrawalModal({
                   className={styles.formInput}
                 />
                 <p className={styles.usdDisbursementHint}>
-                  Minimum withdrawal: {minWithdrawalLabel}. A mandatory ₦{UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} unwithdrawable reserve must remain in your wallet, so withdrawals start at ₦{minAvailableBalanceNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })} available balance (max withdrawable now: ₦{maxWithdrawableNgn.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).
+                  Minimum withdrawal: {minWithdrawalLabel}.
                 </p>
                 {isUSD && (
                   <p className={styles.usdDisbursementHint}>
@@ -737,9 +730,7 @@ export default function WithdrawalModal({
               {currentBalanceNgn < minAvailableBalanceNgn && (
                 <div className={styles.balanceWarningBox}>
                   <AlertCircle size={15} />
-                  <span>
-                    Withdrawals require at least {minBalanceLabel} available balance ({minWithdrawalLabel} minimum withdrawal plus the mandatory ₦{UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)} unwithdrawable wallet reserve).
-                  </span>
+                  <span>Insufficient fund</span>
                 </div>
               )}
 
@@ -773,7 +764,7 @@ export default function WithdrawalModal({
                       </span>
                     </div>
                     <div className={styles.feeSummaryRow}>
-                      <span>Remaining Wallet Balance (min ₦{UNWITHDRAWABLE_RESERVE_NGN.toFixed(2)}):</span>
+                      <span>Remaining Wallet Balance:</span>
                       <span className={styles.feeSummaryValBold}>
                         ₦{remainingBalance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
@@ -820,14 +811,10 @@ export default function WithdrawalModal({
                   >
                     {submittingWithdrawal
                       ? "Processing Withdrawal..."
-                      : belowMinBalance
-                      ? `Min. ₦${minAvailableBalanceNgn.toLocaleString("en-NG")} Balance Required`
+                      : belowMinBalance || exceedsBalance || (parsedAmt > 0 && violatesReserve)
+                      ? "Insufficient fund"
                       : parsedAmt > 0 && belowMinAmount
                       ? `Min. Withdrawal is ${minWithdrawal.formatted}`
-                      : exceedsBalance
-                      ? "Amount Exceeds Balance"
-                      : parsedAmt > 0 && violatesReserve
-                      ? `Must Leave ₦${UNWITHDRAWABLE_RESERVE_NGN} Reserve`
                       : "Withdraw Funds"}
                   </Button>
                 );

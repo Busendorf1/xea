@@ -79,7 +79,7 @@ export async function executeBoostWalletPayment(ctx: BoostPaymentContext): Promi
     if (!spendRes.success) {
       return NextResponse.json(
         {
-          error: spendRes.error || `Insufficient wallet balance. Total cost is ₦${totalCost.toLocaleString()}.`,
+          error: spendRes.error || "Insufficient fund",
         },
         { status: 400 }
       );

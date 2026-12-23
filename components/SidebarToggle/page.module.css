@@ -85,3 +85,51 @@
   align-items: center;
   gap: 6px;
 }
+
+.termsMenuWrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.termsToggleBtn {
+  width: 100%;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  justify-content: space-between;
+  font-family: inherit;
+}
+
+.termsChevron {
+  transition: transform 0.18s ease;
+}
+
+.termsChevronOpen {
+  transform: rotate(180deg);
+}
+
+.termsSubmenu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 4px 10px;
+  padding-left: 10px;
+  border-left: 1px solid var(--divider-hairline, var(--card-border));
+}
+
+.termsSubLink {
+  display: block;
+  padding: 0.42rem 0.65rem;
+  border-radius: 6px;
+  text-decoration: none;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.termsSubLink:hover {
+  background-color: var(--card-border);
+  color: var(--foreground);
+}

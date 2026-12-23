@@ -319,7 +319,7 @@ export async function reserveSenderBalance(senderEmail: string, amountNaira: num
   const currentBal = parseFloat(user.balance || 0);
 
   if (currentBal < amountNaira) {
-    return { success: false, currentBalance: currentBal, error: "Insufficient wallet balance for this transfer" };
+    return { success: false, currentBalance: currentBal, error: "Insufficient fund" };
   }
 
   const { isAdminEmail } = await import("../authHelper");

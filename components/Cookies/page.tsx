@@ -4,7 +4,7 @@ import styles from "./page.module.css";
 
 export default function CookiesPage() {
   return (
-    <div className={styles.container}>
+    <div className={`${styles.container} notranslate`} translate="no" lang="en" dir="ltr">
       <main className={styles.main}>
         <h1 className={styles.title}>Paayh Device Storage, Security Tokens &amp; Tracking Policy</h1>
         <p className={styles.updatedDate}>

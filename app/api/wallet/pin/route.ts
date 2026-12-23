@@ -26,6 +26,8 @@ import {
   saveUserPinHash,
   saveUserPinHashWithSecurityHold,
 } from "./pinStorageAndReset";
+import { getRawDeviceIdFromRequest, hashDeviceId, parseDeviceMetadata } from "@/lib/security/deviceSessions";
+import { recordUserSecurityEvent } from "@/lib/security/sessionHistoryService";
 
 export const dynamic = "force-dynamic";
 
@@ -266,6 +268,14 @@ export async function POST(req: NextRequest) {
         hasPendingPinFailures
           ? clearFailedPinAttempts(pinAttemptBucket)
           : Promise.resolve(),
+        recordUserSecurityEvent({
+          email: emailLower,
+          eventType: "pin_created",
+          deviceIdHash: getRawDeviceIdFromRequest(req) ? hashDeviceId(getRawDeviceIdFromRequest(req)!) : null,
+          deviceName: parseDeviceMetadata(req).deviceName,
+          approxLocation: parseDeviceMetadata(req).approxLocation,
+          clientType: parseDeviceMetadata(req).clientType,
+        }),
         invalidateCachedProfile(emailLower),
       ]);
       return NextResponse.json({
@@ -479,6 +489,7 @@ export async function POST(req: NextRequest) {
           pinAttemptBucket,
           resetAttemptBucket,
           reason: "change",
+          req,
         });
 
         if (updateErr) {

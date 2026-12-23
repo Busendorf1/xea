@@ -4,7 +4,7 @@ import styles from "./page.module.css";
 
 export default function AdvertiserGuidelinesPage() {
   return (
-    <div className={styles.container}>
+    <div className={`${styles.container} notranslate`} translate="no" lang="en" dir="ltr">
       <main className={styles.main}>
         <h1 className={styles.title}>Paayh Advertising &amp; Content Guidelines</h1>
         <p className={styles.updatedDate}>

@@ -107,10 +107,17 @@ export default function TermsEligibilityAndEarnSections() {
           Naira. Rewards pause once a wallet reaches its current tier holding limit until funds are withdrawn or spent.
         </p>
         <p>
-          <strong>3.4 Bookmarks and Fair Engagement Limits:</strong> Saving a campaign to Bookmarks allows convenient
-          later review. Campaigns viewed inside Bookmarks do not grant attention rewards, seen credits, or monetization
-          progress. Fair engagement limits apply to repeated button taps inside Bookmarks to protect campaign budgets
-          from abuse.
+          <strong>3.4 Bookmarks, Pitch, and Fair Engagement Limits:</strong> Saving a campaign to Bookmarks allows
+          convenient later review and action rather than leaving saved offers as an unused graveyard. Campaigns viewed
+          inside Bookmarks do not grant attention rewards, seen credits, or monetization progress. To keep saved intent
+          active without disturbing your feed, Paayh may display a compact, dismissible in feed reminder for each active
+          bookmarked campaign up to once every 24 hours, spaced evenly across your saved list. On active bookmarked
+          campaigns only, members may optionally tap Pitch to invite the Promoter to send one tailored plain text offer.
+          Only your public display name, handle, and monetization badge are visible to the Promoter; your email address
+          and phone number are never shared. Requesting or reading a Pitch and choosing whether to contact a Promoter,
+          click any action button, or make a purchase are entirely voluntary, and Paayh does not promise or guarantee
+          any action from either party. Fair engagement limits apply to repeated button taps inside Bookmarks to
+          protect campaign budgets from abuse.
         </p>
         <p>
           <strong>3.5 Mutual Connections:</strong> Listeners and Promoters may form Mutual connections up to a maximum
@@ -150,9 +157,10 @@ export default function TermsEligibilityAndEarnSections() {
           <strong>4.3 Bank Withdrawals and Rail Fees:</strong> Bank withdrawals require your Wallet PIN, your
           registered phone number, and a valid settlement bank account. Withdrawals are processed in Nigerian Naira
           through our licensed payment partner, Korapay Technologies Limited. The minimum NGN withdrawal is ₦
-          {MIN_WITHDRAWAL_NGN} (or $1 USD equivalent), and a mandatory ₦{MIN_WALLET_RESERVE_NGN} unwithdrawable reserve
-          must remain in your wallet after every withdrawal—meaning NGN withdrawals begin at an available balance of ₦
-          {MIN_BALANCE_TO_WITHDRAW_NGN}. A ₦{PAAYH_PLATFORM_FEE_NGN} (or $0.01 USD) Paayh transaction fee applies
+          {MIN_WITHDRAWAL_NGN} (or $1 USD equivalent), and a mandatory ₦{MIN_WALLET_RESERVE_NGN} minimum balance for
+          the Paayh Platform Payment Rail and Maintenance Fee must remain in your wallet after every withdrawal—meaning
+          NGN withdrawals begin at an available balance of ₦{MIN_BALANCE_TO_WITHDRAW_NGN}. A ₦{PAAYH_PLATFORM_FEE_NGN}{" "}
+          (or $0.01 USD) Paayh transaction fee applies
           alongside applicable Korapay NUBAN transfer charges (currently ₦53.75 per payout, inclusive of 7.5% VAT), all
           shown in your wallet before confirmation.
         </p>
@@ -179,12 +187,25 @@ export default function TermsEligibilityAndEarnSections() {
           remains available for 72 hours for performance review or continuation.
         </p>
         <p>
-          <strong>5.4 Highlights and Bookmark Reminders:</strong> Promoters may publish timed Highlights lasting from 1
-          to 90 days and may send at most one plain text reminder every 24 hours to members who bookmarked an active
-          campaign. Links, scripts, deceptive language, and any abusive, offensive, profane, harassing, or threatening
-          words are strictly forbidden in bookmark reminders. As detailed in Section 6.4, Paayh may immediately delete
-          violating reminder messages and impose a temporary suspension or permanent ban from sending reminders or
-          using bookmarks.
+          <strong>5.4 Highlights, Bookmark Reminders, and Pitch Requests:</strong> Promoters may publish timed
+          Highlights lasting from 1 to 90 days and may send at most one plain text reminder every 24 hours to members
+          who bookmarked an active campaign. Active bookmarked campaigns may also reappear gently in saving
+          members&apos; feeds up to once every 24 hours (spaced evenly across each member&apos;s saved list) at no
+          additional cost to the Promoter, so bookmarks remain active instead of becoming a forgotten graveyard. When a
+          member taps Pitch on an active bookmarked campaign, the request appears under Pitch request in the
+          Promoter&apos;s campaign panel along with an awaiting reply count. Promoters see only the member&apos;s public
+          display name, handle, and monetization badge (never email addresses or phone numbers) and may send at most one
+          plain text pitch of up to 500 characters per member for the lifetime of that campaign. Once sent, a pitch
+          cannot be unsent, edited, deleted, or sent again, and the member receives a notification titled You have been
+          pitched. Any starter pitch suggestion shown in the composer is optional guidance meant to help Promoters
+          write clearer offers and remind interested viewers to use the ad&apos;s existing WhatsApp, Call, or main
+          action button. Bookmark reminders and Pitch requests are provided simply to create helpful value and
+          opportunity between Promoters and interested viewers; all member interest, responses, clicks, and purchases
+          remain strictly voluntary, and Paayh does not promise or guarantee any user action or conversion. Links,
+          external website addresses, email addresses, phone numbers, emojis, scripts, deceptive language, and any
+          abusive, offensive, profane, harassing, or threatening words are strictly forbidden in bookmark reminders and
+          pitch messages. As detailed in Section 6.4, Paayh may immediately remove violating content and impose a
+          temporary suspension or permanent ban from sending reminders, sending pitches, or using bookmarks.
         </p>
         <p>
           <strong>5.5 Artificial Intelligence Content Disclosure:</strong> Promoters who publish synthetic,

@@ -145,9 +145,7 @@ export function useAdSubmission({
     const totalCost = calculateTotalCost();
 
     if (!isAdmin && paymentMethod === "wallet" && userProfile && userProfile.balance < totalCost) {
-      setStepError(
-        `Insufficient wallet balance. Your balance is ${formatCurrency(userProfile.balance)} but this campaign costs ${formatCurrency(totalCost)}.`
-      );
+      setStepError("Insufficient fund");
       return;
     }
 

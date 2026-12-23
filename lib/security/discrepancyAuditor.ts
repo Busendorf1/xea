@@ -153,7 +153,8 @@ export async function runAutomatedDiscrepancyCheck(): Promise<{
 export async function freezeUserAccount(
   email: string,
   reason: string,
-  durationHours = 24
+  durationHours = 24,
+  initiatedBy = "SYSTEM_SECURITY_MONITOR"
 ): Promise<{ success: boolean; message: string }> {
   const cleanEmail = email.toLowerCase().trim();
   if (!cleanEmail) return { success: false, message: "Email required" };
@@ -164,25 +165,46 @@ export async function freezeUserAccount(
   try {
     const safeHours = Math.max(1, Math.min(24 * 30, Number(durationHours) || 24));
     const ttlSeconds = Math.round(safeHours * 3600);
-    const suspendedUntil = new Date(Date.now() + ttlSeconds * 1000).toISOString();
+    const nowMs = Date.now();
+    const suspendedUntil = new Date(nowMs + ttlSeconds * 1000).toISOString();
 
-    // 1. Fast Redis lock + immediate session revocation (cuts off active hijacked tokens instantly)
+    // 1. Fast Redis lock + immediate session revocation + Wallet PIN unlock revocation
     if (isRedisReady()) {
       await Promise.allSettled([
         redisConnection.set(`user:frozen:${cleanEmail}`, "true", "EX", ttlSeconds),
-        redisConnection.set(`revoked_before:${cleanEmail}`, String(Date.now()), "EX", ttlSeconds),
+        redisConnection.set(`revoked_before:${cleanEmail}`, String(nowMs), "EX", ttlSeconds),
+        redisConnection.set(`wallet_unlock_revoked_before:${cleanEmail}`, String(nowMs), "EX", ttlSeconds),
       ]);
     }
 
-    // 2. Update database suspended_until + ad_account_status timestamp
-    await supabaseAdmin
+    // 2. Update database suspended_until + ad_account_status + sessions_revoked_at
+    const { error: userUpdateErr } = await supabaseAdmin
       .from("users")
       .update({
         suspended_until: suspendedUntil,
         ad_account_status: "temp_blocked",
         ad_ban_reason: reason.slice(0, 500),
+        sessions_revoked_at: new Date(nowMs).toISOString(),
       })
       .eq("email", cleanEmail);
+
+    if (userUpdateErr) {
+      return {
+        success: false,
+        message: "Failed to persist account security hold in database.",
+      };
+    }
+
+    // Best-effort close active user_sessions rows so devices immediately reflect revocation
+    try {
+      const upd = supabaseAdmin
+        .from("user_sessions")
+        .update({ revoked_at: new Date(nowMs).toISOString(), end_reason: "revoked" })
+        .eq("user_email", cleanEmail);
+      await (typeof (upd as any)?.is === "function" ? (upd as any).is("revoked_at", null) : upd);
+    } catch {
+      // Safe before device-sessions migration deploys
+    }
 
     // 3. Invalidate BOTH profile cache AND auth status L1/L2 cache immediately
     await Promise.allSettled([
@@ -190,13 +212,13 @@ export async function freezeUserAccount(
       invalidateAuthStatusCache(cleanEmail),
     ]);
 
-    // 4. Record audit log
+    // 4. Record audit log with true initiator
     await supabaseAdmin.from("admin_audit_logs").insert([{
-      admin_email: "SYSTEM_SECURITY_MONITOR",
-      action: "auto_freeze_account",
+      admin_email: initiatedBy,
+      action: initiatedBy === "SYSTEM_SECURITY_MONITOR" ? "auto_freeze_account" : "manual_freeze_account",
       target_id: cleanEmail,
       target_type: "user",
-      reason: `Automated Security Hold (${safeHours}h): ${reason}`,
+      reason: `Security Hold (${safeHours}h): ${reason}`,
       new_state: { suspended_until: suspendedUntil, ad_account_status: "temp_blocked" },
     }]);
 

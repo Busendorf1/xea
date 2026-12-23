@@ -29,6 +29,7 @@ const AdminSendNotificationsTab = dynamic(() => import("./AdminSendNotifications
 const AdminQueuesTab = dynamic(() => import("./AdminQueuesTab"), { ssr: false, loading: tabLoading });
 const AdminCampaignInsightsTab = dynamic(() => import("./AdminCampaignInsightsTab"), { ssr: false, loading: tabLoading });
 const AdminMarketIntelligenceTab = dynamic(() => import("./AdminMarketIntelligenceTab"), { ssr: false, loading: tabLoading });
+const AdminTrafficTab = dynamic(() => import("./AdminTrafficTab"), { ssr: false, loading: tabLoading });
 const AdminBookmarkMessagesTab = dynamic(() => import("./AdminBookmarkMessagesTab"), { ssr: false, loading: tabLoading });
 const AdminRecoveryTab = dynamic(() => import("./AdminRecoveryTab"), { ssr: false, loading: tabLoading });
 const AdminAdIntelligenceModal = dynamic(() => import("./AdminAdIntelligenceModal"), { ssr: false });
@@ -147,6 +148,12 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
                 onSelectUser={s.handleSelectUserByEmail}
                 onOpenChart={setActiveChart}
               />
+            </ErrorBoundary>
+          )}
+
+          {s.activeTab === "traffic-analytics" && (
+            <ErrorBoundary label="Traffic and language analytics">
+              <AdminTrafficTab />
             </ErrorBoundary>
           )}
 

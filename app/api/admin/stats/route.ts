@@ -81,12 +81,12 @@ async function fetchDbCampaignAggregates(dbClient: any): Promise<DbCampaignAggre
 
   const queryTable = async (table: "addsactive" | "completed_ads") => {
     try {
-      let res = await dbClient.from(table).select(fullSelect).limit(5000);
+      let res = await dbClient.from(table).select(fullSelect).limit(1000);
       if (
         res?.error &&
         (res.error.code === "42703" || String(res.error.message || "").includes("does not exist"))
       ) {
-        res = await dbClient.from(table).select(fallbackSelect).limit(5000);
+        res = await dbClient.from(table).select(fallbackSelect).limit(1000);
       }
       if (res?.error || !Array.isArray(res?.data)) return null;
       return res.data as Array<Record<string, any>>;

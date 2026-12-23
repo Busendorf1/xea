@@ -1,0 +1,98 @@
+-- ==============================================================================
+-- Opt-In Maintenance Playbook: Monthly Range Partition Cutover
+-- DO NOT run inside automated `supabase db push` migrations.
+-- Execute table-by-table in a planned maintenance window once a table nears
+-- ~20M–50M rows or ~20+ GB, AFTER exporting historical partitions (>13 months)
+-- to ClickHouse (`payments_archive`) / cold Parquet object storage (5–7 yr AML).
+-- ==============================================================================
+
+-- ------------------------------------------------------------------------------
+-- A. public.webhook_events (lowest risk — 60-day replay window)
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE public.webhook_events_p (
+--   provider TEXT NOT NULL,
+--   event_key TEXT NOT NULL,
+--   reference TEXT,
+--   payload_hash TEXT,
+--   received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+--   PRIMARY KEY (provider, event_key, received_at)
+-- ) PARTITION BY RANGE (received_at);
+-- CREATE TABLE public.webhook_events_p_default PARTITION OF public.webhook_events_p DEFAULT;
+-- SELECT public.ensure_monthly_partitions('webhook_events_p', 2, 6);
+-- ALTER TABLE public.webhook_events_p ENABLE ROW LEVEL SECURITY;
+-- REVOKE ALL ON TABLE public.webhook_events_p FROM PUBLIC, anon, authenticated;
+-- GRANT ALL ON TABLE public.webhook_events_p TO service_role;
+-- -- Backfill last 60 days in bounded chunks, then swap inside a short lock window:
+-- -- BEGIN;
+-- --   LOCK TABLE public.webhook_events IN ACCESS EXCLUSIVE MODE;
+-- --   -- Catch up any delta received since backfill began
+-- --   ALTER TABLE public.webhook_events RENAME TO webhook_events_legacy;
+-- --   ALTER TABLE public.webhook_events_p RENAME TO webhook_events;
+-- -- COMMIT;
+
+-- ------------------------------------------------------------------------------
+-- B. public.payments (financial — preserve 13 months hot, archive older to ClickHouse/S3)
+-- Note: verify exact column list on your live DB via `\d+ public.payments` before creating.
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE public.payments_p (
+--   LIKE public.payments INCLUDING DEFAULTS INCLUDING CONSTRAINTS
+-- ) PARTITION BY RANGE (created_at);
+-- -- Update PRIMARY KEY / UNIQUE constraints to include `created_at` (Postgres requirement).
+-- CREATE TABLE public.payments_p_default PARTITION OF public.payments_p DEFAULT;
+-- SELECT public.ensure_monthly_partitions('payments_p', 12, 6);
+-- CREATE INDEX idx_payments_p_type_status_created
+--   ON public.payments_p (type, status, created_at DESC);
+-- CREATE INDEX idx_payments_p_meta_ad_id
+--   ON public.payments_p ((metadata->>'ad_id'))
+--   WHERE type IN ('earning', 'earn', 'ad_earning', 'poll_earning');
+-- ALTER TABLE public.payments_p ENABLE ROW LEVEL SECURITY;
+-- REVOKE ALL ON TABLE public.payments_p FROM PUBLIC, anon, authenticated;
+-- GRANT ALL ON TABLE public.payments_p TO service_role;
+
+-- ------------------------------------------------------------------------------
+-- C. public.ledger_entries (financial — 5–7 yr AML cold retention)
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE public.ledger_entries_p (
+--   id UUID NOT NULL DEFAULT gen_random_uuid(),
+--   reference TEXT NOT NULL,
+--   sender_email TEXT NOT NULL,
+--   recipient_email TEXT NOT NULL,
+--   amount_kobo BIGINT NOT NULL CHECK (amount_kobo > 0),
+--   entry_type TEXT NOT NULL CHECK (entry_type IN ('CREDIT', 'DEBIT', 'TRANSFER')),
+--   status TEXT NOT NULL DEFAULT 'POSTED' CHECK (status IN ('PENDING', 'POSTED', 'REJECTED')),
+--   metadata JSONB DEFAULT '{}'::jsonb,
+--   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+--   PRIMARY KEY (id, created_at)
+-- ) PARTITION BY RANGE (created_at);
+-- CREATE TABLE public.ledger_entries_p_default PARTITION OF public.ledger_entries_p DEFAULT;
+-- SELECT public.ensure_monthly_partitions('ledger_entries_p', 12, 6);
+-- CREATE INDEX idx_ledger_p_sender ON public.ledger_entries_p (lower(sender_email));
+-- CREATE INDEX idx_ledger_p_recipient ON public.ledger_entries_p (lower(recipient_email));
+-- ALTER TABLE public.ledger_entries_p ENABLE ROW LEVEL SECURITY;
+-- REVOKE ALL ON TABLE public.ledger_entries_p FROM PUBLIC, anon, authenticated;
+-- GRANT ALL ON TABLE public.ledger_entries_p TO service_role;
+
+-- ------------------------------------------------------------------------------
+-- D. public.ad_impressions (analytics — mirror to ClickHouse before pruning >13m)
+-- Note: verify exact column list via `\d+ public.ad_impressions` before running.
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE public.ad_impressions_p (
+--   LIKE public.ad_impressions INCLUDING DEFAULTS INCLUDING CONSTRAINTS
+-- ) PARTITION BY RANGE (last_viewed_at);
+-- -- Include `last_viewed_at` in PRIMARY KEY / UNIQUE constraints.
+-- CREATE TABLE public.ad_impressions_p_default PARTITION OF public.ad_impressions_p DEFAULT;
+-- SELECT public.ensure_monthly_partitions('ad_impressions_p', 12, 6);
+-- CREATE INDEX idx_ad_impressions_p_ad_focus
+--   ON public.ad_impressions_p (ad_id, total_earned DESC, total_focus_seconds DESC);
+-- ALTER TABLE public.ad_impressions_p ENABLE ROW LEVEL SECURITY;
+-- REVOKE ALL ON TABLE public.ad_impressions_p FROM PUBLIC, anon, authenticated;
+-- GRANT ALL ON TABLE public.ad_impressions_p TO service_role;
+
+-- ------------------------------------------------------------------------------
+-- E. Cold-Archive Export Pattern (Before Dropping Any Partition > 13 Months)
+-- ------------------------------------------------------------------------------
+-- 1. Export monthly partition to NDJSON/Parquet or directly into ClickHouse `payments_archive`:
+--    \copy (SELECT * FROM public.payments_m202501) TO PROGRAM 'gzip > payments_202501.csv.gz' CSV HEADER
+-- 2. Verify row count & SUM(amount) parity between Postgres partition and ClickHouse/S3.
+-- 3. Detach concurrently (zero read/write blocking) and keep detached 7 days before DROP:
+--    ALTER TABLE public.payments DETACH PARTITION public.payments_m202501 CONCURRENTLY;

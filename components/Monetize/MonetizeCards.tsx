@@ -7,10 +7,10 @@ import {
   Clock,
   Award,
   MousePointer,
-  ShieldCheck,
   Calendar,
 } from "lucide-react";
 import Button from "@/components/ui/Button";
+import VerifiedBadge from "@/components/ui/VerifiedBadge";
 import styles from "./page.module.css";
 
 interface MonetizeStatusCardProps {
@@ -50,7 +50,7 @@ export function MonetizeStatusCard({
         <div className={styles.statusTitleGroup}>
           <div className={isMonetized ? styles.iconBadgeSuccess : styles.iconBadgePending}>
             {isMonetized ? (
-              <ShieldCheck size={22} className={styles.successIcon} />
+              <VerifiedBadge size={24} title="Monetized" />
             ) : (
               <Clock size={22} className={styles.pendingIcon} />
             )}

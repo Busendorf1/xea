@@ -38,6 +38,33 @@ export async function populatePaymentAndUserMetrics(
     metric === "payouts"
   ) {
     const isSingleUser = metric === "user_earnings_single" && Boolean(entityLower);
+    // Primary 500M+-safe path: aggregate directly in Postgres via date_trunc RPC
+    if (typeof (dbClient as any)?.rpc === "function") {
+      try {
+        const { data: rpcData, error: rpcErr } = await (dbClient as any).rpc(
+          "get_admin_timeseries_bucketed_atomic",
+          {
+            p_metric: metric,
+            p_start: isSingleUser ? null : windowStartIso,
+            p_granularity: spec.granularity,
+            p_email: isSingleUser ? entityLower : null,
+          }
+        );
+        if (!rpcErr && rpcData?.success && Array.isArray(rpcData.buckets)) {
+          for (const b of rpcData.buckets) {
+            const val = Math.max(0, Number(b?.value || 0));
+            const cnt = Math.max(0, Number(b?.count || 0));
+            trackEntityActivity(b?.bucket, val);
+            const idx = findBucketIndexForTimestamp(spec, b?.bucket);
+            if (idx < 0) continue;
+            values[idx] = round2(values[idx] + val);
+            counts[idx] += cnt;
+          }
+          return true;
+        }
+      } catch {}
+    }
+
     const types =
       metric === "payouts"
         ? ["withdrawal"]
@@ -56,7 +83,7 @@ export async function populatePaymentAndUserMetrics(
         }
         return nq;
       },
-      isSingleUser ? 5000 : 20000
+      isSingleUser ? 1000 : 2500
     );
     const ratio15 = 0.18 / 0.82;
     for (const p of payRows) {
@@ -81,6 +108,43 @@ export async function populatePaymentAndUserMetrics(
   }
 
   if (metric === "signups" || metric === "user_growth") {
+    if (typeof (dbClient as any)?.rpc === "function") {
+      try {
+        const { data: rpcData, error: rpcErr } = await (dbClient as any).rpc(
+          "get_admin_timeseries_bucketed_atomic",
+          {
+            p_metric: metric,
+            p_start: windowStartIso,
+            p_granularity: spec.granularity,
+            p_email: null,
+          }
+        );
+        if (!rpcErr && rpcData?.success && Array.isArray(rpcData.buckets)) {
+          for (const b of rpcData.buckets) {
+            const cnt = Math.max(0, Number(b?.count || 0));
+            const idx = findBucketIndexForTimestamp(spec, b?.bucket);
+            if (idx >= 0) {
+              values[idx] += cnt;
+              counts[idx] += cnt;
+            }
+          }
+          if (metric === "user_growth") {
+            const estTotal = Math.max(
+              values.reduce((a, b) => a + b, 0),
+              Number(rpcData.estimatedTotalUsers || 0)
+            );
+            const windowSum = values.reduce((a, b) => a + b, 0);
+            let running = Math.max(0, estTotal - windowSum);
+            for (let i = 0; i < values.length; i++) {
+              running += values[i];
+              values[i] = running;
+            }
+          }
+          return true;
+        }
+      } catch {}
+    }
+
     const userRows = await safeBoundedQuery(
       dbClient,
       "users",
@@ -101,7 +165,7 @@ export async function populatePaymentAndUserMetrics(
       try {
         const cntRes = await dbClient
           .from("users")
-          .select("id", { count: "exact", head: true });
+          .select("id", { count: "estimated", head: true });
         if (!cntRes?.error && typeof cntRes?.count === "number") {
           totalUsers = Math.max(totalUsers, cntRes.count);
         }

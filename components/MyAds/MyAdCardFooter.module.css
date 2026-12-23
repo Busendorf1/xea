@@ -341,3 +341,34 @@
   cursor: default;
   user-select: none;
 }
+
+/* Subtle awaiting-reply indicator inside Pitch request link */
+.pendingPitchDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: var(--warning, #d97706);
+  vertical-align: middle;
+  margin-left: 6px;
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+
+.pendingPitchText {
+  font-size: 0.72rem;
+  font-weight: var(--font-weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  color: var(--warning, #d97706);
+  white-space: nowrap;
+}
+
+:global(.dark) .pendingPitchDot,
+:global([data-theme="dark"]) .pendingPitchDot {
+  background-color: #fbbf24;
+}
+
+:global(.dark) .pendingPitchText,
+:global([data-theme="dark"]) .pendingPitchText {
+  color: #fbbf24;
+}

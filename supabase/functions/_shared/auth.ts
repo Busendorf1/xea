@@ -150,10 +150,11 @@ async function checkPostgresSessionRevokedEdge(
 async function isTokenRevokedEdge(
   email: string,
   iatMs?: number,
-  tokenDigest?: string
+  tokenDigest?: string,
+  deviceIdHash?: string,
 ): Promise<boolean> {
-  if (!email && !tokenDigest) return false;
-  const negKey = `${email}|${tokenDigest || ""}|${iatMs || 0}`;
+  if (!email && !tokenDigest && !deviceIdHash) return false;
+  const negKey = `${email}|${tokenDigest || ""}|${iatMs || 0}|${deviceIdHash || ""}`;
   const negExp = revNegCache.get(negKey);
   if (negExp !== undefined) {
     if (negExp > Date.now()) {
@@ -191,6 +192,7 @@ async function isTokenRevokedEdge(
   const cmds: Array<string[]> = [];
   let revokedBeforeIdx = -1;
   let revokedTokenIdx = -1;
+  let revokedDeviceIdx = -1;
   if (email) {
     revokedBeforeIdx = cmds.length;
     cmds.push(["GET", `revoked_before:${email}`]);
@@ -198,6 +200,10 @@ async function isTokenRevokedEdge(
   if (tokenDigest) {
     revokedTokenIdx = cmds.length;
     cmds.push(["GET", `auth:revoked_token:${tokenDigest}`]);
+  }
+  if (email && deviceIdHash) {
+    revokedDeviceIdx = cmds.length;
+    cmds.push(["GET", `session:revoked_dev:${email}:${deviceIdHash}`]);
   }
   if (cmds.length === 0) return false;
 
@@ -248,6 +254,14 @@ async function isTokenRevokedEdge(
         ? String(data[revokedTokenIdx].result)
         : null;
     if (revokedTokenFlag) {
+      return true;
+    }
+
+    const revokedDeviceFlag =
+      revokedDeviceIdx >= 0 && data[revokedDeviceIdx]?.result != null
+        ? String(data[revokedDeviceIdx].result)
+        : null;
+    if (revokedDeviceFlag) {
       return true;
     }
 
@@ -419,11 +433,15 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
   }
 
   const tokenDigest = await hashTokenEdge(token);
+  const rawDeviceId = (req.headers.get("x-device-id") || "").trim();
+  const deviceIdHash = /^[a-zA-Z0-9_-]{16,128}$/.test(rawDeviceId)
+    ? await hashTokenEdge(`paayh_dev_v1:${rawDeviceId}`)
+    : "";
 
   // 3. Fast bounded LRU Cache Check (max 2,000, 5m TTL) + Upstash L2 cache
   const cached = getEdgeTokenCache(token);
   if (cached) {
-    if (await isTokenRevokedEdge(cached.email, cached.iatMs, tokenDigest)) {
+    if (await isTokenRevokedEdge(cached.email, cached.iatMs, tokenDigest, deviceIdHash)) {
       tokenCache.delete(token);
       return null;
     }
@@ -466,7 +484,7 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
           if (rExpMs !== undefined && rExpMs <= Date.now()) {
             return null;
           }
-          if (await isTokenRevokedEdge(rEmail, rIatMs, tokenDigest)) {
+          if (await isTokenRevokedEdge(rEmail, rIatMs, tokenDigest, deviceIdHash)) {
             return null;
           }
           const l1ExpiresAt =
@@ -549,7 +567,7 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
                 const iatMs = Number.isFinite(Number(claims.iat))
                   ? Number(claims.iat) * 1000
                   : undefined;
-                if (await isTokenRevokedEdge(email, iatMs, tokenDigest)) {
+                if (await isTokenRevokedEdge(email, iatMs, tokenDigest, deviceIdHash)) {
                   return null;
                 }
                 setEdgeTokenCache(token, {

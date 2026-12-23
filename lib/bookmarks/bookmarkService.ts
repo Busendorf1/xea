@@ -23,6 +23,7 @@ import {
   updateBookmarkSummaryViewedCache,
   UUID_REGEX,
 } from "./bookmarkSummaryAndToggle";
+import { getPitchStateMapForBuyer, type BuyerPitchSummary } from "./pitchService";
 
 export {
   type BookmarkSummary,
@@ -326,7 +327,7 @@ export async function getBookmarkedFeedForUser(
       return hitMap;
     };
 
-    const [cachedAdMap, redisSeenHits, redisEarnedHits, impressionsRes, pendingMessagesMap] =
+    const [cachedAdMap, redisSeenHits, redisEarnedHits, impressionsRes, pendingMessagesMap, pitchMap] =
       await Promise.all([
         readCachedAds(pageAdIds),
         checkRedisMembership(`seen:ads:${emailLower}`, pageAdIds),
@@ -341,6 +342,9 @@ export async function getBookmarkedFeedForUser(
           : Promise.resolve({ data: null }),
         getPendingBookmarkMessagesByAdIds(pageAdIds).catch(
           () => new Map<string, { message: string; sentAt: string }>()
+        ),
+        getPitchStateMapForBuyer(emailLower, pageAdIds).catch(
+          () => new Map<string, BuyerPitchSummary>()
         ),
       ]);
 
@@ -490,6 +494,7 @@ export async function getBookmarkedFeedForUser(
         is_earned: earnedIdsSet.has(adId),
         bookmarked_at: row.bookmarked_at,
         bookmark_message: bmMsg,
+        pitch_request: pitchMap.get(adId) || null,
       });
     }
 

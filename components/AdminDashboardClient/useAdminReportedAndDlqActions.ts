@@ -69,16 +69,19 @@ export function useAdminReportedAndDlqActions({
       );
       const json = await res.json();
       if (seq !== reportsSeqRef.current) return;
-      if (res.ok && json.reports) {
+      if (res.ok && Array.isArray(json.reports)) {
         setReportedAds(json.reports);
-        setReportedAdsCount(json.count || 0);
-      } else if (reportedAds.length === 0) {
-        setReportedAds([]);
-        setReportedAdsCount(0);
+        setReportedAdsCount(typeof json.count === "number" ? json.count : json.reports.length);
+      } else {
+        showAppleAlert(json?.error || `Failed to load Ad Guard reports (HTTP ${res.status}).`, "error");
+        if (reportedAds.length === 0) {
+          setReportedAds([]);
+        }
       }
     } catch (e: any) {
       if (e?.name === "AbortError" || seq !== reportsSeqRef.current) return;
       console.error("Error fetching reported ads:", e);
+      showAppleAlert("Network error while loading Ad Guard reports.", "error");
       if (reportedAds.length === 0) setReportedAds([]);
     } finally {
       if (seq === reportsSeqRef.current && !silent) setLoading(false);

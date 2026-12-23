@@ -103,10 +103,23 @@ export async function GET(req: NextRequest) {
     const to = from + limit - 1;
     const refresh = searchParams.get("refresh") === "true" || searchParams.get("fresh") === "true";
 
+    const ADMIN_PAYOUT_COLS =
+      "id, user_email, reference, amount, type, status, description, metadata, created_at";
+    const isCacheableList = !refresh && !search && !cursorCreatedAt && page <= 3;
+    const listCacheKey = `admin:payouts:list:v1:${status}:${page}:${limit}:${includeDeleted ? 1 : 0}`;
+    if (isCacheableList && isRedisReady()) {
+      try {
+        const cachedRaw = await redisConnection.get(listCacheKey);
+        if (cachedRaw) {
+          return NextResponse.json({ ...JSON.parse(cachedRaw), cached: true });
+        }
+      } catch {}
+    }
+
     const dbClient = refresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
     let query = dbClient
       .from("payments")
-      .select("*", { count: status === "all" && !search ? "planned" : "exact" })
+      .select(ADMIN_PAYOUT_COLS, { count: status === "all" && !search ? "planned" : "estimated" })
       .eq("type", "withdrawal");
 
     if (status !== "all") {
@@ -190,10 +203,10 @@ export async function GET(req: NextRequest) {
         };
       } else {
         const [queuedRes, failedRes, pendingRes, processingRes] = await Promise.all([
-          dbClient.from("payments").select("amount", { count: "exact" }).eq("type", "withdrawal").eq("status", "queued").limit(500),
-          dbClient.from("payments").select("id", { count: "exact", head: true }).eq("type", "withdrawal").eq("status", "failed"),
-          dbClient.from("payments").select("id", { count: "exact", head: true }).eq("type", "withdrawal").eq("status", "pending"),
-          dbClient.from("payments").select("id", { count: "exact", head: true }).eq("type", "withdrawal").eq("status", "processing"),
+          dbClient.from("payments").select("amount", { count: "estimated" }).eq("type", "withdrawal").eq("status", "queued").limit(250),
+          dbClient.from("payments").select("id", { count: "estimated", head: true }).eq("type", "withdrawal").eq("status", "failed"),
+          dbClient.from("payments").select("id", { count: "estimated", head: true }).eq("type", "withdrawal").eq("status", "pending"),
+          dbClient.from("payments").select("id", { count: "estimated", head: true }).eq("type", "withdrawal").eq("status", "processing"),
         ]);
 
         const queuedCount = queuedRes.count || 0;
@@ -232,8 +245,7 @@ export async function GET(req: NextRequest) {
       maskPayoutRowForAdmin(p, capConfig.autoRestoreHours)
     );
 
-    return NextResponse.json(
-      {
+    const responsePayload = {
         success: true,
         payouts: maskedPayouts,
         adminRole: readAccess.role,
@@ -259,13 +271,17 @@ export async function GET(req: NextRequest) {
           totalQueuedAmount,
           circuitBreakerCap: capConfig,
         },
+      };
+    if (isCacheableList && isRedisReady()) {
+      redisConnection
+        .set(listCacheKey, JSON.stringify(responsePayload), "EX", 15)
+        .catch(() => {});
+    }
+    return NextResponse.json(responsePayload, {
+      headers: {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
       },
-      {
-        headers: {
-          "Cache-Control": "no-store, no-cache, must-revalidate",
-        },
-      }
-    );
+    });
   } catch (err) {
     console.error("❌ Error in GET /api/admin/payouts:", err);
     return NextResponse.json({ error: "Failed to load payouts" }, { status: 500 });
@@ -316,7 +332,7 @@ export async function POST(req: NextRequest) {
       }
       const { data: payment, error: fetchErr } = await supabaseAdmin
         .from("payments")
-        .select("*")
+        .select("id, user_email, reference, amount, type, status, description, metadata, created_at")
         .eq("reference", reference)
         .eq("type", "withdrawal")
         .maybeSingle();

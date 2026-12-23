@@ -263,6 +263,12 @@ export async function isRollupReady(dbClient: any): Promise<{ ready: boolean; up
   return { ready: false, updatedAt: null };
 }
 
+const ROLLUP_SUMMARY_COLS =
+  "id, in_circulation_total, being_spent_committed, being_spent_consumed, pending_approval_budget, concluded_ads_spend, ads_boosted_spend, ads_bidded_spend, bidded_ads_count, highlights_spend, highlights_payment_revenue, active_highlights_spend, pending_highlights_budget, pending_highlights_count, concluded_highlights_spend, highlights_boosted_spend, highlights_bidded_spend, bidded_highlights_count, active_bidding_pool_worth, total_bidding_pool_worth, total_boosted_pool_worth, worth_per_second, total_earnings_credited, earnings_credited_today, earnings_credited_7d, earnings_credited_30d, total_paid_out_withdrawals, yet_to_be_paid_out_pending_withdrawals, yet_to_be_paid_out_wallet_balances, affiliate_pool_earned, agent_follower_pool_earned, unmonetized_platform_earned, unmonetized_views_count, total_attention_seconds, total_paid_views, forfeited_absorbed, treasury_balance, active_ads_count, concluded_ads_count, pending_ads_count, active_highlights_count, total_advertisers_count, active_advertisers_count, updated_at";
+
+const ROLLUP_CATEGORY_COLS =
+  "category, label, is_highlight_row, active_ads_count, concluded_ads_count, pending_ads_count, in_circulation, being_spent_committed, being_spent_consumed, spent_so_far, total_views, total_cta_clicks, avg_cpi, total_focus_seconds";
+
 export async function handleSummaryView(dbClient: any, fresh: boolean) {
   if (!fresh && isRedisReady()) {
     try {
@@ -276,7 +282,7 @@ export async function handleSummaryView(dbClient: any, fresh: boolean) {
   try {
     let summaryRes = await dbClient
       .from("admin_market_summary_rollup")
-      .select("*")
+      .select(ROLLUP_SUMMARY_COLS)
       .eq("id", 1)
       .maybeSingle();
 
@@ -288,7 +294,7 @@ export async function handleSummaryView(dbClient: any, fresh: boolean) {
         await Promise.resolve(supabaseAdmin.rpc("refresh_admin_market_rollups")).catch(() => {});
         summaryRes = await dbClient
           .from("admin_market_summary_rollup")
-          .select("*")
+          .select(ROLLUP_SUMMARY_COLS)
           .eq("id", 1)
           .maybeSingle();
       }
@@ -296,7 +302,7 @@ export async function handleSummaryView(dbClient: any, fresh: boolean) {
 
     if (!summaryRes?.error && summaryRes?.data) {
       const [catRes, marketRates, activeBoardAdsRows, activeBoardHlRows] = await Promise.all([
-        dbClient.from("admin_category_circulation_rollup").select("*"),
+        dbClient.from("admin_category_circulation_rollup").select(ROLLUP_CATEGORY_COLS),
         getAdminCategoryMarketRates(dbClient, fresh),
         safeSelectTable(
           dbClient,

@@ -25,6 +25,7 @@ import {
   Network,
   Bookmark,
   RotateCcw,
+  Globe,
 } from "lucide-react";
 import styles from "./adminStyles";
 import campaignStyles from "./AdminCampaignsExtras.module.css";
@@ -50,7 +51,8 @@ export type AdminTab =
   | "payout-management"
   | "master-statement"
   | "reconciliation"
-  | "campaign-insights";
+  | "campaign-insights"
+  | "traffic-analytics";
 
 export const VALID_ADMIN_TABS: readonly AdminTab[] = [
   "overview",
@@ -72,6 +74,7 @@ export const VALID_ADMIN_TABS: readonly AdminTab[] = [
   "master-statement",
   "reconciliation",
   "campaign-insights",
+  "traffic-analytics",
 ];
 
 export const AdminHeader = React.memo(function AdminHeader({
@@ -154,6 +157,11 @@ export const AdminSidebar = React.memo(function AdminSidebar({
       <button onClick={() => handleTabChange("campaign-insights")} className={`${styles.tabButton} ${activeTab === "campaign-insights" ? styles.tabButtonActive : ""}`}>
         <TrendingUp size={16} />
         <span>Ad Outcome Learning</span>
+      </button>
+
+      <button onClick={() => handleTabChange("traffic-analytics")} className={`${styles.tabButton} ${activeTab === "traffic-analytics" ? styles.tabButtonActive : ""}`}>
+        <Globe size={16} />
+        <span>Traffic &amp; Languages</span>
       </button>
 
       <div className={styles.sidebarGroupLabel}>Campaigns</div>

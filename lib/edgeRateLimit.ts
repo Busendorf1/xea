@@ -212,8 +212,14 @@ async function checkRateLimitInner(
   // Enforce admin-initiated IP containment blocks immediately across all rate-limited endpoints
   if (clientIp && clientIp !== "127.0.0.1" && clientIp !== "::1") {
     try {
-      const { isIpBlocked } = await import("./security/securitySignals");
+      const { isIpBlocked, recordSecuritySignal } = await import("./security/securitySignals");
       if (await isIpBlocked(clientIp)) {
+        void Promise.resolve(
+          recordSecuritySignal("blocked_ip_hit", {
+            req: request,
+            detail: `rate_limiter_drop=${config.identifierPrefix}`,
+          })
+        ).catch(() => {});
         const response = NextResponse.json(
           {
             error: "Access denied. This IP address is temporarily blocked for security reasons.",
